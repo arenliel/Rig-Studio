@@ -1,0 +1,382 @@
+import { Check, Copy, Download, Upload } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { buildPhotoshopPoseExport, downloadJsonFile, type ExportTargetPreset } from '../rig/photoshopExport';
+import type { ExpressionState, RigAssetBundle, RigPoseProfile } from '../types/rig';
+
+interface PoseExportViewProps {
+  bundle: RigAssetBundle;
+  profile: RigPoseProfile;
+  expr: ExpressionState;
+  onImportProfileJson: (profile: RigPoseProfile) => void;
+}
+
+type PresetChoiceId =
+  | 'q3-yaw-plus1'
+  | 'q3-yaw-minus1'
+  | 'q3-pitch-plus1'
+  | 'q3-pitch-minus1'
+  | 'fr-yaw-plus1'
+  | 'fr-yaw-minus1'
+  | 'fr-pitch-plus1'
+  | 'fr-pitch-minus1'
+  | 'profile-yaw-plus1'
+  | 'profile-yaw-minus1'
+  | 'back34-yaw-plus1'
+  | 'back34-yaw-minus1'
+  | 'back0-yaw-plus1'
+  | 'back0-yaw-minus1'
+  | 'body-plus1'
+  | 'body-minus1'
+  | 'live';
+
+const BASE_POSE_OPTIONS: Array<{ id: PresetChoiceId; label: string; group: string }> = [
+  { id: 'q3-yaw-plus1', label: 'Cabeza 3/4 · Yaw +1 (hacia centro/izq)', group: 'Cabeza 3/4' },
+  { id: 'q3-yaw-minus1', label: 'Cabeza 3/4 · Yaw −1 (hacia perfil/der)', group: 'Cabeza 3/4' },
+  { id: 'q3-pitch-plus1', label: 'Cabeza 3/4 · Pitch +1 (abajo)', group: 'Cabeza 3/4' },
+  { id: 'q3-pitch-minus1', label: 'Cabeza 3/4 · Pitch −1 (arriba)', group: 'Cabeza 3/4' },
+  { id: 'fr-yaw-plus1', label: 'Cabeza Frontal 0 · Yaw +1', group: 'Cabeza Frontal (0)' },
+  { id: 'fr-yaw-minus1', label: 'Cabeza Frontal 0 · Yaw −1', group: 'Cabeza Frontal (0)' },
+  { id: 'fr-pitch-plus1', label: 'Cabeza Frontal 0 · Pitch +1 (abajo)', group: 'Cabeza Frontal (0)' },
+  { id: 'fr-pitch-minus1', label: 'Cabeza Frontal 0 · Pitch −1 (arriba)', group: 'Cabeza Frontal (0)' },
+  { id: 'body-plus1', label: 'Cuerpo · Giro Corporal +1', group: 'Cuerpo' },
+  { id: 'body-minus1', label: 'Cuerpo · Giro Corporal −1', group: 'Cuerpo' },
+  { id: 'live', label: 'Instantánea Interpolada Actual (Canvas)', group: 'Tiempo Real' },
+];
+
+export function PoseExportView({
+  bundle,
+  profile,
+  expr,
+  onImportProfileJson,
+}: PoseExportViewProps) {
+  const [selectedId, setSelectedId] = useState<PresetChoiceId>('q3-yaw-plus1');
+  const [copied, setCopied] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const poseOptions = useMemo(() => {
+    const opts = [...BASE_POSE_OPTIONS];
+    const insertAt = opts.findIndex((o) => o.id === 'body-plus1');
+    const extras: Array<{ id: PresetChoiceId; label: string; group: string }> = [];
+    if (bundle.capabilities.hasProfile) {
+      extras.push(
+        { id: 'profile-yaw-plus1', label: 'Perfil 90° · Yaw +1', group: 'Perfil 90°' },
+        { id: 'profile-yaw-minus1', label: 'Perfil 90° · Yaw −1', group: 'Perfil 90°' }
+      );
+    }
+    if (bundle.capabilities.hasBack34) {
+      extras.push(
+        { id: 'back34-yaw-plus1', label: 'Espalda 3/4 · Yaw +1', group: 'Espalda 3/4' },
+        { id: 'back34-yaw-minus1', label: 'Espalda 3/4 · Yaw −1', group: 'Espalda 3/4' }
+      );
+    }
+    if (bundle.capabilities.hasBack0) {
+      extras.push(
+        { id: 'back0-yaw-plus1', label: 'Espalda 0 · Yaw +1', group: 'Espalda 0' },
+        { id: 'back0-yaw-minus1', label: 'Espalda 0 · Yaw −1', group: 'Espalda 0' }
+      );
+    }
+    opts.splice(insertAt, 0, ...extras);
+    return opts;
+  }, [bundle.capabilities]);
+
+  const exportTarget: ExportTargetPreset = useMemo(() => {
+    switch (selectedId) {
+      case 'q3-yaw-plus1':
+        return { kind: 'head', ang: 'q3', axis: 'yaw', extreme: 'plus1' };
+      case 'q3-yaw-minus1':
+        return { kind: 'head', ang: 'q3', axis: 'yaw', extreme: 'minus1' };
+      case 'q3-pitch-plus1':
+        return { kind: 'head', ang: 'q3', axis: 'pitch', extreme: 'plus1' };
+      case 'q3-pitch-minus1':
+        return { kind: 'head', ang: 'q3', axis: 'pitch', extreme: 'minus1' };
+      case 'fr-yaw-plus1':
+        return { kind: 'head', ang: 'fr', axis: 'yaw', extreme: 'plus1' };
+      case 'fr-yaw-minus1':
+        return { kind: 'head', ang: 'fr', axis: 'yaw', extreme: 'minus1' };
+      case 'fr-pitch-plus1':
+        return { kind: 'head', ang: 'fr', axis: 'pitch', extreme: 'plus1' };
+      case 'fr-pitch-minus1':
+        return { kind: 'head', ang: 'fr', axis: 'pitch', extreme: 'minus1' };
+      case 'profile-yaw-plus1':
+        return { kind: 'head', ang: 'profile', axis: 'yaw', extreme: 'plus1' };
+      case 'profile-yaw-minus1':
+        return { kind: 'head', ang: 'profile', axis: 'yaw', extreme: 'minus1' };
+      case 'back34-yaw-plus1':
+        return { kind: 'head', ang: 'back34', axis: 'yaw', extreme: 'plus1' };
+      case 'back34-yaw-minus1':
+        return { kind: 'head', ang: 'back34', axis: 'yaw', extreme: 'minus1' };
+      case 'back0-yaw-plus1':
+        return { kind: 'head', ang: 'back0', axis: 'yaw', extreme: 'plus1' };
+      case 'back0-yaw-minus1':
+        return { kind: 'head', ang: 'back0', axis: 'yaw', extreme: 'minus1' };
+      case 'body-plus1':
+        return { kind: 'body', extreme: 'plus1' };
+      case 'body-minus1':
+        return { kind: 'body', extreme: 'minus1' };
+      case 'live':
+      default:
+        return {
+          kind: 'live',
+          ang: expr.ang,
+          yaw: expr.yaw,
+          pitch: expr.pitch,
+          bodyTurn: expr.bodyTurn,
+        };
+    }
+  }, [selectedId, expr]);
+
+  const poseExport = useMemo(
+    () => buildPhotoshopPoseExport(bundle, profile, exportTarget),
+    [bundle, profile, exportTarget]
+  );
+
+  const jsonString = useMemo(() => JSON.stringify(poseExport, null, 2), [poseExport]);
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(jsonString);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  const handleDownloadPose = () => {
+    downloadJsonFile(`${poseExport.poseId}.json`, poseExport);
+  };
+
+  const handleDownloadAllBundle = () => {
+    const allPoses = {
+      schemaVersion: '1.0.0',
+      exporter: 'Aren Rig Studio',
+      exportedAt: new Date().toISOString(),
+      sourceAsset: bundle.sourceName,
+      rigPoseProfile: profile,
+      photoshopPoseSpecs: {
+        head3qYawPlus1: buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'head',
+          ang: 'q3',
+          axis: 'yaw',
+          extreme: 'plus1',
+        }),
+        head3qYawMinus1: buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'head',
+          ang: 'q3',
+          axis: 'yaw',
+          extreme: 'minus1',
+        }),
+        head3qPitchPlus1: buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'head',
+          ang: 'q3',
+          axis: 'pitch',
+          extreme: 'plus1',
+        }),
+        head3qPitchMinus1: buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'head',
+          ang: 'q3',
+          axis: 'pitch',
+          extreme: 'minus1',
+        }),
+        headFrontYawPlus1: buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'head',
+          ang: 'fr',
+          axis: 'yaw',
+          extreme: 'plus1',
+        }),
+        headFrontYawMinus1: buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'head',
+          ang: 'fr',
+          axis: 'yaw',
+          extreme: 'minus1',
+        }),
+        bodyPlus1: buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'body',
+          extreme: 'plus1',
+        }),
+        bodyMinus1: buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'body',
+          extreme: 'minus1',
+        }),
+      },
+    };
+    downloadJsonFile('aren-rig-complete-poses.json', allPoses);
+  };
+
+  const handleImportJson = async (file: File | undefined) => {
+    if (!file) return;
+    setImportError(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const candidate = parsed.rigPoseProfile || parsed;
+      if (!candidate.head3qYaw || !candidate.headFrontYaw || !candidate.bodyPose) {
+        throw new Error('El JSON no contiene un perfil completo de poses (rigPoseProfile).');
+      }
+      onImportProfileJson(candidate as RigPoseProfile);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'JSON inválido.');
+    }
+  };
+
+  return (
+    <div className="max-w-[1320px] mx-auto px-6 py-6 space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-100">
+            Especificación JSON Compatible con Photoshop
+          </h1>
+          <p className="text-xs text-slate-400 mt-1">
+            Genera valores exactos de Transformación Libre (ΔX, ΔY, W%, H%, Ángulo y Punto de Referencia 3×3) para humanos, editores de imagen o IAs.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".json"
+            className="hidden"
+            onChange={(e) => handleImportJson(e.target.files?.[0])}
+          />
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            Importar Perfil .json
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadAllBundle}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Exportar Todas las Poses
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadPose}
+            className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Descargar {poseExport.poseId}.json
+          </button>
+        </div>
+      </div>
+
+      {importError && (
+        <div className="p-3 rounded-md bg-red-500/10 border border-red-500/30 text-xs text-red-200">
+          {importError}
+        </div>
+      )}
+
+      {/* Pose Selector + Summary */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="lg:col-span-3 bg-[#141C2B] border border-slate-800 rounded-lg p-3 space-y-1.5">
+          <div className="text-xs font-medium text-slate-300 px-1 pb-1">
+            Selecciona una Pose Clave
+          </div>
+          {poseOptions.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setSelectedId(opt.id)}
+              className={`w-full text-left px-2.5 py-2 rounded-md text-xs transition-colors cursor-pointer ${
+                selectedId === opt.id
+                  ? 'bg-blue-600 text-white font-medium'
+                  : 'text-slate-300 hover:bg-slate-800/70'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="lg:col-span-9 space-y-5">
+          {/* Photoshop Free Transform Table */}
+          <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-100">
+                  {poseExport.poseTitle}
+                </h2>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Lienzo PSD: {poseExport.psdCanvas.width}×{poseExport.psdCanvas.height}px · {poseExport.layers.length} capas ordenadas por profundidad (Z)
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCopy}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? 'JSON Copiado' : 'Copiar JSON'}
+              </button>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-800 text-[11px] text-slate-400 bg-[#0F172A]/60">
+                    <th className="py-2 px-3 font-medium">Z · Capa</th>
+                    <th className="py-2 px-3 font-medium">Pivote 3×3 (PS)</th>
+                    <th className="py-2 px-3 font-medium text-right">Ancla PSD (X, Y)</th>
+                    <th className="py-2 px-3 font-medium text-right">ΔX / ΔY</th>
+                    <th className="py-2 px-3 font-medium text-right">W% / H%</th>
+                    <th className="py-2 px-3 font-medium text-right">Ángulo</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60 text-xs">
+                  {poseExport.layers.map((layer) => {
+                    const ft = layer.photoshopFreeTransform;
+                    return (
+                      <tr key={layer.slotId} className="hover:bg-slate-800/30">
+                        <td className="py-2 px-3">
+                          <div className="font-medium text-slate-200">
+                            <span className="font-mono text-slate-500 mr-1.5">{layer.zOrder}.</span>
+                            {layer.label}
+                          </div>
+                          <div className="text-[11px] text-slate-400 truncate max-w-xs">
+                            {layer.riggingNote}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 whitespace-nowrap">
+                          <div className="text-slate-200">{ft.referencePointLabel}</div>
+                          <div className="text-[11px] font-mono text-slate-500">
+                            {ft.referencePoint9Grid}
+                          </div>
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                          {ft.referencePointCanvasPx.x}, {ft.referencePointCanvasPx.y}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                          {ft.deltaX_px >= 0 ? `+${ft.deltaX_px}` : ft.deltaX_px} /{' '}
+                          {ft.deltaY_px >= 0 ? `+${ft.deltaY_px}` : ft.deltaY_px} px
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-blue-300 whitespace-nowrap">
+                          {ft.scaleX_pct}% / {ft.scaleY_pct}%
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                          {ft.rotation_deg >= 0 ? `+${ft.rotation_deg}` : ft.rotation_deg}°
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Raw JSON Preview */}
+          <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-slate-800 text-xs font-medium text-slate-300">
+              Vista previa del archivo {poseExport.poseId}.json
+            </div>
+            <pre className="p-4 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-[360px] studio-scroll leading-relaxed">
+              {jsonString}
+            </pre>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

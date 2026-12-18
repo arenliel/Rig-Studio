@@ -1,0 +1,3034 @@
+import { DEFAULT_EXPRESSION } from './defaultProfiles';
+import type { ParsedTranscript, ParsedWord, TimedPhoneme } from './elevenLabsParser';
+import type {
+  ArmPoseCode,
+  BrowState,
+  CameraViewId,
+  ExpressionState,
+  EyeState,
+  HeadAngle,
+  MouthChartId,
+  PupilChoice,
+  ReactionFlag,
+  RigCapabilities,
+  TearLevel,
+} from '../types/rig';
+
+export type GestureCategory =
+  | 'Escucha'
+  | 'Alegria'
+  | 'Saludo'
+  | 'Enojo'
+  | 'Reclamo'
+  | 'Tension'
+  | 'Pregunta'
+  | 'Pensar'
+  | 'Tristeza'
+  | 'Sorpresa'
+  | 'Enfasis'
+  | 'Personalizado';
+
+export const GESTURE_CATEGORIES: Array<{ id: GestureCategory; label: string }> = [
+  { id: 'Escucha', label: 'Escucha / Neutro' },
+  { id: 'Alegria', label: 'Alegría / Smirk' },
+  { id: 'Saludo', label: 'Saludo' },
+  { id: 'Enojo', label: 'Enojo' },
+  { id: 'Reclamo', label: 'Reclamo' },
+  { id: 'Tension', label: 'Tensión / Rabia' },
+  { id: 'Pregunta', label: 'Pregunta / Duda' },
+  { id: 'Pensar', label: 'Pensar / Sospecha' },
+  { id: 'Tristeza', label: 'Tristeza / Llanto' },
+  { id: 'Sorpresa', label: 'Sorpresa' },
+  { id: 'Enfasis', label: 'Énfasis / Grito' },
+  { id: 'Personalizado', label: 'Personalizado' },
+];
+
+export const GESTURE_CATEGORY_LABEL: Record<GestureCategory, string> = Object.fromEntries(
+  GESTURE_CATEGORIES.map((c) => [c.id, c.label])
+) as Record<GestureCategory, string>;
+
+export type GestureEntryDynamic =
+  | 'smooth'
+  | 'snap_squash'
+  | 'nod_accent'
+  | 'tilt_curious'
+  | 'impact_shake';
+
+export type ViewTransitionDynamic =
+  | 'cut'
+  | 'anticipate_squash'
+  | 'smear_turn'
+  | 'soft_ease';
+
+export interface GestureRigPatch {
+  eyeR: EyeState;
+  eyeL: EyeState;
+  pupR: PupilChoice;
+  pupL: PupilChoice;
+  gx: number;
+  gy: number;
+  browR: BrowState;
+  browL: BrowState;
+  browRy: number;
+  browLy: number;
+  browRr: number;
+  browLr: number;
+  mouthChart: MouthChartId;
+  restMouth: string;
+  tears: TearLevel;
+  armR: ArmPoseCode;
+  armL: ArmPoseCode;
+  handR?: string;
+  handL?: string;
+  forearmRotR?: number;
+  forearmRotL?: number;
+  reactions?: Partial<Record<ReactionFlag, boolean>>;
+  headYaw: number;
+  headPitch: number;
+  headDx: number;
+  headDy: number;
+  bodyTurn: number;
+}
+
+/**
+ * Reusable view-agnostic character performance preset ("Actuación").
+ * Never forces a specific character view (3/4, Frontal, Profile); views live on their own track.
+ */
+export interface GestureAction {
+  id: string;
+  name: string;
+  category: GestureCategory;
+  description: string;
+  isBuiltIn: boolean;
+  entryDynamic: GestureEntryDynamic;
+  entryFrames: number;
+  patch: GestureRigPatch;
+}
+
+/**
+ * Exclusive timeline block for Character View / Framing & entry transition dynamics.
+ */
+export interface ViewBeat {
+  id: string;
+  startSec: number;
+  endSec: number;
+  ang: HeadAngle;
+  flipX: boolean;
+  framing: CameraViewId;
+  transition: ViewTransitionDynamic;
+  transitionFrames: number;
+}
+
+/**
+ * Timeline block applying a reusable view-agnostic GestureAction over the active ViewBeat.
+ */
+export interface GestureBeat {
+  id: string;
+  startSec: number;
+  endSec: number;
+  gestureId: string;
+  entryDynamic?: GestureEntryDynamic;
+  overrides?: Partial<GestureRigPatch>;
+  note?: string;
+}
+
+export interface SceneAccentMarker {
+  id: string;
+  timeSec: number;
+  kind: 'blink' | 'head_bob' | 'squash_pop' | 'impact_bw';
+  durationSec: number;
+}
+
+export interface SceneProject {
+  version: '1.0.0';
+  name: string;
+  fps: 12 | 24;
+  durationSec: number;
+  audioName: string | null;
+  transcriptName: string | null;
+  transcript: ParsedTranscript | null;
+  viewBeats: ViewBeat[];
+  gestureBeats: GestureBeat[];
+  accents: SceneAccentMarker[];
+  /** Scene-only gestures or local overrides of Master Library expressions (isolated to this scene). */
+  sceneGestures?: GestureAction[];
+  /** Master Library expression IDs explicitly added to this scene's active cast. */
+  pinnedCastIds?: string[];
+  enableAutoBlink: boolean;
+  enableHeadBob: boolean;
+  enableHairLag: boolean;
+  enableSquashStretch: boolean;
+}
+
+export const GESTURE_LIBRARY_STORAGE_KEY = 'aren-rig-studio-gestures-v1';
+
+export const VIEW_TRANSITION_LABELS: Record<ViewTransitionDynamic, string> = {
+  cut: 'Corte directo (1f)',
+  anticipate_squash: 'Anticipación + Squash/Stretch',
+  smear_turn: 'Giro rápido con Smear',
+  soft_ease: 'Barrido suave + Hair Lag',
+};
+
+export const GESTURE_DYNAMIC_LABELS: Record<GestureEntryDynamic, string> = {
+  smooth: 'Suave',
+  snap_squash: 'Golpe Squash + Hair Lag',
+  nod_accent: 'Asentimiento de énfasis',
+  tilt_curious: 'Inclinación de duda',
+  impact_shake: 'Impacto + Sacudida',
+};
+
+export const DEFAULT_GESTURES: GestureAction[] = [
+  {
+    id: 'escucha_neutro',
+    name: 'Escucha / Espera',
+    category: 'Escucha',
+    description: 'Postura relajada de atención o pausa ambiental antes de hablar.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Open',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Neutral',
+      browL: 'Neutral',
+      browRy: 0,
+      browLy: 0,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Neutral',
+      restMouth: 'Neutral',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'B.rest',
+      headYaw: 0,
+      headPitch: 0,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0,
+    },
+  },
+  {
+    id: 'saludar',
+    name: 'Saludar',
+    category: 'Saludo',
+    description: 'Sonrisa abierta, cejas elevadas y brazo en gesto amigable.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Neutral',
+      eyeL: 'Neutral',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Raised',
+      browRy: -3,
+      browLy: -3,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Smile-Teeth',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.palm',
+      handL: 'Open',
+      headYaw: 0.1,
+      headPitch: -0.15,
+      headDx: 0,
+      headDy: -2,
+      bodyTurn: 0.1,
+    },
+  },
+  {
+    id: 'reclamo_senalando',
+    name: 'Reclamo / Señalar',
+    category: 'Reclamo',
+    description: 'Ceño fruncido, brazo acusador señalando y boca tensa o enojada.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Narrowed',
+      eyeL: 'Narrowed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Downward',
+      browL: 'Downward',
+      browRy: 2,
+      browLy: 2,
+      browRr: 4,
+      browLr: 4,
+      mouthChart: 'Angry',
+      restMouth: 'Downturn-Pouting',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.waist',
+      handR: 'Point',
+      headYaw: -0.12,
+      headPitch: 0.12,
+      headDx: 0,
+      headDy: 2,
+      bodyTurn: -0.15,
+      reactions: { angerVein: true },
+    },
+  },
+  {
+    id: 'pregunta_duda',
+    name: 'Pregunta / Duda',
+    category: 'Pregunta',
+    description: 'Ceja asimétrica alzada, ligera inclinación de cabeza y palma arriba.',
+    isBuiltIn: true,
+    entryDynamic: 'tilt_curious',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Lower-Lifted',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 3,
+      gy: -1,
+      browR: 'Raised',
+      browL: 'Furrowed',
+      browRy: -3,
+      browLy: 1,
+      browRr: -2,
+      browLr: 2,
+      mouthChart: 'Neutral',
+      restMouth: 'Smirk',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.palm',
+      handL: 'Open',
+      headYaw: 0.2,
+      headPitch: -0.1,
+      headDx: 2,
+      headDy: -2,
+      bodyTurn: 0.08,
+    },
+  },
+  {
+    id: 'pensar',
+    name: 'Pensar / Sospecha',
+    category: 'Pensar',
+    description: 'Mirada lateral, ceño pensativo y postura de brazos recogida.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 6,
+    patch: {
+      eyeR: 'Thin-Narrowed',
+      eyeL: 'Thin-Narrowed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 5,
+      gy: -2,
+      browR: 'Furrowed',
+      browL: 'Furrowed',
+      browRy: 0,
+      browLy: -2,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Disgust',
+      restMouth: 'Closed-Lower-Lip',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0.35,
+      headPitch: -0.2,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0.15,
+    },
+  },
+  {
+    id: 'rabia_contenida',
+    name: 'Rabia Contenida / Asco',
+    category: 'Tension',
+    description: 'Ojos entrecerrados, dientes apretados o comisuras hacia abajo.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Lower-Lifted',
+      eyeL: 'Narrowed',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 0,
+      gy: 0,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 3,
+      browLy: 3,
+      browRr: 6,
+      browLr: 6,
+      mouthChart: 'Clenched',
+      restMouth: 'Nervous-Lips',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      handR: 'Fist',
+      handL: 'Fist',
+      headYaw: -0.05,
+      headPitch: 0.25,
+      headDx: 0,
+      headDy: 3,
+      bodyTurn: -0.08,
+      reactions: { foreheadShadow: true },
+    },
+  },
+  {
+    id: 'grito_enfasis',
+    name: 'Grito / Énfasis Máximo',
+    category: 'Enfasis',
+    description: 'Ojos bien abiertos, boca amplia y golpe de squash & stretch.',
+    isBuiltIn: true,
+    entryDynamic: 'impact_shake',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Wide-Open',
+      pupR: 'Thin-Pupils',
+      pupL: 'Thin-Pupils',
+      gx: 0,
+      gy: 0,
+      browR: 'Downward',
+      browL: 'Downward',
+      browRy: -3,
+      browLy: -3,
+      browRr: 8,
+      browLr: 8,
+      mouthChart: 'Angry',
+      restMouth: 'Wide-Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.palm',
+      handR: 'Open',
+      handL: 'Open',
+      headYaw: 0,
+      headPitch: -0.25,
+      headDx: 0,
+      headDy: -4,
+      bodyTurn: 0,
+      reactions: { angerVein: true },
+    },
+  },
+  {
+    id: 'enojo_directo',
+    name: 'Enojo Directo',
+    category: 'Enojo',
+    description: 'Mirada fija entrecerrada, cejas hacia abajo y puchero tenso.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Narrowed',
+      eyeL: 'Narrowed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Downward',
+      browL: 'Downward',
+      browRy: 2,
+      browLy: 2,
+      browRr: 5,
+      browLr: 5,
+      mouthChart: 'Angry',
+      restMouth: 'Downturn-Pouting',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0,
+      headPitch: 0.1,
+      headDx: 0,
+      headDy: 1,
+      bodyTurn: 0,
+    },
+  },
+  {
+    id: 'fastidio_frio',
+    name: 'Fastidio Frío',
+    category: 'Enojo',
+    description: 'Párpado inferior alzado, ceño fruncido asimétrico y labio apretado.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Lower-Lifted',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 2,
+      gy: 0,
+      browR: 'Neutral',
+      browL: 'Furrowed',
+      browRy: 0,
+      browLy: 2,
+      browRr: 0,
+      browLr: 3,
+      mouthChart: 'Clenched',
+      restMouth: 'Closed-Lower-Lip',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0.1,
+      headPitch: 0.05,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0,
+    },
+  },
+  {
+    id: 'smirk_confiado',
+    name: 'Smirk Confiado',
+    category: 'Alegria',
+    description: 'Sonrisa ladeada con ceja derecha alzada y actitud segura.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Neutral',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Neutral',
+      browRy: -3,
+      browLy: 0,
+      browRr: -2,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Smirk',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0.08,
+      headPitch: -0.05,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0.05,
+    },
+  },
+  {
+    id: 'sonrisa_abierta',
+    name: 'Sonrisa Abierta',
+    category: 'Alegria',
+    description: 'Expresión cálida y amigable con sonrisa enseñando dientes.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Neutral',
+      eyeL: 'Neutral',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Neutral',
+      browL: 'Neutral',
+      browRy: -4,
+      browLy: -4,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Smile-Teeth',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.palm',
+      headYaw: 0,
+      headPitch: -0.05,
+      headDx: 0,
+      headDy: -1,
+      bodyTurn: 0,
+    },
+  },
+  {
+    id: 'burla_lengua',
+    name: 'Burla / Pícaro',
+    category: 'Alegria',
+    description: 'Guiño juguetón con ceja levantada y lengua afuera en reposo.',
+    isBuiltIn: true,
+    entryDynamic: 'tilt_curious',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Neutral',
+      eyeL: 'Neutral',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 3,
+      gy: -1,
+      browR: 'Raised',
+      browL: 'Neutral',
+      browRy: -4,
+      browLy: 0,
+      browRr: -3,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Tongue-Out',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0.15,
+      headPitch: -0.1,
+      headDx: 0,
+      headDy: -1,
+      bodyTurn: 0.08,
+    },
+  },
+  {
+    id: 'sorpresa_impacto',
+    name: 'Sorpresa / Asombro',
+    category: 'Sorpresa',
+    description: 'Ojos bien abiertos, cejas altas y boca abierta de sorpresa.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Wide-Open',
+      pupR: 'Thin-Pupils',
+      pupL: 'Thin-Pupils',
+      gx: 0,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Raised',
+      browRy: -6,
+      browLy: -6,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Neutral',
+      restMouth: 'Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.palm',
+      headYaw: 0,
+      headPitch: -0.15,
+      headDx: 0,
+      headDy: -3,
+      bodyTurn: 0,
+    },
+  },
+  {
+    id: 'llanto_tristeza',
+    name: 'Llanto / Tristeza',
+    category: 'Tristeza',
+    description: 'Ojos suavemente cerrados, cejas caídas hacia arriba y lágrimas.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 6,
+    patch: {
+      eyeR: 'Softly-Closed',
+      eyeL: 'Softly-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 2,
+      browR: 'Upward',
+      browL: 'Upward',
+      browRy: -2,
+      browLy: -2,
+      browRr: -5,
+      browLr: -5,
+      mouthChart: 'Disgust',
+      restMouth: 'Downturned-Lips',
+      tears: 'big',
+      armR: 'B.rest',
+      armL: 'B.rest',
+      headYaw: -0.05,
+      headPitch: 0.2,
+      headDx: 0,
+      headDy: 3,
+      bodyTurn: -0.05,
+    },
+  },
+  // --- Escucha (4 adicionales => 5 total) ---
+  {
+    id: 'escucha_calma_atenta',
+    name: 'Escucha Atenta',
+    category: 'Escucha',
+    description: 'Mirada centrada, cejas relajadas y leve inclinación interesada.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Open',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 1,
+      gy: 0,
+      browR: 'Neutral',
+      browL: 'Neutral',
+      browRy: -1,
+      browLy: -1,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Neutral',
+      restMouth: 'Neutral',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.rest',
+      headYaw: 0.08,
+      headPitch: -0.05,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0.04,
+    },
+  },
+  {
+    id: 'escucha_amable',
+    name: 'Escucha Amable',
+    category: 'Escucha',
+    description: 'Ojos neutros suaves con sonrisa ligera de cortesía.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Neutral',
+      eyeL: 'Neutral',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Neutral',
+      browL: 'Neutral',
+      browRy: -2,
+      browLy: -2,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Smirk',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'B.rest',
+      headYaw: 0.05,
+      headPitch: -0.04,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0,
+    },
+  },
+  {
+    id: 'escucha_distraida',
+    name: 'Escucha Distraída',
+    category: 'Escucha',
+    description: 'Párpado superior relajado, mirada lateral y postura indiferente.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 6,
+    patch: {
+      eyeR: 'Upper-Closed',
+      eyeL: 'Upper-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: -6,
+      gy: 1,
+      browR: 'Neutral',
+      browL: 'Neutral',
+      browRy: 2,
+      browLy: 2,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Neutral',
+      restMouth: 'Closed-Lower-Lip',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: -0.15,
+      headPitch: 0.05,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: -0.08,
+    },
+  },
+  {
+    id: 'escucha_cintura',
+    name: 'Espera en Cintura',
+    category: 'Escucha',
+    description: 'Brazo en cintura escuchando con calma y firmeza.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Neutral',
+      eyeL: 'Open',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Neutral',
+      browL: 'Neutral',
+      browRy: 0,
+      browLy: 0,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Neutral',
+      restMouth: 'Neutral',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0,
+      headPitch: 0,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0.05,
+    },
+  },
+  // --- Alegría (2 adicionales => 5 total) ---
+  {
+    id: 'alegria_radiante',
+    name: 'Alegría Radiante',
+    category: 'Alegria',
+    description: 'Ojos cerrados sonrientes, sonrisa amplia con dientes y palmas abiertas.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Softly-Closed',
+      eyeL: 'Softly-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Raised',
+      browRy: -5,
+      browLy: -5,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Paint Layer 25',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.palm',
+      headYaw: 0,
+      headPitch: -0.15,
+      headDx: 0,
+      headDy: -3,
+      bodyTurn: 0,
+      reactions: { blush: true },
+    },
+  },
+  {
+    id: 'alegria_complice',
+    name: 'Sonrisa Cómplice',
+    category: 'Alegria',
+    description: 'Guiño ligero de lado, cejas arqueadas y mano en cintura.',
+    isBuiltIn: true,
+    entryDynamic: 'tilt_curious',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Closed',
+      eyeL: 'Open',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 4,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Raised',
+      browRy: -3,
+      browLy: -4,
+      browRr: -2,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Smirk',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.waist',
+      headYaw: 0.16,
+      headPitch: -0.08,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0.1,
+    },
+  },
+  // --- Saludo (4 adicionales => 5 total) ---
+  {
+    id: 'saludo_casual',
+    name: 'Saludo Casual',
+    category: 'Saludo',
+    description: 'Saludo relajado con palma frontal y media sonrisa.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Open',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Neutral',
+      browRy: -2,
+      browLy: -1,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Smirk',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.palm',
+      headYaw: 0.08,
+      headPitch: -0.06,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0.06,
+    },
+  },
+  {
+    id: 'saludo_energetico',
+    name: 'Saludo Energético',
+    category: 'Saludo',
+    description: 'Saludo entusiasta con cejas muy altas y brazos expresivos.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Wide-Open',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: -1,
+      browR: 'Raised',
+      browL: 'Raised',
+      browRy: -5,
+      browLy: -5,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Paint Layer 25',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.palm',
+      headYaw: 0,
+      headPitch: -0.18,
+      headDx: 0,
+      headDy: -3,
+      bodyTurn: 0.12,
+    },
+  },
+  {
+    id: 'saludo_asentir',
+    name: 'Saludo Corto / Asentir',
+    category: 'Saludo',
+    description: 'Inclinación cortés de cabeza con ojos entrecerrados amables.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Softly-Closed',
+      eyeL: 'Softly-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Neutral',
+      browL: 'Neutral',
+      browRy: -2,
+      browLy: -2,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Smile-Teeth',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0,
+      headPitch: 0.22,
+      headDx: 0,
+      headDy: 2,
+      bodyTurn: 0,
+    },
+  },
+  {
+    id: 'saludo_picaro',
+    name: 'Saludo Pícaro',
+    category: 'Saludo',
+    description: 'Saludo confiado señalando ligeramente con smirk.',
+    isBuiltIn: true,
+    entryDynamic: 'tilt_curious',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Neutral',
+      eyeL: 'Lower-Lifted',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 3,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Neutral',
+      browRy: -3,
+      browLy: 0,
+      browRr: -2,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Smirk',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.rest',
+      headYaw: 0.14,
+      headPitch: -0.1,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0.1,
+    },
+  },
+  // --- Enojo (4 adicionales => 6 total) ---
+  {
+    id: 'enojo_furioso_ojos_alterados',
+    name: 'Furia / Ojos Alterados',
+    category: 'Enojo',
+    description: 'Pupilas contraídas de ira intensa, ceño hundido y boca furiosa.',
+    isBuiltIn: true,
+    entryDynamic: 'impact_shake',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Wide-Open',
+      pupR: 'Thin-Pupils',
+      pupL: 'Thin-Pupils',
+      gx: 0,
+      gy: 0,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 4,
+      browLy: 4,
+      browRr: 9,
+      browLr: 9,
+      mouthChart: 'Angry',
+      restMouth: 'Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.waist',
+      headYaw: -0.08,
+      headPitch: 0.16,
+      headDx: 0,
+      headDy: 2,
+      bodyTurn: -0.12,
+      reactions: { angerVein: true, foreheadShadow: true },
+    },
+  },
+  {
+    id: 'enojo_rabia_fija',
+    name: 'Enojo Intenso / Ceño Profundo',
+    category: 'Enojo',
+    description: 'Ojos entrecerrados con pupilas finas y postura rígida de ataque.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Thin-Narrowed',
+      eyeL: 'Thin-Narrowed',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 0,
+      gy: 0,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 4,
+      browLy: 4,
+      browRr: 8,
+      browLr: 8,
+      mouthChart: 'Angry',
+      restMouth: 'Downturn-Pouting',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.waist',
+      headYaw: -0.1,
+      headPitch: 0.18,
+      headDx: 0,
+      headDy: 2,
+      bodyTurn: -0.1,
+      reactions: { angerVein: true },
+    },
+  },
+  {
+    id: 'enojo_sarcasmo_furioso',
+    name: 'Sarcasmo Furioso',
+    category: 'Enojo',
+    description: 'Mirada torcida con odio contenido y sonrisa cínica tensa.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Narrowed',
+      eyeL: 'Lower-Lifted',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 4,
+      gy: 0,
+      browR: 'Furrowed',
+      browL: 'Downward',
+      browRy: 2,
+      browLy: 4,
+      browRr: 4,
+      browLr: 7,
+      mouthChart: 'Angry',
+      restMouth: 'Downward-Smile',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.palm',
+      headYaw: 0.18,
+      headPitch: 0.08,
+      headDx: 0,
+      headDy: 1,
+      bodyTurn: 0.12,
+      reactions: { angerVein: true },
+    },
+  },
+  {
+    id: 'enojo_amenaza_fria',
+    name: 'Amenaza Fría',
+    category: 'Enojo',
+    description: 'Sombra en la frente, ojos entreabiertos y boca tensa amenazante.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Upper-Closed',
+      eyeL: 'Upper-Closed',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 0,
+      gy: 2,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 5,
+      browLy: 5,
+      browRr: 7,
+      browLr: 7,
+      mouthChart: 'Clenched',
+      restMouth: 'Downturned-Lips',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.rest',
+      headYaw: 0,
+      headPitch: 0.28,
+      headDx: 0,
+      headDy: 3,
+      bodyTurn: 0,
+      reactions: { foreheadShadow: true },
+    },
+  },
+  // --- Reclamo (4 adicionales => 5 total) ---
+  {
+    id: 'reclamo_brazos_abiertos',
+    name: 'Reclamo / Palmas Abiertas',
+    category: 'Reclamo',
+    description: 'Exige explicaciones con ambas palmas levantadas y ojos alterados.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Narrowed',
+      pupR: 'Thin-Pupils',
+      pupL: 'Thin-Pupils',
+      gx: 0,
+      gy: 0,
+      browR: 'Downward',
+      browL: 'Furrowed-Frown',
+      browRy: 1,
+      browLy: 3,
+      browRr: 6,
+      browLr: 7,
+      mouthChart: 'Angry',
+      restMouth: 'Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.palm',
+      headYaw: 0.08,
+      headPitch: -0.08,
+      headDx: 0,
+      headDy: -2,
+      bodyTurn: 0.1,
+      reactions: { angerVein: true },
+    },
+  },
+  {
+    id: 'reclamo_exigencia',
+    name: 'Exigencia Firme',
+    category: 'Reclamo',
+    description: 'Brazo acusador al frente con mirada severa sin parpadear.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Lower-Lifted',
+      eyeL: 'Lower-Lifted',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 0,
+      gy: 0,
+      browR: 'Downward',
+      browL: 'Downward',
+      browRy: 3,
+      browLy: 3,
+      browRr: 6,
+      browLr: 6,
+      mouthChart: 'Angry',
+      restMouth: 'Pouting',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.rest',
+      headYaw: -0.14,
+      headPitch: 0.12,
+      headDx: 0,
+      headDy: 1,
+      bodyTurn: -0.12,
+    },
+  },
+  {
+    id: 'reclamo_indignado',
+    name: 'Indignación Total',
+    category: 'Reclamo',
+    description: 'Ojos entrecerrados con rabia, ceño apretado y reclamo corporal.',
+    isBuiltIn: true,
+    entryDynamic: 'impact_shake',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Tight-Closed',
+      eyeL: 'Narrowed',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 0,
+      gy: 0,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 4,
+      browLy: 4,
+      browRr: 8,
+      browLr: 8,
+      mouthChart: 'Angry',
+      restMouth: 'Wide-Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.palm',
+      headYaw: 0.12,
+      headPitch: -0.12,
+      headDx: 0,
+      headDy: -2,
+      bodyTurn: 0.15,
+      reactions: { angerVein: true },
+    },
+  },
+  {
+    id: 'reclamo_amenaza_final',
+    name: 'Advertencia Directa',
+    category: 'Reclamo',
+    description: 'Señalando directamente mientras contiene la furia con dientes tensos.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Thin-Narrowed',
+      eyeL: 'Thin-Narrowed',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 0,
+      gy: 1,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 4,
+      browLy: 4,
+      browRr: 7,
+      browLr: 7,
+      mouthChart: 'Clenched',
+      restMouth: 'Downturn-Pouting',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.waist',
+      headYaw: -0.05,
+      headPitch: 0.22,
+      headDx: 0,
+      headDy: 2,
+      bodyTurn: -0.08,
+      reactions: { foreheadShadow: true, angerVein: true },
+    },
+  },
+  // --- Tensión (4 adicionales => 5 total) ---
+  {
+    id: 'tension_dientes_apretados',
+    name: 'Dientes Apretados / Furia',
+    category: 'Tension',
+    description: 'Habla entre dientes con ojos entrecerrados y sombra de tensión.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Thin-Narrowed',
+      eyeL: 'Thin-Narrowed',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 0,
+      gy: 0,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 4,
+      browLy: 4,
+      browRr: 7,
+      browLr: 7,
+      mouthChart: 'Clenched',
+      restMouth: 'Smile-Teeth',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0.08,
+      headPitch: 0.18,
+      headDx: 0,
+      headDy: 2,
+      bodyTurn: 0.05,
+      reactions: { foreheadShadow: true, angerVein: true },
+    },
+  },
+  {
+    id: 'tension_asco_rechazo',
+    name: 'Asco / Rechazo',
+    category: 'Tension',
+    description: 'Comisuras hacia abajo, mirada desviada y expresión de repulsión.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Lower-Lifted',
+      eyeL: 'Upper-Closed',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: -4,
+      gy: 1,
+      browR: 'Furrowed',
+      browL: 'Downward',
+      browRy: 3,
+      browLy: 4,
+      browRr: 4,
+      browLr: 6,
+      mouthChart: 'Disgust',
+      restMouth: 'Downturned-Lips',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.palm',
+      headYaw: -0.22,
+      headPitch: 0.1,
+      headDx: -2,
+      headDy: 1,
+      bodyTurn: -0.14,
+    },
+  },
+  {
+    id: 'tension_nervioso_sudor',
+    name: 'Tensión Nerviosa / Sudor',
+    category: 'Tension',
+    description: 'Labios nerviosos, gota de sudor y ojos alterados tensos.',
+    isBuiltIn: true,
+    entryDynamic: 'tilt_curious',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Wide-Open',
+      pupR: 'Thin-Pupils',
+      pupL: 'Thin-Pupils',
+      gx: 5,
+      gy: 1,
+      browR: 'Upward',
+      browL: 'Upward',
+      browRy: -3,
+      browLy: -3,
+      browRr: -4,
+      browLr: -4,
+      mouthChart: 'Clenched',
+      restMouth: 'Nervous-Lips',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.rest',
+      headYaw: 0.12,
+      headPitch: 0.05,
+      headDx: 0,
+      headDy: 1,
+      bodyTurn: 0.05,
+      reactions: { sweatDrop: true },
+    },
+  },
+  {
+    id: 'tension_colera_muda',
+    name: 'Cólera Muda / Oscura',
+    category: 'Tension',
+    description: 'Frente oscurecida, cabeza inclinada y mirada letal desde abajo.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Narrowed',
+      eyeL: 'Narrowed',
+      pupR: 'Thin-Pupils',
+      pupL: 'Thin-Pupils',
+      gx: 0,
+      gy: -2,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 6,
+      browLy: 6,
+      browRr: 8,
+      browLr: 8,
+      mouthChart: 'Clenched',
+      restMouth: 'Closed-Lower-Lip',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'B.rest',
+      headYaw: 0,
+      headPitch: 0.34,
+      headDx: 0,
+      headDy: 4,
+      bodyTurn: 0,
+      reactions: { foreheadShadow: true },
+    },
+  },
+  // --- Pregunta (4 adicionales => 5 total) ---
+  {
+    id: 'pregunta_incredula',
+    name: '¿Qué? / Incredulidad',
+    category: 'Pregunta',
+    description: 'Cejas muy dispares, ojos abiertos y brazo levantado cuestionando.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Lower-Lifted',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 2,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Furrowed',
+      browRy: -5,
+      browLy: 2,
+      browRr: -3,
+      browLr: 4,
+      mouthChart: 'Neutral',
+      restMouth: 'Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.palm',
+      headYaw: 0.22,
+      headPitch: -0.14,
+      headDx: 2,
+      headDy: -2,
+      bodyTurn: 0.12,
+    },
+  },
+  {
+    id: 'pregunta_sarcastica',
+    name: 'Pregunta Sarcástica',
+    category: 'Pregunta',
+    description: 'Cuestionamiento irónico con ceño fruncido y palma extendida.',
+    isBuiltIn: true,
+    entryDynamic: 'tilt_curious',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Thin-Narrowed',
+      eyeL: 'Open',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 3,
+      gy: 0,
+      browR: 'Furrowed',
+      browL: 'Raised',
+      browRy: 2,
+      browLy: -4,
+      browRr: 3,
+      browLr: -2,
+      mouthChart: 'Angry',
+      restMouth: 'Smirk',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.palm',
+      headYaw: -0.16,
+      headPitch: -0.06,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: -0.08,
+    },
+  },
+  {
+    id: 'pregunta_curiosa',
+    name: 'Curiosidad Abierta',
+    category: 'Pregunta',
+    description: 'Ojos grandes atentos y cabeza ladeada buscando respuesta.',
+    isBuiltIn: true,
+    entryDynamic: 'tilt_curious',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Open',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 2,
+      gy: -2,
+      browR: 'Raised',
+      browL: 'Raised',
+      browRy: -4,
+      browLy: -4,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Neutral',
+      restMouth: 'Pouting',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.rest',
+      headYaw: 0.25,
+      headPitch: -0.12,
+      headDx: 1,
+      headDy: -1,
+      bodyTurn: 0.1,
+    },
+  },
+  {
+    id: 'pregunta_confrontacion',
+    name: '¿En Serio? / Confrontación',
+    category: 'Pregunta',
+    description: 'Pregunta agresiva con ojos alterados y postura tensa.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Lower-Lifted',
+      eyeL: 'Wide-Open',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 0,
+      gy: 0,
+      browR: 'Furrowed-Frown',
+      browL: 'Raised',
+      browRy: 3,
+      browLy: -3,
+      browRr: 6,
+      browLr: 2,
+      mouthChart: 'Angry',
+      restMouth: 'Downturn-Pouting',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.waist',
+      headYaw: -0.1,
+      headPitch: 0.1,
+      headDx: 0,
+      headDy: 1,
+      bodyTurn: -0.1,
+      reactions: { angerVein: true },
+    },
+  },
+  // --- Pensar (4 adicionales => 5 total) ---
+  {
+    id: 'pensar_profundo',
+    name: 'Reflexión / Ojos Cerrados',
+    category: 'Pensar',
+    description: 'Ojos suavemente cerrados y ceño concentrado analizando la situación.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 6,
+    patch: {
+      eyeR: 'Softly-Closed',
+      eyeL: 'Softly-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Furrowed',
+      browL: 'Furrowed',
+      browRy: 1,
+      browLy: 1,
+      browRr: 2,
+      browLr: 2,
+      mouthChart: 'Neutral',
+      restMouth: 'Closed-Lower-Lip',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0.18,
+      headPitch: 0.12,
+      headDx: 0,
+      headDy: 1,
+      bodyTurn: 0.08,
+    },
+  },
+  {
+    id: 'pensar_calculador',
+    name: 'Calculador / Frío',
+    category: 'Pensar',
+    description: 'Mirada baja afilada evaluando fríamente su siguiente movimiento.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Upper-Closed',
+      eyeL: 'Thin-Narrowed',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: -5,
+      gy: 3,
+      browR: 'Downward',
+      browL: 'Furrowed',
+      browRy: 2,
+      browLy: 1,
+      browRr: 3,
+      browLr: 2,
+      mouthChart: 'Disgust',
+      restMouth: 'Smirk',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.rest',
+      headYaw: -0.25,
+      headPitch: 0.15,
+      headDx: 0,
+      headDy: 1,
+      bodyTurn: -0.1,
+    },
+  },
+  {
+    id: 'pensar_indeciso',
+    name: 'Indeciso / Puchero',
+    category: 'Pensar',
+    description: 'Duda ligera con puchero y mirada hacia un lado.',
+    isBuiltIn: true,
+    entryDynamic: 'tilt_curious',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Neutral',
+      eyeL: 'Neutral',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 6,
+      gy: -2,
+      browR: 'Upward',
+      browL: 'Raised',
+      browRy: -1,
+      browLy: -3,
+      browRr: -2,
+      browLr: 0,
+      mouthChart: 'Neutral',
+      restMouth: 'Pouting',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0.28,
+      headPitch: -0.12,
+      headDx: 0,
+      headDy: 0,
+      bodyTurn: 0.1,
+    },
+  },
+  {
+    id: 'pensar_recuerdo',
+    name: 'Recordando / Mirada Arriba',
+    category: 'Pensar',
+    description: 'Pupilas arriba reconstruyendo un detalle con gesto de brazo.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Upper-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 4,
+      gy: -5,
+      browR: 'Raised',
+      browL: 'Furrowed',
+      browRy: -3,
+      browLy: 0,
+      browRr: 0,
+      browLr: 1,
+      mouthChart: 'Neutral',
+      restMouth: 'Closed-Lower-Lip',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.rest',
+      headYaw: 0.3,
+      headPitch: -0.24,
+      headDx: 0,
+      headDy: -2,
+      bodyTurn: 0.12,
+    },
+  },
+  // --- Tristeza (4 adicionales => 5 total) ---
+  {
+    id: 'tristeza_melancolia',
+    name: 'Melancolía / Mirada Baja',
+    category: 'Tristeza',
+    description: 'Párpados pesados, cejas caídas y mirada abatida sin lágrimas.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 6,
+    patch: {
+      eyeR: 'Upper-Closed',
+      eyeL: 'Upper-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: -2,
+      gy: 4,
+      browR: 'Upward',
+      browL: 'Upward',
+      browRy: -1,
+      browLy: -1,
+      browRr: -4,
+      browLr: -4,
+      mouthChart: 'Disgust',
+      restMouth: 'Downward-Smile',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'B.rest',
+      headYaw: -0.1,
+      headPitch: 0.25,
+      headDx: 0,
+      headDy: 3,
+      bodyTurn: -0.06,
+    },
+  },
+  {
+    id: 'tristeza_lagrimas_cont',
+    name: 'Lágrimas Contenidas',
+    category: 'Tristeza',
+    description: 'Ojos abiertos con pequeñas lágrimas conteniendo la emoción.',
+    isBuiltIn: true,
+    entryDynamic: 'smooth',
+    entryFrames: 5,
+    patch: {
+      eyeR: 'Lower-Lifted',
+      eyeL: 'Lower-Lifted',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 2,
+      browR: 'Upward',
+      browL: 'Upward',
+      browRy: -2,
+      browLy: -2,
+      browRr: -5,
+      browLr: -5,
+      mouthChart: 'Clenched',
+      restMouth: 'Nervous-Lips',
+      tears: 'small',
+      armR: 'B.rest',
+      armL: 'F.rest',
+      headYaw: 0,
+      headPitch: 0.14,
+      headDx: 0,
+      headDy: 2,
+      bodyTurn: 0,
+    },
+  },
+  {
+    id: 'tristeza_decepcion',
+    name: 'Decepción / Desánimo',
+    category: 'Tristeza',
+    description: 'Cejas caídas, labios hacia abajo y postura encogida.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 6,
+    patch: {
+      eyeR: 'Neutral',
+      eyeL: 'Upper-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 3,
+      browR: 'Upward',
+      browL: 'Upward',
+      browRy: 1,
+      browLy: 1,
+      browRr: -4,
+      browLr: -4,
+      mouthChart: 'Disgust',
+      restMouth: 'Downturned-Lips',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'B.rest',
+      headYaw: -0.08,
+      headPitch: 0.22,
+      headDx: 0,
+      headDy: 3,
+      bodyTurn: -0.08,
+    },
+  },
+  {
+    id: 'tristeza_sollozo',
+    name: 'Sollozo Intenso',
+    category: 'Tristeza',
+    description: 'Ojos apretados, lágrimas abundantes y boca abierta sufriendo.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Tight-Closed',
+      eyeL: 'Tight-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Upward',
+      browL: 'Upward',
+      browRy: -3,
+      browLy: -3,
+      browRr: -7,
+      browLr: -7,
+      mouthChart: 'Disgust',
+      restMouth: 'Open-Jaw-Drop',
+      tears: 'big',
+      armR: 'B.rest',
+      armL: 'F.waist',
+      headYaw: 0,
+      headPitch: -0.08,
+      headDx: 0,
+      headDy: 2,
+      bodyTurn: 0,
+    },
+  },
+  // --- Sorpresa (4 adicionales => 5 total) ---
+  {
+    id: 'sorpresa_shock_mudo',
+    name: 'Shock / Ojos Alterados',
+    category: 'Sorpresa',
+    description: 'Pupilas contraídas en shock absoluto con labio apretado.',
+    isBuiltIn: true,
+    entryDynamic: 'impact_shake',
+    entryFrames: 2,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Wide-Open',
+      pupR: 'Thin-Pupils',
+      pupL: 'Thin-Pupils',
+      gx: 0,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Raised',
+      browRy: -7,
+      browLy: -7,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Clenched',
+      restMouth: 'Nervous-Lips',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.rest',
+      headYaw: 0,
+      headPitch: -0.18,
+      headDx: 0,
+      headDy: -4,
+      bodyTurn: 0,
+      reactions: { sweatDrop: true },
+    },
+  },
+  {
+    id: 'sorpresa_feliz',
+    name: 'Asombro Alegre',
+    category: 'Sorpresa',
+    description: 'Ojos bien abiertos felices y sonrisa amplia con dientes.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Wide-Open',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: -1,
+      browR: 'Raised',
+      browL: 'Raised',
+      browRy: -6,
+      browLy: -6,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Smirk',
+      restMouth: 'Paint Layer 25',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.palm',
+      headYaw: 0.08,
+      headPitch: -0.16,
+      headDx: 0,
+      headDy: -3,
+      bodyTurn: 0.08,
+      reactions: { blush: true },
+    },
+  },
+  {
+    id: 'sorpresa_susto',
+    name: 'Susto / Tensión Súbita',
+    category: 'Sorpresa',
+    description: 'Retroceso rápido con gota de sudor y boca muy abierta.',
+    isBuiltIn: true,
+    entryDynamic: 'impact_shake',
+    entryFrames: 2,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Wide-Open',
+      pupR: 'Thin-Pupils',
+      pupL: 'Thin-Pupils',
+      gx: -3,
+      gy: -1,
+      browR: 'Upward',
+      browL: 'Upward',
+      browRy: -6,
+      browLy: -6,
+      browRr: -5,
+      browLr: -5,
+      mouthChart: 'Neutral',
+      restMouth: 'Wide-Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.rest',
+      headYaw: -0.14,
+      headPitch: -0.2,
+      headDx: -3,
+      headDy: -4,
+      bodyTurn: -0.1,
+      reactions: { sweatDrop: true },
+    },
+  },
+  {
+    id: 'sorpresa_incredulo',
+    name: 'Atónito / Boca Abierta',
+    category: 'Sorpresa',
+    description: 'Asombro silencioso mirando fijo sin poder creerlo.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 4,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Wide-Open',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 2,
+      gy: 0,
+      browR: 'Raised',
+      browL: 'Raised',
+      browRy: -5,
+      browLy: -5,
+      browRr: 0,
+      browLr: 0,
+      mouthChart: 'Neutral',
+      restMouth: 'Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.rest',
+      armL: 'F.palm',
+      headYaw: 0.1,
+      headPitch: -0.1,
+      headDx: 0,
+      headDy: -2,
+      bodyTurn: 0.05,
+    },
+  },
+  // --- Énfasis (4 adicionales => 5 total) ---
+  {
+    id: 'enfasis_furioso_closeup',
+    name: 'Estallido Furioso / Vena',
+    category: 'Enfasis',
+    description: 'Ojos alterados con furia desatada, vena de enojo y golpe de cámara.',
+    isBuiltIn: true,
+    entryDynamic: 'impact_shake',
+    entryFrames: 2,
+    patch: {
+      eyeR: 'Wide-Open',
+      eyeL: 'Wide-Open',
+      pupR: 'Thin-Pupils',
+      pupL: 'Thin-Pupils',
+      gx: 0,
+      gy: 0,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 3,
+      browLy: 3,
+      browRr: 9,
+      browLr: 9,
+      mouthChart: 'Angry',
+      restMouth: 'Wide-Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.palm',
+      headYaw: 0,
+      headPitch: -0.14,
+      headDx: 0,
+      headDy: -3,
+      bodyTurn: 0,
+      reactions: { angerVein: true, foreheadShadow: true },
+    },
+  },
+  {
+    id: 'enfasis_declaracion',
+    name: 'Declaración Firme',
+    category: 'Enfasis',
+    description: 'Acento corporal firme apuntando al frente con determinación.',
+    isBuiltIn: true,
+    entryDynamic: 'nod_accent',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Open',
+      eyeL: 'Open',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Downward',
+      browL: 'Downward',
+      browRy: 0,
+      browLy: 0,
+      browRr: 4,
+      browLr: 4,
+      mouthChart: 'Angry',
+      restMouth: 'Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.waist',
+      headYaw: 0,
+      headPitch: 0.14,
+      headDx: 0,
+      headDy: 2,
+      bodyTurn: 0,
+    },
+  },
+  {
+    id: 'enfasis_alerta',
+    name: '¡Oye! / Llamado Directo',
+    category: 'Enfasis',
+    description: 'Llamado brusco de atención levantando brazo y ceño serio.',
+    isBuiltIn: true,
+    entryDynamic: 'snap_squash',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Lower-Lifted',
+      eyeL: 'Open',
+      pupR: 'Thin-Pupils-2',
+      pupL: 'Thin-Pupils-2',
+      gx: 0,
+      gy: 0,
+      browR: 'Downward',
+      browL: 'Furrowed',
+      browRy: 2,
+      browLy: 1,
+      browRr: 5,
+      browLr: 3,
+      mouthChart: 'Angry',
+      restMouth: 'Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.point',
+      armL: 'F.rest',
+      headYaw: -0.06,
+      headPitch: -0.08,
+      headDx: 0,
+      headDy: -2,
+      bodyTurn: -0.05,
+    },
+  },
+  {
+    id: 'enfasis_exasperado',
+    name: 'Exasperación Máxima',
+    category: 'Enfasis',
+    description: 'Ojos cerrados con fuerza gritando en total desesperación.',
+    isBuiltIn: true,
+    entryDynamic: 'impact_shake',
+    entryFrames: 3,
+    patch: {
+      eyeR: 'Tight-Closed',
+      eyeL: 'Tight-Closed',
+      pupR: 'auto',
+      pupL: 'auto',
+      gx: 0,
+      gy: 0,
+      browR: 'Furrowed-Frown',
+      browL: 'Furrowed-Frown',
+      browRy: 2,
+      browLy: 2,
+      browRr: 7,
+      browLr: 7,
+      mouthChart: 'Angry',
+      restMouth: 'Wide-Open-Jaw-Drop',
+      tears: 'none',
+      armR: 'B.palm',
+      armL: 'F.palm',
+      headYaw: 0.12,
+      headPitch: -0.22,
+      headDx: 0,
+      headDy: -3,
+      bodyTurn: 0.12,
+      reactions: { angerVein: true },
+    },
+  },
+];
+
+export function loadGestureLibrary(): GestureAction[] {
+  try {
+    const raw = localStorage.getItem(GESTURE_LIBRARY_STORAGE_KEY);
+    if (!raw) return DEFAULT_GESTURES;
+    const parsed = JSON.parse(raw) as GestureAction[];
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      // Ensure newly introduced built-ins are available alongside user's existing library
+      const existingIds = new Set(parsed.map((g) => g.id));
+      const missingBuiltIns = DEFAULT_GESTURES.filter((d) => !existingIds.has(d.id));
+      return missingBuiltIns.length > 0 ? [...parsed, ...missingBuiltIns] : parsed;
+    }
+  } catch {
+    // ignore storage parse failure
+  }
+  return DEFAULT_GESTURES;
+}
+
+export function saveGestureLibrary(list: GestureAction[]): void {
+  try {
+    localStorage.setItem(GESTURE_LIBRARY_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function gestureToExpressionPatch(
+  gesture: GestureAction,
+  caps?: RigCapabilities
+): Partial<ExpressionState> {
+  const p = gesture.patch;
+  return {
+    eyeR: p.eyeR,
+    eyeL: p.eyeL,
+    pupR: p.pupR,
+    pupL: p.pupL,
+    gx: p.gx,
+    gy: p.gy,
+    browR: p.browR,
+    browL: p.browL,
+    browRy: p.browRy,
+    browLy: p.browLy,
+    browRr: p.browRr,
+    browLr: p.browLr,
+    mouthMode: 'rest',
+    rest: p.restMouth,
+    tears: p.tears,
+    armR: resolveAvailableArm(p.armR, caps, 'Right'),
+    armL: resolveAvailableArm(p.armL, caps, 'Left'),
+    handR: p.handR,
+    handL: p.handL,
+    forearmRotR: p.forearmRotR,
+    forearmRotL: p.forearmRotL,
+    reactions: p.reactions ? { ...p.reactions } : {},
+    yaw: p.headYaw,
+    pitch: p.headPitch,
+    headDx: p.headDx,
+    headDy: p.headDy,
+    bodyTurn: p.bodyTurn,
+  };
+}
+
+export function resolveEffectiveSceneGestures(
+  masterLibrary: GestureAction[],
+  scene: SceneProject
+): GestureAction[] {
+  const sceneMap = new Map<string, GestureAction>();
+  for (const g of scene.sceneGestures || []) {
+    sceneMap.set(g.id, g);
+  }
+  const merged = masterLibrary.map((g) => sceneMap.get(g.id) ?? g);
+  const masterIds = new Set(masterLibrary.map((g) => g.id));
+  for (const g of scene.sceneGestures || []) {
+    if (!masterIds.has(g.id)) merged.push(g);
+  }
+  return merged;
+}
+
+export interface SceneCastEntry {
+  gesture: GestureAction;
+  isSceneOverride: boolean;
+  isSceneOnly: boolean;
+  beatCount: number;
+}
+
+export function getSceneCastEntries(
+  masterLibrary: GestureAction[],
+  scene: SceneProject
+): SceneCastEntry[] {
+  const masterMap = new Map(masterLibrary.map((g) => [g.id, g]));
+  const sceneMap = new Map((scene.sceneGestures || []).map((g) => [g.id, g]));
+
+  const beatCounts = new Map<string, number>();
+  for (const gb of scene.gestureBeats) {
+    beatCounts.set(gb.gestureId, (beatCounts.get(gb.gestureId) ?? 0) + 1);
+  }
+
+  const orderedIds: string[] = [];
+  const pushId = (id: string) => {
+    if (!orderedIds.includes(id)) orderedIds.push(id);
+  };
+
+  for (const gb of scene.gestureBeats) pushId(gb.gestureId);
+  for (const id of scene.pinnedCastIds || []) pushId(id);
+  for (const sg of scene.sceneGestures || []) pushId(sg.id);
+
+  const entries: SceneCastEntry[] = [];
+  for (const id of orderedIds) {
+    const localG = sceneMap.get(id);
+    const masterG = masterMap.get(id);
+    const gesture = localG ?? masterG;
+    if (!gesture) continue;
+    entries.push({
+      gesture,
+      isSceneOverride: Boolean(localG && masterG),
+      isSceneOnly: Boolean(localG && !masterG),
+      beatCount: beatCounts.get(id) ?? 0,
+    });
+  }
+  return entries;
+}
+
+export function inferMouthChartForCategory(category: GestureCategory): MouthChartId {
+  if (category === 'Enojo' || category === 'Reclamo' || category === 'Enfasis') return 'Angry';
+  if (category === 'Tension') return 'Clenched';
+  if (category === 'Tristeza' || category === 'Pensar') return 'Disgust';
+  if (category === 'Alegria' || category === 'Saludo') return 'Smirk';
+  return 'Neutral';
+}
+
+export function captureExpressionAsGesture(
+  expr: ExpressionState,
+  name: string,
+  category: GestureCategory = 'Personalizado',
+  options?: {
+    id?: string;
+    isBuiltIn?: boolean;
+    description?: string;
+    entryDynamic?: GestureEntryDynamic;
+    entryFrames?: number;
+    mouthChart?: MouthChartId;
+  }
+): GestureAction {
+  const chosenMouthChart =
+    options?.mouthChart ??
+    (expr.mouthMode !== 'rest' ? expr.mouthMode : inferMouthChartForCategory(category));
+  return {
+    id: options?.id ?? `custom_${Date.now()}`,
+    name: name.trim() || 'Expresión Personalizada',
+    category,
+    description:
+      options?.description?.trim() || 'Creada desde el Estudio (independiente de la vista).',
+    isBuiltIn: options?.isBuiltIn ?? false,
+    entryDynamic: options?.entryDynamic ?? 'smooth',
+    entryFrames: options?.entryFrames ?? 4,
+    patch: {
+      eyeR: expr.eyeR,
+      eyeL: expr.eyeL,
+      pupR: expr.pupR,
+      pupL: expr.pupL,
+      gx: expr.gx,
+      gy: expr.gy,
+      browR: expr.browR,
+      browL: expr.browL,
+      browRy: expr.browRy,
+      browLy: expr.browLy,
+      browRr: expr.browRr,
+      browLr: expr.browLr,
+      mouthChart: chosenMouthChart,
+      restMouth: expr.rest,
+      tears: expr.tears,
+      armR: expr.armR,
+      armL: expr.armL,
+      handR: expr.handR,
+      handL: expr.handL,
+      forearmRotR: expr.forearmRotR,
+      forearmRotL: expr.forearmRotL,
+      reactions: expr.reactions ? { ...expr.reactions } : undefined,
+      headYaw: expr.yaw,
+      headPitch: expr.pitch,
+      headDx: expr.headDx,
+      headDy: expr.headDy,
+      bodyTurn: expr.bodyTurn,
+    },
+  };
+}
+
+function resolveAvailableArm(
+  preferred: string,
+  caps: RigCapabilities | undefined,
+  side: 'Right' | 'Left'
+): string {
+  if (!caps) return preferred;
+  const list = side === 'Right' ? caps.armPosesRight : caps.armPosesLeft;
+  if (list.some((a) => a.id === preferred)) return preferred;
+  return list[0]?.id ?? preferred;
+}
+
+export function resolveAvailableMouthChart(
+  preferred: MouthChartId,
+  caps: RigCapabilities | undefined
+): MouthChartId {
+  if (!caps || caps.mouthCharts.includes(preferred)) return preferred;
+  if (preferred === 'Angry' || preferred === 'Clenched' || preferred === 'Disgust') {
+    return caps.mouthCharts.includes('Smirk') ? 'Smirk' : 'Neutral';
+  }
+  return caps.mouthCharts[0] ?? 'Neutral';
+}
+
+/**
+ * Local Rule-Based Scene Director:
+ * Converts ElevenLabs transcript segments, punctuation, ambient tags and pauses
+ * into View Beats (separate track) + View-Agnostic Gesture Beats + Accent Markers.
+ */
+export function autoDirectSceneFromTranscript(
+  transcript: ParsedTranscript,
+  capabilities: RigCapabilities | undefined,
+  gestures: GestureAction[]
+): {
+  viewBeats: ViewBeat[];
+  gestureBeats: GestureBeat[];
+  accents: SceneAccentMarker[];
+} {
+  const duration = Math.max(1, transcript.durationSec);
+  const words = transcript.words;
+  const segments = transcript.segments;
+
+  const hasGesture = (id: string) => gestures.some((g) => g.id === id);
+  const pickGesture = (id: string, fallback: string) =>
+    hasGesture(id) ? id : hasGesture(fallback) ? fallback : gestures[0]?.id || 'escucha_neutro';
+
+  // 1. Build Gesture Beats per segment / phrase intent
+  const gestureBeats: GestureBeat[] = [];
+  const viewBeats: ViewBeat[] = [];
+  const accents: SceneAccentMarker[] = [];
+
+  if (segments.length === 0) {
+    return {
+      viewBeats: [
+        {
+          id: 'vb_0',
+          startSec: 0,
+          endSec: duration,
+          ang: 'q3',
+          flipX: false,
+          framing: 'bust',
+          transition: 'cut',
+          transitionFrames: 4,
+        },
+      ],
+      gestureBeats: [
+        {
+          id: 'gb_0',
+          startSec: 0,
+          endSec: duration,
+          gestureId: pickGesture('escucha_neutro', 'escucha_neutro'),
+        },
+      ],
+      accents: [],
+    };
+  }
+
+  // Handle initial ambient block (e.g. [sonido de pájaros recurrente])
+  const firstWord = words[0];
+  let cursorSec = 0;
+
+  if (firstWord?.isAmbientTag && firstWord.endSec > 0.4) {
+    gestureBeats.push({
+      id: `gb_amb`,
+      startSec: 0,
+      endSec: Number(firstWord.endSec.toFixed(3)),
+      gestureId: pickGesture('escucha_neutro', 'escucha_neutro'),
+      note: `Silencio / ambiente: ${firstWord.text}`,
+    });
+    cursorSec = firstWord.endSec;
+  }
+
+  // Group remaining segments into cohesive acting beats (~2.5s–6s) and camera view cuts
+  let currentViewAng: HeadAngle = 'q3';
+  let currentFlipX = false;
+  let viewStart = 0;
+
+  for (let idx = 0; idx < segments.length; idx++) {
+    const seg = segments[idx];
+    const segWords = seg.wordIndices.map((wi) => words[wi]).filter(Boolean);
+    const spokenWords = segWords.filter((w) => !w.isAmbientTag);
+    if (spokenWords.length === 0) continue;
+
+    const start = Math.max(cursorSec, spokenWords[0].startSec);
+    const end =
+      idx === segments.length - 1
+        ? duration
+        : Math.max(start + 0.25, spokenWords[spokenWords.length - 1].endSec);
+
+    const lower = seg.text.toLowerCase();
+    const hasExclamation = seg.text.includes('!');
+    const hasQuestion = seg.text.includes('?');
+    const angryKeywords = /(malparid|hijueput|perra|careverga|robaste|bloqueaste|mondá|verga)/i.test(
+      lower
+    );
+
+    let gId = pickGesture('escucha_neutro', 'escucha_neutro');
+    let entryDynamic: GestureEntryDynamic | undefined;
+
+    if (hasExclamation) {
+      gId = pickGesture('grito_enfasis', 'reclamo_senalando');
+      entryDynamic = 'impact_shake';
+      accents.push({
+        id: `ac_pop_${idx}`,
+        timeSec: Number(start.toFixed(3)),
+        kind: 'squash_pop',
+        durationSec: 0.22,
+      });
+    } else if (hasQuestion) {
+      gId = pickGesture('pregunta_duda', 'pensar');
+      entryDynamic = 'tilt_curious';
+    } else if (angryKeywords) {
+      gId =
+        idx % 2 === 0
+          ? pickGesture('reclamo_senalando', 'rabia_contenida')
+          : pickGesture('rabia_contenida', 'reclamo_senalando');
+      entryDynamic = 'snap_squash';
+    } else if (idx === 0) {
+      gId = pickGesture('saludar', 'escucha_neutro');
+      entryDynamic = 'nod_accent';
+    } else {
+      gId = pickGesture('pensar', 'escucha_neutro');
+    }
+
+    // Merge consecutive beats with same gestureId to keep timeline clean
+    const prevGb = gestureBeats[gestureBeats.length - 1];
+    if (prevGb && prevGb.gestureId === gId && !hasExclamation && !hasQuestion) {
+      prevGb.endSec = end;
+    } else {
+      if (prevGb && prevGb.endSec < start) {
+        prevGb.endSec = start;
+      }
+      gestureBeats.push({
+        id: `gb_${idx}`,
+        startSec: prevGb ? prevGb.endSec : 0,
+        endSec: end,
+        gestureId: gId,
+        entryDynamic,
+        note: seg.text.slice(0, 48),
+      });
+    }
+    cursorSec = end;
+
+    // Decide natural View Cuts on major dramatic turns (only using available views!)
+    const wantsFront = hasQuestion || hasExclamation;
+    const targetAng: HeadAngle = wantsFront ? 'fr' : 'q3';
+    const targetFlipX: boolean =
+      !wantsFront && idx > 2 && idx % 5 === 0 ? !currentFlipX : wantsFront ? false : currentFlipX;
+
+    if (
+      (targetAng !== currentViewAng || targetFlipX !== currentFlipX) &&
+      start - viewStart >= 2.2
+    ) {
+      viewBeats.push({
+        id: `vb_${viewBeats.length}`,
+        startSec: Number(viewStart.toFixed(3)),
+        endSec: Number(start.toFixed(3)),
+        ang: currentViewAng,
+        flipX: currentFlipX,
+        framing: 'bust',
+        transition: viewBeats.length === 0 ? 'cut' : 'soft_ease',
+        transitionFrames: 4,
+      });
+      viewStart = start;
+      currentViewAng = targetAng;
+      currentFlipX = targetFlipX;
+    }
+  }
+
+  // Close last gesture & view beat to duration
+  if (gestureBeats.length > 0) {
+    gestureBeats[0].startSec = 0;
+    gestureBeats[gestureBeats.length - 1].endSec = duration;
+  }
+
+  viewBeats.push({
+    id: `vb_${viewBeats.length}`,
+    startSec: Number(viewStart.toFixed(3)),
+    endSec: duration,
+    ang: currentViewAng,
+    flipX: currentFlipX,
+    framing: 'bust',
+    transition:
+      viewBeats.length === 0
+        ? 'cut'
+        : currentViewAng === 'fr'
+          ? 'anticipate_squash'
+          : 'smear_turn',
+    transitionFrames: 4,
+  });
+
+  // Add subtle natural blinks on pauses > 0.28s or every ~3.2s
+  let lastBlink = -1;
+  for (let i = 0; i < words.length - 1; i++) {
+    const curW = words[i];
+    const nextW = words[i + 1];
+    const gap = nextW.startSec - curW.endSec;
+    if (gap >= 0.26 && curW.endSec - lastBlink >= 1.8) {
+      accents.push({
+        id: `ac_blk_${i}`,
+        timeSec: Number((curW.endSec + 0.04).toFixed(3)),
+        kind: 'blink',
+        durationSec: 0.16,
+      });
+      lastBlink = curW.endSec;
+    }
+  }
+  for (let t = 1.6; t < duration - 0.3; t += 3.4) {
+    if (!accents.some((a) => a.kind === 'blink' && Math.abs(a.timeSec - t) < 1.3)) {
+      accents.push({
+        id: `ac_blk_t_${t.toFixed(1)}`,
+        timeSec: Number(t.toFixed(3)),
+        kind: 'blink',
+        durationSec: 0.16,
+      });
+    }
+  }
+
+  // Head bob accents on start of stressed/exclamation words
+  let lastBob = -1;
+  words.forEach((w: ParsedWord, i: number) => {
+    if (w.isAmbientTag) return;
+    const isStrong = w.punctuation.includes('!') || w.punctuation.includes('?') || w.text.length >= 7;
+    if (isStrong && w.startSec - lastBob >= 0.85) {
+      accents.push({
+        id: `ac_bob_${i}`,
+        timeSec: Number(w.startSec.toFixed(3)),
+        kind: 'head_bob',
+        durationSec: 0.32,
+      });
+      lastBob = w.startSec;
+    }
+  });
+
+  // Validate view angles against capabilities
+  viewBeats.forEach((vb) => {
+    if (vb.ang === 'profile' && capabilities && !capabilities.hasProfile) vb.ang = 'q3';
+    if (vb.ang === 'back34' && capabilities && !capabilities.hasBack34) vb.ang = 'q3';
+    if (vb.ang === 'back0' && capabilities && !capabilities.hasBack0) vb.ang = 'fr';
+  });
+
+  return { viewBeats, gestureBeats, accents };
+}
+
+/**
+ * Custom AI-style Furious Choreography for the "Oye Andrea" demo script:
+ * - Starts strictly Frontal (0) and Neutral during the birds ambient opening
+ * - Escalates into contained & explosive fury with varied arms, altered pupils, furrowed brows, and dynamic view cuts
+ */
+export function directOyeAndreaFuriousScene(
+  transcript: ParsedTranscript,
+  capabilities: RigCapabilities | undefined,
+  gestures: GestureAction[]
+): {
+  viewBeats: ViewBeat[];
+  gestureBeats: GestureBeat[];
+  accents: SceneAccentMarker[];
+} {
+  const dur = Math.max(36.54, transcript.durationSec);
+  const has = (id: string) => gestures.some((g) => g.id === id);
+  const pick = (id: string, fallback: string) =>
+    has(id) ? id : has(fallback) ? fallback : gestures[0]?.id || 'escucha_neutro';
+
+  const viewBeats: ViewBeat[] = [
+    {
+      id: 'vb_oye_0',
+      startSec: 0,
+      endSec: 2.7,
+      ang: 'fr',
+      flipX: false,
+      framing: 'bust',
+      transition: 'cut',
+      transitionFrames: 4,
+    },
+    {
+      id: 'vb_oye_1',
+      startSec: 2.7,
+      endSec: 7.9,
+      ang: 'q3',
+      flipX: false,
+      framing: 'bust',
+      transition: 'anticipate_squash',
+      transitionFrames: 4,
+    },
+    {
+      id: 'vb_oye_2',
+      startSec: 7.9,
+      endSec: 13.32,
+      ang: 'q3',
+      flipX: true,
+      framing: 'bust',
+      transition: 'smear_turn',
+      transitionFrames: 4,
+    },
+    {
+      id: 'vb_oye_3',
+      startSec: 13.32,
+      endSec: 18.25,
+      ang: 'fr',
+      flipX: false,
+      framing: 'bust',
+      transition: 'anticipate_squash',
+      transitionFrames: 4,
+    },
+    {
+      id: 'vb_oye_4',
+      startSec: 18.25,
+      endSec: 23.08,
+      ang: 'q3',
+      flipX: false,
+      framing: 'bust',
+      transition: 'soft_ease',
+      transitionFrames: 4,
+    },
+    {
+      id: 'vb_oye_5',
+      startSec: 23.08,
+      endSec: 28.36,
+      ang: 'q3',
+      flipX: true,
+      framing: 'bust',
+      transition: 'smear_turn',
+      transitionFrames: 4,
+    },
+    {
+      id: 'vb_oye_6',
+      startSec: 28.36,
+      endSec: 31.62,
+      ang: 'fr',
+      flipX: false,
+      framing: 'face',
+      transition: 'anticipate_squash',
+      transitionFrames: 3,
+    },
+    {
+      id: 'vb_oye_7',
+      startSec: 31.62,
+      endSec: dur,
+      ang: 'q3',
+      flipX: false,
+      framing: 'bust',
+      transition: 'soft_ease',
+      transitionFrames: 5,
+    },
+  ];
+
+  const gestureBeats: GestureBeat[] = [
+    {
+      id: 'gb_oye_0',
+      startSec: 0,
+      endSec: 2.7,
+      gestureId: pick('escucha_neutro', 'escucha_neutro'),
+      entryDynamic: 'smooth',
+      note: 'Inicio frontal y neutral (ambiente + Oye,)',
+    },
+    {
+      id: 'gb_oye_1',
+      startSec: 2.7,
+      endSec: 5.1,
+      gestureId: pick('enojo_furioso_ojos_alterados', 'enojo_directo'),
+      entryDynamic: 'snap_squash',
+      note: 'Andrea, perra malparida, ya me dijeron que…',
+    },
+    {
+      id: 'gb_oye_2',
+      startSec: 5.1,
+      endSec: 7.9,
+      gestureId: pick('reclamo_senalando', 'enojo_directo'),
+      entryDynamic: 'nod_accent',
+      note: 'estás en el hijueputa Cartagena, careverga.',
+    },
+    {
+      id: 'gb_oye_3',
+      startSec: 7.9,
+      endSec: 10.8,
+      gestureId: pick('enojo_sarcasmo_furioso', 'rabia_contenida'),
+      entryDynamic: 'snap_squash',
+      note: 'Claro, ¿cómo no vas a estar en Cartagena…',
+    },
+    {
+      id: 'gb_oye_4',
+      startSec: 10.8,
+      endSec: 13.32,
+      gestureId: pick('tension_dientes_apretados', 'rabia_contenida'),
+      entryDynamic: 'nod_accent',
+      note: '…si te robaste el hijueputa vestido de baño mío?',
+    },
+    {
+      id: 'gb_oye_5',
+      startSec: 13.32,
+      endSec: 15.96,
+      gestureId: pick('reclamo_brazos_abiertos', 'reclamo_senalando'),
+      entryDynamic: 'snap_squash',
+      note: 'Malparida, hijueputa, ¿qué pensaste?',
+    },
+    {
+      id: 'gb_oye_6',
+      startSec: 15.96,
+      endSec: 19.98,
+      gestureId: pick('enojo_rabia_fija', 'rabia_contenida'),
+      entryDynamic: 'nod_accent',
+      note: '…que me habías robado… Careverga…',
+    },
+    {
+      id: 'gb_oye_7',
+      startSec: 19.98,
+      endSec: 23.08,
+      gestureId: pick('fastidio_frio', 'tension_colera_muda'),
+      entryDynamic: 'tilt_curious',
+      note: 'Santa Marta, toda verga, robándote las mondás ¿verdad?',
+    },
+    {
+      id: 'gb_oye_8',
+      startSec: 23.08,
+      endSec: 26.1,
+      gestureId: pick('reclamo_exigencia', 'reclamo_senalando'),
+      entryDynamic: 'snap_squash',
+      note: 'Por eso es que me bloqueaste en Facebook…',
+    },
+    {
+      id: 'gb_oye_9',
+      startSec: 26.1,
+      endSec: 28.36,
+      gestureId: pick('grito_enfasis', 'reclamo_senalando'),
+      entryDynamic: 'impact_shake',
+      note: '¡La mondá si lo quieres tú, perra hijueputa!',
+    },
+    {
+      id: 'gb_oye_10',
+      startSec: 28.36,
+      endSec: 31.62,
+      gestureId: pick('enfasis_furioso_closeup', 'grito_enfasis'),
+      entryDynamic: 'impact_shake',
+      note: '¡Andrea! Ven, ven acá…',
+    },
+    {
+      id: 'gb_oye_11',
+      startSec: 31.62,
+      endSec: dur,
+      gestureId: pick('reclamo_amenaza_final', 'rabia_contenida'),
+      entryDynamic: 'nod_accent',
+      note: 'Barranquilla / Cartagena allá te voy a esperar, malparida.',
+    },
+  ];
+
+  const accents: SceneAccentMarker[] = [
+    { id: 'ac_oye_blk0', timeSec: 1.4, kind: 'blink', durationSec: 0.16 },
+    { id: 'ac_oye_pop1', timeSec: 2.72, kind: 'squash_pop', durationSec: 0.22 },
+    { id: 'ac_oye_bob1', timeSec: 3.66, kind: 'head_bob', durationSec: 0.3 },
+    { id: 'ac_oye_bob2', timeSec: 5.68, kind: 'head_bob', durationSec: 0.3 },
+    { id: 'ac_oye_blk1', timeSec: 7.05, kind: 'blink', durationSec: 0.14 },
+    { id: 'ac_oye_pop2', timeSec: 7.9, kind: 'squash_pop', durationSec: 0.22 },
+    { id: 'ac_oye_bob3', timeSec: 10.82, kind: 'head_bob', durationSec: 0.32 },
+    { id: 'ac_oye_pop3', timeSec: 13.34, kind: 'squash_pop', durationSec: 0.22 },
+    { id: 'ac_oye_blk2', timeSec: 18.0, kind: 'blink', durationSec: 0.14 },
+    { id: 'ac_oye_bob4', timeSec: 23.1, kind: 'head_bob', durationSec: 0.3 },
+    { id: 'ac_oye_imp1', timeSec: 26.12, kind: 'impact_bw', durationSec: 0.24 },
+    { id: 'ac_oye_imp2', timeSec: 28.38, kind: 'impact_bw', durationSec: 0.24 },
+    { id: 'ac_oye_pop4', timeSec: 28.4, kind: 'squash_pop', durationSec: 0.24 },
+    { id: 'ac_oye_bob5', timeSec: 31.64, kind: 'head_bob', durationSec: 0.32 },
+    { id: 'ac_oye_pop5', timeSec: 35.32, kind: 'squash_pop', durationSec: 0.24 },
+  ];
+
+  // Ensure views match current rig capabilities
+  viewBeats.forEach((vb) => {
+    if (vb.ang === 'profile' && capabilities && !capabilities.hasProfile) vb.ang = 'q3';
+    if (vb.ang === 'back34' && capabilities && !capabilities.hasBack34) vb.ang = 'q3';
+    if (vb.ang === 'back0' && capabilities && !capabilities.hasBack0) vb.ang = 'fr';
+  });
+
+  return { viewBeats, gestureBeats, accents };
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function easeOutCubic(t: number): number {
+  const x = clamp01(t);
+  return 1 - Math.pow(1 - x, 3);
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export interface EvaluatedSceneFrame {
+  expr: ExpressionState;
+  activeViewBeat: ViewBeat | null;
+  activeGestureBeat: GestureBeat | null;
+  activeGesture: GestureAction | null;
+  activeWord: ParsedWord | null;
+  activePhoneme: TimedPhoneme | null;
+  transitionNote: string;
+}
+
+export function evaluateSceneFrame(
+  scene: SceneProject,
+  rawTimeSec: number,
+  gestures: GestureAction[],
+  capabilities: RigCapabilities | undefined
+): EvaluatedSceneFrame {
+  const fps = scene.fps || 24;
+  const hold = fps === 12 ? 2 : 1;
+  const frameIdx = Math.floor(Math.max(0, rawTimeSec) * 24);
+  const quantizedFrame = Math.floor(frameIdx / hold) * hold;
+  const t = quantizedFrame / 24;
+
+  // 1. Find Active View Beat & previous View Beat for entry transition dynamics
+  const vIdx = scene.viewBeats.findIndex((v) => t >= v.startSec && t < v.endSec);
+  const activeViewBeat =
+    (vIdx >= 0 ? scene.viewBeats[vIdx] : scene.viewBeats[scene.viewBeats.length - 1]) ?? null;
+  const prevViewBeat = vIdx > 0 ? scene.viewBeats[vIdx - 1] : null;
+
+  // 2. Find Active Gesture Beat & previous Gesture Beat
+  const gIdx = scene.gestureBeats.findIndex((g) => t >= g.startSec && t < g.endSec);
+  const activeGestureBeat =
+    (gIdx >= 0
+      ? scene.gestureBeats[gIdx]
+      : scene.gestureBeats[scene.gestureBeats.length - 1]) ?? null;
+  const prevGestureBeat = gIdx > 0 ? scene.gestureBeats[gIdx - 1] : null;
+
+  const findGesture = (id?: string) =>
+    gestures.find((g) => g.id === id) ?? gestures[0] ?? DEFAULT_GESTURES[0];
+
+  const activeGesture = findGesture(activeGestureBeat?.gestureId);
+  const prevGesture = prevGestureBeat ? findGesture(prevGestureBeat.gestureId) : activeGesture;
+
+  const mergePatch = (g: GestureAction, ov?: Partial<GestureRigPatch>): GestureRigPatch => ({
+    ...g.patch,
+    ...(ov || {}),
+  });
+
+  const curPatch = mergePatch(activeGesture, activeGestureBeat?.overrides);
+  const oldPatch = mergePatch(prevGesture, prevGestureBeat?.overrides);
+
+  // Gesture blend progress
+  const gElapsed = activeGestureBeat ? Math.max(0, t - activeGestureBeat.startSec) : 1;
+  const gEntryDur = Math.max(0.04, (activeGesture.entryFrames || 4) / 24);
+  const gProgress = clamp01(gElapsed / gEntryDur);
+  const gEase = easeOutCubic(gProgress);
+  const gDynamic = activeGestureBeat?.entryDynamic ?? activeGesture.entryDynamic;
+
+  // Interpolate continuous rig values from previous gesture into current gesture
+  let yaw = lerp(oldPatch.headYaw, curPatch.headYaw, gEase);
+  let pitch = lerp(oldPatch.headPitch, curPatch.headPitch, gEase);
+  let headDx = lerp(oldPatch.headDx, curPatch.headDx, gEase);
+  let headDy = lerp(oldPatch.headDy, curPatch.headDy, gEase);
+  let bodyTurn = lerp(oldPatch.bodyTurn, curPatch.bodyTurn, gEase);
+  let browRy = lerp(oldPatch.browRy, curPatch.browRy, gEase);
+  let browLy = lerp(oldPatch.browLy, curPatch.browLy, gEase);
+  let browRr = lerp(oldPatch.browRr, curPatch.browRr, gEase);
+  let browLr = lerp(oldPatch.browLr, curPatch.browLr, gEase);
+
+  let headSquashX = 1;
+  let headSquashY = 1;
+  let bodySquashX = 1;
+  let bodySquashY = 1;
+  let hairX = 0;
+  let hairY = 0;
+  let hairDy = 0;
+  let bodyDy = 0;
+  let camShakeX = 0;
+  let camShakeY = 0;
+  let transitionNote = '';
+
+  // Apply Gesture Entry Dynamics (limited 2D animation principles)
+  if (gElapsed < gEntryDur + 0.14) {
+    if (gDynamic === 'snap_squash' && scene.enableSquashStretch) {
+      const k = Math.sin(clamp01(gElapsed / (gEntryDur + 0.08)) * Math.PI);
+      headSquashX = 1 + 0.07 * k;
+      headSquashY = 1 - 0.06 * k;
+      bodySquashX = 1 + 0.04 * k;
+      bodySquashY = 1 - 0.04 * k;
+      headDy += -6 * k;
+      hairDy += 8 * k;
+      transitionNote = 'Snap + Squash';
+    } else if (gDynamic === 'nod_accent') {
+      const k = Math.sin(clamp01(gElapsed / (gEntryDur + 0.1)) * Math.PI);
+      pitch += 0.28 * k;
+      headDy += 7 * k;
+      hairDy += -6 * k;
+      transitionNote = 'Asentimiento';
+    } else if (gDynamic === 'tilt_curious') {
+      const k = easeOutCubic(clamp01(gElapsed / gEntryDur));
+      yaw += 0.18 * k;
+      hairX -= 0.18 * k;
+      transitionNote = 'Inclinación curiosa';
+    } else if (gDynamic === 'impact_shake') {
+      const k = Math.max(0, 1 - gElapsed / 0.22);
+      if (scene.enableSquashStretch) {
+        headSquashX = 1 + 0.09 * k;
+        headSquashY = 1 - 0.08 * k;
+        bodySquashX = 1 + 0.05 * k;
+        bodySquashY = 1 - 0.05 * k;
+      }
+      camShakeX = Math.sin(t * 95) * 6 * k;
+      camShakeY = Math.cos(t * 110) * 4 * k;
+      hairDy += 9 * k;
+      transitionNote = 'Impacto';
+    }
+  }
+
+  // 3. Apply View Beat & View Transition Dynamics (completely separate from gestures!)
+  let ang: HeadAngle = activeViewBeat?.ang ?? 'q3';
+  let flipX = activeViewBeat?.flipX ?? false;
+  const framing: CameraViewId = activeViewBeat?.framing ?? 'bust';
+
+  if (activeViewBeat && prevViewBeat && activeViewBeat.transition !== 'cut') {
+    const vElapsed = Math.max(0, t - activeViewBeat.startSec);
+    const vDur = Math.max(0.06, (activeViewBeat.transitionFrames || 4) / 24);
+    if (vElapsed < vDur) {
+      const u = vElapsed / vDur;
+      if (activeViewBeat.transition === 'anticipate_squash') {
+        // First 35%: brief anticipation in old view; next 65%: overshoot settle in new view
+        if (u < 0.35) {
+          ang = prevViewBeat.ang;
+          flipX = prevViewBeat.flipX;
+          const a = u / 0.35;
+          if (scene.enableSquashStretch) {
+            bodySquashX = 1 + 0.06 * a;
+            bodySquashY = 1 - 0.06 * a;
+          }
+          bodyDy += 5 * a;
+          yaw -= 0.22 * a;
+          transitionNote = 'Anticipación de vista';
+        } else {
+          const b = 1 - easeOutCubic((u - 0.35) / 0.65);
+          if (scene.enableSquashStretch) {
+            headSquashX = 1 - 0.06 * b;
+            headSquashY = 1 + 0.07 * b;
+          }
+          hairX += (flipX ? -0.45 : 0.45) * b;
+          yaw += (ang === 'fr' ? 0.2 : -0.2) * b;
+          transitionNote = 'Asentamiento de vista';
+        }
+      } else if (activeViewBeat.transition === 'smear_turn') {
+        const b = Math.sin(u * Math.PI);
+        if (u < 0.4) {
+          ang = prevViewBeat.ang;
+          flipX = prevViewBeat.flipX;
+        }
+        if (scene.enableSquashStretch) {
+          headSquashX = 1 + 0.14 * b;
+          headSquashY = 1 - 0.08 * b;
+        }
+        yaw += (u < 0.4 ? 0.65 : -0.45) * b;
+        bodyTurn += (u < 0.4 ? 0.35 : -0.25) * b;
+        hairX -= 0.55 * b;
+        transitionNote = 'Giro Smear entre vistas';
+      } else if (activeViewBeat.transition === 'soft_ease') {
+        const b = 1 - easeOutCubic(u);
+        yaw += (ang === 'fr' ? 0.28 : -0.28) * b;
+        bodyTurn += (ang === 'fr' ? 0.15 : -0.15) * b;
+        hairX += 0.3 * b;
+        transitionNote = 'Barrido suave';
+      }
+    }
+  }
+
+  // Subtle living breathing motion + hair lag
+  const breath = Math.sin(t * 2.1);
+  bodyDy += breath * 1.6;
+  if (scene.enableHairLag) {
+    hairY += Math.sin(t * 2.1 - 0.6) * 0.12;
+  }
+
+  // 4. Active Word & Phoneme Lip-Sync
+  const words = scene.transcript?.words ?? [];
+  const phonemes = scene.transcript?.phonemes ?? [];
+  const activeWord = words.find((w) => t >= w.startSec && t < w.endSec) ?? null;
+  const activePhoneme = phonemes.find((p) => t >= p.startSec && t < p.endSec) ?? null;
+
+  const mouthChart = resolveAvailableMouthChart(curPatch.mouthChart, capabilities);
+  const chosenLetter = activePhoneme
+    ? activePhoneme.customOverride ?? activePhoneme.v
+    : 'X';
+
+  // 5. Scene Accent Markers (Blinks, Head Bob, Squash Pop)
+  let eyeR: EyeState = curPatch.eyeR;
+  let eyeL: EyeState = curPatch.eyeL;
+  let impactInvert = false;
+
+  for (const ac of scene.accents) {
+    const dt = t - ac.timeSec;
+    if (dt < 0 || dt > ac.durationSec) continue;
+    const u = dt / Math.max(0.02, ac.durationSec);
+    if (ac.kind === 'blink' && scene.enableAutoBlink) {
+      const st: EyeState = u < 0.3 || u > 0.7 ? 'Upper-Closed' : 'Closed';
+      eyeR = st;
+      eyeL = st;
+    } else if (ac.kind === 'head_bob' && scene.enableHeadBob) {
+      const k = Math.sin(u * Math.PI);
+      headDy += -5 * k;
+      bodyDy += -2.5 * k;
+      if (scene.enableHairLag) hairDy += -5.5 * k;
+    } else if (ac.kind === 'squash_pop' && scene.enableSquashStretch) {
+      const k = Math.sin(u * Math.PI);
+      headSquashX = 1 + 0.06 * k;
+      headSquashY = 1 - 0.05 * k;
+    } else if (ac.kind === 'impact_bw') {
+      if (u < 0.25) impactInvert = true;
+    }
+  }
+
+  const expr: ExpressionState = {
+    ...DEFAULT_EXPRESSION,
+    ang,
+    view: framing,
+    flipX,
+    preserveMoleSide: true,
+    yaw: Math.max(-1, Math.min(1, yaw)),
+    pitch: Math.max(-1, Math.min(1, pitch)),
+    bodyTurn: Math.max(-1, Math.min(1, bodyTurn)),
+    hairX: scene.enableHairLag ? Math.max(-1, Math.min(1, hairX)) : 0,
+    hairY: scene.enableHairLag ? Math.max(-1, Math.min(1, hairY)) : 0,
+    hairDy: scene.enableHairLag ? hairDy : 0,
+    headDx,
+    headDy,
+    bodyDy,
+    eyeR,
+    eyeL,
+    pupR: curPatch.pupR,
+    pupL: curPatch.pupL,
+    gx: curPatch.gx,
+    gy: curPatch.gy,
+    browR: curPatch.browR,
+    browL: curPatch.browL,
+    browRy,
+    browLy,
+    browRr,
+    browLr,
+    mouthMode: chosenLetter === 'X' ? 'rest' : mouthChart,
+    rest: curPatch.restMouth,
+    letter: chosenLetter === 'X' ? 'A' : chosenLetter,
+    tears: curPatch.tears,
+    armR: resolveAvailableArm(curPatch.armR, capabilities, 'Right'),
+    armL: resolveAvailableArm(curPatch.armL, capabilities, 'Left'),
+    handR: curPatch.handR,
+    handL: curPatch.handL,
+    forearmRotR: curPatch.forearmRotR,
+    forearmRotL: curPatch.forearmRotL,
+    reactions: curPatch.reactions,
+    headSquashX,
+    headSquashY,
+    bodySquashX,
+    bodySquashY,
+    impactInvert,
+    camShakeX,
+    camShakeY,
+  };
+
+  return {
+    expr,
+    activeViewBeat,
+    activeGestureBeat,
+    activeGesture,
+    activeWord,
+    activePhoneme,
+    transitionNote,
+  };
+}

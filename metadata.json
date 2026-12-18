@@ -1,0 +1,6 @@
+{
+  "name": "Aren Rig Studio",
+  "description": "2D layered character rig preview, cylindrical key-pose configurator, PSD importer, and Photoshop-compatible pose JSON exporter.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
