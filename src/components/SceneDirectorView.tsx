@@ -28,7 +28,7 @@ import {
   parseElevenLabsJson,
   type ParsedTranscript,
 } from '../rig/elevenLabsParser';
-import { paintRigStage, paintRigThumbnail } from '../rig/renderer';
+import { getCameraViewsForBundle, paintRigStage, paintRigThumbnail } from '../rig/renderer';
 import {
   autoDirectSceneFromTranscript,
   captureExpressionAsGesture,
@@ -218,7 +218,7 @@ function GestureThumbCard({
         hairDy: 0,
       },
       profile,
-      RIG_CONSTANTS.views.face,
+      getCameraViewsForBundle(bundle).face,
       110
     );
   }, [bundle, profile, gesture, previewAng, previewFlipX]);
@@ -1758,7 +1758,7 @@ export function SceneDirectorView({
                 <div className="space-y-1.5">
                   <div className="text-[11px] text-slate-400">Encuadre de Cámara</div>
                   <div className="grid grid-cols-4 gap-1.5">
-                    {(Object.keys(RIG_CONSTANTS.views) as CameraViewId[]).map((vId) => (
+                    {(Object.keys(getCameraViewsForBundle(bundle)) as CameraViewId[]).map((vId) => (
                       <button
                         key={vId}
                         type="button"
@@ -1769,7 +1769,7 @@ export function SceneDirectorView({
                             : 'border-slate-700/70 bg-[#0F172A] text-slate-300'
                         }`}
                       >
-                        {RIG_CONSTANTS.views[vId].label}
+                        {getCameraViewsForBundle(bundle)[vId].label}
                       </button>
                     ))}
                   </div>
@@ -1955,7 +1955,10 @@ export function SceneDirectorView({
                       }
                       className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
                     >
-                      {RIG_CONSTANTS.eyes.map((eye) => (
+                      {(bundle.capabilities.eyeStates.length > 0
+                        ? bundle.capabilities.eyeStates
+                        : RIG_CONSTANTS.eyes
+                      ).map((eye) => (
                         <option key={eye} value={eye}>
                           {eye}
                         </option>
@@ -1981,7 +1984,10 @@ export function SceneDirectorView({
                       }
                       className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
                     >
-                      {RIG_CONSTANTS.eyes.map((eye) => (
+                      {(bundle.capabilities.eyeStates.length > 0
+                        ? bundle.capabilities.eyeStates
+                        : RIG_CONSTANTS.eyes
+                      ).map((eye) => (
                         <option key={eye} value={eye}>
                           {eye}
                         </option>
@@ -1989,57 +1995,63 @@ export function SceneDirectorView({
                     </select>
                   </label>
 
-                  <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Ceja Derecha</span>
-                    <select
-                      value={
-                        activeGestureBeat.overrides?.browR ??
-                        activeBaseGesture?.patch.browR ??
-                        'Neutral'
-                      }
-                      onChange={(e) =>
-                        updateGestureBeat(activeGestureBeat.id, {
-                          overrides: {
-                            ...activeGestureBeat.overrides,
-                            browR: e.target.value as BrowState,
-                          },
-                        })
-                      }
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
-                    >
-                      {RIG_CONSTANTS.brows.map((br) => (
-                        <option key={br} value={br}>
-                          {br}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  {bundle.capabilities.hasBrows && (
+                    <>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-400">Ceja Derecha</span>
+                        <select
+                          value={
+                            activeGestureBeat.overrides?.browR ??
+                            activeBaseGesture?.patch.browR ??
+                            bundle.capabilities.browStates[0] ??
+                            'Neutral'
+                          }
+                          onChange={(e) =>
+                            updateGestureBeat(activeGestureBeat.id, {
+                              overrides: {
+                                ...activeGestureBeat.overrides,
+                                browR: e.target.value as BrowState,
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        >
+                          {bundle.capabilities.browStates.map((br) => (
+                            <option key={br} value={br}>
+                              {br}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
 
-                  <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Ceja Izquierda</span>
-                    <select
-                      value={
-                        activeGestureBeat.overrides?.browL ??
-                        activeBaseGesture?.patch.browL ??
-                        'Neutral'
-                      }
-                      onChange={(e) =>
-                        updateGestureBeat(activeGestureBeat.id, {
-                          overrides: {
-                            ...activeGestureBeat.overrides,
-                            browL: e.target.value as BrowState,
-                          },
-                        })
-                      }
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
-                    >
-                      {RIG_CONSTANTS.brows.map((br) => (
-                        <option key={br} value={br}>
-                          {br}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-400">Ceja Izquierda</span>
+                        <select
+                          value={
+                            activeGestureBeat.overrides?.browL ??
+                            activeBaseGesture?.patch.browL ??
+                            bundle.capabilities.browStates[0] ??
+                            'Neutral'
+                          }
+                          onChange={(e) =>
+                            updateGestureBeat(activeGestureBeat.id, {
+                              overrides: {
+                                ...activeGestureBeat.overrides,
+                                browL: e.target.value as BrowState,
+                              },
+                            })
+                          }
+                          className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        >
+                          {bundle.capabilities.browStates.map((br) => (
+                            <option key={br} value={br}>
+                              {br}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </>
+                  )}
 
                   <label className="space-y-1">
                     <span className="text-[11px] text-slate-400">Brazo Derecho</span>
@@ -2125,7 +2137,12 @@ export function SceneDirectorView({
                               }
                               className="text-xs font-mono bg-transparent text-amber-300 cursor-pointer"
                             >
-                              {[...RIG_CONSTANTS.letters, 'X'].map((lt) => (
+                              {[
+                                ...(bundle.capabilities.mouthLetters.length > 0
+                                  ? bundle.capabilities.mouthLetters
+                                  : RIG_CONSTANTS.letters),
+                                'X',
+                              ].map((lt) => (
                                 <option key={lt} value={lt} className="bg-slate-900">
                                   {lt}
                                 </option>

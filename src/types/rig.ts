@@ -1,8 +1,9 @@
-export type HeadAngle = 'q3' | 'fr' | 'profile' | 'back34' | 'back0';
+export type CharacterView = 'q3' | 'fr' | 'profile' | 'back34' | 'back0';
+export type HeadAngle = CharacterView;
 
 export type PoseAxis = 'yaw' | 'pitch' | 'body';
 
-export type KeyExtreme = 'minus1' | 'plus1';
+export type KeyExtreme = 'minus1' | 'zero' | 'plus1';
 
 export type ReactionFlag = 'blush' | 'foreheadShadow' | 'sweatDrop' | 'angerVein';
 
@@ -42,7 +43,9 @@ export type BodySlotId =
   | 'legs'
   | 'neckBody';
 
-export type RigSlotId = HeadSlotId | BodySlotId;
+export type BuiltInSlotId = HeadSlotId | BodySlotId;
+
+export type RigSlotId = BuiltInSlotId | (string & {});
 
 export interface LayerKeyTransform {
   dx: number;
@@ -59,59 +62,50 @@ export interface LayerKeyTransform {
 export type HeadKeyMap = Record<HeadSlotId, LayerKeyTransform>;
 export type BodyKeyMap = Record<BodySlotId, LayerKeyTransform>;
 
+export interface HeadAxisKeySet {
+  minus1: HeadKeyMap;
+  zero?: HeadKeyMap;
+  plus1: HeadKeyMap;
+  custom?: {
+    minus1?: Record<string, LayerKeyTransform>;
+    zero?: Record<string, LayerKeyTransform>;
+    plus1?: Record<string, LayerKeyTransform>;
+  };
+}
+
+export interface BodyPoseKeySet {
+  minus1: BodyKeyMap;
+  zero?: BodyKeyMap;
+  plus1: BodyKeyMap;
+  custom?: {
+    minus1?: Record<string, LayerKeyTransform>;
+    zero?: Record<string, LayerKeyTransform>;
+    plus1?: Record<string, LayerKeyTransform>;
+  };
+  torsoShadowBaseQ3: number;
+  torsoShadowBaseFr: number;
+  neckFollowHeadPos: number;
+  neckFollowHeadRot: number;
+}
+
 export interface RigPoseProfile {
   name: string;
   updatedAt: string;
-  head3qYaw: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  head3qPitch: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  headFrontYaw: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  headFrontPitch: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  headProfileYaw?: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  headProfilePitch?: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  headBack34Yaw?: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  headBack34Pitch?: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  headBack0Yaw?: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  headBack0Pitch?: {
-    minus1: HeadKeyMap;
-    plus1: HeadKeyMap;
-  };
-  bodyPose: {
-    minus1: BodyKeyMap;
-    plus1: BodyKeyMap;
-    torsoShadowBaseQ3: number;
-    torsoShadowBaseFr: number;
-    neckFollowHeadPos: number;
-    neckFollowHeadRot: number;
-  };
-  /** Manual Z-order overrides per head angle (stacking rank index, higher draws on top) */
-  zOverrides?: Partial<Record<HeadAngle, Partial<Record<RigSlotId, number>>>>;
+  head3qYaw: HeadAxisKeySet;
+  head3qPitch: HeadAxisKeySet;
+  headFrontYaw: HeadAxisKeySet;
+  headFrontPitch: HeadAxisKeySet;
+  headProfileYaw?: HeadAxisKeySet;
+  headProfilePitch?: HeadAxisKeySet;
+  headBack34Yaw?: HeadAxisKeySet;
+  headBack34Pitch?: HeadAxisKeySet;
+  headBack0Yaw?: HeadAxisKeySet;
+  headBack0Pitch?: HeadAxisKeySet;
+  bodyPose: BodyPoseKeySet;
+  /** Per-view body calibration (overrides shared bodyPose for a specific view) */
+  bodyPoseByView?: Partial<Record<CharacterView, BodyPoseKeySet>>;
+  /** Manual Z-order overrides per view (stacking rank index, higher draws on top) */
+  zOverrides?: Partial<Record<CharacterView, Partial<Record<string, number>>>>;
 }
 
 export type ArmPoseCode = string;
@@ -126,7 +120,8 @@ export type EyeState =
   | 'Wide-Open'
   | 'Softly-Closed'
   | 'Tight-Closed'
-  | 'Closed';
+  | 'Closed'
+  | (string & {});
 
 export type BrowState =
   | 'Neutral'
@@ -134,9 +129,10 @@ export type BrowState =
   | 'Upward'
   | 'Downward'
   | 'Furrowed'
-  | 'Furrowed-Frown';
+  | 'Furrowed-Frown'
+  | (string & {});
 
-export type PupilChoice = 'auto' | 'Pupils' | 'Thin-Pupils-2' | 'Thin-Pupils';
+export type PupilChoice = 'auto' | 'Pupils' | 'Thin-Pupils-2' | 'Thin-Pupils' | (string & {});
 
 export type MouthLetter = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H';
 
@@ -190,7 +186,7 @@ export interface ExpressionState {
   tears: TearLevel;
   armR: ArmPoseCode;
   armL: ArmPoseCode;
-  legsMode: 'auto' | 'front' | 'side';
+  legsMode: 'auto' | 'front' | 'q3' | 'side' | 'back34' | 'back0';
   tsh: number | null;
   headDx: number;
   headDy: number;
@@ -234,6 +230,56 @@ export interface RawManifestNode {
   children?: RawManifestNode[];
 }
 
+export type RigRole =
+  | 'headBase'
+  | 'hair'
+  | 'middleLock'
+  | 'ear'
+  | 'eye'
+  | 'brow'
+  | 'nose'
+  | 'mouth'
+  | 'neck'
+  | 'shirt'
+  | 'torso'
+  | 'arm'
+  | 'upperArm'
+  | 'forearm'
+  | 'hand'
+  | 'legs'
+  | 'reaction'
+  | 'secondary'
+  | 'custom';
+
+export type RigSide = 'left' | 'right' | 'center' | 'side';
+
+export type RigDepth = 'over' | 'under' | 'near' | 'far' | 'base' | 'shadow' | 'line';
+
+export type RigLayerViewScope = 'shared' | HeadAngle;
+
+export interface ParsedLayerTokens {
+  role: RigRole;
+  side?: RigSide;
+  depth?: RigDepth;
+  view: RigLayerViewScope;
+  subRole?: string;
+  confidence: 'exact' | 'inferred' | 'unclassified';
+}
+
+export type SlotProvenanceKind =
+  | 'own'
+  | 'shared'
+  | 'mirrored'
+  | 'png_custom'
+  | 'legacy';
+
+export interface ViewSlotOverride {
+  sourceRawPath?: string;
+  sharedFromView?: HeadAngle | 'shared';
+  isPngSwap?: boolean;
+  hidden?: boolean;
+}
+
 export interface RigLayerAsset {
   name: string;
   path: string;
@@ -244,6 +290,9 @@ export interface RigLayerAsset {
   h: number;
   zIndex: number;
   image: HTMLImageElement | HTMLCanvasElement;
+  provenance?: SlotProvenanceKind;
+  provenanceDetail?: string;
+  isMirroredX?: boolean;
 }
 
 export interface DiscoveredArmPose {
@@ -255,10 +304,77 @@ export interface DiscoveredArmPose {
   isExtra: boolean;
 }
 
+export type CustomSlotParent =
+  | 'headBase'
+  | 'frontHair'
+  | 'faceGroup'
+  | 'neck'
+  | 'torso'
+  | 'legs'
+  | 'armRight'
+  | 'armLeft'
+  | 'root';
+
+export type CustomSlotDepth = 'backMost' | 'behindParent' | 'aboveParent' | 'frontMost';
+
+export interface CustomRigSlotDef {
+  id: string; // e.g. "custom_tail"
+  label: string; // Human-readable name
+  parentSlotId: CustomSlotParent;
+  axisGroup: 'head' | 'body';
+  zPosition: CustomSlotDepth;
+  views: HeadAngle[] | 'all';
+  defaultPivot9: Pivot9;
+  sourcePaths: string[]; // One or more raw PSD paths (or expanded leaves of a PSD folder)
+  viewOffsets?: Partial<Record<HeadAngle, { dx: number; dy: number; scale?: number }>>;
+}
+
+export interface VariantGroupAssignments {
+  mouthFolder?: string;
+  eyesLeftFolder?: string;
+  eyesRightFolder?: string;
+  browsLeftFolder?: string;
+  browsRightFolder?: string;
+  armsLeftBehindFolder?: string;
+  armsLeftFrontFolder?: string;
+  armsRightBehindFolder?: string;
+  armsRightFrontFolder?: string;
+  handsLeftFolder?: string;
+  handsRightFolder?: string;
+}
+
+export interface RigViewAnchors {
+  centerOffsetX: number;
+  q3MouthOffsetX: number;
+  q3NearEyeOffsetX: number;
+  q3FarEarOffsetX: number;
+}
+
+export interface RigDefinition {
+  id: string;
+  name: string;
+  isSystemDefault?: boolean;
+  rigMode: 'aren_legacy' | 'flexible_standard';
+  viewAnchors: RigViewAnchors;
+  headPivot: { x: number; y: number };
+  neckPivot: { x: number; y: number };
+  bodySquashPivot: { x: number; y: number };
+  variantFolders: VariantGroupAssignments;
+  /** Optional per-view variant folder overrides (e.g. View-Side/Arm-Left-Over, View-3Q/Mouth) */
+  viewVariantFolders?: Partial<Record<CharacterView, VariantGroupAssignments>>;
+  customSlots: CustomRigSlotDef[];
+  detectedViews?: CharacterView[];
+  /** Per-view layer overrides (PNG swap, share from another view/layer, or hide) keyed by slot internal key */
+  viewOverrides?: Partial<Record<CharacterView, Record<string, ViewSlotOverride>>>;
+}
+
 export interface RigCapabilities {
+  hasQ3: boolean;
+  hasFront: boolean;
   hasProfile: boolean;
   hasBack34: boolean;
   hasBack0: boolean;
+  detectedViews?: CharacterView[];
   hasSplitArmsRight: boolean;
   hasSplitArmsLeft: boolean;
   handsRight: string[];
@@ -266,9 +382,24 @@ export interface RigCapabilities {
   reactions: ReactionFlag[];
   hasSideHair: boolean;
   hasCloak: boolean;
+  hasNose: boolean;
+  hasEars: boolean;
+  hasBrows: boolean;
+  hasLegsFront?: boolean;
+  hasLegsQ3?: boolean;
+  hasLegsSide?: boolean;
+  tripletNodesCount?: number;
+  eyeStates: string[];
+  closedEyeStates: string[];
+  browStates: string[];
+  restingMouths: string[];
+  mouthCharts: MouthChartId[];
+  mouthLetters: string[];
   armPosesRight: DiscoveredArmPose[];
   armPosesLeft: DiscoveredArmPose[];
-  mouthCharts: MouthChartId[];
+  availableHeadSlots: HeadSlotId[];
+  availableBodySlots: BodySlotId[];
+  customSlots: CustomRigSlotDef[];
 }
 
 export interface RigAssetBundle {
@@ -284,7 +415,18 @@ export interface RigAssetBundle {
   rawImages: Record<string, HTMLImageElement | HTMLCanvasElement>;
   nodes: Record<string, RigLayerAsset>;
   slotMap: Record<string, string>; // internal alias path -> raw PSD/manifest path
+  rigDefinition: RigDefinition;
   capabilities: RigCapabilities;
+}
+
+export interface CharacterLibraryEntry {
+  id: string;
+  name: string;
+  sourceName: string;
+  isSystemDefault?: boolean;
+  updatedAt: string;
+  canvasWidth: number;
+  canvasHeight: number;
 }
 
 export interface LayerBounds {
@@ -336,7 +478,7 @@ export interface PhotoshopTransformEntry {
 
 export interface PhotoshopPoseExport {
   schemaVersion: '1.0.0';
-  exporter: 'Aren Rig Studio';
+  exporter: string;
   exportedAt: string;
   poseId: string;
   poseTitle: string;
@@ -352,3 +494,4 @@ export interface PhotoshopPoseExport {
   coordinateNotes: string;
   layers: PhotoshopTransformEntry[];
 }
+

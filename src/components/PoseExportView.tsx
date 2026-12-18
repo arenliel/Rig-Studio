@@ -12,10 +12,12 @@ interface PoseExportViewProps {
 
 type PresetChoiceId =
   | 'q3-yaw-plus1'
+  | 'q3-yaw-zero'
   | 'q3-yaw-minus1'
   | 'q3-pitch-plus1'
   | 'q3-pitch-minus1'
   | 'fr-yaw-plus1'
+  | 'fr-yaw-zero'
   | 'fr-yaw-minus1'
   | 'fr-pitch-plus1'
   | 'fr-pitch-minus1'
@@ -26,20 +28,24 @@ type PresetChoiceId =
   | 'back0-yaw-plus1'
   | 'back0-yaw-minus1'
   | 'body-plus1'
+  | 'body-zero'
   | 'body-minus1'
   | 'live';
 
 const BASE_POSE_OPTIONS: Array<{ id: PresetChoiceId; label: string; group: string }> = [
-  { id: 'q3-yaw-plus1', label: 'Cabeza 3/4 · Yaw +1 (hacia centro/izq)', group: 'Cabeza 3/4' },
-  { id: 'q3-yaw-minus1', label: 'Cabeza 3/4 · Yaw −1 (hacia perfil/der)', group: 'Cabeza 3/4' },
-  { id: 'q3-pitch-plus1', label: 'Cabeza 3/4 · Pitch +1 (abajo)', group: 'Cabeza 3/4' },
-  { id: 'q3-pitch-minus1', label: 'Cabeza 3/4 · Pitch −1 (arriba)', group: 'Cabeza 3/4' },
-  { id: 'fr-yaw-plus1', label: 'Cabeza Frontal 0 · Yaw +1', group: 'Cabeza Frontal (0)' },
-  { id: 'fr-yaw-minus1', label: 'Cabeza Frontal 0 · Yaw −1', group: 'Cabeza Frontal (0)' },
-  { id: 'fr-pitch-plus1', label: 'Cabeza Frontal 0 · Pitch +1 (abajo)', group: 'Cabeza Frontal (0)' },
-  { id: 'fr-pitch-minus1', label: 'Cabeza Frontal 0 · Pitch −1 (arriba)', group: 'Cabeza Frontal (0)' },
-  { id: 'body-plus1', label: 'Cuerpo · Giro Corporal +1', group: 'Cuerpo' },
-  { id: 'body-minus1', label: 'Cuerpo · Giro Corporal −1', group: 'Cuerpo' },
+  { id: 'q3-yaw-plus1', label: 'Vista 3/4 · Yaw +1 (hacia centro/izq)', group: 'Vista 3/4' },
+  { id: 'q3-yaw-zero', label: 'Vista 3/4 · Pose 0 (neutra)', group: 'Vista 3/4' },
+  { id: 'q3-yaw-minus1', label: 'Vista 3/4 · Yaw −1 (hacia perfil/der)', group: 'Vista 3/4' },
+  { id: 'q3-pitch-plus1', label: 'Vista 3/4 · Pitch +1 (abajo)', group: 'Vista 3/4' },
+  { id: 'q3-pitch-minus1', label: 'Vista 3/4 · Pitch −1 (arriba)', group: 'Vista 3/4' },
+  { id: 'fr-yaw-plus1', label: 'Vista Frontal 0 · Yaw +1', group: 'Vista Frontal (0)' },
+  { id: 'fr-yaw-zero', label: 'Vista Frontal 0 · Pose 0 (neutra)', group: 'Vista Frontal (0)' },
+  { id: 'fr-yaw-minus1', label: 'Vista Frontal 0 · Yaw −1', group: 'Vista Frontal (0)' },
+  { id: 'fr-pitch-plus1', label: 'Vista Frontal 0 · Pitch +1 (abajo)', group: 'Vista Frontal (0)' },
+  { id: 'fr-pitch-minus1', label: 'Vista Frontal 0 · Pitch −1 (arriba)', group: 'Vista Frontal (0)' },
+  { id: 'body-plus1', label: 'Cuerpo (Vista Activa) · Giro Corporal +1', group: 'Cuerpo' },
+  { id: 'body-zero', label: 'Cuerpo (Vista Activa) · Pose 0 (neutra)', group: 'Cuerpo' },
+  { id: 'body-minus1', label: 'Cuerpo (Vista Activa) · Giro Corporal −1', group: 'Cuerpo' },
   { id: 'live', label: 'Instantánea Interpolada Actual (Canvas)', group: 'Tiempo Real' },
 ];
 
@@ -60,20 +66,20 @@ export function PoseExportView({
     const extras: Array<{ id: PresetChoiceId; label: string; group: string }> = [];
     if (bundle.capabilities.hasProfile) {
       extras.push(
-        { id: 'profile-yaw-plus1', label: 'Perfil 90° · Yaw +1', group: 'Perfil 90°' },
-        { id: 'profile-yaw-minus1', label: 'Perfil 90° · Yaw −1', group: 'Perfil 90°' }
+        { id: 'profile-yaw-plus1', label: 'Vista Perfil 90° · Yaw +1', group: 'Vista Perfil 90°' },
+        { id: 'profile-yaw-minus1', label: 'Vista Perfil 90° · Yaw −1', group: 'Vista Perfil 90°' }
       );
     }
     if (bundle.capabilities.hasBack34) {
       extras.push(
-        { id: 'back34-yaw-plus1', label: 'Espalda 3/4 · Yaw +1', group: 'Espalda 3/4' },
-        { id: 'back34-yaw-minus1', label: 'Espalda 3/4 · Yaw −1', group: 'Espalda 3/4' }
+        { id: 'back34-yaw-plus1', label: 'Vista Espalda 3/4 · Yaw +1', group: 'Vista Espalda 3/4' },
+        { id: 'back34-yaw-minus1', label: 'Vista Espalda 3/4 · Yaw −1', group: 'Vista Espalda 3/4' }
       );
     }
     if (bundle.capabilities.hasBack0) {
       extras.push(
-        { id: 'back0-yaw-plus1', label: 'Espalda 0 · Yaw +1', group: 'Espalda 0' },
-        { id: 'back0-yaw-minus1', label: 'Espalda 0 · Yaw −1', group: 'Espalda 0' }
+        { id: 'back0-yaw-plus1', label: 'Vista Espalda 0 · Yaw +1', group: 'Vista Espalda 0' },
+        { id: 'back0-yaw-minus1', label: 'Vista Espalda 0 · Yaw −1', group: 'Vista Espalda 0' }
       );
     }
     opts.splice(insertAt, 0, ...extras);
@@ -84,6 +90,8 @@ export function PoseExportView({
     switch (selectedId) {
       case 'q3-yaw-plus1':
         return { kind: 'head', ang: 'q3', axis: 'yaw', extreme: 'plus1' };
+      case 'q3-yaw-zero':
+        return { kind: 'head', ang: 'q3', axis: 'yaw', extreme: 'zero' };
       case 'q3-yaw-minus1':
         return { kind: 'head', ang: 'q3', axis: 'yaw', extreme: 'minus1' };
       case 'q3-pitch-plus1':
@@ -92,6 +100,8 @@ export function PoseExportView({
         return { kind: 'head', ang: 'q3', axis: 'pitch', extreme: 'minus1' };
       case 'fr-yaw-plus1':
         return { kind: 'head', ang: 'fr', axis: 'yaw', extreme: 'plus1' };
+      case 'fr-yaw-zero':
+        return { kind: 'head', ang: 'fr', axis: 'yaw', extreme: 'zero' };
       case 'fr-yaw-minus1':
         return { kind: 'head', ang: 'fr', axis: 'yaw', extreme: 'minus1' };
       case 'fr-pitch-plus1':
@@ -111,9 +121,11 @@ export function PoseExportView({
       case 'back0-yaw-minus1':
         return { kind: 'head', ang: 'back0', axis: 'yaw', extreme: 'minus1' };
       case 'body-plus1':
-        return { kind: 'body', extreme: 'plus1' };
+        return { kind: 'body', ang: expr.ang, extreme: 'plus1' };
+      case 'body-zero':
+        return { kind: 'body', ang: expr.ang, extreme: 'zero' };
       case 'body-minus1':
-        return { kind: 'body', extreme: 'minus1' };
+        return { kind: 'body', ang: expr.ang, extreme: 'minus1' };
       case 'live':
       default:
         return {
@@ -189,15 +201,17 @@ export function PoseExportView({
         }),
         bodyPlus1: buildPhotoshopPoseExport(bundle, profile, {
           kind: 'body',
+          ang: expr.ang,
           extreme: 'plus1',
         }),
         bodyMinus1: buildPhotoshopPoseExport(bundle, profile, {
           kind: 'body',
+          ang: expr.ang,
           extreme: 'minus1',
         }),
       },
     };
-    downloadJsonFile('aren-rig-complete-poses.json', allPoses);
+    downloadJsonFile('rig-complete-poses.json', allPoses);
   };
 
   const handleImportJson = async (file: File | undefined) => {

@@ -1,11 +1,14 @@
 import { Copy, RotateCcw, Sparkles } from 'lucide-react';
 import {
   BODY_SLOT_META,
+  getBodyPoseKeys,
   getHeadAxisKeys,
+  getSlotMeta,
   HEAD_ANGLE_LABELS,
   HEAD_SLOT_META,
   k,
 } from '../rig/defaultProfiles';
+import { NEUTRAL_TRANSFORM } from '../rig/interpolation';
 import type {
   BodySlotId,
   HeadAngle,
@@ -15,6 +18,7 @@ import type {
   LayerKeyTransform,
   Pivot9,
   PoseAxis,
+  RigCapabilities,
   RigPoseProfile,
   RigSlotId,
 } from '../types/rig';
@@ -26,6 +30,7 @@ interface PoseInspectorProps {
   extreme: KeyExtreme;
   selectedSlot: RigSlotId;
   profile: RigPoseProfile;
+  capabilities?: RigCapabilities;
   onAxisChange: (axis: PoseAxis) => void;
   onExtremeChange: (extreme: KeyExtreme) => void;
   onSelectSlot: (slot: RigSlotId) => void;
@@ -107,6 +112,7 @@ export function PoseInspector({
   extreme,
   selectedSlot,
   profile,
+  capabilities,
   onAxisChange,
   onExtremeChange,
   onSelectSlot,
@@ -118,25 +124,83 @@ export function PoseInspector({
   onResetProfileToDefault,
 }: PoseInspectorProps) {
   const isBodyAxis = axis === 'body';
+  const customSlots = capabilities?.customSlots || [];
+  const matchingCustom = customSlots.find((c) => c.id === selectedSlot);
+
   const effectiveSlot: RigSlotId = isBodyAxis
-    ? selectedSlot in BODY_SLOT_META
-      ? (selectedSlot as BodySlotId)
-      : 'torso'
-    : selectedSlot in HEAD_SLOT_META
-      ? (selectedSlot as HeadSlotId)
-      : 'frontHair';
+    ? selectedSlot in BODY_SLOT_META || matchingCustom?.axisGroup === 'body'
+      ? selectedSlot
+      : capabilities?.availableBodySlots[0] || 'torso'
+    : selectedSlot in HEAD_SLOT_META || matchingCustom?.axisGroup === 'head'
+      ? selectedSlot
+      : capabilities?.availableHeadSlots[0] || 'headBase';
 
-  const currentTransform: LayerKeyTransform = isBodyAxis
-    ? profile.bodyPose[extreme][effectiveSlot as BodySlotId]
-    : getHeadAxisKeys(profile, ang, axis)[extreme][effectiveSlot as HeadSlotId];
+  const isCustomSlot =
+    !(effectiveSlot in HEAD_SLOT_META) && !(effectiveSlot in BODY_SLOT_META);
+  const customDef = customSlots.find((c) => c.id === effectiveSlot);
 
-  const meta = isBodyAxis
-    ? BODY_SLOT_META[effectiveSlot as BodySlotId]
-    : HEAD_SLOT_META[effectiveSlot as HeadSlotId];
+  const fallbackTransform: LayerKeyTransform = {
+    ...NEUTRAL_TRANSFORM,
+    pivot9: customDef?.defaultPivot9 || 'middle-center',
+  };
+
+  let currentTransform: LayerKeyTransform;
+  if (isCustomSlot) {
+    if (isBodyAxis) {
+      const bodyKeys = getBodyPoseKeys(profile, ang);
+      currentTransform = bodyKeys.custom?.[extreme]?.[effectiveSlot] || fallbackTransform;
+    } else {
+      const axisKeys = getHeadAxisKeys(profile, ang, axis);
+      currentTransform = axisKeys.custom?.[extreme]?.[effectiveSlot] || fallbackTransform;
+    }
+  } else if (isBodyAxis) {
+    const bodyKeys = getBodyPoseKeys(profile, ang);
+    currentTransform =
+      (extreme === 'zero'
+        ? bodyKeys.zero?.[effectiveSlot as BodySlotId]
+        : bodyKeys[extreme]?.[effectiveSlot as BodySlotId]) || NEUTRAL_TRANSFORM;
+  } else {
+    const axisKeys = getHeadAxisKeys(profile, ang, axis);
+    currentTransform =
+      (extreme === 'zero'
+        ? axisKeys.zero?.[effectiveSlot as HeadSlotId]
+        : axisKeys[extreme]?.[effectiveSlot as HeadSlotId]) || NEUTRAL_TRANSFORM;
+  }
+
+  const meta = getSlotMeta(effectiveSlot, customSlots, ang);
 
   const update = (patch: Partial<LayerKeyTransform>) => {
     onUpdateTransform(axis, extreme, effectiveSlot, patch);
   };
+
+  const isBackView = ang === 'back34' || ang === 'back0';
+  const rawQuickButtons: Array<{ slot: HeadSlotId; label: string }> = isBackView
+    ? [
+        { slot: 'backHair', label: 'Pelo Trasero' },
+        { slot: 'frontHair', label: 'Pelo Frontal' },
+        { slot: 'headBase', label: 'Cráneo' },
+      ]
+    : ang === 'profile'
+      ? [
+          { slot: 'nearEye', label: 'Ojo Perfil' },
+          { slot: 'backHair', label: 'Pelo Trasero' },
+          { slot: 'frontHair', label: 'Pelo Frontal' },
+        ]
+      : ang === 'fr'
+        ? [
+            { slot: 'farEye', label: 'Ojo Der' },
+            { slot: 'nearEye', label: 'Ojo Izq' },
+            { slot: 'frontHair', label: 'Pelo Frontal' },
+          ]
+        : [
+            { slot: 'farEye', label: 'Ojo Lejano' },
+            { slot: 'backHair', label: 'Pelo Trasero' },
+            { slot: 'frontHair', label: 'Pelo Frontal' },
+          ];
+
+  const quickButtons = rawQuickButtons.filter(
+    (b) => !capabilities || capabilities.availableHeadSlots.includes(b.slot)
+  );
 
   return (
     <div className="space-y-4">
@@ -178,68 +242,60 @@ export function PoseInspector({
           ))}
         </div>
 
-        <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+        <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
           <button
             type="button"
             onClick={() => onExtremeChange('minus1')}
-            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
+            className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
               extreme === 'minus1'
                 ? 'bg-amber-600/90 text-white'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
             }`}
           >
-            Editar Pose −1
+            Pose −1
+          </button>
+          <button
+            type="button"
+            onClick={() => onExtremeChange('zero')}
+            className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
+              extreme === 'zero'
+                ? 'bg-emerald-600/90 text-white'
+                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+            }`}
+          >
+            Pose 0
           </button>
           <button
             type="button"
             onClick={() => onExtremeChange('plus1')}
-            className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
+            className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
               extreme === 'plus1'
                 ? 'bg-blue-600 text-white'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
             }`}
           >
-            Editar Pose +1
+            Pose +1
           </button>
         </div>
 
-        {!isBodyAxis && (
-          <div className="flex items-center justify-between pt-1">
-            <span className="text-[11px] text-slate-400">Acceso rápido cilindro:</span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => onSelectSlot('farEye')}
-                className={`px-2 py-1 text-[11px] rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                  effectiveSlot === 'farEye'
-                    ? 'border-blue-500/70 bg-blue-500/15 text-blue-300'
-                    : 'border-slate-700/70 text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                Ojo Lejano
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectSlot('backHair')}
-                className={`px-2 py-1 text-[11px] rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                  effectiveSlot === 'backHair'
-                    ? 'border-blue-500/70 bg-blue-500/15 text-blue-300'
-                    : 'border-slate-700/70 text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                Pelo Trasero
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectSlot('frontHair')}
-                className={`px-2 py-1 text-[11px] rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                  effectiveSlot === 'frontHair'
-                    ? 'border-blue-500/70 bg-blue-500/15 text-blue-300'
-                    : 'border-slate-700/70 text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                Pelo Frontal
-              </button>
+        {!isBodyAxis && quickButtons.length > 0 && (
+          <div className="flex items-center justify-between pt-1 gap-2">
+            <span className="text-[11px] text-slate-400 shrink-0">Acceso rápido:</span>
+            <div className="flex items-center gap-1.5 flex-wrap justify-end">
+              {quickButtons.map((b) => (
+                <button
+                  key={b.slot}
+                  type="button"
+                  onClick={() => onSelectSlot(b.slot)}
+                  className={`px-2 py-1 text-[11px] rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                    effectiveSlot === b.slot
+                      ? 'border-blue-500/70 bg-blue-500/15 text-blue-300'
+                      : 'border-slate-700/70 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {b.label}
+                </button>
+              ))}
             </div>
           </div>
         )}
@@ -249,7 +305,14 @@ export function PoseInspector({
       <div className="space-y-2 pb-3 border-b border-slate-800/80">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h3 className="text-sm font-semibold text-slate-100 leading-tight">{meta.label}</h3>
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-semibold text-slate-100 leading-tight">{meta.label}</h3>
+              {isCustomSlot && (
+                <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                  Custom
+                </span>
+              )}
+            </div>
             <p className="text-[11px] text-slate-400 leading-relaxed mt-1">{meta.tip}</p>
           </div>
           <button
@@ -273,24 +336,28 @@ export function PoseInspector({
             Sugerir capa (Física 2D)
           </button>
 
-          <button
-            type="button"
-            onClick={() => onSuggestFullPose(axis, extreme)}
-            title="Calcula todas las capas de esta pose clave usando el radio del cráneo/torso y paralaje cilíndrico"
-            className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            Auto-rig pose {extreme === 'plus1' ? '+1' : '−1'}
-          </button>
+          {extreme !== 'zero' && (
+            <>
+              <button
+                type="button"
+                onClick={() => onSuggestFullPose(axis, extreme)}
+                title="Calcula todas las capas de esta pose clave usando el radio del cráneo/torso y paralaje cilíndrico"
+                className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Auto-rig pose {extreme === 'plus1' ? '+1' : '−1'}
+              </button>
 
-          <button
-            type="button"
-            onClick={() => onMirrorToOpposite(axis, extreme, effectiveSlot)}
-            className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
-            title="Copia esta capa al extremo opuesto invirtiendo X, rotación y borde del pivote"
-          >
-            <Copy className="w-3 h-3 text-slate-400" />
-            Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}
-          </button>
+              <button
+                type="button"
+                onClick={() => onMirrorToOpposite(axis, extreme, effectiveSlot)}
+                className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
+                title="Copia esta capa al extremo opuesto invirtiendo X, rotación y borde del pivote"
+              >
+                <Copy className="w-3 h-3 text-slate-400" />
+                Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -326,7 +393,9 @@ export function PoseInspector({
         <SliderRow
           label={
             effectiveSlot === 'farEye' || effectiveSlot === 'farBrow'
-              ? 'Anchura Ojo/Ceja Lejana (W%)'
+              ? ang === 'fr'
+                ? 'Anchura Ojo/Ceja Der (W%)'
+                : 'Anchura Ojo/Ceja Lejana (W%)'
               : 'Escala Horizontal · Encoger / Ensanchar (W%)'
           }
           value={currentTransform.scaleX}
@@ -360,34 +429,43 @@ export function PoseInspector({
 
       {/* Interpolation Curve */}
       <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
-        <div className="flex items-center justify-between gap-2">
-          <label className="text-xs font-medium text-slate-300" htmlFor="interp-curve-select">
-            Curva de Interpolación (0 → {extreme === 'plus1' ? '+1' : '−1'})
-          </label>
-          <select
-            id="interp-curve-select"
-            value={currentTransform.curve}
-            onChange={(e) => update({ curve: e.target.value as InterpCurve })}
-            className="px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
-          >
-            <option value="smoothstep">Suave cilíndrica (Smoothstep)</option>
-            <option value="linear">Lineal uniforme</option>
-            <option value="easeOut">Desaceleración (Ease Out)</option>
-            <option value="twoStage">Dos etapas (punto 0.5)</option>
-          </select>
-        </div>
+        {extreme === 'zero' ? (
+          <div className="text-[11px] text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/25 rounded px-2.5 py-2 leading-relaxed">
+            Pose neutra de referencia (valor <span className="font-mono font-semibold">0</span>).
+            Los extremos −1 y +1 interpolan suavemente partiendo desde este ajuste.
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-300" htmlFor="interp-curve-select">
+                Curva de Interpolación (0 → {extreme === 'plus1' ? '+1' : '−1'})
+              </label>
+              <select
+                id="interp-curve-select"
+                value={currentTransform.curve}
+                onChange={(e) => update({ curve: e.target.value as InterpCurve })}
+                className="px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+              >
+                <option value="smoothstep">Suave cilíndrica (Smoothstep)</option>
+                <option value="linear">Lineal uniforme</option>
+                <option value="easeOut">Desaceleración (Ease Out)</option>
+                <option value="twoStage">Dos etapas (punto 0.5)</option>
+              </select>
+            </div>
 
-        {currentTransform.curve === 'twoStage' && (
-          <SliderRow
-            label="Progreso en punto medio (0.5)"
-            value={currentTransform.midRatio}
-            min={0.1}
-            max={0.9}
-            step={0.05}
-            unit="%"
-            displayValue={(currentTransform.midRatio * 100).toFixed(0)}
-            onChange={(midRatio) => update({ midRatio })}
-          />
+            {currentTransform.curve === 'twoStage' && (
+              <SliderRow
+                label="Progreso en punto medio (0.5)"
+                value={currentTransform.midRatio}
+                min={0.1}
+                max={0.9}
+                step={0.05}
+                unit="%"
+                displayValue={(currentTransform.midRatio * 100).toFixed(0)}
+                onChange={(midRatio) => update({ midRatio })}
+              />
+            )}
+          </>
         )}
       </div>
 
@@ -410,3 +488,4 @@ export function PoseInspector({
 }
 
 export { mirrorPivotX, k };
+

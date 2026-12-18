@@ -1,6 +1,24 @@
 import { readPsd, type Layer } from 'ag-psd';
-import { buildRigBundleFromRaw, getCanonicalSlots, type RemapSlotSpec } from './rigLoader';
-import type { RigAssetBundle } from '../types/rig';
+import {
+  autoDetectVariantFoldersByView,
+  normalizeToken,
+  parseLayerNomenclature,
+  SLOT_NOMENCLATURE_ALIASES,
+} from './nomenclature';
+import {
+  buildRigBundleFromRaw,
+  createDefaultArenRigDefinition,
+  createFlexibleRigDefinition,
+  getCanonicalSlots,
+  type RemapSlotSpec,
+} from './rigLoader';
+import type {
+  HeadAngle,
+  ParsedLayerTokens,
+  RigAssetBundle,
+  RigDefinition,
+  VariantGroupAssignments,
+} from '../types/rig';
 
 export interface PsdLayerSummary {
   path: string;
@@ -12,26 +30,152 @@ export interface PsdLayerSummary {
   zIndex: number;
 }
 
+export interface PsdTreeNode {
+  id: string;
+  name: string;
+  path: string;
+  type: 'folder' | 'layer';
+  zIndex?: number;
+  w?: number;
+  h?: number;
+  thumbUrl?: string;
+  parsedTokens?: ParsedLayerTokens;
+  children?: PsdTreeNode[];
+}
+
+export type PsdImportMode = 'update_current' | 'new_character';
+
 export interface PsdImportResult {
   bundle: RigAssetBundle;
+  mode: PsdImportMode;
+  characterName: string;
   fileName: string;
   canvasWidth: number;
   canvasHeight: number;
   extractedLayers: PsdLayerSummary[];
+  tree: PsdTreeNode[];
+  thumbnails: Record<string, string>;
   psdOnlyPaths: string[];
   canonicalSlots: RemapSlotSpec[];
   matchedSlotPaths: string[];
   unmatchedSlotPaths: string[];
   slotMap: Record<string, string>;
+  rawLayers: Record<string, PsdLayerSummary>;
+  rawImages: Record<string, HTMLImageElement | HTMLCanvasElement>;
 }
 
-function normalizePathToken(input: string): string {
-  return input
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/^front-view\//, '')
-    .replace(/[\s_]+/g, '-');
+export interface ViewReadinessInfo {
+  ang: HeadAngle;
+  label: string;
+  status: 'ready' | 'partial' | 'inactive';
+  presentCount: number;
+  totalChecks: number;
+  missingItems: string[];
+}
+
+export interface CharacterReadinessReport {
+  mvpReady: boolean;
+  mvpChecks: Array<{ id: string; label: string; ok: boolean }>;
+  optionalHighlights: Array<{ id: string; label: string; ok: boolean }>;
+  views: ViewReadinessInfo[];
+}
+
+function makeThumbnailDataUrl(canvas: HTMLCanvasElement, maxSize = 64): string {
+  const w = canvas.width || 1;
+  const h = canvas.height || 1;
+  const scale = Math.min(1, maxSize / Math.max(w, h));
+  const tw = Math.max(1, Math.round(w * scale));
+  const th = Math.max(1, Math.round(h * scale));
+  const thumb = document.createElement('canvas');
+  thumb.width = tw;
+  thumb.height = th;
+  const ctx = thumb.getContext('2d');
+  if (ctx) {
+    ctx.drawImage(canvas, 0, 0, tw, th);
+  }
+  try {
+    return thumb.toDataURL('image/png');
+  } catch {
+    return '';
+  }
+}
+
+export function buildThumbnailsMap(
+  rawImages: Record<string, HTMLImageElement | HTMLCanvasElement>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [path, img] of Object.entries(rawImages)) {
+    if (img instanceof HTMLCanvasElement) {
+      out[path] = makeThumbnailDataUrl(img, 56);
+    } else if (img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0) {
+      const c = document.createElement('canvas');
+      const scale = Math.min(1, 56 / Math.max(img.naturalWidth, img.naturalHeight));
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ctx = c.getContext('2d');
+      ctx?.drawImage(img, 0, 0, c.width, c.height);
+      try {
+        out[path] = c.toDataURL('image/png');
+      } catch {
+        // ignore tainted canvas
+      }
+    }
+  }
+  return out;
+}
+
+export function buildPsdTreeFromRawLayers(
+  rawLayers: Record<string, PsdLayerSummary>,
+  thumbnails: Record<string, string> = {}
+): PsdTreeNode[] {
+  const rootNodes: PsdTreeNode[] = [];
+  const folderMap = new Map<string, PsdTreeNode>();
+
+  const ensureFolder = (folderPath: string): PsdTreeNode => {
+    const existing = folderMap.get(folderPath);
+    if (existing) return existing;
+    const parts = folderPath.split('/');
+    const name = parts[parts.length - 1];
+    const node: PsdTreeNode = {
+      id: `folder:${folderPath}`,
+      name,
+      path: folderPath,
+      type: 'folder',
+      children: [],
+    };
+    folderMap.set(folderPath, node);
+    if (parts.length > 1) {
+      const parent = ensureFolder(parts.slice(0, -1).join('/'));
+      parent.children!.push(node);
+    } else {
+      rootNodes.push(node);
+    }
+    return node;
+  };
+
+  const sorted = Object.values(rawLayers).sort((a, b) => a.zIndex - b.zIndex);
+  for (const layer of sorted) {
+    const parts = layer.path.split('/');
+    const leafNode: PsdTreeNode = {
+      id: `layer:${layer.path}`,
+      name: layer.name,
+      path: layer.path,
+      type: 'layer',
+      zIndex: layer.zIndex,
+      w: layer.w,
+      h: layer.h,
+      thumbUrl: thumbnails[layer.path],
+      parsedTokens: parseLayerNomenclature(layer.path),
+    };
+    if (parts.length > 1) {
+      const parent = ensureFolder(parts.slice(0, -1).join('/'));
+      parent.children!.push(leafNode);
+    } else {
+      rootNodes.push(leafNode);
+    }
+  }
+
+  return rootNodes;
 }
 
 function extractLayersRecursive(
@@ -39,15 +183,32 @@ function extractLayersRecursive(
   parentPath: string,
   rawLayers: Record<string, PsdLayerSummary>,
   rawImages: Record<string, HTMLCanvasElement>,
+  thumbnails: Record<string, string>,
   zState: { counter: number }
-) {
-  if (!layers) return;
+): PsdTreeNode[] {
+  if (!layers) return [];
+  const treeNodes: PsdTreeNode[] = [];
+
   for (const layer of layers) {
     const cleanName = (layer.name || 'Layer').trim();
     const fullPath = parentPath ? `${parentPath}/${cleanName}` : cleanName;
 
     if (layer.children && layer.children.length > 0) {
-      extractLayersRecursive(layer.children, fullPath, rawLayers, rawImages, zState);
+      const childNodes = extractLayersRecursive(
+        layer.children,
+        fullPath,
+        rawLayers,
+        rawImages,
+        thumbnails,
+        zState
+      );
+      treeNodes.push({
+        id: `folder:${fullPath}`,
+        name: cleanName,
+        path: fullPath,
+        type: 'folder',
+        children: childNodes,
+      });
     }
 
     if (layer.canvas && layer.canvas.width > 0 && layer.canvas.height > 0) {
@@ -56,12 +217,14 @@ function extractLayersRecursive(
       const w = layer.canvas.width;
       const h = layer.canvas.height;
 
-      // Disambiguate duplicate paths if any exist
       let uniquePath = fullPath;
       let idx = 2;
       while (rawLayers[uniquePath]) {
         uniquePath = `${fullPath}__${idx++}`;
       }
+
+      const zIndex = zState.counter++;
+      const thumbUrl = makeThumbnailDataUrl(layer.canvas, 56);
 
       rawLayers[uniquePath] = {
         path: uniquePath,
@@ -70,16 +233,32 @@ function extractLayersRecursive(
         y: top,
         w,
         h,
-        zIndex: zState.counter++,
+        zIndex,
       };
       rawImages[uniquePath] = layer.canvas;
+      thumbnails[uniquePath] = thumbUrl;
+
+      treeNodes.push({
+        id: `layer:${uniquePath}`,
+        name: cleanName,
+        path: uniquePath,
+        type: 'layer',
+        zIndex,
+        w,
+        h,
+        thumbUrl,
+        parsedTokens: parseLayerNomenclature(uniquePath),
+      });
     }
   }
+
+  return treeNodes;
 }
 
 export function autoMatchPsdLayers(
   rawLayers: Record<string, PsdLayerSummary>,
-  previousBundle?: RigAssetBundle | null
+  previousBundle?: RigAssetBundle | null,
+  isNewCleanCharacter = false
 ): {
   slotMap: Record<string, string>;
   matchedSlotPaths: string[];
@@ -91,7 +270,7 @@ export function autoMatchPsdLayers(
   const leafLookup = new Map<string, string[]>();
 
   for (const rawPath of allRawPaths) {
-    const norm = normalizePathToken(rawPath);
+    const norm = normalizeToken(rawPath);
     if (!normalizedLookup.has(norm)) {
       normalizedLookup.set(norm, rawPath);
     }
@@ -106,22 +285,45 @@ export function autoMatchPsdLayers(
   const matchedSlotPaths: string[] = [];
   const unmatchedSlotPaths: string[] = [];
 
-  const canonical = getCanonicalSlots();
+  const canonical = getCanonicalSlots(isNewCleanCharacter ? 0 : undefined);
+
   const findBestMatch = (defaultRawPath: string, internalPath: string): string | null => {
-    // 0. Exact previous mapping if still present
-    const prev = previousBundle?.slotMap[internalPath];
-    if (prev && rawLayers[prev]) return prev;
+    // 0. Exact previous mapping if updating existing character
+    if (!isNewCleanCharacter) {
+      const prev = previousBundle?.slotMap[internalPath];
+      if (prev && rawLayers[prev]) return prev;
+    }
 
     // 1. Exact path
     if (rawLayers[defaultRawPath]) return defaultRawPath;
 
-    // 2. Normalized path (with or without Front-View/)
-    const normDefault = normalizePathToken(defaultRawPath);
+    // 2. Standardized Nomenclature Alias Table lookup
+    const aliases = SLOT_NOMENCLATURE_ALIASES[internalPath] || [];
+    for (const alias of aliases) {
+      if (normalizedLookup.has(alias)) {
+        return normalizedLookup.get(alias)!;
+      }
+      // Also check suffix match for nested root folders in flexible PSDs
+      const suffixMatch = allRawPaths.find((rp) => {
+        const nr = normalizeToken(rp);
+        return nr === alias || nr.endsWith(`/${alias}`);
+      });
+      if (suffixMatch) return suffixMatch;
+    }
+
+    // 3. Normalized default path (with/without Front-View/ and optional /color or /base triplet leaf)
+    const normDefault = normalizeToken(defaultRawPath);
     if (normalizedLookup.has(normDefault)) {
       return normalizedLookup.get(normDefault)!;
     }
+    if (normalizedLookup.has(`${normDefault}/color`)) {
+      return normalizedLookup.get(`${normDefault}/color`)!;
+    }
+    if (normalizedLookup.has(`${normDefault}/base`)) {
+      return normalizedLookup.get(`${normDefault}/base`)!;
+    }
 
-    // 3. Context-aware 2-segment suffix match (respecting view and side/pass tokens)
+    // 4. Context-aware 2-segment suffix match
     const parts = normDefault.split('/');
     const tail2 = parts.slice(-2).join('/');
     const tail2Candidates = tail2Lookup.get(tail2) || [];
@@ -129,33 +331,33 @@ export function autoMatchPsdLayers(
       return tail2Candidates[0];
     }
     if (tail2Candidates.length > 1) {
-      const wants34 = normDefault.includes('3-4-head');
-      const wants0 = normDefault.includes('0-head');
-      const wantsProf = normDefault.includes('profile-head');
-      const wantsBack34 = normDefault.includes('3-4-back-head');
-      const wantsBack0 = normDefault.includes('0-back-head');
-      const wantsRightArm = normDefault.includes('right-arm');
-      const wantsLeftArm = normDefault.includes('left-arm');
-      const wantsBehind = normDefault.includes('-behind/');
-      const wantsFrontArm = normDefault.includes('-front/');
+      const wants34 = normDefault.includes('view-3q') || normDefault.includes('3-4-head') || normDefault.includes('head-3q');
+      const wants0 = normDefault.includes('view-front') || normDefault.includes('0-head') || normDefault.includes('head-front');
+      const wantsProf = normDefault.includes('view-side') || normDefault.includes('profile-head') || normDefault.includes('head-side');
+      const wantsBack34 = normDefault.includes('view-back-3q') || normDefault.includes('head-back-3q') || normDefault.includes('3-4-back-head');
+      const wantsBack0 = normDefault.includes('view-back-0') || normDefault.includes('head-back-0') || normDefault.includes('0-back-head');
+      const wantsRightArm = normDefault.includes('right-arm') || normDefault.includes('arm-right');
+      const wantsLeftArm = normDefault.includes('left-arm') || normDefault.includes('arm-left');
+      const wantsBehind = normDefault.includes('-behind/') || normDefault.includes('-under/');
+      const wantsFrontArm = normDefault.includes('-front/') || normDefault.includes('-over/');
 
       const scoped = tail2Candidates.find((c) => {
-        const nc = normalizePathToken(c);
-        if (wantsBack34) return nc.includes('3-4-back');
-        if (wantsBack0) return nc.includes('0-back');
-        if (wantsProf) return nc.includes('profile-head');
-        if (wants34) return nc.includes('3-4-head');
-        if (wants0) return nc.includes('0-head') || nc.includes('head-front');
+        const nc = normalizeToken(c);
+        if (wantsBack34) return nc.includes('view-back-3q') || nc.includes('head-back-3q') || nc.includes('3-4-back') || nc.includes('back3q');
+        if (wantsBack0) return nc.includes('view-back-0') || nc.includes('head-back-0') || nc.includes('0-back') || nc.includes('back0');
+        if (wantsProf) return nc.includes('view-side') || nc.includes('profile-head') || nc.includes('head-side');
+        if (wants34) return nc.includes('view-3q') || nc.includes('3-4-head') || nc.includes('head-3q');
+        if (wants0) return nc.includes('view-front') || nc.includes('0-head') || nc.includes('head-front');
         if (wantsRightArm) {
-          if (!nc.includes('right-arm')) return false;
-          if (wantsBehind) return nc.includes('behind');
-          if (wantsFrontArm) return nc.includes('front');
+          if (!nc.includes('right-arm') && !nc.includes('arm-right')) return false;
+          if (wantsBehind) return nc.includes('behind') || nc.includes('under');
+          if (wantsFrontArm) return nc.includes('front') || nc.includes('over');
           return true;
         }
         if (wantsLeftArm) {
-          if (!nc.includes('left-arm')) return false;
-          if (wantsBehind) return nc.includes('behind');
-          if (wantsFrontArm) return nc.includes('front');
+          if (!nc.includes('left-arm') && !nc.includes('arm-left')) return false;
+          if (wantsBehind) return nc.includes('behind') || nc.includes('under');
+          if (wantsFrontArm) return nc.includes('front') || nc.includes('over');
           return true;
         }
         return false;
@@ -163,10 +365,47 @@ export function autoMatchPsdLayers(
       if (scoped) return scoped;
     }
 
-    // 4. Unique leaf name fallback
+    // 5. Semantic token-based match (Role + Side + Depth + View anywhere in PSD tree)
+    const targetPrefix = internalPath.split('/')[0];
+    const targetView =
+      targetPrefix === 'Frt'
+        ? 'fr'
+        : targetPrefix === 'Aren'
+          ? 'q3'
+          : targetPrefix === 'Prof'
+            ? 'profile'
+            : targetPrefix === 'Back34'
+              ? 'back34'
+              : targetPrefix === 'Back0'
+                ? 'back0'
+                : 'shared';
+    const wantToken = parseLayerNomenclature(defaultRawPath);
+    if (wantToken.confidence !== 'unclassified') {
+      const tokenMatches = allRawPaths.filter((rp) => {
+        const pt = parseLayerNomenclature(rp);
+        if (pt.role !== wantToken.role) return false;
+        if (wantToken.side && pt.side && pt.side !== wantToken.side) {
+          // Allow Ear-Side in Profile
+          if (!(targetView === 'profile' && pt.side === 'side' && wantToken.role === 'ear')) return false;
+        }
+        if (wantToken.depth && pt.depth !== wantToken.depth) {
+          // Handle neck base/color equivalence
+          if (!(wantToken.role === 'neck' && wantToken.depth === 'base' && pt.depth === 'base')) return false;
+        }
+        if (wantToken.subRole && pt.subRole !== wantToken.subRole) return false;
+        return pt.view === targetView || (targetView !== 'shared' && pt.view === 'shared' && ['neck', 'shirt', 'nose', 'torso', 'legs', 'reaction', 'secondary'].includes(wantToken.role));
+      });
+      if (tokenMatches.length > 0) {
+        // Prefer exact view match over shared inheritance
+        const exactView = tokenMatches.find((rp) => parseLayerNomenclature(rp).view === targetView);
+        return exactView || tokenMatches[0];
+      }
+    }
+
+    // 6. Unique leaf name fallback (only when single candidate exists and view isn't ambiguous)
     const leaf = parts[parts.length - 1];
     const leafCandidates = leafLookup.get(leaf) || [];
-    if (leafCandidates.length === 1) {
+    if (leafCandidates.length === 1 && !internalPath.startsWith('Prof/') && !internalPath.startsWith('Back')) {
       return leafCandidates[0];
     }
     return null;
@@ -182,8 +421,7 @@ export function autoMatchPsdLayers(
     }
   }
 
-  // Also carry over auto-matched expression/arm/mouth layers into slotMap if normalized path differs
-  if (previousBundle) {
+  if (!isNewCleanCharacter && previousBundle) {
     for (const [internalPath, defaultRaw] of Object.entries(previousBundle.slotMap)) {
       if (slotMap[internalPath]) continue;
       const match = findBestMatch(defaultRaw, internalPath);
@@ -196,10 +434,16 @@ export function autoMatchPsdLayers(
   return { slotMap, matchedSlotPaths, unmatchedSlotPaths };
 }
 
+export interface ImportPsdOptions {
+  mode: PsdImportMode;
+  characterName?: string;
+  previousBundle?: RigAssetBundle | null;
+  fallbackBaseBundle?: RigAssetBundle | null;
+}
+
 export async function importPsdFile(
   file: File,
-  previousBundle?: RigAssetBundle | null,
-  fallbackBaseBundle?: RigAssetBundle | null
+  options: ImportPsdOptions
 ): Promise<PsdImportResult> {
   const buffer = await file.arrayBuffer();
   const psd = readPsd(buffer, {
@@ -215,8 +459,16 @@ export async function importPsdFile(
   const canvasHeight = psd.height || 1274;
   const psdRawLayers: Record<string, PsdLayerSummary> = {};
   const psdRawImages: Record<string, HTMLCanvasElement> = {};
+  const thumbnails: Record<string, string> = {};
 
-  extractLayersRecursive(psd.children, '', psdRawLayers, psdRawImages, { counter: 0 });
+  const tree = extractLayersRecursive(
+    psd.children,
+    '',
+    psdRawLayers,
+    psdRawImages,
+    thumbnails,
+    { counter: 0 }
+  );
 
   const extractedLayers = Object.values(psdRawLayers).sort((a, b) =>
     a.path.localeCompare(b.path)
@@ -228,31 +480,91 @@ export async function importPsdFile(
     );
   }
 
+  const isNewClean = options.mode === 'new_character';
+  const characterName =
+    (options.characterName || file.name.replace(/\.psd$/i, '')).trim() || 'Nuevo Personaje';
+
   const { slotMap, matchedSlotPaths, unmatchedSlotPaths } = autoMatchPsdLayers(
     psdRawLayers,
-    previousBundle
+    options.previousBundle,
+    isNewClean
   );
 
-  // Merge base Aren layers under distinct "[Aren Base]/..." keys as safe fallback for unmatched slots
+  const detectedFolders = autoDetectVariantFoldersByView(psdRawLayers);
+  const detectedVariantFolders: VariantGroupAssignments = detectedFolders.shared;
+  const detectedViewVariantFolders = detectedFolders.byView;
+
   const mergedLayers: Record<string, PsdLayerSummary> = { ...psdRawLayers };
   const mergedImages: Record<string, HTMLImageElement | HTMLCanvasElement> = { ...psdRawImages };
   const finalSlotMap: Record<string, string> = { ...slotMap };
 
-  if (fallbackBaseBundle) {
-    for (const [baseRawPath, baseMeta] of Object.entries(fallbackBaseBundle.rawLayers)) {
-      const baseImg = fallbackBaseBundle.rawImages[baseRawPath];
+  const shouldUseFallback =
+    !isNewClean && options.fallbackBaseBundle && options.previousBundle?.rigDefinition.rigMode === 'aren_legacy';
+
+  if (shouldUseFallback && options.fallbackBaseBundle) {
+    for (const [baseRawPath, baseMeta] of Object.entries(options.fallbackBaseBundle.rawLayers)) {
+      const baseImg = options.fallbackBaseBundle.rawImages[baseRawPath];
       if (!baseImg) continue;
       if (!mergedLayers[baseRawPath]) {
         mergedLayers[baseRawPath] = baseMeta;
         mergedImages[baseRawPath] = baseImg;
       }
     }
-    // Preserve expression/mouth/eye/arm defaults from base if PSD didn't include them
-    for (const [internalPath, baseRawPath] of Object.entries(fallbackBaseBundle.slotMap)) {
+    for (const [internalPath, baseRawPath] of Object.entries(options.fallbackBaseBundle.slotMap)) {
       if (!finalSlotMap[internalPath] && mergedLayers[baseRawPath]) {
         finalSlotMap[internalPath] = baseRawPath;
       }
     }
+  }
+
+  let rigDefinition: RigDefinition;
+  if (isNewClean) {
+    rigDefinition = createFlexibleRigDefinition(
+      `char_${Date.now()}`,
+      characterName,
+      detectedVariantFolders,
+      [],
+      {
+        viewVariantFolders: detectedViewVariantFolders,
+      }
+    );
+  } else if (options.previousBundle?.rigDefinition.rigMode === 'flexible_standard') {
+    const prevDef = options.previousBundle.rigDefinition;
+    const mergedViewFolders: Partial<Record<HeadAngle, VariantGroupAssignments>> = {
+      ...(prevDef.viewVariantFolders || {}),
+    };
+    for (const [angKey, viewFolderMap] of Object.entries(detectedViewVariantFolders) as Array<
+      [HeadAngle, VariantGroupAssignments]
+    >) {
+      mergedViewFolders[angKey] = {
+        ...(mergedViewFolders[angKey] || {}),
+        ...viewFolderMap,
+      };
+    }
+    rigDefinition = createFlexibleRigDefinition(
+      prevDef.id,
+      characterName || prevDef.name,
+      {
+        ...prevDef.variantFolders,
+        ...detectedVariantFolders,
+      },
+      prevDef.customSlots,
+      {
+        viewAnchors: prevDef.viewAnchors,
+        viewVariantFolders: mergedViewFolders,
+        viewOverrides: prevDef.viewOverrides,
+      }
+    );
+  } else {
+    rigDefinition = createDefaultArenRigDefinition(canvasWidth, {
+      id: options.previousBundle?.rigDefinition.id || 'aren-base',
+      name: options.previousBundle?.rigDefinition.name || 'Aren (Base)',
+      variantFolders: {
+        ...(options.previousBundle?.rigDefinition.variantFolders || {}),
+        ...detectedVariantFolders,
+      },
+      customSlots: options.previousBundle?.rigDefinition.customSlots || [],
+    });
   }
 
   const bundle = buildRigBundleFromRaw(
@@ -262,26 +574,37 @@ export async function importPsdFile(
     canvasHeight,
     mergedLayers,
     mergedImages,
-    finalSlotMap
+    finalSlotMap,
+    rigDefinition
   );
 
   return {
     bundle,
+    mode: options.mode,
+    characterName,
     fileName: file.name,
     canvasWidth,
     canvasHeight,
     extractedLayers,
+    tree,
+    thumbnails,
     psdOnlyPaths: Object.keys(psdRawLayers),
-    canonicalSlots: getCanonicalSlots(bundle.centerOffsetX),
+    canonicalSlots: getCanonicalSlots(
+      bundle.centerOffsetX,
+      bundle.rigDefinition.viewAnchors.q3FarEarOffsetX
+    ),
     matchedSlotPaths,
     unmatchedSlotPaths,
     slotMap: finalSlotMap,
+    rawLayers: mergedLayers,
+    rawImages: mergedImages,
   };
 }
 
-export function rebuildBundleWithCustomSlotMap(
+export function rebuildBundleWithDefinition(
   bundle: RigAssetBundle,
-  newSlotMap: Record<string, string>
+  newSlotMap: Record<string, string>,
+  nextDefinition: RigDefinition
 ): RigAssetBundle {
   return buildRigBundleFromRaw(
     bundle.sourceName,
@@ -290,6 +613,132 @@ export function rebuildBundleWithCustomSlotMap(
     bundle.canvasHeight,
     bundle.rawLayers,
     bundle.rawImages,
-    newSlotMap
+    newSlotMap,
+    nextDefinition
   );
+}
+
+export function rebuildBundleWithCustomSlotMap(
+  bundle: RigAssetBundle,
+  newSlotMap: Record<string, string>
+): RigAssetBundle {
+  return rebuildBundleWithDefinition(bundle, newSlotMap, bundle.rigDefinition);
+}
+
+export function evaluateCharacterReadiness(bundle: RigAssetBundle): CharacterReadinessReport {
+  const n = bundle.nodes;
+  const caps = bundle.capabilities;
+
+  const hasAnyHeadBase = Boolean(
+    n['Frt/Head-Base'] ||
+      n['Aren/Head-Base'] ||
+      n['Prof/Head-Base'] ||
+      n['Back34/Head-Base'] ||
+      n['Back0/Head-Base']
+  );
+  const hasOpenEye = caps.eyeStates.some((st) => !caps.closedEyeStates.includes(st)) || Boolean(n['Prof/Face/Eye']);
+  const hasClosedEye = caps.closedEyeStates.length > 0;
+  const hasClosedMouth =
+    caps.restingMouths.length > 0 ||
+    caps.mouthLetters.includes('A') ||
+    caps.mouthCharts.length > 0 ||
+    Boolean(n['Prof/Face/Mouth']);
+  const hasOpenMouth =
+    caps.mouthLetters.some((l) => ['C', 'D', 'E', 'B'].includes(l)) ||
+    caps.restingMouths.some((r) => /open|smile|jaw|teeth/i.test(r)) ||
+    Boolean(n['Prof/Face/Mouth']);
+  const hasTorso = Boolean(
+    n['Body/Torso/Base'] ||
+      n['Frt/Body/Torso/Base'] ||
+      n['Aren/Body/Torso/Base'] ||
+      n['Prof/Body/Torso/Base'] ||
+      n['Back34/Body/Torso/Base'] ||
+      n['Back0/Body/Torso/Base']
+  );
+
+  const mvpChecks = [
+    { id: 'head', label: 'Cráneo (Head-Base) en al menos 1 vista', ok: hasAnyHeadBase },
+    { id: 'eye_open', label: 'Al menos 1 estado de ojo abierto', ok: hasOpenEye },
+    { id: 'eye_closed', label: 'Al menos 1 estado de ojo cerrado', ok: hasClosedEye },
+    { id: 'mouth_closed', label: 'Al menos 1 boca cerrada / reposo', ok: hasClosedMouth },
+    { id: 'mouth_open', label: 'Al menos 1 boca abierta (ej. D / A)', ok: hasOpenMouth },
+    { id: 'torso', label: 'Torso Base (Shared o propio por vista)', ok: hasTorso },
+  ];
+
+  const optionalHighlights = [
+    { id: 'brows', label: 'Cejas separadas (Brow-Left / Right)', ok: caps.hasBrows },
+    { id: 'ears', label: 'Orejas (Ear-Left / Right)', ok: caps.hasEars },
+    { id: 'nose', label: 'Nariz (Nose)', ok: caps.hasNose },
+    { id: 'split_arms', label: 'Brazos / Manos (Over / Under / Split)', ok: caps.armPosesLeft.length > 0 || caps.armPosesRight.length > 0 || caps.hasSplitArmsLeft || caps.hasSplitArmsRight },
+    { id: 'reactions', label: 'Reacciones anime (Rubor/Sombra/Vena)', ok: caps.reactions.length > 0 },
+    { id: 'custom', label: `Custom Rig Slots (${caps.customSlots.length})`, ok: caps.customSlots.length > 0 },
+  ];
+
+  const evaluateView = (
+    ang: HeadAngle,
+    label: string,
+    pfx: string,
+    rule: 'full_face' | 'profile' | 'back'
+  ): ViewReadinessInfo => {
+    const hasOwnOrSharedNeck = Boolean(
+      n[`${pfx}/Neck/Base/Color`] ||
+        n[`${pfx}/Neck/Base/Line`] ||
+        n['Shared/Neck/Base/Color']
+    );
+    const hasOwnOrSharedTorso = Boolean(n[`${pfx}/Body/Torso/Base`] || n['Body/Torso/Base']);
+    const checks: Array<[string, boolean]> = [
+      ['Head-Base', Boolean(n[`${pfx}/Head-Base`])],
+      ['Torso', hasOwnOrSharedTorso],
+      ['Cuello (Neck)', hasOwnOrSharedNeck],
+      ['Hair-Over (opcional)', Boolean(n[`${pfx}/Front-Hair`])],
+    ];
+    if (rule === 'full_face') {
+      checks.push(
+        ['Ojos', caps.eyeStates.length > 0],
+        ['Bocas', caps.restingMouths.length > 0 || caps.mouthCharts.length > 0]
+      );
+    } else if (rule === 'profile') {
+      checks.push(
+        ['Ojo único (Eye-Side)', Boolean(n['Prof/Face/Eye'] || caps.eyeStates.length > 0)],
+        ['Boca lateral (Mouth-Side)', Boolean(n['Prof/Face/Mouth'] || caps.restingMouths.length > 0)]
+      );
+    }
+    const coreViewExists = Boolean(
+      n[`${pfx}/Head-Base`] ||
+        n[`${pfx}/Back-Hair`] ||
+        n[`${pfx}/Front-Hair`] ||
+        n[`${pfx}/Body/Torso/Base`]
+    );
+    const presentCount = checks.filter((c) => c[1]).length;
+    const missingItems = checks.filter((c) => !c[1]).map((c) => c[0]);
+    const status: ViewReadinessInfo['status'] = !coreViewExists
+      ? 'inactive'
+      : missingItems.length === 0
+        ? 'ready'
+        : 'partial';
+
+    return {
+      ang,
+      label,
+      status,
+      presentCount,
+      totalChecks: checks.length,
+      missingItems,
+    };
+  };
+
+  const views: ViewReadinessInfo[] = [
+    evaluateView('fr', 'Vista Frontal 0 (Simétrica)', 'Frt', 'full_face'),
+    evaluateView('q3', 'Vista 3/4 (Near / Far)', 'Aren', 'full_face'),
+    evaluateView('profile', 'Vista Perfil 90° (1 Ojo/Oreja)', 'Prof', 'profile'),
+    evaluateView('back34', 'Vista Espalda 3/4 (Sin rostro)', 'Back34', 'back'),
+    evaluateView('back0', 'Vista Espalda 0 (Sin rostro)', 'Back0', 'back'),
+  ];
+
+  return {
+    mvpReady: mvpChecks.every((c) => c.ok),
+    mvpChecks,
+    optionalHighlights,
+    views,
+  };
 }

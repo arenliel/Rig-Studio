@@ -11,26 +11,27 @@ import type {
 } from '../types/rig';
 
 export const HEAD_ANGLE_LABELS: Record<HeadAngle, string> = {
-  q3: 'Cabeza 3/4',
-  fr: 'Frontal 0',
-  profile: 'Perfil 90°',
-  back34: 'Espalda 3/4',
-  back0: 'Espalda 0',
+  q3: 'Vista 3/4',
+  fr: 'Vista Frontal 0',
+  profile: 'Vista Perfil 90°',
+  back34: 'Vista Espalda 3/4',
+  back0: 'Vista Espalda 0',
 };
+export const VIEW_LABELS = HEAD_ANGLE_LABELS;
 
 export const HEAD_SLOT_META: Record<
   HeadSlotId,
   { label: string; group: 'Cabello & Cráneo' | 'Rasgos Faciales' | 'Cuello'; tip: string }
 > = {
   backHair: {
-    label: 'Cabello Trasero (Back-Hair)',
+    label: 'Cabello Trasero (Hair-Under)',
     group: 'Cabello & Cráneo',
     tip: 'Se desplaza en sentido contrario al giro para dar volumen esférico/cilíndrico y se encoge hacia el borde de fuga.',
   },
   farEar: {
-    label: 'Oreja Lejana (Right-Ear)',
+    label: 'Oreja Lejana / Derecha (Ear-Right)',
     group: 'Cabello & Cráneo',
-    tip: 'Se oculta detrás del cráneo al girar hacia perfil o se asoma al abrir hacia el frente.',
+    tip: 'En 3/4 se oculta o asoma según el giro; en Frontal es la oreja derecha simétrica.',
   },
   headBase: {
     label: 'Cabeza Base (Head-Base)',
@@ -38,7 +39,7 @@ export const HEAD_SLOT_META: Record<
     tip: 'Movimiento sutil en dirección del giro y compresión ligera desde el borde hacia donde gira.',
   },
   frontHair: {
-    label: 'Cabello Frontal (Front-Hair)',
+    label: 'Cabello Delantero (Hair-Over)',
     group: 'Cabello & Cráneo',
     tip: 'Pieza de gran volumen frontal; al encoger pivota desde su extremo en la dirección del giro.',
   },
@@ -48,9 +49,9 @@ export const HEAD_SLOT_META: Record<
     tip: 'Elemento más saliente del cilindro craneal: mayor paralaje horizontal que la cabeza base.',
   },
   nearEar: {
-    label: 'Oreja Cercana (Left-Ear)',
+    label: 'Oreja Cercana / Izquierda (Ear-Left)',
     group: 'Cabello & Cráneo',
-    tip: 'Gira alrededor del borde posterior/lateral del cráneo comprimiéndose hacia su borde de anclaje.',
+    tip: 'En 3/4 gira alrededor del borde lateral; en Frontal es la oreja izquierda y en Perfil la oreja única.',
   },
   faceGroup: {
     label: 'Bloque Facial (Boca, Lunar, Barba)',
@@ -63,24 +64,24 @@ export const HEAD_SLOT_META: Record<
     tip: 'Elemento que más sobresale en Z: desplazamiento adicional sobre el bloque facial para sensación 3D.',
   },
   farEye: {
-    label: 'Ojo Lejano (Far-Eye / Der)',
+    label: 'Ojo Lejano / Derecho (Eye-Right)',
     group: 'Rasgos Faciales',
-    tip: 'En 3/4 parte comprimido: ensánchalo al girar a +1 (hacia el frente) y encógelo hacia -1 (hacia perfil).',
+    tip: 'En 3/4 corresponde al ojo lejano en perspectiva; en Frontal es el ojo derecho simétrico.',
   },
   nearEye: {
-    label: 'Ojo Cercano (Near-Eye / Izq)',
+    label: 'Ojo Cercano / Izquierdo (Eye-Left)',
     group: 'Rasgos Faciales',
-    tip: 'Mantiene anchura estable en giros cortos; puede comprimirse levemente al pasar por el centro.',
+    tip: 'En 3/4 corresponde al ojo cercano; en Frontal es el ojo izquierdo y en Perfil el ojo único.',
   },
   farBrow: {
-    label: 'Ceja Lejana (Far-Brow / Der)',
+    label: 'Ceja Lejana / Derecha (Brow-Right)',
     group: 'Rasgos Faciales',
-    tip: 'Acompaña el ensanchamiento o compresión horizontal del ojo lejano.',
+    tip: 'En 3/4 acompaña al ojo lejano; en Frontal es la ceja derecha simétrica.',
   },
   nearBrow: {
-    label: 'Ceja Cercana (Near-Brow / Izq)',
+    label: 'Ceja Cercana / Izquierda (Brow-Left)',
     group: 'Rasgos Faciales',
-    tip: 'Sigue la inclinación y paralaje de la parte superior de la frente.',
+    tip: 'En 3/4 acompaña al ojo cercano; en Frontal es la ceja izquierda y en Perfil la ceja única.',
   },
   neck: {
     label: 'Cuello (Neck)',
@@ -110,11 +111,11 @@ export const BODY_SLOT_META: Record<
     tip: 'Ajuste de profundidad y desplazamiento del hombro izquierdo al rotar el torso.',
   },
   legs: {
-    label: 'Piernas (Legs)',
-    tip: 'Desplazamiento sutil de cadera/postura para acompañar el peso corporal.',
+    label: 'Piernas (Front / 3Q / Perfil)',
+    tip: 'Desplazamiento de cadera/postura; selecciona automáticamente Legs-Front, Legs-3Q, Legs-Side o vista trasera según el ángulo.',
   },
   neckBody: {
-    label: 'Base de Cuello / Cuello Camisa',
+    label: 'Cuello de Camisa / Hombros',
     tip: 'Transición entre cuello y hombros del torso.',
   },
 };
@@ -159,6 +160,26 @@ export function neutralBodyMap(): BodyKeyMap {
     armLeft: k(0, 0, 1, 1, 0, 'top-left'),
     legs: k(0, 0, 1, 1, 0, 'top-center'),
     neckBody: k(0, 0, 1, 1, 0, 'bottom-center'),
+  };
+}
+
+export function createNeutralPoseProfile(name = 'Perfil Flexible Base'): RigPoseProfile {
+  return {
+    name,
+    updatedAt: new Date().toISOString(),
+    head3qYaw: { minus1: neutralHeadMap(), zero: neutralHeadMap(), plus1: neutralHeadMap() },
+    head3qPitch: { minus1: neutralHeadMap(), zero: neutralHeadMap(), plus1: neutralHeadMap() },
+    headFrontYaw: { minus1: neutralHeadMap(), zero: neutralHeadMap(), plus1: neutralHeadMap() },
+    headFrontPitch: { minus1: neutralHeadMap(), zero: neutralHeadMap(), plus1: neutralHeadMap() },
+    bodyPose: {
+      minus1: neutralBodyMap(),
+      zero: neutralBodyMap(),
+      plus1: neutralBodyMap(),
+      torsoShadowBaseQ3: 0,
+      torsoShadowBaseFr: 0,
+      neckFollowHeadPos: 0.25,
+      neckFollowHeadRot: 0.35,
+    },
   };
 }
 
@@ -720,7 +741,7 @@ export function getHeadAxisKeys(
   profile: RigPoseProfile,
   ang: HeadAngle,
   axis: 'yaw' | 'pitch'
-): { minus1: HeadKeyMap; plus1: HeadKeyMap } {
+): RigPoseProfile['head3qYaw'] {
   if (ang === 'fr') {
     return axis === 'yaw' ? profile.headFrontYaw : profile.headFrontPitch;
   }
@@ -728,6 +749,7 @@ export function getHeadAxisKeys(
     return (
       (axis === 'yaw' ? profile.headProfileYaw : profile.headProfilePitch) || {
         minus1: neutralHeadMap(),
+        zero: neutralHeadMap(),
         plus1: neutralHeadMap(),
       }
     );
@@ -736,6 +758,7 @@ export function getHeadAxisKeys(
     return (
       (axis === 'yaw' ? profile.headBack34Yaw : profile.headBack34Pitch) || {
         minus1: neutralHeadMap(),
+        zero: neutralHeadMap(),
         plus1: neutralHeadMap(),
       }
     );
@@ -744,11 +767,19 @@ export function getHeadAxisKeys(
     return (
       (axis === 'yaw' ? profile.headBack0Yaw : profile.headBack0Pitch) || {
         minus1: neutralHeadMap(),
+        zero: neutralHeadMap(),
         plus1: neutralHeadMap(),
       }
     );
   }
   return axis === 'yaw' ? profile.head3qYaw : profile.head3qPitch;
+}
+
+export function getBodyPoseKeys(
+  profile: RigPoseProfile,
+  ang: HeadAngle
+): RigPoseProfile['bodyPose'] {
+  return profile.bodyPoseByView?.[ang] || profile.bodyPose;
 }
 
 export function getProfileMapKey(
@@ -771,4 +802,101 @@ export function getProfileMapKey(
   if (ang === 'back0') return axis === 'yaw' ? 'headBack0Yaw' : 'headBack0Pitch';
   return axis === 'yaw' ? 'head3qYaw' : 'head3qPitch';
 }
+
+export function getSlotMeta(
+  slot: string,
+  customSlots?: Array<{ id: string; label: string; parentSlotId: string; axisGroup: 'head' | 'body' }>,
+  ang?: HeadAngle
+): { label: string; tip: string; isCustom: boolean } {
+  if (ang === 'fr') {
+    const frontOverrides: Partial<Record<HeadSlotId, { label: string; tip: string }>> = {
+      farEye: {
+        label: 'Ojo Derecho (Eye-Right)',
+        tip: 'Ojo derecho anatómico en vista frontal. Si no está dibujado por separado en el PSD, se espeja automáticamente desde Eye-Left.',
+      },
+      nearEye: {
+        label: 'Ojo Izquierdo (Eye-Left)',
+        tip: 'Ojo izquierdo anatómico en vista frontal (plano simétrico).',
+      },
+      farBrow: {
+        label: 'Ceja Derecha (Brow-Right)',
+        tip: 'Ceja derecha en vista frontal. Si no está dibujada aparte, se espeja automáticamente desde Brow-Left.',
+      },
+      nearBrow: {
+        label: 'Ceja Izquierda (Brow-Left)',
+        tip: 'Ceja izquierda en vista frontal.',
+      },
+      farEar: {
+        label: 'Oreja Derecha (Ear-Right)',
+        tip: 'Oreja derecha simétrica en vista frontal.',
+      },
+      nearEar: {
+        label: 'Oreja Izquierda (Ear-Left)',
+        tip: 'Oreja izquierda en vista frontal.',
+      },
+    };
+    const ov = frontOverrides[slot as HeadSlotId];
+    if (ov) return { ...ov, isCustom: false };
+  } else if (ang === 'profile') {
+    const profOverrides: Partial<Record<HeadSlotId, { label: string; tip: string }>> = {
+      nearEye: { label: 'Ojo de Perfil (Eye-Side)', tip: 'Ojo único visible en vista lateral de perfil 90°.' },
+      nearBrow: { label: 'Ceja de Perfil (Brow-Side)', tip: 'Ceja única visible en vista lateral de perfil 90°.' },
+      nearEar: { label: 'Oreja de Perfil (Ear-Side)', tip: 'Oreja única visible en vista lateral de perfil 90°.' },
+    };
+    const ov = profOverrides[slot as HeadSlotId];
+    if (ov) return { ...ov, isCustom: false };
+  } else if (ang === 'q3') {
+    const q3Overrides: Partial<Record<HeadSlotId, { label: string; tip: string }>> = {
+      farEye: {
+        label: 'Ojo Lejano (Far / Eye-Right)',
+        tip: 'En 3/4 parte comprimido en perspectiva: ensánchalo hacia +1 (frente) y encógelo hacia -1 (perfil).',
+      },
+      nearEye: {
+        label: 'Ojo Cercano (Near / Eye-Left)',
+        tip: 'Ojo cercano a cámara en vista 3/4.',
+      },
+      farBrow: {
+        label: 'Ceja Lejana (Far / Brow-Right)',
+        tip: 'Acompaña el ensanchamiento o compresión horizontal del ojo lejano en 3/4.',
+      },
+      nearBrow: {
+        label: 'Ceja Cercana (Near / Brow-Left)',
+        tip: 'Ceja cercana a cámara en vista 3/4.',
+      },
+      farEar: {
+        label: 'Oreja Lejana (Far / Ear-Right)',
+        tip: 'Se oculta detrás del cráneo hacia perfil o asoma al abrir hacia el frente.',
+      },
+      nearEar: {
+        label: 'Oreja Cercana (Near / Ear-Left)',
+        tip: 'Oreja cercana a cámara en vista 3/4.',
+      },
+    };
+    const ov = q3Overrides[slot as HeadSlotId];
+    if (ov) return { ...ov, isCustom: false };
+  }
+
+  if (slot in HEAD_SLOT_META) {
+    const m = HEAD_SLOT_META[slot as HeadSlotId];
+    return { label: m.label, tip: m.tip, isCustom: false };
+  }
+  if (slot in BODY_SLOT_META) {
+    const m = BODY_SLOT_META[slot as BodySlotId];
+    return { label: m.label, tip: m.tip, isCustom: false };
+  }
+  const found = customSlots?.find((c) => c.id === slot);
+  if (found) {
+    return {
+      label: found.label,
+      tip: `Slot personalizado adjunto a «${found.parentSlotId}» (${found.axisGroup === 'head' ? 'sigue cabeza' : 'sigue cuerpo'}). Calíbralo en Pose −1, 0 y +1 según la vista.`,
+      isCustom: true,
+    };
+  }
+  return {
+    label: slot,
+    tip: 'Capa personalizada del rig.',
+    isCustom: true,
+  };
+}
+
 

@@ -77,22 +77,37 @@ export const IDENTITY_TRANSFORM: EvaluatedTransform = {
   pivot9: 'middle-center',
 };
 
+export const NEUTRAL_TRANSFORM: LayerKeyTransform = {
+  dx: 0,
+  dy: 0,
+  scaleX: 1,
+  scaleY: 1,
+  rotation: 0,
+  pivot9: 'middle-center',
+  curve: 'smoothstep',
+  midRatio: 0.5,
+  note: '',
+};
+
 /**
- * Interpolates a single axis value v in [-1, 1] between 0 (identity) and either minus1 or plus1.
+ * Interpolates a single axis value v in [-1, 1] between `zero` (default identity)
+ * and either `minus1` or `plus1`.
  */
 export function interpolateKeyTransform(
   v: number,
   minus1: LayerKeyTransform,
-  plus1: LayerKeyTransform
+  plus1: LayerKeyTransform,
+  zero?: LayerKeyTransform
 ): EvaluatedTransform {
+  const z = zero || NEUTRAL_TRANSFORM;
   if (Math.abs(v) < 1e-4) {
     return {
-      dx: 0,
-      dy: 0,
-      scaleX: 1,
-      scaleY: 1,
-      rotation: 0,
-      pivot9: v >= 0 ? plus1.pivot9 : minus1.pivot9,
+      dx: z.dx,
+      dy: z.dy,
+      scaleX: z.scaleX,
+      scaleY: z.scaleY,
+      rotation: z.rotation,
+      pivot9: z.pivot9,
     };
   }
 
@@ -100,18 +115,17 @@ export function interpolateKeyTransform(
   const k = evaluateCurve(Math.abs(v), key.curve, key.midRatio);
 
   return {
-    dx: key.dx * k,
-    dy: key.dy * k,
-    scaleX: 1 + (key.scaleX - 1) * k,
-    scaleY: 1 + (key.scaleY - 1) * k,
-    rotation: key.rotation * k,
+    dx: z.dx + (key.dx - z.dx) * k,
+    dy: z.dy + (key.dy - z.dy) * k,
+    scaleX: z.scaleX + (key.scaleX - z.scaleX) * k,
+    scaleY: z.scaleY + (key.scaleY - z.scaleY) * k,
+    rotation: z.rotation + (key.rotation - z.rotation) * k,
     pivot9: key.pivot9,
   };
 }
 
 /**
  * Combines yaw and pitch evaluated transforms cleanly on the same layer.
- * Uses the stronger non-neutral axis pivot when both are active, or yaw's pivot by default.
  */
 export function combineEvaluatedTransforms(
   yawVal: number,
@@ -121,15 +135,29 @@ export function combineEvaluatedTransforms(
 ): EvaluatedTransform {
   const yawActive = Math.abs(yawVal) >= 0.01;
   const pitchActive = Math.abs(pitchVal) >= 0.01;
+  const pitchNonNeutral =
+    Math.abs(pitchT.dx) > 0.01 ||
+    Math.abs(pitchT.dy) > 0.01 ||
+    Math.abs(pitchT.scaleX - 1) > 0.001 ||
+    Math.abs(pitchT.scaleY - 1) > 0.001 ||
+    Math.abs(pitchT.rotation) > 0.01;
+  const yawNonNeutral =
+    Math.abs(yawT.dx) > 0.01 ||
+    Math.abs(yawT.dy) > 0.01 ||
+    Math.abs(yawT.scaleX - 1) > 0.001 ||
+    Math.abs(yawT.scaleY - 1) > 0.001 ||
+    Math.abs(yawT.rotation) > 0.01;
 
   const pivot9 =
     yawActive && !pitchActive
       ? yawT.pivot9
       : pitchActive && !yawActive
         ? pitchT.pivot9
-        : Math.abs(yawVal) >= Math.abs(pitchVal)
-          ? yawT.pivot9
-          : pitchT.pivot9;
+        : !yawActive && !pitchActive && pitchNonNeutral && !yawNonNeutral
+          ? pitchT.pivot9
+          : Math.abs(yawVal) >= Math.abs(pitchVal)
+            ? yawT.pivot9
+            : pitchT.pivot9;
 
   return {
     dx: yawT.dx + pitchT.dx,
@@ -145,20 +173,86 @@ export function evaluateHeadSlot(
   slot: HeadSlotId,
   yaw: number,
   pitch: number,
-  yawKeys: { minus1: HeadKeyMap; plus1: HeadKeyMap },
-  pitchKeys: { minus1: HeadKeyMap; plus1: HeadKeyMap }
+  yawKeys: { minus1: HeadKeyMap; zero?: HeadKeyMap; plus1: HeadKeyMap },
+  pitchKeys: { minus1: HeadKeyMap; zero?: HeadKeyMap; plus1: HeadKeyMap }
 ): EvaluatedTransform {
-  const yt = interpolateKeyTransform(yaw, yawKeys.minus1[slot], yawKeys.plus1[slot]);
-  const pt = interpolateKeyTransform(pitch, pitchKeys.minus1[slot], pitchKeys.plus1[slot]);
+  const yt = interpolateKeyTransform(
+    yaw,
+    yawKeys.minus1[slot] || NEUTRAL_TRANSFORM,
+    yawKeys.plus1[slot] || NEUTRAL_TRANSFORM,
+    yawKeys.zero?.[slot]
+  );
+  const pt = interpolateKeyTransform(
+    pitch,
+    pitchKeys.minus1[slot] || NEUTRAL_TRANSFORM,
+    pitchKeys.plus1[slot] || NEUTRAL_TRANSFORM,
+    pitchKeys.zero?.[slot]
+  );
   return combineEvaluatedTransforms(yaw, yt, pitch, pt);
 }
 
 export function evaluateBodySlot(
   slot: BodySlotId,
   bodyTurn: number,
-  bodyKeys: { minus1: BodyKeyMap; plus1: BodyKeyMap }
+  bodyKeys: { minus1: BodyKeyMap; zero?: BodyKeyMap; plus1: BodyKeyMap }
 ): EvaluatedTransform {
-  return interpolateKeyTransform(bodyTurn, bodyKeys.minus1[slot], bodyKeys.plus1[slot]);
+  return interpolateKeyTransform(
+    bodyTurn,
+    bodyKeys.minus1[slot] || NEUTRAL_TRANSFORM,
+    bodyKeys.plus1[slot] || NEUTRAL_TRANSFORM,
+    bodyKeys.zero?.[slot]
+  );
+}
+
+export function evaluateCustomHeadSlot(
+  slotId: string,
+  yaw: number,
+  pitch: number,
+  yawCustom?: {
+    minus1?: Record<string, LayerKeyTransform>;
+    zero?: Record<string, LayerKeyTransform>;
+    plus1?: Record<string, LayerKeyTransform>;
+  },
+  pitchCustom?: {
+    minus1?: Record<string, LayerKeyTransform>;
+    zero?: Record<string, LayerKeyTransform>;
+    plus1?: Record<string, LayerKeyTransform>;
+  },
+  fallbackPivot: Pivot9 = 'middle-center'
+): EvaluatedTransform {
+  const defT = { ...NEUTRAL_TRANSFORM, pivot9: fallbackPivot };
+  const yt = interpolateKeyTransform(
+    yaw,
+    yawCustom?.minus1?.[slotId] || defT,
+    yawCustom?.plus1?.[slotId] || defT,
+    yawCustom?.zero?.[slotId] || defT
+  );
+  const pt = interpolateKeyTransform(
+    pitch,
+    pitchCustom?.minus1?.[slotId] || defT,
+    pitchCustom?.plus1?.[slotId] || defT,
+    pitchCustom?.zero?.[slotId] || defT
+  );
+  return combineEvaluatedTransforms(yaw, yt, pitch, pt);
+}
+
+export function evaluateCustomBodySlot(
+  slotId: string,
+  bodyTurn: number,
+  bodyCustom?: {
+    minus1?: Record<string, LayerKeyTransform>;
+    zero?: Record<string, LayerKeyTransform>;
+    plus1?: Record<string, LayerKeyTransform>;
+  },
+  fallbackPivot: Pivot9 = 'middle-center'
+): EvaluatedTransform {
+  const defT = { ...NEUTRAL_TRANSFORM, pivot9: fallbackPivot };
+  return interpolateKeyTransform(
+    bodyTurn,
+    bodyCustom?.minus1?.[slotId] || defT,
+    bodyCustom?.plus1?.[slotId] || defT,
+    bodyCustom?.zero?.[slotId] || defT
+  );
 }
 
 /**

@@ -1,7 +1,7 @@
 import { Copy, Pencil, RotateCcw, Search, SlidersHorizontal, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_EXPRESSION, formatMouthLabel, HEAD_ANGLE_LABELS, RIG_CONSTANTS } from '../rig/defaultProfiles';
-import { paintRigThumbnail } from '../rig/renderer';
+import { getCameraViewsForBundle, paintRigThumbnail } from '../rig/renderer';
 import {
   GESTURE_CATEGORIES,
   GESTURE_CATEGORY_LABEL,
@@ -116,12 +116,16 @@ function LibraryShowcaseCard({
   const cvRef = useRef<HTMLCanvasElement | null>(null);
 
   const crop = useMemo(() => {
-    const shift = previewAng === 'fr' ? 70 : 0;
-    if (previewFraming === 'bust') {
-      return { x: 80 + shift * 0.4, y: 105, w: 780, h: 720 };
+    if (bundle.rigDefinition.rigMode === 'aren_legacy') {
+      const shift = previewAng === 'fr' ? 70 : 0;
+      if (previewFraming === 'bust') {
+        return { x: 80 + shift * 0.4, y: 105, w: 780, h: 720 };
+      }
+      return { x: 385 + shift, y: 215, w: 230, h: 245 };
     }
-    return { x: 385 + shift, y: 215, w: 230, h: 245 };
-  }, [previewAng, previewFraming]);
+    const views = getCameraViewsForBundle(bundle);
+    return previewFraming === 'bust' ? views.bust : views.face;
+  }, [bundle, previewAng, previewFraming]);
 
   useEffect(() => {
     const cv = cvRef.current;
@@ -220,13 +224,64 @@ export function ExpressionMatrixView({
   const [previewFraming, setPreviewFraming] = useState<'face' | 'bust'>('face');
   const [editingMeta, setEditingMeta] = useState<GestureAction | null>(null);
 
+  const caps = bundle.capabilities;
+  const eyeOptions =
+    caps.eyeStates.length > 0
+      ? caps.eyeStates
+      : bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? [...RIG_CONSTANTS.eyes]
+        : [];
+  const browOptions =
+    caps.browStates.length > 0
+      ? caps.browStates
+      : bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? [...RIG_CONSTANTS.brows]
+        : [];
+  const restOptions =
+    caps.restingMouths.length > 0
+      ? caps.restingMouths
+      : bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? [...RIG_CONSTANTS.restingMouths]
+        : [];
+  const letterOptions =
+    caps.mouthLetters.length > 0
+      ? caps.mouthLetters
+      : bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? [...RIG_CONSTANTS.letters]
+        : [];
+
   const ang = currentExpr.ang;
+  const dynamicViews = useMemo(() => getCameraViewsForBundle(bundle), [bundle]);
+  const isLegacy = bundle.rigDefinition.rigMode === 'aren_legacy';
   const shift = ang === 'fr' ? 82 : 0;
 
-  const FACE_CROP = { x: 395 + shift, y: 235, w: 190, h: 210 };
-  const EYE_CROP = { x: 405 + shift, y: 280, w: 175, h: 80 };
-  const BROW_CROP = { x: 405 + shift, y: 240, w: 175, h: 110 };
-  const HEAD_CROP = { x: 320 + shift * 0.4, y: 100, w: 420, h: 410 };
+  const FACE_CROP = isLegacy
+    ? { x: 395 + shift, y: 235, w: 190, h: 210 }
+    : {
+        x: Math.round(dynamicViews.face.x + dynamicViews.face.w * 0.16),
+        y: Math.round(dynamicViews.face.y + dynamicViews.face.h * 0.25),
+        w: Math.round(dynamicViews.face.w * 0.68),
+        h: Math.round(dynamicViews.face.h * 0.68),
+      };
+  const EYE_CROP = isLegacy
+    ? { x: 405 + shift, y: 280, w: 175, h: 80 }
+    : {
+        x: Math.round(dynamicViews.face.x + dynamicViews.face.w * 0.18),
+        y: Math.round(dynamicViews.face.y + dynamicViews.face.h * 0.38),
+        w: Math.round(dynamicViews.face.w * 0.64),
+        h: Math.round(dynamicViews.face.h * 0.3),
+      };
+  const BROW_CROP = isLegacy
+    ? { x: 405 + shift, y: 240, w: 175, h: 110 }
+    : {
+        x: Math.round(dynamicViews.face.x + dynamicViews.face.w * 0.18),
+        y: Math.round(dynamicViews.face.y + dynamicViews.face.h * 0.28),
+        w: Math.round(dynamicViews.face.w * 0.64),
+        h: Math.round(dynamicViews.face.h * 0.36),
+      };
+  const HEAD_CROP = isLegacy
+    ? { x: 320 + shift * 0.4, y: 100, w: 420, h: 410 }
+    : dynamicViews.head;
 
   const availableAngles = useMemo<HeadAngle[]>(() => {
     const list: HeadAngle[] = ['q3', 'fr'];
@@ -284,8 +339,8 @@ export function ExpressionMatrixView({
             [
               ['library', `Biblioteca (${expressionLibrary.length})`],
               ['mouths', 'Bocas'],
-              ['eyes', 'Ojos (10)'],
-              ['brows', 'Cejas (6)'],
+              ...(eyeOptions.length > 0 ? ([['eyes', `Ojos (${eyeOptions.length})`]] as const) : []),
+              ...(browOptions.length > 0 ? ([['brows', `Cejas (${browOptions.length})`]] as const) : []),
               ['turn', 'Prueba −1 / 0 / +1'],
             ] as const
           ).map(([id, lbl]) => (
@@ -567,30 +622,34 @@ export function ExpressionMatrixView({
 
       {tab === 'mouths' && (
         <div className="space-y-6">
-          <section className="space-y-3">
-            <h2 className="text-sm font-semibold text-slate-200">Bocas en Reposo (Resting)</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3">
-              {RIG_CONSTANTS.restingMouths.map((m) => (
-                <ThumbTile
-                  key={m}
-                  bundle={bundle}
-                  profile={profile}
-                  patch={{ ang, mouthMode: 'rest', rest: m }}
-                  crop={FACE_CROP}
-                  label={formatMouthLabel(m)}
-                  onClick={() => onSelectPatch({ mouthMode: 'rest', rest: m })}
-                />
-              ))}
-            </div>
-          </section>
+          {restOptions.length > 0 && (
+            <section className="space-y-3">
+              <h2 className="text-sm font-semibold text-slate-200">
+                Bocas en Reposo ({restOptions.length})
+              </h2>
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3">
+                {restOptions.map((m) => (
+                  <ThumbTile
+                    key={m}
+                    bundle={bundle}
+                    profile={profile}
+                    patch={{ ang, mouthMode: 'rest', rest: m }}
+                    crop={FACE_CROP}
+                    label={formatMouthLabel(m)}
+                    onClick={() => onSelectPatch({ mouthMode: 'rest', rest: m })}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
 
-          {bundle.capabilities.mouthCharts.map((set) => (
+          {caps.mouthCharts.map((set) => (
             <section key={set} className="space-y-3">
               <h2 className="text-sm font-semibold text-slate-200">
                 Fonemas Lip-Sync · {set}
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-3">
-                {RIG_CONSTANTS.letters.map((letter) => (
+                {letterOptions.map((letter) => (
                   <ThumbTile
                     key={`${set}-${letter}`}
                     bundle={bundle}
@@ -610,7 +669,7 @@ export function ExpressionMatrixView({
 
       {tab === 'eyes' && (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
-          {RIG_CONSTANTS.eyes.map((eye) => (
+          {eyeOptions.map((eye) => (
             <ThumbTile
               key={eye}
               bundle={bundle}
@@ -626,7 +685,7 @@ export function ExpressionMatrixView({
 
       {tab === 'brows' && (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
-          {RIG_CONSTANTS.brows.map((brow) => (
+          {browOptions.map((brow) => (
             <ThumbTile
               key={brow}
               bundle={bundle}
@@ -645,7 +704,7 @@ export function ExpressionMatrixView({
       {tab === 'turn' && (
         <div className="space-y-4">
           <p className="text-xs text-slate-400">
-            Inspección comparativa de tus poses clave actuales ({ang === 'fr' ? 'Cabeza Frontal 0' : 'Cabeza 3/4'}) con la expresión activa.
+            Inspección comparativa de tus poses clave actuales ({HEAD_ANGLE_LABELS[ang]}) con la expresión activa.
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-3 md:grid-cols-5 gap-3">
             {[-1, -0.5, 0, 0.5, 1].map((yVal) => (

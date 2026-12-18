@@ -1,20 +1,27 @@
 import {
   BODY_SLOT_META,
+  getBodyPoseKeys,
   getHeadAxisKeys,
   HEAD_ANGLE_LABELS,
   HEAD_SLOT_META,
+  neutralBodyMap,
+  neutralHeadMap,
 } from './defaultProfiles';
 import { getEffectiveHeadZOrder } from './renderer';
 import {
   computeTransformedBounds,
   evaluateBodySlot,
+  evaluateCustomBodySlot,
+  evaluateCustomHeadSlot,
   evaluateHeadSlot,
   getPivotPointPx,
+  NEUTRAL_TRANSFORM,
   PIVOT_LABELS,
   pivotLocalFraction,
 } from './interpolation';
 import type {
   BodySlotId,
+  CustomRigSlotDef,
   HeadAngle,
   HeadSlotId,
   KeyExtreme,
@@ -29,7 +36,7 @@ import type {
 
 export type ExportTargetPreset =
   | { kind: 'head'; ang: HeadAngle; axis: 'yaw' | 'pitch'; extreme: KeyExtreme }
-  | { kind: 'body'; extreme: KeyExtreme }
+  | { kind: 'body'; ang?: HeadAngle; extreme: KeyExtreme }
   | { kind: 'live'; ang: HeadAngle; yaw: number; pitch: number; bodyTurn: number };
 
 const FACE_BLOCK_Z_ORDER: HeadSlotId[] = [
@@ -100,7 +107,7 @@ function getHeadSlotBoundsInPsd(
 
   const internalPath = pathMap[slot];
   const node = bundle.nodes[internalPath];
-  const unshiftX = -bundle.centerOffsetX; // restore exact PSD X coordinates
+  const unshiftX = -(bundle.rigDefinition?.viewAnchors?.centerOffsetX ?? bundle.centerOffsetX); // restore exact PSD X coordinates
 
   if (!node) {
     return {
@@ -124,20 +131,42 @@ function getHeadSlotBoundsInPsd(
 
 function getBodySlotBoundsInPsd(
   bundle: RigAssetBundle,
-  slot: BodySlotId
+  slot: BodySlotId,
+  ang: HeadAngle = 'q3'
 ): { bounds: LayerBounds; internalPath: string; psdPath: string | null } {
-  const pathMap: Record<BodySlotId, string> = {
-    torso: 'Body/Torso/Base',
-    torsoShadow: 'Body/Torso/Shadow',
-    armRight: 'Body/Right-Arm-Behind/Resting-Down-0°',
-    armLeft: 'Body/Left-Arm-Front/Palm-Up-45°',
-    legs: 'Body/Legs-S',
-    neckBody: 'Aren/Neck/Shirt-Front',
+  const pfx =
+    ang === 'fr'
+      ? 'Frt'
+      : ang === 'profile'
+        ? 'Prof'
+        : ang === 'back34'
+          ? 'Back34'
+          : ang === 'back0'
+            ? 'Back0'
+            : 'Aren';
+  const legsSharedPath =
+    ang === 'fr'
+      ? 'Body/Legs-F'
+      : ang === 'profile'
+        ? 'Body/Legs-Side'
+        : ang === 'back34'
+          ? 'Body/Legs-Back-3Q'
+          : ang === 'back0'
+            ? 'Body/Legs-Back-0'
+            : 'Body/Legs-S';
+  const pathMap: Record<BodySlotId, string[]> = {
+    torso: [`${pfx}/Body/Torso/Base`, 'Body/Torso/Base'],
+    torsoShadow: [`${pfx}/Body/Torso/Shadow`, 'Body/Torso/Shadow'],
+    armRight: [`${pfx}/Body/Right-Arm-Behind/Resting-Down-0°`, 'Body/Right-Arm-Behind/Resting-Down-0°'],
+    armLeft: [`${pfx}/Body/Left-Arm-Front/Palm-Up-45°`, 'Body/Left-Arm-Front/Palm-Up-45°'],
+    legs: [`${pfx}/${legsSharedPath}`, legsSharedPath, 'Body/Legs-S', 'Body/Legs-F'],
+    neckBody: [`${pfx}/Neck/Shirt-Front`, 'Shared/Neck/Shirt-Front', 'Aren/Neck/Shirt-Front'],
   };
 
-  const internalPath = pathMap[slot];
+  const candidates = pathMap[slot];
+  const internalPath = candidates.find((p) => Boolean(bundle.nodes[p])) || candidates[candidates.length - 1];
   const node = bundle.nodes[internalPath];
-  const unshiftX = -bundle.centerOffsetX;
+  const unshiftX = -(bundle.rigDefinition?.viewAnchors?.centerOffsetX ?? bundle.centerOffsetX);
 
   if (!node) {
     return {
@@ -156,6 +185,48 @@ function getBodySlotBoundsInPsd(
     },
     internalPath,
     psdPath: node.sourcePath || bundle.slotMap[internalPath] || null,
+  };
+}
+
+function getCustomSlotBoundsInPsd(
+  bundle: RigAssetBundle,
+  slotDef: CustomRigSlotDef
+): { bounds: LayerBounds; internalPath: string; psdPath: string | null } {
+  const unshiftX = -(bundle.rigDefinition?.viewAnchors?.centerOffsetX ?? bundle.centerOffsetX);
+  const paths = slotDef.sourcePaths || [];
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let firstRawPath: string | null = null;
+
+  for (const rawPath of paths) {
+    const raw = bundle.rawLayers[rawPath];
+    if (!raw) continue;
+    if (!firstRawPath) firstRawPath = raw.path;
+    if (raw.x < minX) minX = raw.x;
+    if (raw.y < minY) minY = raw.y;
+    if (raw.x + raw.w > maxX) maxX = raw.x + raw.w;
+    if (raw.y + raw.h > maxY) maxY = raw.y + raw.h;
+  }
+
+  if (!Number.isFinite(minX)) {
+    return {
+      bounds: { x: 0, y: 0, w: 100, h: 100 },
+      internalPath: `Custom/${slotDef.id}`,
+      psdPath: paths[0] || null,
+    };
+  }
+
+  return {
+    bounds: {
+      x: minX + unshiftX,
+      y: minY,
+      w: maxX - minX,
+      h: maxY - minY,
+    },
+    internalPath: `Custom/${slotDef.id}`,
+    psdPath: firstRawPath,
   };
 }
 
@@ -264,15 +335,25 @@ export function buildPhotoshopPoseExport(
 
   if (target.kind === 'head') {
     const viewLabel = HEAD_ANGLE_LABELS[target.ang];
-    const keyMap = getHeadAxisKeys(profile, target.ang, target.axis)[target.extreme];
+    const axisKeys = getHeadAxisKeys(profile, target.ang, target.axis);
+    const keyMap =
+      target.extreme === 'zero'
+        ? axisKeys.zero || neutralHeadMap()
+        : axisKeys[target.extreme];
+    const customMap = axisKeys.custom?.[target.extreme] || {};
 
-    const val = target.extreme === 'plus1' ? 1 : -1;
+    const val = target.extreme === 'plus1' ? 1 : target.extreme === 'minus1' ? -1 : 0;
     const poseId = `head-${target.ang}-${target.axis}-${target.extreme}`;
-    const poseTitle = `${viewLabel} · ${target.axis === 'yaw' ? 'Giro Horizontal (Yaw)' : 'Inclinación Vertical (Pitch)'} ${val > 0 ? '+1' : '-1'}`;
+    const extremeBadge = val > 0 ? '+1' : val < 0 ? '-1' : '0';
+    const poseTitle = `${viewLabel} · ${target.axis === 'yaw' ? 'Giro Horizontal (Yaw)' : 'Inclinación Vertical (Pitch)'} ${extremeBadge}`;
 
-    const headOrder = getExportHeadZOrder(bundle, profile, target.ang);
+    const headOrder = getExportHeadZOrder(bundle, profile, target.ang).filter(
+      (slot) =>
+        bundle.capabilities.availableHeadSlots.length === 0 ||
+        bundle.capabilities.availableHeadSlots.includes(slot)
+    );
     const layers: PhotoshopTransformEntry[] = headOrder.map((slot, idx) => {
-      const k = keyMap[slot];
+      const k = keyMap[slot] || NEUTRAL_TRANSFORM;
       const { bounds, internalPath, psdPath } = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
       return makeTransformEntry(
         slot,
@@ -295,9 +376,38 @@ export function buildPhotoshopPoseExport(
       );
     });
 
+    const activeCustomHead = bundle.capabilities.customSlots.filter(
+      (c) => c.axisGroup === 'head' && (c.views === 'all' || c.views.includes(target.ang))
+    );
+    activeCustomHead.forEach((cSlot, idx) => {
+      const k = customMap[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
+      const { bounds, internalPath, psdPath } = getCustomSlotBoundsInPsd(bundle, cSlot);
+      layers.push(
+        makeTransformEntry(
+          cSlot.id,
+          `${cSlot.label} (Custom)`,
+          internalPath,
+          psdPath,
+          headOrder.length + idx + 1,
+          bounds,
+          {
+            dx: k.dx,
+            dy: k.dy,
+            scaleX: k.scaleX,
+            scaleY: k.scaleY,
+            rotation: k.rotation,
+            pivot9: k.pivot9,
+          },
+          k.curve,
+          k.midRatio,
+          k.note
+        )
+      );
+    });
+
     return {
       schemaVersion: '1.0.0',
-      exporter: 'Aren Rig Studio',
+      exporter: bundle.rigDefinition.name || 'Rig Studio',
       exportedAt,
       poseId,
       poseTitle,
@@ -317,11 +427,22 @@ export function buildPhotoshopPoseExport(
   }
 
   if (target.kind === 'body') {
-    const keyMap = profile.bodyPose[target.extreme];
-    const val = target.extreme === 'plus1' ? 1 : -1;
-    const layers: PhotoshopTransformEntry[] = BODY_Z_ORDER.map((slot, idx) => {
-      const k = keyMap[slot];
-      const { bounds, internalPath, psdPath } = getBodySlotBoundsInPsd(bundle, slot);
+    const bodyAng = target.ang || 'q3';
+    const bodyKeys = getBodyPoseKeys(profile, bodyAng);
+    const keyMap =
+      target.extreme === 'zero'
+        ? bodyKeys.zero || neutralBodyMap()
+        : bodyKeys[target.extreme];
+    const customMap = bodyKeys.custom?.[target.extreme] || {};
+    const val = target.extreme === 'plus1' ? 1 : target.extreme === 'minus1' ? -1 : 0;
+    const bodyOrder = BODY_Z_ORDER.filter(
+      (slot) =>
+        bundle.capabilities.availableBodySlots.length === 0 ||
+        bundle.capabilities.availableBodySlots.includes(slot)
+    );
+    const layers: PhotoshopTransformEntry[] = bodyOrder.map((slot, idx) => {
+      const k = keyMap[slot] || NEUTRAL_TRANSFORM;
+      const { bounds, internalPath, psdPath } = getBodySlotBoundsInPsd(bundle, slot, bodyAng);
       return makeTransformEntry(
         slot,
         BODY_SLOT_META[slot].label,
@@ -343,13 +464,43 @@ export function buildPhotoshopPoseExport(
       );
     });
 
+    const activeCustomBody = bundle.capabilities.customSlots.filter(
+      (c) => c.axisGroup === 'body' && (c.views === 'all' || c.views.includes(bodyAng))
+    );
+    activeCustomBody.forEach((cSlot, idx) => {
+      const k = customMap[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
+      const { bounds, internalPath, psdPath } = getCustomSlotBoundsInPsd(bundle, cSlot);
+      layers.push(
+        makeTransformEntry(
+          cSlot.id,
+          `${cSlot.label} (Custom)`,
+          internalPath,
+          psdPath,
+          bodyOrder.length + idx + 1,
+          bounds,
+          {
+            dx: k.dx,
+            dy: k.dy,
+            scaleX: k.scaleX,
+            scaleY: k.scaleY,
+            rotation: k.rotation,
+            pivot9: k.pivot9,
+          },
+          k.curve,
+          k.midRatio,
+          k.note
+        )
+      );
+    });
+
+    const extremeBadge = val > 0 ? '+1' : val < 0 ? '-1' : '0';
     return {
       schemaVersion: '1.0.0',
-      exporter: 'Aren Rig Studio',
+      exporter: bundle.rigDefinition.name || 'Rig Studio',
       exportedAt,
-      poseId: `body-pose-${target.extreme}`,
-      poseTitle: `Cuerpo Completo · Giro Corporal ${val > 0 ? '+1' : '-1'}`,
-      characterView: 'Full Body',
+      poseId: `body-pose-${bodyAng}-${target.extreme}`,
+      poseTitle: `${HEAD_ANGLE_LABELS[bodyAng]} · Giro Corporal ${extremeBadge}`,
+      characterView: HEAD_ANGLE_LABELS[bodyAng],
       axis: 'body',
       targetValue: val,
       psdCanvas: {
@@ -368,7 +519,11 @@ export function buildPhotoshopPoseExport(
   const viewLabel = HEAD_ANGLE_LABELS[target.ang];
   const yawKeys = getHeadAxisKeys(profile, target.ang, 'yaw');
   const pitchKeys = getHeadAxisKeys(profile, target.ang, 'pitch');
-  const headOrder = getExportHeadZOrder(bundle, profile, target.ang);
+  const headOrder = getExportHeadZOrder(bundle, profile, target.ang).filter(
+    (slot) =>
+      bundle.capabilities.availableHeadSlots.length === 0 ||
+      bundle.capabilities.availableHeadSlots.includes(slot)
+  );
 
   const headLayers: PhotoshopTransformEntry[] = headOrder.map((slot, idx) => {
     const ev = evaluateHeadSlot(slot, target.yaw, target.pitch, yawKeys, pitchKeys);
@@ -386,19 +541,79 @@ export function buildPhotoshopPoseExport(
     );
   });
 
-  const bodyLayers: PhotoshopTransformEntry[] = BODY_Z_ORDER.map((slot, idx) => {
-    const ev = evaluateBodySlot(slot, target.bodyTurn, profile.bodyPose);
-    const { bounds, internalPath, psdPath } = getBodySlotBoundsInPsd(bundle, slot);
+  const activeCustomHead = bundle.capabilities.customSlots.filter(
+    (c) => c.axisGroup === 'head' && (c.views === 'all' || c.views.includes(target.ang))
+  );
+  activeCustomHead.forEach((cSlot, idx) => {
+    const ev = evaluateCustomHeadSlot(
+      cSlot.id,
+      target.yaw,
+      target.pitch,
+      yawKeys.custom,
+      pitchKeys.custom,
+      cSlot.defaultPivot9
+    );
+    const { bounds, internalPath, psdPath } = getCustomSlotBoundsInPsd(bundle, cSlot);
+    headLayers.push(
+      makeTransformEntry(
+        cSlot.id,
+        `${cSlot.label} (Custom)`,
+        internalPath,
+        psdPath,
+        headOrder.length + idx + 1,
+        bounds,
+        ev,
+        'smoothstep',
+        0.5
+      )
+    );
+  });
+
+  const liveBodyKeys = getBodyPoseKeys(profile, target.ang);
+  const bodyOrder = BODY_Z_ORDER.filter(
+    (slot) =>
+      bundle.capabilities.availableBodySlots.length === 0 ||
+      bundle.capabilities.availableBodySlots.includes(slot)
+  );
+  const bodyLayers: PhotoshopTransformEntry[] = bodyOrder.map((slot, idx) => {
+    const ev = evaluateBodySlot(slot, target.bodyTurn, liveBodyKeys);
+    const { bounds, internalPath, psdPath } = getBodySlotBoundsInPsd(bundle, slot, target.ang);
     return makeTransformEntry(
       slot,
       BODY_SLOT_META[slot].label,
       internalPath,
       psdPath,
-      headOrder.length + idx + 1,
+      headLayers.length + idx + 1,
       bounds,
       ev,
       'smoothstep',
       0.5
+    );
+  });
+
+  const activeCustomBody = bundle.capabilities.customSlots.filter(
+    (c) => c.axisGroup === 'body' && (c.views === 'all' || c.views.includes(target.ang))
+  );
+  activeCustomBody.forEach((cSlot, idx) => {
+    const ev = evaluateCustomBodySlot(
+      cSlot.id,
+      target.bodyTurn,
+      liveBodyKeys.custom,
+      cSlot.defaultPivot9
+    );
+    const { bounds, internalPath, psdPath } = getCustomSlotBoundsInPsd(bundle, cSlot);
+    bodyLayers.push(
+      makeTransformEntry(
+        cSlot.id,
+        `${cSlot.label} (Custom)`,
+        internalPath,
+        psdPath,
+        headLayers.length + bodyOrder.length + idx + 1,
+        bounds,
+        ev,
+        'smoothstep',
+        0.5
+      )
     );
   });
 
@@ -411,7 +626,7 @@ export function buildPhotoshopPoseExport(
 
   return {
     schemaVersion: '1.0.0',
-    exporter: 'Aren Rig Studio',
+    exporter: bundle.rigDefinition.name || 'Rig Studio',
     exportedAt,
     poseId: `live-snapshot-${target.ang}`,
     poseTitle: `Pose Interpolada Actual (${viewLabel} · Yaw ${round2(target.yaw)} / Pitch ${round2(target.pitch)} / Body ${round2(target.bodyTurn)})`,

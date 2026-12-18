@@ -4,78 +4,374 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
+  ChevronRight,
   Copy,
+  Eye,
+  FileImage,
   FileUp,
-  RotateCcw,
+  Folder,
+  FolderOpen,
+  Layers,
+  Plus,
+  Save,
   Search,
+  Sliders,
+  Sparkles,
+  Trash2,
+  UserPlus,
 } from 'lucide-react';
-import { useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { DEFAULT_EXPRESSION, HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
+import {
+  autoDetectVariantFolders,
+  detectNestedBrowInEyesWarning,
+  formatParsedTokensLabel,
+  getPsdFolders,
+  parseLayerNomenclature,
+  scanEyeFolder,
+  scanMouthFolder,
+  scanSimpleFolder,
+} from '../rig/nomenclature';
 import {
   buildPsdFolderChecklistText,
   isBlueprintItemDetected,
   PSD_BLUEPRINT_TIERS,
 } from '../rig/psdBlueprint';
+import { downloadOfficialPsdTemplate } from '../rig/psdTemplateGenerator';
 import {
+  buildPsdTreeFromRawLayers,
+  buildThumbnailsMap,
+  evaluateCharacterReadiness,
   importPsdFile,
-  rebuildBundleWithCustomSlotMap,
+  rebuildBundleWithDefinition,
+  type PsdImportMode,
   type PsdImportResult,
+  type PsdTreeNode,
 } from '../rig/psdImporter';
-import { getCanonicalSlots } from '../rig/rigLoader';
-import type { RigAssetBundle } from '../types/rig';
+import { paintRigStage } from '../rig/renderer';
+import { autoComputePivotsFromNodes, getCanonicalSlots } from '../rig/rigLoader';
+import type {
+  CameraViewId,
+  CustomRigSlotDef,
+  CustomSlotDepth,
+  CustomSlotParent,
+  ExpressionState,
+  HeadAngle,
+  Pivot9,
+  RigAssetBundle,
+  RigDefinition,
+  RigPoseProfile,
+  VariantGroupAssignments,
+} from '../types/rig';
 
 interface PsdImporterViewProps {
-  bundle: RigAssetBundle;
-  defaultBundle: RigAssetBundle | null;
+  bundle: RigAssetBundle | null;
+  activeCharacterId: string;
+  profile: RigPoseProfile;
   lastImport: PsdImportResult | null;
   onImportComplete: (result: PsdImportResult) => void;
-  onUpdateSlotMap: (newBundle: RigAssetBundle, newSlotMap: Record<string, string>) => void;
-  onRestoreDefaultAren: () => void;
+  onUpdateBundleAndDef: (nextBundle: RigAssetBundle) => void;
+  onSaveCharacter: (
+    name: string,
+    mode: PsdImportMode,
+    bundleToSave: RigAssetBundle
+  ) => Promise<void>;
   onReturnToStudio: () => void;
 }
 
+type CenterTab = 'base' | 'variants' | 'custom';
+
 const FILTER_CATEGORIES = [
   'Todas',
-  'Cabeza 3/4',
-  'Cabeza Frontal (0)',
-  'Perfil 90° (Opcional)',
-  'Espalda 3/4 (Opcional)',
-  'Espalda 0 (Opcional)',
-  'Cuerpo',
+  'Vista 3/4',
+  'Vista Frontal (0)',
+  'Vista Perfil 90° (Opcional)',
+  'Vista Espalda 3/4 (Opcional)',
+  'Vista Espalda 0 (Opcional)',
+  'Cuerpo Compartido (Shared)',
   'Brazos, Manos y Reacciones',
 ] as const;
 
+const PARENT_OPTIONS: Array<{ id: CustomSlotParent; label: string; defaultAxis: 'head' | 'body' }> = [
+  { id: 'headBase', label: 'Cabeza Base (headBase)', defaultAxis: 'head' },
+  { id: 'frontHair', label: 'Cabello Frontal (frontHair)', defaultAxis: 'head' },
+  { id: 'faceGroup', label: 'Bloque Facial (faceGroup)', defaultAxis: 'head' },
+  { id: 'neck', label: 'Cuello (neck)', defaultAxis: 'head' },
+  { id: 'torso', label: 'Torso (torso)', defaultAxis: 'body' },
+  { id: 'armRight', label: 'Brazo Derecho (armRight)', defaultAxis: 'body' },
+  { id: 'armLeft', label: 'Brazo Izquierdo (armLeft)', defaultAxis: 'body' },
+  { id: 'legs', label: 'Piernas (legs)', defaultAxis: 'body' },
+  { id: 'root', label: 'Raíz del Personaje (root)', defaultAxis: 'body' },
+];
+
+const DEPTH_OPTIONS: Array<{ id: CustomSlotDepth; label: string }> = [
+  { id: 'frontMost', label: 'Encima de todo (Front Most)' },
+  { id: 'aboveParent', label: 'Encima del padre (Above Parent)' },
+  { id: 'behindParent', label: 'Detrás del padre (Behind Parent)' },
+  { id: 'backMost', label: 'Detrás de todo (Back Most)' },
+];
+
+const VIEW_OPTIONS: Array<{ id: HeadAngle; label: string }> = [
+  { id: 'q3', label: '3/4' },
+  { id: 'fr', label: 'Frontal 0' },
+  { id: 'profile', label: 'Perfil 90°' },
+  { id: 'back34', label: 'Espalda 3/4' },
+  { id: 'back0', label: 'Espalda 0' },
+];
+
+const VARIANT_CARDS: Array<{
+  field: keyof VariantGroupAssignments;
+  title: string;
+  subtitle: string;
+  kind: 'mouth' | 'eye' | 'simple';
+}> = [
+  {
+    field: 'mouthFolder',
+    title: 'Bocas (Mouth & Lip-Sync)',
+    subtitle: 'Carpeta con bocas de reposo y/o subcarpetas A–H (Neutral, Smirk, Angry...)',
+    kind: 'mouth',
+  },
+  {
+    field: 'eyesLeftFolder',
+    title: 'Ojo Izquierdo (Eye-Left)',
+    subtitle: 'En Frontal se duplica y espeja al ojo derecho si falta Eye-Right; en 3/4 es el ojo cercano',
+    kind: 'eye',
+  },
+  {
+    field: 'eyesRightFolder',
+    title: 'Ojo Derecho (Eye-Right · Opcional)',
+    subtitle: 'Solo si Frontal es asimétrico o para ojo lejano propio en 3/4; vacío = espejado en Frontal',
+    kind: 'eye',
+  },
+  {
+    field: 'browsLeftFolder',
+    title: 'Ceja Izquierda (Brow-Left · Fuera de Ojos)',
+    subtitle: 'Carpeta hermana fuera de Eye-Left: Neutral, Raised, Furrowed, Downward, Upward...',
+    kind: 'simple',
+  },
+  {
+    field: 'browsRightFolder',
+    title: 'Ceja Derecha (Brow-Right · Opcional)',
+    subtitle: 'Si queda vacío en Frontal, hereda y espeja Brow-Left automáticamente',
+    kind: 'simple',
+  },
+  {
+    field: 'armsLeftBehindFolder',
+    title: 'Brazo Izquierdo · Detrás (Arm-Left-Under)',
+    subtitle: 'Poses de brazo izquierdo detrás del torso',
+    kind: 'simple',
+  },
+  {
+    field: 'armsLeftFrontFolder',
+    title: 'Brazo Izquierdo · Delante (Arm-Left-Over)',
+    subtitle: 'Poses de brazo izquierdo delante del torso',
+    kind: 'simple',
+  },
+  {
+    field: 'armsRightBehindFolder',
+    title: 'Brazo Derecho · Detrás (Arm-Right-Under)',
+    subtitle: 'Poses de brazo derecho detrás del torso',
+    kind: 'simple',
+  },
+  {
+    field: 'armsRightFrontFolder',
+    title: 'Brazo Derecho · Delante (Arm-Right-Over)',
+    subtitle: 'Poses de brazo derecho delante del torso',
+    kind: 'simple',
+  },
+  {
+    field: 'handsLeftFolder',
+    title: 'Manos Izquierdas (Opcional)',
+    subtitle: 'Manos intercambiables; si no hay carpeta, se asume mano unida al antebrazo',
+    kind: 'simple',
+  },
+  {
+    field: 'handsRightFolder',
+    title: 'Manos Derechas (Opcional)',
+    subtitle: 'Manos intercambiables derechas (opcional)',
+    kind: 'simple',
+  },
+];
+
 export function PsdImporterView({
   bundle,
-  defaultBundle,
+  activeCharacterId,
+  profile,
   lastImport,
   onImportComplete,
-  onUpdateSlotMap,
-  onRestoreDefaultAren,
+  onUpdateBundleAndDef,
+  onSaveCharacter,
   onReturnToStudio,
 }: PsdImporterViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
   const [dragging, setDragging] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [savingChar, setSavingChar] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState('');
-  const [filterCat, setFilterCat] = useState<string>('Todas');
-  const [fallbackToBase, setFallbackToBase] = useState(true);
-  const [showBlueprint, setShowBlueprint] = useState(false);
-  const [copiedTree, setCopiedTree] = useState(false);
 
-  const rawPaths = useMemo(
-    () => Object.keys(bundle.rawLayers).sort((a, b) => a.localeCompare(b)),
-    [bundle.rawLayers]
+  const [importMode, setImportMode] = useState<PsdImportMode>(
+    !bundle || !activeCharacterId ? 'new_character' : 'update_current'
+  );
+  const [characterNameInput, setCharacterNameInput] = useState<string>(
+    bundle?.rigDefinition.name || 'Nuevo Personaje'
   );
 
+  const [centerTab, setCenterTab] = useState<CenterTab>('base');
+  const [slotSearch, setSlotSearch] = useState('');
+  const [filterCat, setFilterCat] = useState<string>('Todas');
+  const [showAnchors, setShowAnchors] = useState(false);
+  const [showBlueprint, setShowBlueprint] = useState(!bundle);
+  const [copiedTree, setCopiedTree] = useState(false);
+
+  // Tree state
+  const [treeSearch, setTreeSearch] = useState('');
+  const [treeOnlyUnassigned, setTreeOnlyUnassigned] = useState(false);
+  const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
+  const [selectedTreeNode, setSelectedTreeNode] = useState<{
+    type: 'folder' | 'layer';
+    path: string;
+    name: string;
+  } | null>(null);
+
+  // Custom slot builder state
+  const [customLabel, setCustomLabel] = useState('');
+  const [customSourceKind, setCustomSourceKind] = useState<'layer' | 'folder'>('layer');
+  const [customSourcePath, setCustomSourcePath] = useState('');
+  const [customParent, setCustomParent] = useState<CustomSlotParent>('headBase');
+  const [customAxis, setCustomAxis] = useState<'head' | 'body'>('head');
+  const [customDepth, setCustomDepth] = useState<CustomSlotDepth>('aboveParent');
+  const [customViewsMode, setCustomViewsMode] = useState<'all' | 'subset'>('all');
+  const [customSelectedViews, setCustomSelectedViews] = useState<HeadAngle[]>(['q3', 'fr']);
+  const [customPivot9, setCustomPivot9] = useState<Pivot9>('middle-center');
+
+  // Assembled Live Preview state
+  const [previewAng, setPreviewAng] = useState<HeadAngle>('fr');
+  const [previewCam, setPreviewCam] = useState<CameraViewId>('bust');
+  const [previewBlink, setPreviewBlink] = useState(false);
+  const [previewOpenMouth, setPreviewOpenMouth] = useState(false);
+  const [previewFlipX, setPreviewFlipX] = useState(false);
+
+  useEffect(() => {
+    setCharacterNameInput(bundle?.rigDefinition.name || 'Nuevo Personaje');
+    if (!bundle) {
+      setImportMode('new_character');
+      setShowBlueprint(true);
+    }
+  }, [bundle?.rigDefinition.id, bundle?.rigDefinition.name, bundle]);
+
+  // Ensure previewAng points to an available view
+  useEffect(() => {
+    if (!bundle) return;
+    const caps = bundle.capabilities;
+    if (previewAng === 'q3' && !caps.hasQ3 && caps.hasFront) setPreviewAng('fr');
+    else if (previewAng === 'fr' && !caps.hasFront && caps.hasQ3) setPreviewAng('q3');
+    else if (previewAng === 'profile' && !caps.hasProfile) setPreviewAng(caps.hasFront ? 'fr' : 'q3');
+    else if (previewAng === 'back34' && !caps.hasBack34) setPreviewAng(caps.hasFront ? 'fr' : 'q3');
+    else if (previewAng === 'back0' && !caps.hasBack0) setPreviewAng(caps.hasFront ? 'fr' : 'q3');
+  }, [bundle, previewAng]);
+
+  const thumbnails = useMemo(() => {
+    if (!bundle) return {};
+    if (lastImport && lastImport.rawLayers === bundle.rawLayers && Object.keys(lastImport.thumbnails).length > 0) {
+      return lastImport.thumbnails;
+    }
+    return buildThumbnailsMap(bundle.rawImages);
+  }, [lastImport, bundle]);
+
+  const tree = useMemo<PsdTreeNode[]>(() => {
+    if (!bundle) return [];
+    if (lastImport && lastImport.rawLayers === bundle.rawLayers && lastImport.tree.length > 0) {
+      return lastImport.tree;
+    }
+    return buildPsdTreeFromRawLayers(bundle.rawLayers, thumbnails);
+  }, [lastImport, bundle, thumbnails]);
+
+  const psdFolders = useMemo(
+    () => (bundle ? getPsdFolders(bundle.rawLayers) : []),
+    [bundle]
+  );
+  const rawPaths = useMemo(
+    () => (bundle ? Object.keys(bundle.rawLayers).sort((a, b) => a.localeCompare(b)) : []),
+    [bundle]
+  );
+
+  const nestedBrowWarnings = useMemo<string[]>(() => {
+    if (!bundle) return [];
+    const vf = bundle.rigDefinition.variantFolders;
+    const paths = new Set<string>();
+    const eyeFolders = [vf.eyesLeftFolder, vf.eyesRightFolder].filter(
+      (f): f is string => Boolean(f)
+    );
+    for (const rp of Object.keys(bundle.rawLayers)) {
+      const segs = rp.toLowerCase().split('/');
+      const hasBrowLeaf = segs.some(
+        (s) => s === 'brow' || s === 'brows' || s === 'eyebrow' || s === 'eyebrows' || s === 'ceja' || s === 'cejas'
+      );
+      if (!hasBrowLeaf) continue;
+      const underAssignedEye =
+        (vf.eyesLeftFolder &&
+          detectNestedBrowInEyesWarning(bundle.rawLayers, vf.eyesLeftFolder) &&
+          rp.startsWith(`${vf.eyesLeftFolder}/`)) ||
+        (vf.eyesRightFolder &&
+          detectNestedBrowInEyesWarning(bundle.rawLayers, vf.eyesRightFolder) &&
+          rp.startsWith(`${vf.eyesRightFolder}/`));
+      const underEyeSeg = segs
+        .slice(0, -1)
+        .some((s) => s === 'eye' || s === 'eyes' || s === 'eye-left' || s === 'eye-right' || s === 'ojo' || s === 'ojos');
+      if (underAssignedEye || underEyeSeg || eyeFolders.some((ef) => rp.startsWith(`${ef}/`))) {
+        paths.add(rp);
+      }
+    }
+    return Array.from(paths);
+  }, [bundle]);
+
   const canonicalSlots = useMemo(
-    () => getCanonicalSlots(bundle.centerOffsetX),
-    [bundle.centerOffsetX]
+    () =>
+      bundle
+        ? getCanonicalSlots(
+            bundle.centerOffsetX,
+            bundle.rigDefinition.viewAnchors.q3FarEarOffsetX
+          )
+        : [],
+    [bundle]
+  );
+
+  // Set of raw layer paths currently consumed by slotMap, variantFolders, or customSlots
+  const assignedRawPathSet = useMemo(() => {
+    const used = new Set<string>();
+    if (!bundle) return used;
+    Object.values(bundle.slotMap).forEach((p) => {
+      if (p) used.add(p);
+    });
+    const vf = bundle.rigDefinition.variantFolders;
+    const folderPrefixes = Object.values(vf).filter((v): v is string => Boolean(v));
+    for (const rp of rawPaths) {
+      if (folderPrefixes.some((fp) => rp.startsWith(`${fp}/`))) {
+        used.add(rp);
+      }
+    }
+    for (const cs of bundle.rigDefinition.customSlots) {
+      cs.sourcePaths.forEach((sp) => used.add(sp));
+    }
+    return used;
+  }, [bundle, rawPaths]);
+
+  const unassignedRawPaths = useMemo(
+    () => rawPaths.filter((rp) => !assignedRawPathSet.has(rp)),
+    [rawPaths, assignedRawPathSet]
+  );
+
+  const readiness = useMemo(
+    () => (bundle ? evaluateCharacterReadiness(bundle) : null),
+    [bundle]
   );
 
   const filteredSlots = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    if (!bundle) return [];
+    const q = slotSearch.trim().toLowerCase();
     return canonicalSlots.filter((s) => {
       if (filterCat !== 'Todas' && s.category !== filterCat) return false;
       if (!q) return true;
@@ -86,21 +382,44 @@ export function PsdImporterView({
         mapped.toLowerCase().includes(q)
       );
     });
-  }, [canonicalSlots, filterCat, search, bundle.slotMap]);
+  }, [canonicalSlots, filterCat, slotSearch, bundle]);
 
-  const coreSlots = useMemo(
-    () => canonicalSlots.filter((s) => !s.optional),
-    [canonicalSlots]
-  );
+  // Paint Live Preview Canvas
+  useEffect(() => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas || !bundle) return;
+    const caps = bundle.capabilities;
+    const closedEye = caps.closedEyeStates[0] || caps.eyeStates[0] || 'Closed';
+    const openEye =
+      caps.eyeStates.find((st) => !caps.closedEyeStates.includes(st)) ||
+      caps.eyeStates[0] ||
+      'Open';
+    const eyeState = previewBlink ? closedEye : openEye;
 
-  const matchedCoreCount = useMemo(
-    () =>
-      coreSlots.filter((s) => {
-        const mapped = bundle.slotMap[s.internalPath];
-        return Boolean(mapped && bundle.rawLayers[mapped]);
-      }).length,
-    [coreSlots, bundle.slotMap, bundle.rawLayers]
-  );
+    const previewExpr: ExpressionState = {
+      ...DEFAULT_EXPRESSION,
+      ang: previewAng,
+      view: previewCam,
+      eyeR: eyeState,
+      eyeL: eyeState,
+      browR: caps.browStates[0] || 'Neutral',
+      browL: caps.browStates[0] || 'Neutral',
+      rest: caps.restingMouths[0] || 'Neutral',
+      letter: caps.mouthLetters.includes('D') ? 'D' : caps.mouthLetters[0] || 'A',
+      mouthMode:
+        previewOpenMouth && caps.mouthCharts.length > 0
+          ? caps.mouthCharts[0]
+          : 'rest',
+      armR: caps.armPosesRight[0]?.id || 'B.rest',
+      armL: caps.armPosesLeft[0]?.id || 'F.rest',
+      flipX: previewFlipX,
+    };
+
+    paintRigStage(canvas, bundle, previewExpr, profile, {
+      view: previewCam,
+      showGizmo: false,
+    });
+  }, [bundle, profile, previewAng, previewCam, previewBlink, previewOpenMouth, previewFlipX]);
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
@@ -109,13 +428,25 @@ export function PsdImporterView({
       return;
     }
     setError(null);
+    setSaveFeedback(null);
     setLoading(true);
     try {
-      const result = await importPsdFile(
-        file,
-        bundle,
-        fallbackToBase ? defaultBundle : null
-      );
+      const effectiveMode: PsdImportMode = bundle ? importMode : 'new_character';
+      const cleanName =
+        effectiveMode === 'new_character'
+          ? characterNameInput !== 'Nuevo Personaje' && characterNameInput.trim()
+            ? characterNameInput.trim()
+            : file.name.replace(/\.psd$/i, '')
+          : characterNameInput.trim() || bundle?.rigDefinition.name || file.name.replace(/\.psd$/i, '');
+
+      const result = await importPsdFile(file, {
+        mode: effectiveMode,
+        characterName: cleanName,
+        previousBundle: effectiveMode === 'update_current' ? bundle : null,
+        fallbackBaseBundle: null,
+      });
+
+      setCharacterNameInput(result.characterName);
       onImportComplete(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al procesar el archivo PSD.');
@@ -130,15 +461,159 @@ export function PsdImporterView({
     handleFile(e.dataTransfer.files?.[0]);
   };
 
+  const applyDefinitionUpdate = (
+    nextDef: RigDefinition,
+    nextSlotMap: Record<string, string> = bundle?.slotMap || {}
+  ) => {
+    if (!bundle) return;
+    const rebuilt = rebuildBundleWithDefinition(bundle, nextSlotMap, nextDef);
+    onUpdateBundleAndDef(rebuilt);
+  };
+
   const handleRemapChange = (internalPath: string, newRawPath: string) => {
+    if (!bundle) return;
     const nextMap = { ...bundle.slotMap };
     if (newRawPath === '') {
       delete nextMap[internalPath];
     } else {
       nextMap[internalPath] = newRawPath;
     }
-    const rebuilt = rebuildBundleWithCustomSlotMap(bundle, nextMap);
-    onUpdateSlotMap(rebuilt, nextMap);
+    applyDefinitionUpdate(bundle.rigDefinition, nextMap);
+  };
+
+  const handleVariantFolderChange = (
+    field: keyof VariantGroupAssignments,
+    folderPath: string
+  ) => {
+    if (!bundle) return;
+    const nextVf: VariantGroupAssignments = { ...bundle.rigDefinition.variantFolders };
+    if (!folderPath) {
+      delete nextVf[field];
+    } else {
+      nextVf[field] = folderPath;
+    }
+    applyDefinitionUpdate({
+      ...bundle.rigDefinition,
+      variantFolders: nextVf,
+    });
+  };
+
+  const handleAutoDetectVariants = () => {
+    if (!bundle) return;
+    const detected = autoDetectVariantFolders(bundle.rawLayers);
+    applyDefinitionUpdate({
+      ...bundle.rigDefinition,
+      variantFolders: {
+        ...bundle.rigDefinition.variantFolders,
+        ...detected,
+      },
+    });
+  };
+
+  const handleAutoComputePivots = () => {
+    if (!bundle) return;
+    const computed = autoComputePivotsFromNodes(
+      bundle.nodes,
+      bundle.canvasWidth,
+      bundle.canvasHeight
+    );
+    applyDefinitionUpdate({
+      ...bundle.rigDefinition,
+      headPivot: computed.headPivot,
+      neckPivot: computed.neckPivot,
+      bodySquashPivot: computed.bodySquashPivot,
+    });
+  };
+
+  const handleAddCustomSlot = () => {
+    if (!bundle) return;
+    const src = customSourcePath.trim();
+    if (!src) return;
+    let sourcePaths: string[] = [];
+    if (customSourceKind === 'folder') {
+      const prefix = `${src}/`;
+      sourcePaths = Object.values(bundle.rawLayers)
+        .filter((l) => l.path.startsWith(prefix))
+        .sort((a, b) => a.zIndex - b.zIndex)
+        .map((l) => l.path);
+    } else if (bundle.rawLayers[src]) {
+      sourcePaths = [src];
+    }
+
+    if (sourcePaths.length === 0) return;
+
+    const rawName = customLabel.trim() || src.split('/').pop() || 'Custom Layer';
+    const slug = rawName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    const id = `custom_${slug || 'slot'}_${Date.now().toString(36).slice(-4)}`;
+
+    const newSlot: CustomRigSlotDef = {
+      id,
+      label: rawName,
+      parentSlotId: customParent,
+      axisGroup: customAxis,
+      zPosition: customDepth,
+      views:
+        customViewsMode === 'all'
+          ? 'all'
+          : customSelectedViews.length > 0
+            ? customSelectedViews
+            : ['q3'],
+      defaultPivot9: customPivot9,
+      sourcePaths,
+    };
+
+    applyDefinitionUpdate({
+      ...bundle.rigDefinition,
+      customSlots: [...bundle.rigDefinition.customSlots, newSlot],
+    });
+    setCustomLabel('');
+    setCustomSourcePath('');
+  };
+
+  const handleQuickCreateCustomFromLayer = (rawPath: string) => {
+    if (!bundle) return;
+    const layer = bundle.rawLayers[rawPath];
+    if (!layer) return;
+    setCenterTab('custom');
+    setCustomSourceKind('layer');
+    setCustomSourcePath(rawPath);
+    setCustomLabel(layer.name);
+  };
+
+  const handleDeleteCustomSlot = (slotId: string) => {
+    if (!bundle) return;
+    applyDefinitionUpdate({
+      ...bundle.rigDefinition,
+      customSlots: bundle.rigDefinition.customSlots.filter((s) => s.id !== slotId),
+    });
+  };
+
+  const handleSave = async () => {
+    if (!bundle) return;
+    setSavingChar(true);
+    setSaveFeedback(null);
+    setError(null);
+    try {
+      const cleanName = characterNameInput.trim() || bundle.rigDefinition.name || 'Personaje';
+      const updatedBundle = rebuildBundleWithDefinition(
+        bundle,
+        bundle.slotMap,
+        {
+          ...bundle.rigDefinition,
+          name: cleanName,
+        }
+      );
+      await onSaveCharacter(cleanName, importMode, updatedBundle);
+      setSaveFeedback(`Personaje "${cleanName}" guardado en la biblioteca.`);
+      setTimeout(() => setSaveFeedback(null), 3500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo guardar el personaje.');
+    } finally {
+      setSavingChar(false);
+    }
   };
 
   const handleCopyBlueprint = async () => {
@@ -147,51 +622,308 @@ export function PsdImporterView({
     setTimeout(() => setCopiedTree(false), 1800);
   };
 
-  const detectedExtraCount =
-    (bundle.capabilities.hasProfile ? 1 : 0) +
-    (bundle.capabilities.hasBack34 ? 1 : 0) +
-    (bundle.capabilities.hasBack0 ? 1 : 0) +
-    (bundle.capabilities.hasSplitArmsRight || bundle.capabilities.hasSplitArmsLeft ? 1 : 0) +
-    (bundle.capabilities.handsRight.length > 0 || bundle.capabilities.handsLeft.length > 0 ? 1 : 0) +
-    (bundle.capabilities.reactions.length > 0 ? 1 : 0) +
-    bundle.capabilities.armPosesRight.filter((a) => a.isExtra).length +
-    bundle.capabilities.armPosesLeft.filter((a) => a.isExtra).length;
+  const filterTreeNode = (node: PsdTreeNode): PsdTreeNode | null => {
+    const q = treeSearch.trim().toLowerCase();
+    if (node.type === 'layer') {
+      if (treeOnlyUnassigned && assignedRawPathSet.has(node.path)) return null;
+      if (q && !node.path.toLowerCase().includes(q) && !node.name.toLowerCase().includes(q)) {
+        return null;
+      }
+      return node;
+    }
+    const children = (node.children || [])
+      .map(filterTreeNode)
+      .filter((c): c is PsdTreeNode => c !== null);
+    if (children.length === 0) return null;
+    return { ...node, children };
+  };
+
+  const visibleTree = useMemo(
+    () =>
+      tree
+        .map(filterTreeNode)
+        .filter((n): n is PsdTreeNode => n !== null),
+    [tree, treeSearch, treeOnlyUnassigned, assignedRawPathSet]
+  );
+
+  const renderTreeNodes = (nodes: PsdTreeNode[], depth = 0) =>
+    nodes.map((node) => {
+      const isSelected =
+        selectedTreeNode?.path === node.path && selectedTreeNode?.type === node.type;
+      if (node.type === 'folder') {
+        const isOpen =
+          expandedFolders[node.path] !== undefined
+            ? expandedFolders[node.path]
+            : depth < 2 || Boolean(treeSearch);
+        return (
+          <div key={node.id}>
+            <div
+              onClick={() => {
+                setSelectedTreeNode({ type: 'folder', path: node.path, name: node.name });
+                setExpandedFolders((prev) => ({ ...prev, [node.path]: !isOpen }));
+              }}
+              style={{ paddingLeft: `${depth * 12 + 8}px` }}
+              className={`flex items-center gap-1.5 py-1.5 pr-2 text-xs rounded cursor-pointer select-none transition-colors ${
+                isSelected
+                  ? 'bg-blue-600/25 text-blue-200 border border-blue-500/40'
+                  : 'text-slate-300 hover:bg-slate-800/60'
+              }`}
+            >
+              {isOpen ? (
+                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              )}
+              {isOpen ? (
+                <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              ) : (
+                <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              )}
+              <span className="truncate font-medium">{node.name}</span>
+              <span className="ml-auto text-[10px] font-mono tabular-nums text-slate-500">
+                {node.children?.length || 0}
+              </span>
+            </div>
+            {isOpen && node.children && <div>{renderTreeNodes(node.children, depth + 1)}</div>}
+          </div>
+        );
+      }
+
+      const assigned = assignedRawPathSet.has(node.path);
+      const parsedTokens = node.parsedTokens || parseLayerNomenclature(node.path);
+      const tokenSummary = formatParsedTokensLabel(parsedTokens);
+      return (
+        <div
+          key={node.id}
+          onClick={() => setSelectedTreeNode({ type: 'layer', path: node.path, name: node.name })}
+          style={{ paddingLeft: `${depth * 12 + 10}px` }}
+          className={`flex items-center gap-2 py-1 pr-2 text-xs rounded cursor-pointer transition-colors ${
+            isSelected
+              ? 'bg-blue-600/25 text-blue-100 border border-blue-500/40'
+              : 'text-slate-300 hover:bg-slate-800/60'
+          }`}
+        >
+          <div className="w-7 h-7 rounded bg-[#0F172A] border border-slate-700/70 flex items-center justify-center overflow-hidden shrink-0">
+            {node.thumbUrl ? (
+              <img
+                src={node.thumbUrl}
+                alt={node.name}
+                className="max-w-full max-h-full object-contain"
+              />
+            ) : (
+              <FileImage className="w-3.5 h-3.5 text-slate-500" />
+            )}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[11px] font-medium text-slate-200">{node.name}</div>
+            <div className="text-[10px] font-mono tabular-nums text-slate-400 truncate">
+              {node.w}×{node.h}px
+              {tokenSummary ? ` · ${tokenSummary}` : ''}
+            </div>
+          </div>
+          <span
+            title={assigned ? 'Capa asignada al rig' : 'Sin asignar'}
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              assigned ? 'bg-emerald-400' : 'bg-slate-600'
+            }`}
+          />
+        </div>
+      );
+    });
+
+  if (!bundle) {
+    return (
+      <div className="max-w-[1280px] mx-auto px-4 lg:px-6 py-6 space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+          <div>
+            <h1 className="text-lg font-semibold text-slate-100">
+              Importar Personaje (.PSD) · Esquema Oficial
+            </h1>
+            <p className="text-xs text-slate-400 mt-0.5">
+              El espacio inicia vacío. Importa un PSD estructurado con Base Compartida (<span className="font-mono text-slate-200">Shared/</span>) y carpetas de vista (<span className="font-mono text-slate-200">Head-Front/</span>, <span className="font-mono text-slate-200">Head-3Q/</span>, etc.) para comenzar a riggear.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={downloadOfficialPsdTemplate}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-blue-500/50 bg-blue-600/20 hover:bg-blue-600/30 text-blue-200 cursor-pointer whitespace-nowrap"
+            >
+              <FileUp className="w-3.5 h-3.5" />
+              Descargar Plantilla .PSD Oficial
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyBlueprint}
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+            >
+              {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedTree ? 'Plantilla Copiada' : 'Copiar Plantilla de Carpetas'}
+            </button>
+          </div>
+        </div>
+
+        {/* Empty State Dropzone */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={onDrop}
+          className={`rounded-lg border-2 border-dashed p-8 transition-colors flex flex-col md:flex-row items-center justify-between gap-6 ${
+            dragging ? 'border-blue-400 bg-blue-500/10' : 'border-slate-700 bg-[#141C2B]'
+          }`}
+        >
+          <div className="space-y-2 max-w-xl">
+            <div className="text-base font-semibold text-slate-100">
+              Arrastra tu archivo .PSD aquí o selecciónalo desde tu equipo
+            </div>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              La herramienta detecta automáticamente vistas (<span className="font-mono text-slate-200">Head-Front</span>, <span className="font-mono text-slate-200">Head-3Q</span>, <span className="font-mono text-slate-200">Head-Side</span>, <span className="font-mono text-slate-200">Head-Back-3Q</span>, <span className="font-mono text-slate-200">Head-Back-0</span>), clasifica cada capa por <span className="text-slate-200 font-medium">Rol · Lado · Profundidad · Vista</span> y aplica simetría automática en Frontal si omites el ojo, ceja u oreja derecha.
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-2">
+              <label htmlFor="empty-char-name" className="text-xs text-slate-400">
+                Nombre del personaje:
+              </label>
+              <input
+                id="empty-char-name"
+                type="text"
+                value={characterNameInput}
+                onChange={(e) => setCharacterNameInput(e.target.value)}
+                placeholder="Ej. Elena, Kaoru..."
+                className="w-52 px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/80 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+          </div>
+
+          <div className="shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".psd"
+              className="hidden"
+              onChange={(e) => handleFile(e.target.files?.[0])}
+            />
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => fileInputRef.current?.click()}
+              className="flex items-center gap-2 px-5 py-3 text-sm font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <FileUp className="w-4 h-4" />
+              {loading ? 'Leyendo archivo PSD…' : 'Cargar archivo .psd'}
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div className="flex items-center gap-2.5 p-3 rounded-md bg-red-500/10 border border-red-500/30 text-xs text-red-200">
+            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        {/* Full Official PSD Structure Guide */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          <div className="lg:col-span-7 space-y-4">
+            {PSD_BLUEPRINT_TIERS.map((tier) => (
+              <div
+                key={tier.id}
+                className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3"
+              >
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100">{tier.title}</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">{tier.summary}</p>
+                </div>
+                <div className="divide-y divide-slate-800/70 border border-slate-800 rounded-md bg-[#0F172A]/70">
+                  {tier.items.map((item) => (
+                    <div key={item.path} className="p-2.5 space-y-1 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[11px] font-medium text-blue-300 truncate">
+                          {item.path}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          {item.tag}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-300">{item.purpose}</p>
+                      <p className="text-[11px] text-slate-500">{item.economyTip}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="lg:col-span-5 bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-slate-100">
+                Árbol Oficial de Referencia (.PSD)
+              </span>
+              <button
+                type="button"
+                onClick={handleCopyBlueprint}
+                className="text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
+              >
+                {copiedTree ? 'Copiado' : 'Copiar'}
+              </button>
+            </div>
+            <pre className="text-[11px] font-mono text-slate-300 bg-[#0F172A] border border-slate-800 rounded-md p-3 overflow-x-auto leading-relaxed whitespace-pre">
+              {buildPsdFolderChecklistText()}
+            </pre>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const effectiveReadiness = readiness!;
 
   return (
-    <div className="max-w-[1200px] mx-auto px-6 py-6 space-y-6">
-      {/* Header */}
+    <div className="max-w-[1520px] mx-auto px-4 lg:px-6 py-5 space-y-5">
+      {/* Top Header & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">
-            Importar PSD, Orden Z y Estructura del Rig
+          <h1 className="text-lg font-semibold text-slate-100">
+            Importador Visual de PSD &amp; Editor de Rigs Flexibles
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Lee automáticamente el orden Z real del PSD, descubre poses nuevas de brazo, manos divididas, reacciones y vistas Perfil/Espalda si existen en tu archivo.
+          <p className="text-xs text-slate-400 mt-0.5">
+            Clasificación automática por Rol · Lado · Profundidad · Vista, base compartida (<span className="font-mono text-slate-300">Shared/</span>) con overrides por ángulo y simetría Frontal.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
-          {bundle.isPsd && (
-            <button
-              type="button"
-              onClick={onRestoreDefaultAren}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Volver a Aren base
-            </button>
-          )}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowBlueprint((v) => !v)}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-blue-400" />
+            {showBlueprint ? 'Ocultar Guía .PSD' : 'Guía Oficial .PSD'}
+          </button>
+
+          <button
+            type="button"
+            disabled={savingChar}
+            onClick={handleSave}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
+          >
+            <Save className="w-3.5 h-3.5" />
+            {savingChar ? 'Guardando…' : 'Guardar Personaje'}
+          </button>
+
           <button
             type="button"
             onClick={onReturnToStudio}
             className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer whitespace-nowrap"
           >
-            Ver en el Estudio
+            Abrir en Estudio
           </button>
         </div>
       </div>
 
-      {/* Dropzone */}
+      {/* Mode Selection + Dropzone Bar */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -199,37 +931,69 @@ export function PsdImporterView({
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
-        className={`rounded-lg border border-dashed p-6 transition-colors flex flex-col sm:flex-row items-center justify-between gap-4 ${
-          dragging
-            ? 'border-blue-400 bg-blue-500/10'
-            : 'border-slate-700 bg-[#141C2B]'
+        className={`rounded-lg border border-dashed p-4 transition-colors flex flex-col xl:flex-row xl:items-center justify-between gap-4 ${
+          dragging ? 'border-blue-400 bg-blue-500/10' : 'border-slate-700 bg-[#141C2B]'
         }`}
       >
-        <div className="space-y-1 text-center sm:text-left">
-          <div className="text-sm font-semibold text-slate-100">
-            {loading
-              ? 'Extrayendo capas, orden Z y capacidades del .psd…'
-              : 'Arrastra aquí tu archivo .psd actualizado'}
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="inline-flex p-1 rounded-md bg-[#0F172A] border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setImportMode('new_character')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                importMode === 'new_character'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Añadir como nuevo personaje
+            </button>
+            <button
+              type="button"
+              onClick={() => setImportMode('update_current')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                importMode === 'update_current'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Actualizar personaje actual
+            </button>
           </div>
-          <p className="text-xs text-slate-400">
-            Procesamiento local en navegador · Fuente:{' '}
-            <span className="text-slate-200 font-medium">{bundle.sourceName}</span> · Lienzo{' '}
-            <span className="font-mono tabular-nums text-slate-300">
-              {bundle.canvasWidth}×{bundle.canvasHeight}px
-            </span>
-          </p>
-          <label className="inline-flex items-center gap-2 text-xs text-slate-300 pt-1 cursor-pointer">
+
+          <div className="flex items-center gap-2">
+            <label htmlFor="char-name-input" className="text-xs text-slate-400 whitespace-nowrap">
+              Nombre:
+            </label>
             <input
-              type="checkbox"
-              checked={fallbackToBase}
-              onChange={(e) => setFallbackToBase(e.target.checked)}
-              className="rounded border-slate-700 bg-[#0F172A] text-blue-500"
+              id="char-name-input"
+              type="text"
+              value={characterNameInput}
+              onChange={(e) => setCharacterNameInput(e.target.value)}
+              placeholder="Ej. Elena, Kaoru..."
+              className="w-44 px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/80 rounded text-slate-100 focus:outline-none focus:border-blue-500"
             />
-            Conservar capas base de Aren en slots no incluidos en el PSD
-          </label>
+          </div>
+
+          <div className="text-[11px] text-slate-400">
+            {importMode === 'new_character'
+              ? 'Pizarra limpia: solo usará las capas de tu PSD.'
+              : `Actualizando rig «${bundle.rigDefinition.name}».`}
+          </div>
         </div>
 
-        <div>
+        <div className="flex items-center gap-3 shrink-0">
+          <div className="text-right hidden sm:block">
+            <div className="text-xs text-slate-200 font-medium truncate max-w-[200px]">
+              {bundle.sourceName}
+            </div>
+            <div className="text-[11px] font-mono tabular-nums text-slate-400">
+              {bundle.canvasWidth}×{bundle.canvasHeight}px · {rawPaths.length} capas
+            </div>
+          </div>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -244,7 +1008,7 @@ export function PsdImporterView({
             className="flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
           >
             <FileUp className="w-4 h-4" />
-            {loading ? 'Leyendo PSD…' : 'Seleccionar archivo .psd'}
+            {loading ? 'Leyendo PSD…' : 'Cargar .psd'}
           </button>
         </div>
       </div>
@@ -256,100 +1020,63 @@ export function PsdImporterView({
         </div>
       )}
 
-      {/* Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <div className="p-3.5 rounded-lg bg-[#141C2B] border border-slate-800">
-          <div className="text-[11px] text-slate-400">Slots base del rig emparejados</div>
-          <div className="text-lg font-semibold font-mono tabular-nums text-slate-100 mt-0.5">
-            {matchedCoreCount} / {coreSlots.length}
+      {nestedBrowWarnings.length > 0 && (
+        <div className="flex items-start gap-2.5 p-3 rounded-md bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-medium">
+              Aviso de estructura: se detectaron cejas (Brow) dentro de carpetas de Ojos ({nestedBrowWarnings.length})
+            </div>
+            <div className="text-[11px] text-amber-200/80">
+              Según la guía estándar de rigs, coloca <span className="font-mono">Brow-Left</span> / <span className="font-mono">Brow-Right</span> como carpetas hermanas fuera de <span className="font-mono">Eyes</span>. Ejemplo detectado: <span className="font-mono">{nestedBrowWarnings[0]}</span>
+            </div>
           </div>
         </div>
-        <div className="p-3.5 rounded-lg bg-[#141C2B] border border-slate-800">
-          <div className="text-[11px] text-slate-400">Capas indexadas con orden Z</div>
-          <div className="text-lg font-semibold font-mono tabular-nums text-slate-100 mt-0.5">
-            {rawPaths.length}
-          </div>
-        </div>
-        <div className="p-3.5 rounded-lg bg-[#141C2B] border border-slate-800">
-          <div className="text-[11px] text-slate-400">Capacidades extra detectadas</div>
-          <div className="text-xs font-medium text-slate-200 mt-1.5">
-            {detectedExtraCount > 0
-              ? `${detectedExtraCount} módulo(s) extra activos desde PSD`
-              : lastImport
-                ? `PSD cargado (${lastImport.fileName})`
-                : 'Aren Base · Listo para ampliar vía PSD'}
-          </div>
-        </div>
-      </div>
+      )}
 
-      {/* Collapsible PSD Structure & Economy Guide */}
-      <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-        <button
-          type="button"
-          onClick={() => setShowBlueprint((v) => !v)}
-          className="w-full px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-800/40 transition-colors cursor-pointer"
-        >
-          <div className="flex items-center gap-2.5">
-            <BookOpen className="w-4 h-4 text-blue-400 shrink-0" />
+      {saveFeedback && (
+        <div className="flex items-center gap-2.5 p-3 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+          <span>{saveFeedback}</span>
+        </div>
+      )}
+
+      {/* Collapsible PSD Nomenclature & Blueprint Drawer */}
+      {showBlueprint && (
+        <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
             <div>
-              <div className="text-xs font-semibold text-slate-100">
-                Guía de Estructura y Etiquetas PSD (Criterio de Animador y Rigger 2D)
-              </div>
-              <div className="text-[11px] text-slate-400">
-                Qué carpetas y nombres dibujar en Photoshop para activar brazos divididos, reacciones y vistas Perfil / Espalda con el mínimo de dibujos
-              </div>
-            </div>
-          </div>
-          {showBlueprint ? (
-            <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
-          ) : (
-            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
-          )}
-        </button>
-
-        {showBlueprint && (
-          <div className="p-4 pt-2 border-t border-slate-800 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-slate-300">
-                Si una carpeta opcional no existe en tu PSD, el programa trabaja limpio con lo que sí tiene. Cuando la dibujas con esta ruta exacta, se activa sola:
+              <h2 className="text-sm font-semibold text-slate-100">
+                Guía Oficial de Estructura .PSD (Rol + Lado + Profundidad + Vista)
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Usa <span className="font-mono text-slate-200">Shared/</span> para piezas compartidas y <span className="font-mono text-slate-200">Head-Front / Head-3Q / Head-Side / Head-Back-3Q / Head-Back-0</span> solo para lo específico de cada ángulo.
               </p>
-              <button
-                type="button"
-                onClick={handleCopyBlueprint}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer shrink-0"
-              >
-                {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedTree ? 'Árbol Copiado' : 'Copiar Árbol de Carpetas'}
-              </button>
             </div>
+            <button
+              type="button"
+              onClick={handleCopyBlueprint}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer shrink-0"
+            >
+              {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedTree ? 'Árbol Copiado' : 'Copiar Árbol'}
+            </button>
+          </div>
 
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             {PSD_BLUEPRINT_TIERS.map((tier) => (
-              <div key={tier.id} className="space-y-2">
-                <div>
-                  <h3 className="text-xs font-semibold text-blue-300">{tier.title}</h3>
-                  <p className="text-[11px] text-slate-400">{tier.summary}</p>
-                </div>
-                <div className="divide-y divide-slate-800/70 border border-slate-800 rounded-md bg-[#0F172A]/60">
+              <div key={tier.id} className="p-3 rounded bg-[#0F172A]/80 border border-slate-800 space-y-2">
+                <div className="font-semibold text-blue-300">{tier.title}</div>
+                <div className="space-y-1.5">
                   {tier.items.map((item) => {
-                    const detected = isBlueprintItemDetected(item, bundle);
+                    const ok = isBlueprintItemDetected(item, bundle);
                     return (
-                      <div
-                        key={item.path}
-                        className="p-3 flex flex-col sm:flex-row sm:items-start justify-between gap-2 text-xs"
-                      >
-                        <div className="space-y-1">
-                          <div className="font-mono text-[11px] text-slate-100">{item.path}</div>
-                          <div className="text-[11px] text-slate-300">{item.purpose}</div>
-                          <div className="text-[11px] text-slate-400">
-                            Economía 2D: {item.economyTip}
-                          </div>
-                        </div>
-                        <span
-                          className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${
-                            detected ? 'text-emerald-400' : 'text-slate-500'
-                          }`}
-                        >
-                          {detected ? 'Detectado en activo' : 'Opcional (no incluido)'}
+                      <div key={item.path} className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-mono text-slate-300 truncate" title={item.path}>
+                          {item.tag}
+                        </span>
+                        <span className={`font-mono shrink-0 ${ok ? 'text-emerald-400' : 'text-slate-500'}`}>
+                          {ok ? 'OK' : '—'}
                         </span>
                       </div>
                     );
@@ -358,111 +1085,934 @@ export function PsdImporterView({
               </div>
             ))}
           </div>
-        )}
-      </div>
 
-      {/* Layer Remapper Table */}
-      <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-        <div className="p-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {FILTER_CATEGORIES.map((cat) => (
+          <pre className="text-[11px] font-mono text-slate-300 bg-[#0F172A] border border-slate-800 rounded-md p-3 overflow-x-auto leading-relaxed whitespace-pre">
+            {buildPsdFolderChecklistText()}
+          </pre>
+        </div>
+      )}
+
+      {/* Main 3-Column Visual Studio Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* LEFT COLUMN: PSD Tree with Thumbnails */}
+        <div className="lg:col-span-3 bg-[#141C2B] border border-slate-800 rounded-lg flex flex-col max-h-[780px]">
+          <div className="p-3 border-b border-slate-800 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-200">
+                Árbol de Capas ({rawPaths.length})
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                {unassignedRawPaths.length} libres
+              </span>
+            </div>
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={treeSearch}
+                onChange={(e) => setTreeSearch(e.target.value)}
+                placeholder="Filtrar carpetas o capas..."
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-[11px]">
               <button
-                key={cat}
                 type="button"
-                onClick={() => setFilterCat(cat)}
-                className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  filterCat === cat
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+                onClick={() => setTreeOnlyUnassigned((v) => !v)}
+                className={`px-2 py-1 rounded border transition-colors cursor-pointer ${
+                  treeOnlyUnassigned
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                    : 'border-slate-700/70 text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {cat}
+                {treeOnlyUnassigned ? 'Mostrando solo sin asignar' : 'Solo sin asignar'}
               </button>
-            ))}
+              {selectedTreeNode && (
+                <span className="text-blue-300 truncate max-w-[130px]" title={selectedTreeNode.path}>
+                  Sel: {selectedTreeNode.name}
+                </span>
+              )}
+            </div>
           </div>
 
-          <div className="relative w-full sm:w-64">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar slot o ruta PSD..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
-            />
+          <div className="p-2 overflow-y-auto studio-scroll flex-1 space-y-0.5">
+            {visibleTree.length > 0 ? (
+              renderTreeNodes(visibleTree)
+            ) : (
+              <div className="py-8 text-center text-xs text-slate-500">
+                No hay capas que coincidan con el filtro.
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-slate-800 text-[11px] text-slate-400 bg-[#0F172A]/50">
-                <th className="py-2.5 px-3 font-medium">Slot del Rig</th>
-                <th className="py-2.5 px-3 font-medium">Estado / Z</th>
-                <th className="py-2.5 px-3 font-medium">Capa PSD / Origen Asignado</th>
-                <th className="py-2.5 px-3 font-medium text-right">Dimensiones</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70 text-xs">
-              {filteredSlots.map((slot) => {
-                const mapped = bundle.slotMap[slot.internalPath] || '';
-                const layerMeta = mapped ? bundle.rawLayers[mapped] : undefined;
-                const ok = Boolean(layerMeta);
-                const isFromPsd = !lastImport || lastImport.psdOnlyPaths.includes(mapped);
-                return (
-                  <tr key={slot.internalPath} className="hover:bg-slate-800/30">
-                    <td className="py-2 px-3">
-                      <div className="font-medium text-slate-200">{slot.label}</div>
-                      <div className="text-[11px] font-mono text-slate-500">
-                        {slot.internalPath}
-                      </div>
-                    </td>
-                    <td className="py-2 px-3 whitespace-nowrap">
-                      {ok ? (
-                        isFromPsd ? (
-                          <span className="inline-flex items-center gap-1 text-emerald-400 text-[11px]">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            {lastImport ? `PSD (Z:${layerMeta?.zIndex})` : `Activa (Z:${layerMeta?.zIndex})`}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 text-blue-300 text-[11px]">
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            Respaldo Aren
-                          </span>
-                        )
-                      ) : (
-                        <span
-                          className={`inline-flex items-center gap-1 text-[11px] ${
-                            slot.optional ? 'text-slate-500' : 'text-amber-400'
-                          }`}
-                        >
-                          {!slot.optional && <AlertTriangle className="w-3.5 h-3.5" />}
-                          {slot.optional ? 'Opcional (no en PSD)' : 'Sin asignar'}
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2 px-3">
-                      <select
-                        value={mapped}
-                        onChange={(e) => handleRemapChange(slot.internalPath, e.target.value)}
-                        className="w-full max-w-md px-2 py-1 text-xs font-mono bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+        {/* CENTER COLUMN: Readiness + Base Slots / Variant Folders / Custom Slots */}
+        <div className="lg:col-span-5 space-y-4">
+          {/* Minimum Viable Rig Readiness Strip */}
+          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`w-2 h-2 rounded-sm ${
+                    effectiveReadiness.mvpReady ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                />
+                <span className="text-xs font-semibold text-slate-100">
+                  Mínimo Viable para Animar
+                </span>
+              </div>
+              <span
+                className={`text-[11px] font-medium ${
+                  effectiveReadiness.mvpReady ? 'text-emerald-400' : 'text-amber-300'
+                }`}
+              >
+                {effectiveReadiness.mvpReady ? 'Listo para animar' : 'Faltan piezas base'}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              {effectiveReadiness.mvpChecks.map((chk) => (
+                <div
+                  key={chk.id}
+                  className={`flex items-center gap-1.5 px-2 py-1 rounded text-[11px] border ${
+                    chk.ok
+                      ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
+                      : 'border-amber-500/25 bg-amber-500/10 text-amber-200'
+                  }`}
+                >
+                  {chk.ok ? (
+                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                  )}
+                  <span className="truncate">{chk.label}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Center Tabs Container */}
+          <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="grid grid-cols-3 border-b border-slate-800 bg-[#0F172A]/60">
+              {(
+                [
+                  ['base', 'Partes Base'],
+                  ['variants', 'Carpetas de Variantes'],
+                  ['custom', `Custom Rig Slots (${bundle.rigDefinition.customSlots.length})`],
+                ] as const
+              ).map(([id, lbl]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setCenterTab(id)}
+                  className={`px-3 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+                    centerTab === id
+                      ? 'border-blue-500 text-slate-100 bg-[#141C2B]'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            {/* TAB 1: BASE STRUCTURAL SLOTS */}
+            {centerTab === 'base' && (
+              <div className="p-3 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <select
+                    value={filterCat}
+                    onChange={(e) => setFilterCat(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                  >
+                    {FILTER_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="flex items-center gap-2">
+                    <div className="relative w-44">
+                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={slotSearch}
+                        onChange={(e) => setSlotSearch(e.target.value)}
+                        placeholder="Buscar slot..."
+                        className="w-full pl-7 pr-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowAnchors((v) => !v)}
+                      className={`flex items-center gap-1 px-2.5 py-1.5 text-xs rounded border cursor-pointer ${
+                        showAnchors
+                          ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
+                          : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                      Anclajes
+                    </button>
+                  </div>
+                </div>
+
+                {/* Collapsible View Anchors & Pivots */}
+                {showAnchors && (
+                  <div className="p-3 rounded-md bg-[#0F172A] border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-slate-200">
+                        Anclajes por Vista &amp; Pivotes del Personaje
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleAutoComputePivots}
+                        className="flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/30 cursor-pointer"
                       >
-                        <option value="">-- Sin capa asignada --</option>
-                        {rawPaths.map((rp) => (
-                          <option key={rp} value={rp}>
-                            {rp}
+                        <Sparkles className="w-3 h-3" />
+                        Auto-calcular desde capas
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                      {(
+                        [
+                          ['centerOffsetX', 'Offset Centro X'],
+                          ['q3MouthOffsetX', 'Boca 3/4 X'],
+                          ['q3NearEyeOffsetX', 'Ojo Cercano 3/4 X'],
+                          ['q3FarEarOffsetX', 'Oreja Lejana 3/4 X'],
+                        ] as const
+                      ).map(([field, lbl]) => (
+                        <label key={field} className="space-y-1">
+                          <span className="text-slate-400 block">{lbl}</span>
+                          <input
+                            type="number"
+                            value={bundle.rigDefinition.viewAnchors[field]}
+                            onChange={(e) => {
+                              const val = Number(e.target.value) || 0;
+                              applyDefinitionUpdate({
+                                ...bundle.rigDefinition,
+                                viewAnchors: {
+                                  ...bundle.rigDefinition.viewAnchors,
+                                  [field]: val,
+                                },
+                              });
+                            }}
+                            className="w-full px-2 py-1 font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-[11px]">
+                      {(
+                        [
+                          ['headPivot', 'Pivote Cabeza'],
+                          ['neckPivot', 'Pivote Cuello'],
+                          ['bodySquashPivot', 'Pivote Pies/Suelo'],
+                        ] as const
+                      ).map(([field, lbl]) => (
+                        <div key={field} className="space-y-1">
+                          <span className="text-slate-400 block">{lbl} (X, Y)</span>
+                          <div className="flex gap-1">
+                            <input
+                              type="number"
+                              value={bundle.rigDefinition[field].x}
+                              onChange={(e) =>
+                                applyDefinitionUpdate({
+                                  ...bundle.rigDefinition,
+                                  [field]: {
+                                    ...bundle.rigDefinition[field],
+                                    x: Number(e.target.value) || 0,
+                                  },
+                                })
+                              }
+                              className="w-1/2 px-1.5 py-1 font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                            />
+                            <input
+                              type="number"
+                              value={bundle.rigDefinition[field].y}
+                              onChange={(e) =>
+                                applyDefinitionUpdate({
+                                  ...bundle.rigDefinition,
+                                  [field]: {
+                                    ...bundle.rigDefinition[field],
+                                    y: Number(e.target.value) || 0,
+                                  },
+                                })
+                              }
+                              className="w-1/2 px-1.5 py-1 font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="max-h-[540px] overflow-y-auto studio-scroll divide-y divide-slate-800/70 border border-slate-800 rounded-md">
+                  {filteredSlots.map((slot) => {
+                    const mapped = bundle.slotMap[slot.internalPath] || '';
+                    const layerMeta = mapped ? bundle.rawLayers[mapped] : undefined;
+                    const thumb = mapped ? thumbnails[mapped] : undefined;
+                    const resolvedNode = bundle.nodes[slot.internalPath];
+                    const isMirrored = resolvedNode?.provenance === 'mirrored';
+                    return (
+                      <div key={slot.internalPath} className="p-2.5 space-y-1.5 hover:bg-slate-800/30">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="w-8 h-8 rounded bg-[#0F172A] border border-slate-700/70 flex items-center justify-center overflow-hidden shrink-0">
+                              {thumb ? (
+                                <img
+                                  src={thumb}
+                                  alt={slot.label}
+                                  className="max-w-full max-h-full object-contain"
+                                />
+                              ) : (
+                                <FileImage className="w-3.5 h-3.5 text-slate-600" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium text-slate-200 truncate">
+                                {slot.label}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500 truncate">
+                                {slot.defaultRawPath}
+                                {isMirrored ? ' · Espejada simétricamente' : ''}
+                              </div>
+                            </div>
+                          </div>
+
+                          <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                            {layerMeta
+                              ? `${layerMeta.w}×${layerMeta.h}`
+                              : isMirrored
+                                ? 'Auto-Espejo'
+                                : slot.optional
+                                  ? 'Opcional'
+                                  : 'Vacío'}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={mapped}
+                            onChange={(e) => handleRemapChange(slot.internalPath, e.target.value)}
+                            className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                          >
+                            <option value="">-- Sin capa asignada --</option>
+                            {rawPaths.map((rp) => (
+                              <option key={rp} value={rp}>
+                                {rp}
+                              </option>
+                            ))}
+                          </select>
+
+                          {selectedTreeNode?.type === 'layer' && (
+                            <button
+                              type="button"
+                              onClick={() => handleRemapChange(slot.internalPath, selectedTreeNode.path)}
+                              title={`Asignar "${selectedTreeNode.name}" del árbol`}
+                              className="px-2 py-1 text-[11px] rounded bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/30 cursor-pointer shrink-0"
+                            >
+                              Usar sel.
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 2: VARIANT FOLDERS + THUMBNAIL STRIPS */}
+            {centerTab === 'variants' && (
+              <div className="p-3 space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-1">
+                  <p className="text-[11px] text-slate-400">
+                    Asigna la carpeta padre de cada categoría. Sus subcapas se detectan automáticamente con vista previa de miniaturas.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleAutoDetectVariants}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-200 cursor-pointer shrink-0"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Auto-detectar
+                  </button>
+                </div>
+
+                <div className="max-h-[580px] overflow-y-auto studio-scroll space-y-3 pr-0.5">
+                  {VARIANT_CARDS.map((card) => {
+                    const folderPath = bundle.rigDefinition.variantFolders[card.field] || '';
+                    const mouthItems =
+                      folderPath && card.kind === 'mouth'
+                        ? scanMouthFolder(bundle.rawLayers, folderPath)
+                        : [];
+                    const eyeItems =
+                      folderPath && card.kind === 'eye'
+                        ? scanEyeFolder(bundle.rawLayers, folderPath)
+                        : [];
+                    const simpleItems =
+                      folderPath && card.kind === 'simple'
+                        ? scanSimpleFolder(bundle.rawLayers, folderPath)
+                        : [];
+
+                    const count =
+                      card.kind === 'mouth'
+                        ? mouthItems.length
+                        : card.kind === 'eye'
+                          ? eyeItems.length
+                          : simpleItems.length;
+
+                    return (
+                      <div
+                        key={card.field}
+                        className="p-3 rounded-md bg-[#0F172A] border border-slate-800 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs font-semibold text-slate-100">{card.title}</div>
+                            <div className="text-[11px] text-slate-400">{card.subtitle}</div>
+                          </div>
+                          <span
+                            className={`text-[11px] font-mono tabular-nums shrink-0 ${
+                              count > 0 ? 'text-emerald-400' : 'text-slate-500'
+                            }`}
+                          >
+                            {count} var.
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={folderPath}
+                            onChange={(e) => handleVariantFolderChange(card.field, e.target.value)}
+                            className="flex-1 min-w-0 px-2 py-1.5 text-xs font-mono bg-[#141C2B] border border-slate-700/80 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                          >
+                            <option value="">-- Sin carpeta asignada --</option>
+                            {psdFolders.map((fp) => (
+                              <option key={fp} value={fp}>
+                                {fp}
+                              </option>
+                            ))}
+                          </select>
+
+                          {selectedTreeNode?.type === 'folder' && (
+                            <button
+                              type="button"
+                              onClick={() => handleVariantFolderChange(card.field, selectedTreeNode.path)}
+                              className="px-2.5 py-1.5 text-[11px] rounded bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/30 cursor-pointer shrink-0 whitespace-nowrap"
+                            >
+                              Usar carpeta sel.
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Thumbnail Strip */}
+                        {count > 0 && (
+                          <div className="flex gap-1.5 overflow-x-auto pb-1 studio-scroll pt-1">
+                            {card.kind === 'mouth' &&
+                              mouthItems.slice(0, 32).map((item) => (
+                                <div
+                                  key={item.rawPath}
+                                  className="w-16 shrink-0 rounded bg-[#141C2B] border border-slate-800 p-1 flex flex-col items-center gap-1"
+                                  title={item.label}
+                                >
+                                  <div className="w-12 h-10 flex items-center justify-center overflow-hidden">
+                                    {thumbnails[item.rawPath] ? (
+                                      <img
+                                        src={thumbnails[item.rawPath]}
+                                        alt={item.label}
+                                        className="max-w-full max-h-full object-contain"
+                                      />
+                                    ) : null}
+                                  </div>
+                                  <span className="text-[10px] text-slate-300 truncate w-full text-center font-mono">
+                                    {item.label}
+                                  </span>
+                                </div>
+                              ))}
+
+                            {card.kind === 'eye' &&
+                              eyeItems.map((item) => (
+                                <div
+                                  key={item.stateName}
+                                  className="w-20 shrink-0 rounded bg-[#141C2B] border border-slate-800 p-1.5 flex flex-col items-center gap-1"
+                                  title={item.stateName}
+                                >
+                                  <div className="w-14 h-10 flex items-center justify-center overflow-hidden">
+                                    {thumbnails[item.previewPath] ? (
+                                      <img
+                                        src={thumbnails[item.previewPath]}
+                                        alt={item.stateName}
+                                        className="max-w-full max-h-full object-contain"
+                                      />
+                                    ) : null}
+                                  </div>
+                                  <span className="text-[10px] text-slate-200 truncate w-full text-center font-medium">
+                                    {item.stateName}
+                                  </span>
+                                  <span className="text-[9px] text-slate-400 font-mono">
+                                    {item.isClosed
+                                      ? 'Cerrado'
+                                      : item.flatPath
+                                        ? '1 capa'
+                                        : `S/L/P (${item.pupilPaths.length})`}
+                                  </span>
+                                </div>
+                              ))}
+
+                            {card.kind === 'simple' &&
+                              simpleItems.slice(0, 24).map((item) => (
+                                <div
+                                  key={item.rawPath}
+                                  className="w-16 shrink-0 rounded bg-[#141C2B] border border-slate-800 p-1 flex flex-col items-center gap-1"
+                                  title={item.label}
+                                >
+                                  <div className="w-12 h-10 flex items-center justify-center overflow-hidden">
+                                    {thumbnails[item.rawPath] ? (
+                                      <img
+                                        src={thumbnails[item.rawPath]}
+                                        alt={item.label}
+                                        className="max-w-full max-h-full object-contain"
+                                      />
+                                    ) : null}
+                                  </div>
+                                  <span className="text-[10px] text-slate-300 truncate w-full text-center">
+                                    {item.label}
+                                  </span>
+                                </div>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* TAB 3: CUSTOM RIG SLOTS BUILDER */}
+            {centerTab === 'custom' && (
+              <div className="p-3 space-y-4">
+                <div className="p-3 rounded-md bg-[#0F172A] border border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-100">
+                      Crear Nuevo Custom Rig Slot
+                    </span>
+                    {selectedTreeNode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomSourceKind(selectedTreeNode.type);
+                          setCustomSourcePath(selectedTreeNode.path);
+                          setCustomLabel(selectedTreeNode.name);
+                        }}
+                        className="px-2 py-1 text-[11px] rounded bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/30 cursor-pointer"
+                      >
+                        Rellenar con «{selectedTreeNode.name}»
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400 block">Nombre del Slot</span>
+                      <input
+                        type="text"
+                        value={customLabel}
+                        onChange={(e) => setCustomLabel(e.target.value)}
+                        placeholder="Ej. Lentes, Bufanda, Cola, Alas..."
+                        className="w-full px-2.5 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                      />
+                    </label>
+
+                    <div className="space-y-1">
+                      <span className="text-[11px] text-slate-400 block">Origen PSD</span>
+                      <div className="flex gap-1.5">
+                        <select
+                          value={customSourceKind}
+                          onChange={(e) => {
+                            setCustomSourceKind(e.target.value as 'layer' | 'folder');
+                            setCustomSourcePath('');
+                          }}
+                          className="px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                        >
+                          <option value="layer">Capa</option>
+                          <option value="folder">Carpeta</option>
+                        </select>
+                        <select
+                          value={customSourcePath}
+                          onChange={(e) => setCustomSourcePath(e.target.value)}
+                          className="flex-1 min-w-0 px-2 py-1.5 text-xs font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                        >
+                          <option value="">-- Seleccionar --</option>
+                          {(customSourceKind === 'folder' ? psdFolders : rawPaths).map((p) => (
+                            <option key={p} value={p}>
+                              {p}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400 block">Adjunto al Grupo Padre</span>
+                      <select
+                        value={customParent}
+                        onChange={(e) => {
+                          const p = e.target.value as CustomSlotParent;
+                          setCustomParent(p);
+                          const match = PARENT_OPTIONS.find((o) => o.id === p);
+                          if (match) setCustomAxis(match.defaultAxis);
+                        }}
+                        className="w-full px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                      >
+                        {PARENT_OPTIONS.map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.label}
                           </option>
                         ))}
                       </select>
-                    </td>
-                    <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
-                      {layerMeta ? `${layerMeta.w}×${layerMeta.h}px` : '—'}
-                    </td>
-                  </tr>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400 block">Profundidad Z</span>
+                      <select
+                        value={customDepth}
+                        onChange={(e) => setCustomDepth(e.target.value as CustomSlotDepth)}
+                        className="w-full px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                      >
+                        {DEPTH_OPTIONS.map((d) => (
+                          <option key={d.id} value={d.id}>
+                            {d.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400 block">Eje de Pose (−1 / 0 / +1)</span>
+                      <select
+                        value={customAxis}
+                        onChange={(e) => setCustomAxis(e.target.value as 'head' | 'body')}
+                        className="w-full px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                      >
+                        <option value="head">Sigue Cabeza (Yaw / Pitch)</option>
+                        <option value="body">Sigue Cuerpo (Body Turn)</option>
+                      </select>
+                    </label>
+
+                    <label className="space-y-1">
+                      <span className="text-[11px] text-slate-400 block">Pivote Inicial</span>
+                      <select
+                        value={customPivot9}
+                        onChange={(e) => setCustomPivot9(e.target.value as Pivot9)}
+                        className="w-full px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                      >
+                        <option value="middle-center">Centro</option>
+                        <option value="top-center">Superior Centro</option>
+                        <option value="bottom-center">Inferior Centro</option>
+                        <option value="middle-left">Centro Izquierda</option>
+                        <option value="middle-right">Centro Derecha</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* Applicable views */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-[11px] text-slate-400">Vistas activas:</span>
+                      <button
+                        type="button"
+                        onClick={() => setCustomViewsMode('all')}
+                        className={`px-2 py-0.5 text-[11px] rounded border cursor-pointer ${
+                          customViewsMode === 'all'
+                            ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
+                            : 'border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        Todas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCustomViewsMode('subset')}
+                        className={`px-2 py-0.5 text-[11px] rounded border cursor-pointer ${
+                          customViewsMode === 'subset'
+                            ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
+                            : 'border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        Elegir vistas
+                      </button>
+                      {customViewsMode === 'subset' &&
+                        VIEW_OPTIONS.map((v) => {
+                          const active = customSelectedViews.includes(v.id);
+                          return (
+                            <label
+                              key={v.id}
+                              className="inline-flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={active}
+                                onChange={() =>
+                                  setCustomSelectedViews((prev) =>
+                                    prev.includes(v.id)
+                                      ? prev.filter((x) => x !== v.id)
+                                      : [...prev, v.id]
+                                  )
+                                }
+                              />
+                              {v.label}
+                            </label>
+                          );
+                        })}
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!customSourcePath}
+                      onClick={handleAddCustomSlot}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Añadir Rig Slot
+                    </button>
+                  </div>
+                </div>
+
+                {/* Active Custom Rig Slots */}
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-slate-200">
+                    Custom Rig Slots Activos ({bundle.rigDefinition.customSlots.length})
+                  </div>
+                  {bundle.rigDefinition.customSlots.length === 0 ? (
+                    <div className="p-4 rounded border border-slate-800 bg-[#0F172A]/60 text-xs text-slate-500 text-center">
+                      No hay slots personalizados aún. Crea uno arriba o convierte una capa sin asignar abajo para calibrarlo en Estudio.
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {bundle.rigDefinition.customSlots.map((cs) => {
+                        const thumb = cs.sourcePaths[0] ? thumbnails[cs.sourcePaths[0]] : undefined;
+                        return (
+                          <div
+                            key={cs.id}
+                            className="p-2.5 rounded bg-[#0F172A] border border-slate-800 flex items-center justify-between gap-3"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-9 h-9 rounded bg-[#141C2B] border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                                {thumb ? (
+                                  <img
+                                    src={thumb}
+                                    alt={cs.label}
+                                    className="max-w-full max-h-full object-contain"
+                                  />
+                                ) : (
+                                  <Layers className="w-4 h-4 text-slate-500" />
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium text-slate-100 truncate">
+                                  {cs.label}
+                                </div>
+                                <div className="text-[11px] text-slate-400 truncate">
+                                  Padre: <span className="font-mono text-slate-300">{cs.parentSlotId}</span> ·{' '}
+                                  {cs.zPosition} ·{' '}
+                                  {cs.views === 'all' ? 'Todas las vistas' : cs.views.join(', ')}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomSlot(cs.id)}
+                              className="p-1.5 rounded border border-slate-700/70 text-slate-400 hover:text-red-300 hover:border-red-500/40 cursor-pointer shrink-0"
+                              title="Eliminar Custom Slot"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Unassigned Layers Quick Converter */}
+                {unassignedRawPaths.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-slate-800">
+                    <div className="text-xs font-semibold text-amber-300">
+                      Capas del PSD aún sin asignar ({unassignedRawPaths.length})
+                    </div>
+                    <div className="max-h-52 overflow-y-auto studio-scroll divide-y divide-slate-800/70 border border-slate-800 rounded-md bg-[#0F172A]/70">
+                      {unassignedRawPaths.slice(0, 60).map((rp) => {
+                        const thumb = thumbnails[rp];
+                        return (
+                          <div
+                            key={rp}
+                            className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <div className="w-6 h-6 rounded bg-[#141C2B] border border-slate-800 flex items-center justify-center overflow-hidden shrink-0">
+                                {thumb ? (
+                                  <img src={thumb} alt={rp} className="max-w-full max-h-full object-contain" />
+                                ) : null}
+                              </div>
+                              <span className="font-mono text-[11px] text-slate-300 truncate">
+                                {rp}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleQuickCreateCustomFromLayer(rp)}
+                              className="px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white cursor-pointer shrink-0 whitespace-nowrap"
+                            >
+                              + Custom Slot
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* RIGHT COLUMN: Assembled Live Preview & View Readiness Matrix */}
+        <div className="lg:col-span-4 space-y-4">
+          <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
+            <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                <Eye className="w-3.5 h-3.5 text-blue-400" />
+                Vista Previa Ensamblada
+              </div>
+              <div className="flex items-center gap-1">
+                {(['full', 'bust', 'head'] as CameraViewId[]).map((cam) => (
+                  <button
+                    key={cam}
+                    type="button"
+                    onClick={() => setPreviewCam(cam)}
+                    className={`px-2 py-0.5 text-[11px] rounded cursor-pointer ${
+                      previewCam === cam
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-400 hover:bg-slate-800'
+                    }`}
+                  >
+                    {cam === 'full' ? 'Completo' : cam === 'bust' ? 'Busto' : 'Cabeza'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* View Selector Tabs */}
+            <div className="px-3 py-2 border-b border-slate-800/70 flex flex-wrap gap-1 bg-[#0F172A]/60">
+              {VIEW_OPTIONS.map((v) => {
+                const info = effectiveReadiness.views.find((r) => r.ang === v.id);
+                const disabled = info?.status === 'inactive';
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    disabled={disabled}
+                    onClick={() => setPreviewAng(v.id)}
+                    className={`px-2.5 py-1 text-[11px] rounded transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                      previewAng === v.id
+                        ? 'bg-blue-600 text-white font-medium'
+                        : 'text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {v.label}
+                  </button>
                 );
               })}
-            </tbody>
-          </table>
+            </div>
+
+            {/* Live Rig Canvas */}
+            <div className="relative h-[360px] bg-[#0B1120] flex items-center justify-center">
+              <canvas ref={previewCanvasRef} className="w-full h-full block" />
+              <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-[#0F172A]/85 border border-slate-800 text-[10px] font-mono text-slate-300">
+                {HEAD_ANGLE_LABELS[previewAng]}
+              </div>
+            </div>
+
+            {/* Quick Test Toggles */}
+            <div className="px-3 py-2.5 border-t border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setPreviewBlink((v) => !v)}
+                className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
+                  previewBlink
+                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
+                    : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                Parpadeo
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewOpenMouth((v) => !v)}
+                className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
+                  previewOpenMouth
+                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
+                    : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                Boca Abierta
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewFlipX((v) => !v)}
+                className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
+                  previewFlipX
+                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
+                    : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                Espejo X
+              </button>
+            </div>
+          </div>
+
+          {/* Per-View Readiness Matrix */}
+          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
+            <div className="text-xs font-semibold text-slate-200">
+              Estado por Vista del Personaje
+            </div>
+            <div className="divide-y divide-slate-800/70">
+              {effectiveReadiness.views.map((v) => (
+                <div key={v.ang} className="py-2 flex items-start justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-200">{v.label}</div>
+                    {v.status === 'partial' && v.missingItems.length > 0 && (
+                      <div className="text-[11px] text-slate-400 truncate">
+                        Falta: {v.missingItems.join(', ')}
+                      </div>
+                    )}
+                  </div>
+                  <span
+                    className={`text-[11px] font-mono shrink-0 ${
+                      v.status === 'ready'
+                        ? 'text-emerald-400'
+                        : v.status === 'partial'
+                          ? 'text-amber-300'
+                          : 'text-slate-500'
+                    }`}
+                  >
+                    {v.status === 'ready'
+                      ? 'Lista'
+                      : v.status === 'partial'
+                        ? `Parcial (${v.presentCount}/${v.totalChecks})`
+                        : 'Inactiva'}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -1,4 +1,5 @@
-import { evaluateCurve } from './interpolation';
+import { BODY_SLOT_META, HEAD_SLOT_META } from './defaultProfiles';
+import { evaluateCurve, NEUTRAL_TRANSFORM } from './interpolation';
 import type {
   BodyKeyMap,
   BodySlotId,
@@ -51,6 +52,13 @@ export function suggestHeadLayerTransform(
   extreme: KeyExtreme,
   slot: HeadSlotId
 ): LayerKeyTransform {
+  if (extreme === 'zero') {
+    return {
+      ...NEUTRAL_TRANSFORM,
+      pivot9: slot === 'neck' ? 'bottom-center' : 'middle-center',
+      note: 'Pose neutra (0): posición base de descanso entre −1 y +1.',
+    };
+  }
   const pfx =
     ang === 'fr'
       ? 'Frt'
@@ -470,10 +478,40 @@ export function suggestHeadLayerTransform(
 export function suggestBodyLayerTransform(
   bundle: RigAssetBundle,
   extreme: KeyExtreme,
-  slot: BodySlotId
+  slot: BodySlotId,
+  ang: HeadAngle = 'q3'
 ): LayerKeyTransform {
+  if (extreme === 'zero') {
+    return {
+      ...NEUTRAL_TRANSFORM,
+      pivot9:
+        slot === 'torso' || slot === 'neckBody'
+          ? 'bottom-center'
+          : slot === 'armRight'
+            ? 'top-right'
+            : slot === 'armLeft'
+              ? 'top-left'
+              : slot === 'legs'
+                ? 'top-center'
+                : 'middle-center',
+      note: 'Pose neutra corporal (0): posición base de descanso entre −1 y +1.',
+    };
+  }
   const sign = extreme === 'plus1' ? 1 : -1;
-  const torsoBox = getBoundsOrFallback(bundle, 'Body/Torso/Base', 392, 471);
+  const pfx =
+    ang === 'fr'
+      ? 'Frt'
+      : ang === 'profile'
+        ? 'Prof'
+        : ang === 'back34'
+          ? 'Back34'
+          : ang === 'back0'
+            ? 'Back0'
+            : 'Aren';
+  const torsoNode = bundle.nodes[`${pfx}/Body/Torso/Base`] || bundle.nodes['Body/Torso/Base'];
+  const torsoBox = torsoNode
+    ? { w: torsoNode.w, h: torsoNode.h, x: torsoNode.x, y: torsoNode.y }
+    : getBoundsOrFallback(bundle, 'Body/Torso/Base', 392, 471);
   const torsoR = torsoBox.w * 0.5;
   const rad = (7.5 * Math.PI) / 180;
   const sinT = Math.sin(rad);
@@ -566,8 +604,18 @@ export function suggestSingleSlotTransform(
   extreme: KeyExtreme,
   slot: RigSlotId
 ): LayerKeyTransform {
+  const customSlot = bundle.capabilities.customSlots.find((c) => c.id === slot);
+  if (customSlot || (!(slot in HEAD_SLOT_META) && !(slot in BODY_SLOT_META))) {
+    return {
+      ...NEUTRAL_TRANSFORM,
+      pivot9: customSlot?.defaultPivot9 || 'middle-center',
+      note: customSlot
+        ? `Slot personalizado adjunto a «${customSlot.parentSlotId}»: ya hereda su movimiento; añade ΔX/ΔY o escala para paralaje extra.`
+        : 'Pose neutra base.',
+    };
+  }
   if (axis === 'body') {
-    return suggestBodyLayerTransform(bundle, extreme, slot as BodySlotId);
+    return suggestBodyLayerTransform(bundle, extreme, slot as BodySlotId, ang);
   }
   return suggestHeadLayerTransform(bundle, ang, axis, extreme, slot as HeadSlotId);
 }
@@ -602,7 +650,8 @@ export function suggestFullHeadPose(
 
 export function suggestFullBodyPose(
   bundle: RigAssetBundle,
-  extreme: KeyExtreme
+  extreme: KeyExtreme,
+  ang: HeadAngle = 'q3'
 ): BodyKeyMap {
   const slots: BodySlotId[] = [
     'torso',
@@ -614,7 +663,7 @@ export function suggestFullBodyPose(
   ];
   const result = {} as BodyKeyMap;
   for (const s of slots) {
-    result[s] = suggestBodyLayerTransform(bundle, extreme, s);
+    result[s] = suggestBodyLayerTransform(bundle, extreme, s, ang);
   }
   return result;
 }

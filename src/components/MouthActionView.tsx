@@ -7,7 +7,7 @@ import {
   LIP_SYNC_MOODS,
   tokenizePhrase,
 } from '../rig/lipSync';
-import { paintRigThumbnail } from '../rig/renderer';
+import { getCameraViewsForBundle, paintRigThumbnail } from '../rig/renderer';
 import type { HeadAngle, MouthChartId, RigAssetBundle, RigPoseProfile } from '../types/rig';
 
 interface MouthActionViewProps {
@@ -45,7 +45,19 @@ function ChartTile({
   active,
 }: ChartTileProps) {
   const cvRef = useRef<HTMLCanvasElement | null>(null);
-  const shift = ang === 'fr' ? 82 : 0;
+  const cropBox = useMemo(() => {
+    if (bundle.rigDefinition.rigMode === 'aren_legacy') {
+      const shift = ang === 'fr' ? 82 : 0;
+      return { x: 418 + shift, y: 350, w: 124, h: 92 };
+    }
+    const face = getCameraViewsForBundle(bundle).face;
+    return {
+      x: Math.round(face.x + face.w * 0.25),
+      y: Math.round(face.y + face.h * 0.56),
+      w: Math.round(face.w * 0.5),
+      h: Math.round(face.h * 0.36),
+    };
+  }, [bundle, ang]);
 
   useEffect(() => {
     const cv = cvRef.current;
@@ -65,10 +77,10 @@ function ChartTile({
         browL: moodBrow[1],
       },
       profile,
-      { x: 418 + shift, y: 350, w: 124, h: 92 },
+      cropBox,
       130
     );
-  }, [bundle, profile, ang, letter, mappedLetter, set, rest, moodEye, moodBrow, shift]);
+  }, [bundle, profile, ang, letter, mappedLetter, set, rest, moodEye, moodBrow, cropBox]);
 
   return (
     <div
@@ -100,6 +112,18 @@ export function MouthActionView({
   ang,
   onChangeAngle,
 }: MouthActionViewProps) {
+  const caps = bundle.capabilities;
+  const restOptions =
+    caps.restingMouths.length > 0
+      ? caps.restingMouths
+      : bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? [...RIG_CONSTANTS.restingMouths]
+        : ['Neutral'];
+  const letterOptions =
+    caps.mouthLetters.length > 0
+      ? caps.mouthLetters
+      : [...RIG_CONSTANTS.letters];
+
   const [phraseInput, setPhraseInput] = useState(
     'Hola, ¿qué tal? Soy Aren y hoy les voy a contar algo muy importante.'
   );
@@ -107,8 +131,8 @@ export function MouthActionView({
     'Hola, ¿qué tal? Soy Aren y hoy les voy a contar algo muy importante.'
   );
   const [moodId, setMoodId] = useState('neutro');
-  const [mouthSet, setMouthSet] = useState<MouthChartId>('Neutral');
-  const [restMouth, setRestMouth] = useState('Neutral');
+  const [mouthSet, setMouthSet] = useState<MouthChartId>(caps.mouthCharts[0] || 'Neutral');
+  const [restMouth, setRestMouth] = useState(restOptions[0] || 'Neutral');
   const [remap, setRemap] = useState<Record<string, string>>({
     A: 'A',
     B: 'B',
@@ -131,6 +155,15 @@ export function MouthActionView({
   const faceCvRef = useRef<HTMLCanvasElement | null>(null);
   const bustCvRef = useRef<HTMLCanvasElement | null>(null);
   const lastRafRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (caps.mouthCharts.length > 0 && !caps.mouthCharts.includes(mouthSet)) {
+      setMouthSet(caps.mouthCharts[0]);
+    }
+    if (restOptions.length > 0 && !restOptions.includes(restMouth)) {
+      setRestMouth(restOptions[0]);
+    }
+  }, [caps.mouthCharts, restOptions, mouthSet, restMouth]);
 
   const mood = useMemo(
     () => LIP_SYNC_MOODS.find((m) => m.id === moodId) || LIP_SYNC_MOODS[0],
@@ -202,14 +235,19 @@ export function MouthActionView({
 
   // Render Cara + Busto canvases
   useEffect(() => {
-    const shift = ang === 'fr' ? 82 : 0;
+    const views = getCameraViewsForBundle(bundle);
+    const faceBox =
+      bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? { x: 335 + (ang === 'fr' ? 82 : 0), y: 150, w: 300, h: 320 }
+        : views.face;
+
     if (faceCvRef.current) {
       paintRigThumbnail(
         faceCvRef.current,
         bundle,
         frameInfo.expr,
         profile,
-        { x: 335 + shift, y: 150, w: 300, h: 320 },
+        faceBox,
         360
       );
     }
@@ -219,7 +257,7 @@ export function MouthActionView({
         bundle,
         frameInfo.expr,
         profile,
-        RIG_CONSTANTS.views.bust,
+        views.bust,
         320
       );
     }
@@ -258,7 +296,7 @@ export function MouthActionView({
               ang === 'q3' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
             }`}
           >
-            Cabeza 3/4
+            Vista 3/4
           </button>
           <button
             type="button"
@@ -267,7 +305,7 @@ export function MouthActionView({
               ang === 'fr' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
             }`}
           >
-            Frontal 0
+            Vista Frontal 0
           </button>
         </div>
       </div>
@@ -393,7 +431,7 @@ export function MouthActionView({
               Mouth Chart de este ánimo ({mouthSet})
             </div>
             <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
-              {(['X', ...RIG_CONSTANTS.letters] as const).map((l) => (
+              {(['X', ...letterOptions] as const).map((l) => (
                 <ChartTile
                   key={l}
                   bundle={bundle}
@@ -462,7 +500,7 @@ export function MouthActionView({
                   onChange={(e) => setRestMouth(e.target.value)}
                   className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
                 >
-                  {RIG_CONSTANTS.restingMouths.map((rm) => (
+                  {restOptions.map((rm) => (
                     <option key={rm} value={rm}>
                       {formatMouthLabel(rm)}
                     </option>
@@ -492,10 +530,10 @@ export function MouthActionView({
             <div className="space-y-1.5 pt-2 border-t border-slate-800">
               <div className="text-[11px] text-slate-400">Equivalencia por fonema (A–H)</div>
               <div className="grid grid-cols-4 gap-2">
-                {RIG_CONSTANTS.letters.map((l) => (
+                {letterOptions.map((l) => (
                   <label key={l} className="space-y-0.5">
                     <span className="block text-[10px] text-slate-400 font-mono">
-                      {l} ({RIG_CONSTANTS.sounds[l].split(' ')[0]})
+                      {l} ({(RIG_CONSTANTS.sounds[l] || l).split(' ')[0]})
                     </span>
                     <select
                       value={remap[l] || l}
@@ -504,7 +542,7 @@ export function MouthActionView({
                       }
                       className="w-full px-1.5 py-1 text-xs font-mono bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
                     >
-                      {RIG_CONSTANTS.letters.map((opt) => (
+                      {letterOptions.map((opt) => (
                         <option key={opt} value={opt}>
                           {opt}
                         </option>

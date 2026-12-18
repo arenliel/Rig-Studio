@@ -2,15 +2,18 @@ import {
   applyPivotTransform,
   computeTransformedBounds,
   evaluateBodySlot,
+  evaluateCustomBodySlot,
+  evaluateCustomHeadSlot,
   evaluateHeadSlot,
   getPivotPointPx,
   IDENTITY_TRANSFORM,
   type EvaluatedTransform,
 } from './interpolation';
-import { getHeadAxisKeys, RIG_CONSTANTS } from './defaultProfiles';
+import { getBodyPoseKeys, getHeadAxisKeys, RIG_CONSTANTS } from './defaultProfiles';
 import type {
   BodySlotId,
   CameraViewId,
+  CustomRigSlotDef,
   ExpressionState,
   HeadAngle,
   HeadSlotId,
@@ -18,6 +21,7 @@ import type {
   Pivot9,
   ReactionFlag,
   RigAssetBundle,
+  RigLayerAsset,
   RigPoseProfile,
   RigSlotId,
 } from '../types/rig';
@@ -98,12 +102,23 @@ const BASE_HEAD_RANK_OTHER: Record<DrawableHeadLayerSlot, number> = {
   faceBlock: 700,
 };
 
-function getAngleFolderToken(ang: HeadAngle): string {
-  if (ang === 'fr') return '0-Head';
-  if (ang === 'profile') return 'Profile-Head';
-  if (ang === 'back34') return '3-4-Back-Head';
-  if (ang === 'back0') return '0-Back-Head';
-  return '3-4-Head';
+const BASE_HEAD_RANK_BACK: Record<DrawableHeadLayerSlot, number> = {
+  neck: 100,
+  farEar: 220,
+  headBase: 300,
+  backHair: 400,
+  frontHair: 500,
+  middleLock: 520,
+  nearEar: 560,
+  faceBlock: 700,
+};
+
+function getAngleFolderTokens(ang: HeadAngle): string[] {
+  if (ang === 'fr') return ['View-Front', '0-Head', 'Head-Front', 'Front-Head'];
+  if (ang === 'profile') return ['View-Side', 'Profile-Head', 'Head-Side', 'Side-Head'];
+  if (ang === 'back34') return ['View-Back-3Q', '3-4-Back-Head', 'Head-Back-3Q', 'Head-Back3Q'];
+  if (ang === 'back0') return ['View-Back-0', '0-Back-Head', 'Head-Back-0', 'Head-Back0'];
+  return ['View-3Q', '3-4-Head', 'Head-3Q', '3Q-Head'];
 }
 
 function getAnglePrefix(ang: HeadAngle): 'Aren' | 'Frt' | 'Prof' | 'Back34' | 'Back0' {
@@ -112,6 +127,14 @@ function getAnglePrefix(ang: HeadAngle): 'Aren' | 'Frt' | 'Prof' | 'Back34' | 'B
   if (ang === 'back34') return 'Back34';
   if (ang === 'back0') return 'Back0';
   return 'Aren';
+}
+
+function getBodyNode(
+  bundle: RigAssetBundle,
+  pfx: string,
+  path: string
+) {
+  return bundle.nodes[`${pfx}/${path}`] || bundle.nodes[path] || null;
 }
 
 /**
@@ -124,8 +147,13 @@ export function getEffectiveHeadZOrder(
   ang: HeadAngle
 ): DrawableHeadLayerSlot[] {
   const pfx = getAnglePrefix(ang);
-  const viewFolder = getAngleFolderToken(ang);
-  const baseRanks = ang === 'q3' ? BASE_HEAD_RANK_Q3 : BASE_HEAD_RANK_OTHER;
+  const viewFolders = getAngleFolderTokens(ang);
+  const baseRanks =
+    ang === 'q3'
+      ? BASE_HEAD_RANK_Q3
+      : ang === 'back34' || ang === 'back0'
+        ? BASE_HEAD_RANK_BACK
+        : BASE_HEAD_RANK_OTHER;
   const overrides = profile.zOverrides?.[ang] || {};
 
   const slotToNodePath: Record<DrawableHeadLayerSlot, string> = {
@@ -143,11 +171,11 @@ export function getEffectiveHeadZOrder(
   const entries = (Object.keys(baseRanks) as DrawableHeadLayerSlot[]).map((slot) => {
     const node = bundle.nodes[slotToNodePath[slot]];
     const manualOffset = slot === 'faceBlock' ? 0 : overrides[slot as RigSlotId] ?? 0;
-    const sameView = node ? node.sourcePath.includes(viewFolder) : false;
+    const sameView = node ? viewFolders.some((vf) => node.sourcePath.includes(vf)) : false;
 
     // Anchor PSD relative zIndex around headBase rank when both live inside viewFolder
     const headNode = bundle.nodes[`${pfx}/Head-Base`];
-    const headSameView = headNode ? headNode.sourcePath.includes(viewFolder) : false;
+    const headSameView = headNode ? viewFolders.some((vf) => headNode.sourcePath.includes(vf)) : false;
     let rank = baseRanks[slot];
     if (node && sameView && headNode && headSameView && slot !== 'faceBlock' && slot !== 'neck') {
       rank = baseRanks.headBase + (node.zIndex - headNode.zIndex) * 8;
@@ -168,6 +196,7 @@ export function getEffectiveHeadZOrder(
 let pupilCanvas: HTMLCanvasElement | null = null;
 let neckCanvas: HTMLCanvasElement | null = null;
 let torsoCanvas: HTMLCanvasElement | null = null;
+let tripletCanvas: HTMLCanvasElement | null = null;
 
 function ensureScratch(
   ref: HTMLCanvasElement | null,
@@ -187,16 +216,57 @@ function ensureScratch(
   return ref;
 }
 
+function drawTripletAsset(
+  ctx: CanvasRenderingContext2D,
+  bundle: RigAssetBundle,
+  n: RigLayerAsset,
+  dx = 0,
+  dy = 0,
+  shadowShiftX = 0,
+  shadowShiftY = 0
+): void {
+  const shNode = bundle.nodes[`${n.path}__Shadow`];
+  const lnNode = bundle.nodes[`${n.path}__Line`];
+
+  ctx.drawImage(n.image, n.x + dx, n.y + dy);
+
+  if (shNode) {
+    const ox = Math.floor(n.x + dx) - 36;
+    const oy = Math.floor(n.y + dy) - 36;
+    const cw = Math.max(64, n.w + 72);
+    const ch = Math.max(64, n.h + 72);
+    tripletCanvas = ensureScratch(tripletCanvas, cw, ch);
+    const sctx = tripletCanvas.getContext('2d');
+    if (sctx) {
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.clearRect(0, 0, cw, ch);
+      sctx.globalCompositeOperation = 'source-over';
+      sctx.drawImage(shNode.image, shNode.x + dx + shadowShiftX - ox, shNode.y + dy + shadowShiftY - oy);
+      sctx.globalCompositeOperation = 'destination-in';
+      sctx.drawImage(n.image, n.x + dx - ox, n.y + dy - oy);
+      sctx.globalCompositeOperation = 'source-over';
+      ctx.drawImage(tripletCanvas, ox, oy);
+    }
+  }
+
+  if (lnNode) {
+    ctx.drawImage(lnNode.image, lnNode.x + dx, lnNode.y + dy);
+  }
+}
+
 function drawNode(
   ctx: CanvasRenderingContext2D,
   bundle: RigAssetBundle,
   path: string,
   dx = 0,
-  dy = 0
+  dy = 0,
+  pfx?: string,
+  shadowShiftX = 0,
+  shadowShiftY = 0
 ): void {
-  const n = bundle.nodes[path];
+  const n = (pfx && path.startsWith('Body/') ? bundle.nodes[`${pfx}/${path}`] : undefined) || bundle.nodes[path];
   if (!n) return;
-  ctx.drawImage(n.image, n.x + dx, n.y + dy);
+  drawTripletAsset(ctx, bundle, n, dx, dy, shadowShiftX, shadowShiftY);
 }
 
 function nativePupil(state: string): string {
@@ -262,22 +332,37 @@ function drawEyeSide(
   s: ExpressionState
 ): void {
   const basePath = `${pfx}/Face/Eyes/${state}/${side}`;
-  if ((RIG_CONSTANTS.closedEyes as readonly string[]).includes(state)) {
+  if (bundle.nodes[basePath] && !bundle.nodes[`${basePath}/Base`] && !bundle.nodes[`${basePath}/Eyelids`]) {
     drawNode(ctx, bundle, basePath);
+    return;
+  }
+  if (bundle.capabilities.closedEyeStates.includes(state) || (RIG_CONSTANTS.closedEyes as readonly string[]).includes(state)) {
+    drawNode(ctx, bundle, basePath);
+    drawNode(ctx, bundle, `${basePath}/Eyelids`);
     return;
   }
   const nat = nativePupil(state);
   const use = pupilChoice === 'auto' ? nat : pupilChoice;
   const natPath = `${basePath}/${nat}`;
   const srcState = RIG_CONSTANTS.pupilSrc[use] || 'Open';
-  const usePath = `${pfx}/Face/Eyes/${srcState}/${side}/${use}`;
+  let usePath = `${pfx}/Face/Eyes/${srcState}/${side}/${use}`;
+  if (!bundle.nodes[usePath]) {
+    usePath = `${basePath}/${use}`;
+  }
+  if (!bundle.nodes[usePath]) {
+    usePath = `${basePath}/Pupils`;
+  }
   const n = bundle.nodes[natPath];
   const u = bundle.nodes[usePath];
   const cx = n && u ? n.x + n.w / 2 - (u.x + u.w / 2) : 0;
   const cy = n && u ? n.y + n.h / 2 - (u.y + u.h / 2) : 0;
 
   drawNode(ctx, bundle, `${basePath}/Base`);
-  drawPupilClipped(ctx, bundle, usePath, `${basePath}/Base`, s.gx + cx, s.gy + cy, s.clip);
+  if (bundle.nodes[`${basePath}/Base`] && bundle.nodes[usePath]) {
+    drawPupilClipped(ctx, bundle, usePath, `${basePath}/Base`, s.gx + cx, s.gy + cy, s.clip);
+  } else if (bundle.nodes[usePath]) {
+    drawNode(ctx, bundle, usePath, s.gx + cx, s.gy + cy);
+  }
   drawNode(ctx, bundle, `${basePath}/Eyelids`);
 }
 
@@ -363,12 +448,13 @@ function makeHeadMotion(s: ExpressionState) {
 
 function applyHeadGlobal(
   ctx: CanvasRenderingContext2D,
+  bundle: RigAssetBundle,
   P: ReturnType<typeof makeHeadMotion>,
   factor: number,
   squashX = 1,
   squashY = 1
 ) {
-  const pv = RIG_CONSTANTS.headPivot;
+  const pv = bundle.rigDefinition?.headPivot || RIG_CONSTANTS.headPivot;
   ctx.translate(pv.x + P.hdx * factor, pv.y + P.hdy * factor);
   ctx.rotate(P.hrot * factor);
   if (Math.abs(squashX - 1) > 1e-4 || Math.abs(squashY - 1) > 1e-4) {
@@ -379,11 +465,12 @@ function applyHeadGlobal(
 
 function applyNeckGlobal(
   ctx: CanvasRenderingContext2D,
+  bundle: RigAssetBundle,
   P: ReturnType<typeof makeHeadMotion>,
   posRatio: number,
   rotRatio: number
 ) {
-  const np = RIG_CONSTANTS.neckPivot;
+  const np = bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot;
   ctx.translate(np.x + P.hdx * posRatio, np.y + P.bd);
   ctx.rotate(P.hrot * rotRatio);
   ctx.translate(-np.x, -np.y);
@@ -421,6 +508,7 @@ function resolveArmLayerPaths(
 
 function computeArmGroupBounds(
   bundle: RigAssetBundle,
+  pfx: string,
   side: 'Left' | 'Right',
   poseCode: string
 ): LayerBounds {
@@ -430,7 +518,7 @@ function computeArmGroupBounds(
     maxX = -Infinity,
     maxY = -Infinity;
   for (const p of paths) {
-    const n = bundle.nodes[p];
+    const n = getBodyNode(bundle, pfx, p);
     if (n) {
       minX = Math.min(minX, n.x);
       minY = Math.min(minY, n.y);
@@ -482,7 +570,7 @@ function drawRigScene(
   const pfx = getAnglePrefix(s.ang);
   const yawKeys = getHeadAxisKeys(profile, s.ang, 'yaw');
   const pitchKeys = getHeadAxisKeys(profile, s.ang, 'pitch');
-  const bodyKeys = profile.bodyPose;
+  const bodyKeys = getBodyPoseKeys(profile, s.ang);
 
   const P = makeHeadMotion(s);
   const hx = (s.hairX || 0) * 10;
@@ -555,23 +643,159 @@ function drawRigScene(
   const tLegs = getBodyT('legs');
   const tNeckBody = getBodyT('neckBody');
 
+  const squashPivot = bundle.rigDefinition?.bodySquashPivot || { x: 555, y: 1120 };
   const drawBodySquashWrap = (fn: () => void) => {
     ctx.save();
     if (Math.abs(bodySqX - 1) > 1e-4 || Math.abs(bodySqY - 1) > 1e-4) {
-      ctx.translate(555, 1120);
+      ctx.translate(squashPivot.x, squashPivot.y);
       ctx.scale(bodySqX, bodySqY);
-      ctx.translate(-555, -1120);
+      ctx.translate(-squashPivot.x, -squashPivot.y);
     }
     fn();
     ctx.restore();
   };
+
+  // Active Custom Rig Slots for this angle
+  const activeCustomSlots = (bundle.rigDefinition?.customSlots || []).filter(
+    (cs) => cs.views === 'all' || cs.views.includes(s.ang)
+  );
+
+  const computeCustomSlotNodes = (cs: CustomRigSlotDef) =>
+    cs.sourcePaths
+      .map((_, idx) => bundle.nodes[`Custom/${cs.id}/${idx}`])
+      .filter((n): n is NonNullable<typeof n> => Boolean(n));
+
+  const computeCustomSlotBounds = (cs: CustomRigSlotDef): LayerBounds | null => {
+    const cNodes = computeCustomSlotNodes(cs);
+    if (cNodes.length === 0) return null;
+    const minX = Math.min(...cNodes.map((n) => n.x));
+    const minY = Math.min(...cNodes.map((n) => n.y));
+    const maxX = Math.max(...cNodes.map((n) => n.x + n.w));
+    const maxY = Math.max(...cNodes.map((n) => n.y + n.h));
+    return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+  };
+
+  const evaluateCustomSlotTransform = (cs: CustomRigSlotDef): EvaluatedTransform => {
+    const vo = cs.viewOffsets?.[s.ang];
+    const baseT =
+      cs.axisGroup === 'head'
+        ? evaluateCustomHeadSlot(
+            cs.id,
+            s.yaw,
+            s.pitch,
+            yawKeys.custom,
+            pitchKeys.custom,
+            cs.defaultPivot9
+          )
+        : evaluateCustomBodySlot(cs.id, s.bodyTurn, bodyKeys.custom, cs.defaultPivot9);
+
+    if (!vo) return baseT;
+    return {
+      ...baseT,
+      dx: baseT.dx + (vo.dx || 0),
+      dy: baseT.dy + (vo.dy || 0),
+      scaleX: baseT.scaleX * (vo.scale ?? 1),
+      scaleY: baseT.scaleY * (vo.scale ?? 1),
+    };
+  };
+
+  const drawCustomSlot = (cs: CustomRigSlotDef) => {
+    const cNodes = computeCustomSlotNodes(cs);
+    const bounds = computeCustomSlotBounds(cs);
+    if (!bounds || cNodes.length === 0) return;
+    const ct = evaluateCustomSlotTransform(cs);
+
+    ctx.save();
+    let extraDx = 0;
+    let extraDy = 0;
+
+    if (cs.axisGroup === 'head' && cs.parentSlotId !== 'root') {
+      const headFactor = cs.parentSlotId === 'neck' ? bodyKeys.neckFollowHeadPos : 1;
+      if (cs.parentSlotId === 'neck') {
+        applyNeckGlobal(ctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
+      } else {
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+      }
+      extraDx += P.hdx * headFactor;
+      extraDy += cs.parentSlotId === 'neck' ? P.bd : P.hdy * headFactor;
+
+      if (cs.parentSlotId === 'frontHair') {
+        const pRef = bundle.nodes[`${pfx}/Front-Hair`];
+        if (pRef) {
+          ctx.translate(0.5 * hx, 0.5 * hy);
+          applyPivotTransform(ctx, { x: pRef.x, y: pRef.y, w: pRef.w, h: pRef.h }, tFrontHair);
+          extraDx += 0.5 * hx + tFrontHair.dx;
+          extraDy += 0.5 * hy + tFrontHair.dy;
+        }
+      } else if (cs.parentSlotId === 'faceGroup') {
+        const fb = computeFaceGroupBounds(bundle, pfx, s);
+        applyPivotTransform(ctx, fb, tFaceGroup);
+        extraDx += tFaceGroup.dx;
+        extraDy += tFaceGroup.dy;
+      } else if (cs.parentSlotId === 'headBase') {
+        const hb = bundle.nodes[`${pfx}/Head-Base`];
+        if (hb) {
+          applyPivotTransform(ctx, { x: hb.x, y: hb.y, w: hb.w, h: hb.h }, tHeadBase);
+          extraDx += tHeadBase.dx;
+          extraDy += tHeadBase.dy;
+        }
+      }
+    } else if (cs.parentSlotId !== 'root') {
+      ctx.translate(0, P.bd);
+      extraDy += P.bd;
+      if (cs.parentSlotId === 'torso') {
+        const tb = getBodyNode(bundle, pfx, 'Body/Torso/Base');
+        if (tb) {
+          applyPivotTransform(ctx, { x: tb.x, y: tb.y, w: tb.w, h: tb.h }, tTorso);
+          extraDx += tTorso.dx;
+          extraDy += tTorso.dy;
+        }
+      } else if (cs.parentSlotId === 'armRight') {
+        const ab = computeArmGroupBounds(bundle, pfx, 'Right', s.armR);
+        applyPivotTransform(ctx, ab, tArmR);
+        extraDx += tArmR.dx;
+        extraDy += tArmR.dy;
+      } else if (cs.parentSlotId === 'armLeft') {
+        const ab = computeArmGroupBounds(bundle, pfx, 'Left', s.armL);
+        applyPivotTransform(ctx, ab, tArmL);
+        extraDx += tArmL.dx;
+        extraDy += tArmL.dy;
+      }
+    }
+
+    applyPivotTransform(ctx, bounds, ct);
+    const coveredSourceFolders = new Set(
+      cNodes
+        .filter((cn) => Boolean(bundle.nodes[`${cn.path}__Shadow`] || bundle.nodes[`${cn.path}__Line`]))
+        .map((cn) => cn.sourcePath.slice(0, Math.max(0, cn.sourcePath.lastIndexOf('/'))))
+    );
+    for (const cn of cNodes) {
+      const parentDir = cn.sourcePath.slice(0, Math.max(0, cn.sourcePath.lastIndexOf('/')));
+      const isSiblingOfTriplet =
+        !bundle.nodes[`${cn.path}__Shadow`] &&
+        !bundle.nodes[`${cn.path}__Line`] &&
+        coveredSourceFolders.has(parentDir) &&
+        /\/(shadow|sombra|line|linea|lineart)$/i.test(cn.sourcePath);
+      if (isSiblingOfTriplet) continue;
+      drawTripletAsset(ctx, bundle, cn, 0, 0, cs.axisGroup === 'head' ? s.yaw * 5 : s.bodyTurn * 8, 0);
+    }
+    ctx.restore();
+    recordSlot(cs.id, bounds, ct, extraDx, extraDy);
+  };
+
+  // Back-most Custom Rig Slots
+  for (const cs of activeCustomSlots) {
+    if (cs.zPosition === 'backMost') {
+      drawCustomSlot(cs);
+    }
+  }
 
   // 0. Optional Cloak / Jacket tail behind everything
   const cloakNode = bundle.nodes['Secondary/Cloak'];
   if (cloakNode) {
     ctx.save();
     ctx.translate((s.cloakX || 0) * 12, P.bd + (s.cloakY || 0) * 8);
-    ctx.drawImage(cloakNode.image, cloakNode.x, cloakNode.y);
+    drawTripletAsset(ctx, bundle, cloakNode, 0, 0, s.bodyTurn * 6, 0);
     ctx.restore();
   }
 
@@ -584,10 +808,10 @@ function drawRigScene(
       if (backNode && !options.hideHair) {
         const b: LayerBounds = { x: backNode.x, y: backNode.y, w: backNode.w, h: backNode.h };
         ctx.save();
-        applyHeadGlobal(ctx, P, 0.75, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 0.75, headSqX, headSqY);
         ctx.translate(hx, hy);
         applyPivotTransform(ctx, b, tBackHair);
-        ctx.drawImage(backNode.image, backNode.x, backNode.y);
+        drawTripletAsset(ctx, bundle, backNode, 0, 0, s.yaw * 5, 0);
         ctx.restore();
         recordSlot('backHair', b, tBackHair, hx + P.hdx * 0.75, hy + P.hdy * 0.75);
       }
@@ -596,9 +820,9 @@ function drawRigScene(
       if (farEarNode) {
         const b: LayerBounds = { x: farEarNode.x, y: farEarNode.y, w: farEarNode.w, h: farEarNode.h };
         ctx.save();
-        applyHeadGlobal(ctx, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
         applyPivotTransform(ctx, b, tFarEar);
-        ctx.drawImage(farEarNode.image, farEarNode.x, farEarNode.y);
+        drawTripletAsset(ctx, bundle, farEarNode, 0, 0, s.yaw * 4, 0);
         ctx.restore();
         recordSlot('farEar', b, tFarEar, P.hdx, P.hdy);
       }
@@ -620,7 +844,7 @@ function drawRigScene(
     const ov = side === 'Right' ? s.armOverrideR : s.armOverrideL;
     const shoulderX = side === 'Right' ? 458 : 652;
     const shoulderY = 502;
-    const bounds = computeArmGroupBounds(bundle, side, code);
+    const bounds = computeArmGroupBounds(bundle, pfx, side, code);
     const armT = side === 'Right' ? tArmR : tArmL;
 
     if (ov?.ghostPose && ov.ghostAlpha && ov.ghostAlpha > 0.01) {
@@ -630,7 +854,7 @@ function drawRigScene(
       ctx.translate(0, P.bd);
       applyPivotTransform(ctx, bounds, armT);
       for (const gp of ghostRes.paths) {
-        drawNode(ctx, bundle, gp);
+        drawNode(ctx, bundle, gp, 0, 0, pfx);
       }
       ctx.restore();
     }
@@ -646,9 +870,9 @@ function drawRigScene(
     }
 
     if (resolved.isSplit) {
-      const upperNode = bundle.nodes[`Body/${side}-Upper-Arm`];
-      const foreNode = bundle.nodes[`Body/${side}-Forearm`];
-      if (upperNode) ctx.drawImage(upperNode.image, upperNode.x, upperNode.y);
+      const upperNode = getBodyNode(bundle, pfx, `Body/${side}-Upper-Arm`);
+      const foreNode = getBodyNode(bundle, pfx, `Body/${side}-Forearm`);
+      if (upperNode) drawTripletAsset(ctx, bundle, upperNode, 0, 0, s.bodyTurn * 6, 0);
       const elbowRot =
         (side === 'Right' ? s.forearmRotR || 0 : s.forearmRotL || 0) +
         (ov?.forearmRotDeg || 0);
@@ -670,55 +894,92 @@ function drawRigScene(
         ctx.scale(ov.forearmScaleX ?? 1, ov.forearmScaleY ?? 1);
       }
       ctx.translate(-elbowX, -elbowY);
-      if (foreNode) ctx.drawImage(foreNode.image, foreNode.x, foreNode.y);
+      if (foreNode) drawTripletAsset(ctx, bundle, foreNode, 0, 0, s.bodyTurn * 6, 0);
       const handList =
         side === 'Right' ? bundle.capabilities.handsRight : bundle.capabilities.handsLeft;
       const chosenHand =
         ov?.handPose || (side === 'Right' ? s.handR : s.handL) || handList[0];
       if (chosenHand) {
-        drawNode(ctx, bundle, `Body/${side}-Hand/${chosenHand}`);
+        drawNode(ctx, bundle, `Body/${side}-Hand/${chosenHand}`, 0, 0, pfx, s.bodyTurn * 4, 0);
       }
       ctx.restore();
     } else {
       for (const p of resolved.paths) {
-        drawNode(ctx, bundle, p);
+        drawNode(ctx, bundle, p, 0, 0, pfx, s.bodyTurn * 6, 0);
       }
       const chosenHandOverlay = ov?.handPose || (side === 'Right' ? s.handR : s.handL);
       if (chosenHandOverlay) {
-        drawNode(ctx, bundle, `Body/${side}-Hand/${chosenHandOverlay}`);
+        drawNode(ctx, bundle, `Body/${side}-Hand/${chosenHandOverlay}`, 0, 0, pfx, s.bodyTurn * 4, 0);
       }
     }
     ctx.restore();
     recordSlot(side === 'Right' ? 'armRight' : 'armLeft', bounds, armT, 0, P.bd);
   };
 
-  drawBodySquashWrap(() => {
-    drawArmPass('Left', 'Behind');
-    drawArmPass('Right', 'Behind');
+  const hasOwnArmPass = (side: 'Left' | 'Right', pass: 'Behind' | 'Front'): boolean => {
+    const code = side === 'Left' ? s.armL : s.armR;
+    const resolved = resolveArmLayerPaths(bundle, side, code);
+    if (resolved.pass !== pass) return false;
+    return resolved.paths.some((p) => bundle.nodes[`${pfx}/${p}`]?.provenance === 'own');
+  };
 
-    // Legs
+  drawBodySquashWrap(() => {
+    for (const cs of activeCustomSlots) {
+      if (cs.axisGroup === 'body' && cs.zPosition === 'behindParent') {
+        drawCustomSlot(cs);
+      }
+    }
+
+    if (isBackView) {
+      // In back views, shared chest-front arms tuck behind the rear torso while behind-back arms sit in front
+      drawArmPass('Left', hasOwnArmPass('Left', 'Behind') ? 'Behind' : 'Front');
+      drawArmPass('Right', hasOwnArmPass('Right', 'Behind') ? 'Behind' : 'Front');
+    } else {
+      drawArmPass('Left', 'Behind');
+      drawArmPass('Right', 'Behind');
+    }
+
+    // Legs (explicit separation: Front / 3Q / Side / Back-3Q / Back-0)
     const legsPath =
       s.legsMode === 'front'
         ? 'Body/Legs-F'
-        : s.legsMode === 'side'
+        : s.legsMode === 'q3'
           ? 'Body/Legs-S'
-          : s.ang === 'fr' || s.ang === 'back0'
-            ? 'Body/Legs-F'
-            : 'Body/Legs-S';
-    const legsNode = bundle.nodes[legsPath] || bundle.nodes['Body/Legs-F'] || bundle.nodes['Body/Legs-S'];
+          : s.legsMode === 'side'
+            ? 'Body/Legs-Side'
+            : s.legsMode === 'back34'
+              ? 'Body/Legs-Back-3Q'
+              : s.legsMode === 'back0'
+                ? 'Body/Legs-Back-0'
+                : s.ang === 'fr'
+                  ? 'Body/Legs-F'
+                  : s.ang === 'profile'
+                    ? 'Body/Legs-Side'
+                    : s.ang === 'back34'
+                      ? 'Body/Legs-Back-3Q'
+                      : s.ang === 'back0'
+                        ? 'Body/Legs-Back-0'
+                        : 'Body/Legs-S';
+    const legsNode =
+      getBodyNode(bundle, pfx, legsPath) ||
+      (legsPath === 'Body/Legs-Side' ? getBodyNode(bundle, pfx, 'Body/Legs-S') : null) ||
+      (legsPath === 'Body/Legs-Back-3Q' ? getBodyNode(bundle, pfx, 'Body/Legs-S') : null) ||
+      (legsPath === 'Body/Legs-Back-0' ? getBodyNode(bundle, pfx, 'Body/Legs-F') : null) ||
+      getBodyNode(bundle, pfx, 'Body/Legs-F') ||
+      getBodyNode(bundle, pfx, 'Body/Legs-S');
     if (legsNode) {
       const b: LayerBounds = { x: legsNode.x, y: legsNode.y, w: legsNode.w, h: legsNode.h };
       ctx.save();
       applyPivotTransform(ctx, b, tLegs);
-      ctx.drawImage(legsNode.image, legsNode.x, legsNode.y);
+      drawTripletAsset(ctx, bundle, legsNode, 0, 0, s.bodyTurn * 8, 0);
       ctx.restore();
       recordSlot('legs', b, tLegs);
     }
 
     // Torso
-    const torsoBase = bundle.nodes['Body/Torso/Base'];
-    const torsoShadow = bundle.nodes['Body/Torso/Shadow'];
-    const torsoLine = bundle.nodes['Body/Torso/Line'];
+    const torsoBase = getBodyNode(bundle, pfx, 'Body/Torso/Base');
+    const torsoShadow = getBodyNode(bundle, pfx, 'Body/Torso/Shadow');
+    const torsoLine = getBodyNode(bundle, pfx, 'Body/Torso/Line');
     if (torsoBase) {
       const b: LayerBounds = { x: torsoBase.x, y: torsoBase.y, w: torsoBase.w, h: torsoBase.h };
       ctx.save();
@@ -767,36 +1028,63 @@ function drawRigScene(
       recordSlot('torso', b, tTorso, 0, P.bd);
     }
 
-    drawArmPass('Right', 'Front');
-    drawArmPass('Left', 'Front');
+    if (isBackView) {
+      drawArmPass('Right', hasOwnArmPass('Right', 'Behind') ? 'Front' : 'Behind');
+      drawArmPass('Left', hasOwnArmPass('Left', 'Behind') ? 'Front' : 'Behind');
+    } else {
+      drawArmPass('Right', 'Front');
+      drawArmPass('Left', 'Front');
+    }
+
+    for (const cs of activeCustomSlots) {
+      if (cs.axisGroup === 'body' && cs.zPosition === 'aboveParent') {
+        drawCustomSlot(cs);
+      }
+    }
   });
 
-  // Neck + Shirt Collar
-  const neckColor = bundle.nodes[`${pfx}/Neck/Base/Color`] || bundle.nodes['Aren/Neck/Base/Color'];
-  const neckShadow = bundle.nodes[`${pfx}/Neck/Base/Shadow`] || bundle.nodes['Aren/Neck/Base/Shadow'];
-  const neckLine = bundle.nodes[`${pfx}/Neck/Base/Line`] || bundle.nodes['Aren/Neck/Base/Line'];
-  const neckBackShirt = bundle.nodes[`${pfx}/Neck/Shirt-Back`] || bundle.nodes['Aren/Neck/Shirt-Back'];
-  const neckFrontShirt = bundle.nodes[`${pfx}/Neck/Shirt-Front`] || bundle.nodes['Aren/Neck/Shirt-Front'];
+  // Neck + Shirt Collar (inherit Shared/Neck/*, never force Aren/Neck unless aren_legacy)
+  const legacyArenFallback = bundle.rigDefinition?.rigMode === 'aren_legacy';
+  const neckColor =
+    bundle.nodes[`${pfx}/Neck/Base/Color`] ||
+    bundle.nodes['Shared/Neck/Base/Color'] ||
+    (legacyArenFallback ? bundle.nodes['Aren/Neck/Base/Color'] : undefined);
+  const neckShadow =
+    bundle.nodes[`${pfx}/Neck/Base/Shadow`] ||
+    bundle.nodes['Shared/Neck/Base/Shadow'] ||
+    (legacyArenFallback ? bundle.nodes['Aren/Neck/Base/Shadow'] : undefined);
+  const neckLine =
+    bundle.nodes[`${pfx}/Neck/Base/Line`] ||
+    bundle.nodes['Shared/Neck/Base/Line'] ||
+    (legacyArenFallback ? bundle.nodes['Aren/Neck/Base/Line'] : undefined);
+  const neckBackShirt =
+    bundle.nodes[`${pfx}/Neck/Shirt-Back`] ||
+    bundle.nodes['Shared/Neck/Shirt-Back'] ||
+    (legacyArenFallback ? bundle.nodes['Aren/Neck/Shirt-Back'] : undefined);
+  const neckFrontShirt =
+    bundle.nodes[`${pfx}/Neck/Shirt-Front`] ||
+    bundle.nodes['Shared/Neck/Shirt-Front'] ||
+    (legacyArenFallback ? bundle.nodes['Aren/Neck/Shirt-Front'] : undefined);
 
   if (neckBackShirt) {
     ctx.save();
     ctx.translate(tNeckBody.dx, P.bd + tNeckBody.dy);
-    ctx.drawImage(neckBackShirt.image, neckBackShirt.x, neckBackShirt.y);
+    drawTripletAsset(ctx, bundle, neckBackShirt, 0, 0, s.bodyTurn * 4, 0);
     ctx.restore();
   }
 
   if (neckColor) {
     const nb: LayerBounds = { x: neckColor.x, y: neckColor.y, w: neckColor.w, h: neckColor.h };
     ctx.save();
-    applyNeckGlobal(ctx, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
+    applyNeckGlobal(ctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
     applyPivotTransform(ctx, nb, tNeckHead);
     ctx.drawImage(neckColor.image, neckColor.x, neckColor.y);
     ctx.restore();
 
     if (neckShadow) {
-      const ox = 380;
-      const oy = 240;
-      neckCanvas = ensureScratch(neckCanvas, 420, 340);
+      const ox = Math.floor(neckColor.x) - 100;
+      const oy = Math.floor(neckColor.y) - 80;
+      neckCanvas = ensureScratch(neckCanvas, Math.max(420, neckColor.w + 220), Math.max(340, neckColor.h + 180));
       const snctx = neckCanvas.getContext('2d');
       if (snctx) {
         snctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -804,15 +1092,15 @@ function drawRigScene(
         snctx.globalCompositeOperation = 'source-over';
         snctx.setTransform(1, 0, 0, 1, -ox, -oy);
         if (!s.shadowFollow) {
-          applyNeckGlobal(snctx, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
+          applyNeckGlobal(snctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
         } else {
-          applyHeadGlobal(snctx, P, 1, headSqX, headSqY);
+          applyHeadGlobal(snctx, bundle, P, 1, headSqX, headSqY);
           snctx.translate(tHeadBase.dx, tHeadBase.dy);
         }
         snctx.drawImage(neckShadow.image, neckShadow.x, neckShadow.y);
         snctx.setTransform(1, 0, 0, 1, -ox, -oy);
         snctx.globalCompositeOperation = 'destination-in';
-        applyNeckGlobal(snctx, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
+        applyNeckGlobal(snctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
         applyPivotTransform(snctx, nb, tNeckHead);
         snctx.drawImage(neckColor.image, neckColor.x, neckColor.y);
         snctx.globalCompositeOperation = 'source-over';
@@ -823,7 +1111,7 @@ function drawRigScene(
 
     if (neckLine) {
       ctx.save();
-      applyNeckGlobal(ctx, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
+      applyNeckGlobal(ctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
       applyPivotTransform(ctx, nb, tNeckHead);
       ctx.drawImage(neckLine.image, neckLine.x, neckLine.y);
       ctx.restore();
@@ -841,12 +1129,19 @@ function drawRigScene(
     ctx.save();
     applyPivotTransform(ctx, sb, tNeckBody);
     ctx.translate(0, P.bd);
-    ctx.drawImage(neckFrontShirt.image, neckFrontShirt.x, neckFrontShirt.y);
+    drawTripletAsset(ctx, bundle, neckFrontShirt, 0, 0, s.bodyTurn * 4, 0);
     ctx.restore();
     recordSlot('neckBody', sb, tNeckBody, 0, P.bd);
   }
 
   // Remaining head layers from neckRankIndex onward sorted dynamically by effective Z-order
+  // Head-attached Custom Rig Slots behind head
+  for (const cs of activeCustomSlots) {
+    if (cs.axisGroup === 'head' && cs.zPosition === 'behindParent') {
+      drawCustomSlot(cs);
+    }
+  }
+
   const drawHeadMainSlot = (slot: DrawableHeadLayerSlot) => {
     if (slot === 'backHair' || slot === 'farEar') {
       drawHeadBehindLayer(slot);
@@ -857,9 +1152,9 @@ function drawRigScene(
       if (headBaseNode) {
         const b: LayerBounds = { x: headBaseNode.x, y: headBaseNode.y, w: headBaseNode.w, h: headBaseNode.h };
         ctx.save();
-        applyHeadGlobal(ctx, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
         applyPivotTransform(ctx, b, tHeadBase);
-        ctx.drawImage(headBaseNode.image, headBaseNode.x, headBaseNode.y);
+        drawTripletAsset(ctx, bundle, headBaseNode, 0, 0, s.yaw * 5, 0);
         ctx.restore();
         recordSlot('headBase', b, tHeadBase, P.hdx, P.hdy);
       }
@@ -868,10 +1163,10 @@ function drawRigScene(
       if (frontHairNode && !options.hideHair) {
         const b: LayerBounds = { x: frontHairNode.x, y: frontHairNode.y, w: frontHairNode.w, h: frontHairNode.h };
         ctx.save();
-        applyHeadGlobal(ctx, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
         ctx.translate(0.5 * hx, 0.5 * hy);
         applyPivotTransform(ctx, b, tFrontHair);
-        ctx.drawImage(frontHairNode.image, frontHairNode.x, frontHairNode.y);
+        drawTripletAsset(ctx, bundle, frontHairNode, 0, 0, s.yaw * 5, 0);
         ctx.restore();
         recordSlot('frontHair', b, tFrontHair, 0.5 * hx + P.hdx, 0.5 * hy + P.hdy);
       }
@@ -881,9 +1176,9 @@ function drawRigScene(
           const sn = bundle.nodes[sp];
           if (!sn) return;
           ctx.save();
-          applyHeadGlobal(ctx, P, 1, headSqX, headSqY);
+          applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
           ctx.translate(0.9 * hx, 0.9 * hy);
-          ctx.drawImage(sn.image, sn.x, sn.y);
+          drawTripletAsset(ctx, bundle, sn, 0, 0, s.yaw * 4, 0);
           ctx.restore();
         });
       }
@@ -892,10 +1187,10 @@ function drawRigScene(
       if (midLockNode && !options.hideHair) {
         const b: LayerBounds = { x: midLockNode.x, y: midLockNode.y, w: midLockNode.w, h: midLockNode.h };
         ctx.save();
-        applyHeadGlobal(ctx, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
         ctx.translate(0.5 * hx, 0.5 * hy);
         applyPivotTransform(ctx, b, tMiddleLock);
-        ctx.drawImage(midLockNode.image, midLockNode.x, midLockNode.y);
+        drawTripletAsset(ctx, bundle, midLockNode, 0, 0, s.yaw * 5, 0);
         ctx.restore();
         recordSlot('middleLock', b, tMiddleLock, 0.5 * hx + P.hdx, 0.5 * hy + P.hdy);
       }
@@ -904,36 +1199,72 @@ function drawRigScene(
       if (nearEarNode) {
         const b: LayerBounds = { x: nearEarNode.x, y: nearEarNode.y, w: nearEarNode.w, h: nearEarNode.h };
         ctx.save();
-        applyHeadGlobal(ctx, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
         applyPivotTransform(ctx, b, tNearEar);
-        ctx.drawImage(nearEarNode.image, nearEarNode.x, nearEarNode.y);
+        drawTripletAsset(ctx, bundle, nearEarNode, 0, 0, s.yaw * 4, 0);
         ctx.restore();
         recordSlot('nearEar', b, tNearEar, P.hdx, P.hdy);
       }
     } else if (slot === 'faceBlock' && !isBackView) {
       if (isProfile) {
-        // Optional profile face layers
+        // Profile view (90°): strictly 1 eye, 1 brow, 1 nose, 1 mouth (flat or variant folder)
         ctx.save();
-        applyHeadGlobal(ctx, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
         const noseNode = bundle.nodes['Prof/Face/Nose'];
         if (noseNode) {
           const b: LayerBounds = { x: noseNode.x, y: noseNode.y, w: noseNode.w, h: noseNode.h };
           ctx.save();
           applyPivotTransform(ctx, b, tNose);
-          ctx.drawImage(noseNode.image, noseNode.x, noseNode.y);
+          drawTripletAsset(ctx, bundle, noseNode, 0, 0, s.yaw * 4, 0);
           ctx.restore();
           recordSlot('nose', b, tNose, P.hdx, P.hdy);
         }
-        drawNode(ctx, bundle, 'Prof/Face/Eye');
-        drawNode(ctx, bundle, 'Prof/Face/Eyebrow');
-        drawNode(ctx, bundle, 'Prof/Face/Mouth');
+        const profEye = bundle.nodes['Prof/Face/Eye'];
+        const profFolderEye = eyeRefNode(bundle, 'Prof', 'Left', s.eyeL);
+        if (profEye) {
+          const b: LayerBounds = { x: profEye.x, y: profEye.y, w: profEye.w, h: profEye.h };
+          ctx.save();
+          applyPivotTransform(ctx, b, tNearEye);
+          drawTripletAsset(ctx, bundle, profEye);
+          ctx.restore();
+          recordSlot('nearEye', b, tNearEye, P.hdx, P.hdy);
+        } else if (profFolderEye) {
+          const b: LayerBounds = { x: profFolderEye.x, y: profFolderEye.y, w: profFolderEye.w, h: profFolderEye.h };
+          ctx.save();
+          applyPivotTransform(ctx, b, tNearEye);
+          drawEyeSide(ctx, bundle, 'Prof', 'Left', s.eyeL, s.pupL, s);
+          ctx.restore();
+          recordSlot('nearEye', b, tNearEye, P.hdx, P.hdy);
+        }
+        const profBrow = bundle.nodes['Prof/Face/Eyebrow'];
+        const profFolderBrow = bundle.nodes[`Prof/Face/Eyebrows/${s.browL}/Left`];
+        if (profBrow) {
+          const b: LayerBounds = { x: profBrow.x, y: profBrow.y, w: profBrow.w, h: profBrow.h };
+          ctx.save();
+          applyPivotTransform(ctx, b, tNearBrow);
+          drawTripletAsset(ctx, bundle, profBrow);
+          ctx.restore();
+          recordSlot('nearBrow', b, tNearBrow, P.hdx, P.hdy);
+        } else if (profFolderBrow) {
+          const b: LayerBounds = { x: profFolderBrow.x, y: profFolderBrow.y, w: profFolderBrow.w, h: profFolderBrow.h };
+          ctx.save();
+          applyPivotTransform(ctx, b, tNearBrow);
+          drawBrow(ctx, bundle, 'Prof', 'Left', s.browL, s.browLy, s.browLr, s.bpivot);
+          ctx.restore();
+          recordSlot('nearBrow', b, tNearBrow, P.hdx, P.hdy);
+        }
+        if (bundle.nodes['Prof/Face/Mouth']) {
+          drawNode(ctx, bundle, 'Prof/Face/Mouth');
+        } else {
+          drawMouth(ctx, bundle, 'Prof', s);
+        }
         ctx.restore();
         return;
       }
 
       const faceBounds = computeFaceGroupBounds(bundle, pfx, s);
       ctx.save();
-      applyHeadGlobal(ctx, P, 1, headSqX, headSqY);
+      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
 
       ctx.save();
       applyPivotTransform(ctx, faceBounds, tFaceGroup);
@@ -1040,6 +1371,82 @@ function drawRigScene(
   for (let i = Math.max(0, neckRankIndex + 1); i < zOrder.length; i++) {
     drawHeadMainSlot(zOrder[i]);
   }
+
+  // Head-attached aboveParent & all frontMost Custom Rig Slots
+  for (const cs of activeCustomSlots) {
+    if (
+      (cs.axisGroup === 'head' && cs.zPosition === 'aboveParent') ||
+      cs.zPosition === 'frontMost'
+    ) {
+      drawCustomSlot(cs);
+    }
+  }
+}
+
+export function getCameraViewsForBundle(
+  bundle?: RigAssetBundle
+): Record<CameraViewId, { x: number; y: number; w: number; h: number; label: string }> {
+  if (!bundle || bundle.rigDefinition?.rigMode !== 'flexible_standard') {
+    return RIG_CONSTANTS.views;
+  }
+  const allNodes = Object.values(bundle.nodes);
+  if (allNodes.length === 0) return RIG_CONSTANTS.views;
+
+  const minX = Math.min(...allNodes.map((n) => n.x));
+  const minY = Math.min(...allNodes.map((n) => n.y));
+  const maxX = Math.max(...allNodes.map((n) => n.x + n.w));
+  const maxY = Math.max(...allNodes.map((n) => n.y + n.h));
+  const bodyW = Math.max(240, maxX - minX);
+  const bodyH = Math.max(300, maxY - minY);
+  const fullPadX = Math.round(bodyW * 0.18);
+  const fullPadY = Math.round(bodyH * 0.08);
+  const fullSide = Math.max(bodyW + fullPadX * 2, bodyH + fullPadY * 2);
+  const fullCx = (minX + maxX) / 2;
+
+  const head =
+    bundle.nodes['Aren/Head-Base'] ||
+    bundle.nodes['Frt/Head-Base'] ||
+    bundle.nodes['Prof/Head-Base'] ||
+    bundle.nodes['Back34/Head-Base'] ||
+    bundle.nodes['Back0/Head-Base'];
+  const hx = head ? head.x + head.w / 2 : fullCx;
+  const hy = head ? head.y + head.h / 2 : minY + bodyH * 0.25;
+  const headDim = head ? Math.max(head.w, head.h) : Math.round(bodyH * 0.28);
+
+  const bustH = Math.round(bodyH * 0.68);
+  const faceBox = Math.round(headDim * 1.45);
+  const headBox = Math.round(headDim * 1.85);
+
+  return {
+    full: {
+      x: Math.round(fullCx - fullSide * 0.45),
+      y: Math.round(minY - fullPadY),
+      w: Math.round(fullSide * 0.9),
+      h: Math.round(fullSide),
+      label: 'Completo',
+    },
+    bust: {
+      x: Math.round(fullCx - bustH * 0.56),
+      y: Math.round(minY - fullPadY),
+      w: Math.round(bustH * 1.12),
+      h: bustH,
+      label: 'Busto',
+    },
+    face: {
+      x: Math.round(hx - faceBox / 2),
+      y: Math.round(hy - faceBox * 0.48),
+      w: faceBox,
+      h: faceBox,
+      label: 'Cara',
+    },
+    head: {
+      x: Math.round(hx - headBox / 2),
+      y: Math.round(hy - headBox * 0.52),
+      w: headBox,
+      h: headBox,
+      label: 'Cabeza',
+    },
+  };
 }
 
 export function getViewportTransform(
@@ -1048,9 +1455,11 @@ export function getViewportTransform(
   viewId: CameraViewId,
   zoomMultiplier = 1,
   panX = 0,
-  panY = 0
+  panY = 0,
+  bundle?: RigAssetBundle
 ) {
-  const baseView = RIG_CONSTANTS.views[viewId];
+  const views = getCameraViewsForBundle(bundle);
+  const baseView = views[viewId];
   const w = baseView.w / zoomMultiplier;
   const h = baseView.h / zoomMultiplier;
   const cx = baseView.x + baseView.w / 2 - panX;
@@ -1093,7 +1502,8 @@ export function paintRigStage(
     options.view,
     options.zoomMultiplier || 1,
     (options.panX || 0) + (s.camShakeX || 0),
-    (options.panY || 0) + (s.camShakeY || 0)
+    (options.panY || 0) + (s.camShakeY || 0),
+    bundle
   );
 
   // Optional Onion-Skin Ghost at 0 Pose
@@ -1116,16 +1526,16 @@ export function paintRigStage(
 
   // Active Pose Render (supports Studio Trigger style impact frame invert & flash)
   const slotBoxes: Partial<Record<RigSlotId, RenderedSlotInfo>> = {};
+  const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
   ctx.save();
   ctx.setTransform(vt.scale, 0, 0, vt.scale, vt.offsetX, vt.offsetY);
   if (s.impactInvert) {
     ctx.filter = 'invert(1) contrast(1.85) grayscale(1)';
   }
   if (s.flipX) {
-    const cx = RIG_CONSTANTS.neckPivot.x;
-    ctx.translate(cx, 0);
+    ctx.translate(flipCenter, 0);
     ctx.scale(-1, 1);
-    ctx.translate(-cx, 0);
+    ctx.translate(-flipCenter, 0);
   }
   drawRigScene(ctx, bundle, s, profile, {
     hideHair: options.hideHair,
@@ -1212,7 +1622,15 @@ export function paintRigStage(
     ctx.restore();
   }
 
+  const customFrontIds = (bundle.rigDefinition?.customSlots || [])
+    .filter((cs) => cs.zPosition === 'frontMost' || cs.zPosition === 'aboveParent')
+    .map((cs) => cs.id);
+  const customBackIds = (bundle.rigDefinition?.customSlots || [])
+    .filter((cs) => cs.zPosition === 'behindParent' || cs.zPosition === 'backMost')
+    .map((cs) => cs.id);
+
   const hitOrder: RigSlotId[] = [
+    ...customFrontIds,
     'nose',
     'farBrow',
     'nearBrow',
@@ -1232,6 +1650,7 @@ export function paintRigStage(
     'neckBody',
     'legs',
     'backHair',
+    ...customBackIds,
   ];
 
   return { slotBoxes, hitOrder };
@@ -1255,15 +1674,15 @@ export function paintRigThumbnail(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const k = pw / cropBox.w;
+  const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, pw, ph);
   ctx.save();
   ctx.setTransform(k, 0, 0, k, -cropBox.x * k, -cropBox.y * k);
   if (s.flipX) {
-    const cx = RIG_CONSTANTS.neckPivot.x;
-    ctx.translate(cx, 0);
+    ctx.translate(flipCenter, 0);
     ctx.scale(-1, 1);
-    ctx.translate(-cx, 0);
+    ctx.translate(-flipCenter, 0);
   }
   drawRigScene(ctx, bundle, s, profile, {});
   ctx.restore();
@@ -1294,8 +1713,10 @@ export function paintRigExportFrame(
     framing,
     1,
     s.camShakeX || 0,
-    s.camShakeY || 0
+    s.camShakeY || 0,
+    bundle
   );
+  const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
 
   ctx.save();
   ctx.setTransform(vt.scale, 0, 0, vt.scale, vt.offsetX, vt.offsetY);
@@ -1303,10 +1724,9 @@ export function paintRigExportFrame(
     ctx.filter = 'invert(1) contrast(1.85) grayscale(1)';
   }
   if (s.flipX) {
-    const cx = RIG_CONSTANTS.neckPivot.x;
-    ctx.translate(cx, 0);
+    ctx.translate(flipCenter, 0);
     ctx.scale(-1, 1);
-    ctx.translate(-cx, 0);
+    ctx.translate(-flipCenter, 0);
   }
   drawRigScene(ctx, bundle, s, profile, {});
   ctx.restore();
@@ -1320,7 +1740,8 @@ export function findSlotAtCssPoint(
   view: CameraViewId,
   zoomMultiplier = 1,
   panX = 0,
-  panY = 0
+  panY = 0,
+  bundle?: RigAssetBundle
 ): RigSlotId | null {
   const rect = canvas.getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -1333,7 +1754,8 @@ export function findSlotAtCssPoint(
     view,
     zoomMultiplier,
     panX,
-    panY
+    panY,
+    bundle
   );
   const rigX = (px - vt.offsetX) / vt.scale;
   const rigY = (py - vt.offsetY) / vt.scale;

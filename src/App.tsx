@@ -3,16 +3,23 @@ import {
   ArrowUp,
   BookmarkPlus,
   Check,
+  ChevronDown,
   Crosshair,
   Eye,
   EyeOff,
   FileUp,
+  FlipHorizontal2,
+  ImagePlus,
   Layers,
+  Link2,
   Pause,
   Play,
+  Plus,
   Redo2,
   RotateCcw,
+  Trash2,
   Undo2,
+  Users,
   X,
   ZoomIn,
   ZoomOut,
@@ -31,26 +38,45 @@ import {
   type SceneGestureEditRequest,
 } from './components/SceneDirectorView';
 import {
+  deleteCustomCharacter,
+  getActiveCharacterId,
+  loadCharacterIndex,
+  loadCustomCharacter,
+  saveCustomCharacter,
+  setActiveCharacterId,
+  updateCustomCharacterProfileOnly,
+} from './rig/characterStorage';
+import {
   BODY_SLOT_META,
+  createNeutralPoseProfile,
   DEFAULT_EXPRESSION,
-  DEFAULT_POSE_PROFILE,
+  getBodyPoseKeys,
   getHeadAxisKeys,
   getProfileMapKey,
+  getSlotMeta,
   HEAD_ANGLE_LABELS,
-  HEAD_SLOT_META,
   k,
+  neutralBodyMap,
   neutralHeadMap,
   RIG_CONSTANTS,
 } from './rig/defaultProfiles';
-import { evaluateBodySlot, evaluateHeadSlot } from './rig/interpolation';
-import { type PsdImportResult } from './rig/psdImporter';
+import {
+  evaluateBodySlot,
+  evaluateCustomBodySlot,
+  evaluateCustomHeadSlot,
+  evaluateHeadSlot,
+  NEUTRAL_TRANSFORM,
+} from './rig/interpolation';
+import { parseLayerNomenclature } from './rig/nomenclature';
+import { rebuildBundleWithDefinition, type PsdImportResult } from './rig/psdImporter';
 import {
   findSlotAtCssPoint,
+  getCameraViewsForBundle,
   getEffectiveHeadZOrder,
   paintRigStage,
   type RenderResult,
 } from './rig/renderer';
-import { loadDefaultArenRig } from './rig/rigLoader';
+import { buildRigBundleFromRaw } from './rig/rigLoader';
 import {
   suggestFullBodyPose,
   suggestFullHeadPose,
@@ -71,6 +97,7 @@ import {
 import type {
   BodySlotId,
   CameraViewId,
+  CharacterLibraryEntry,
   ExpressionState,
   HeadAngle,
   HeadSlotId,
@@ -94,8 +121,6 @@ interface SceneGestureSession {
 type TopSection = 'studio' | 'matrix' | 'mouth' | 'sims' | 'scene' | 'psd' | 'export';
 type InspectorTab = 'poses' | 'expressions' | 'bodyPhysics';
 
-const PROFILE_STORAGE_KEY = 'aren-rig-studio-profile-v1';
-
 const FACE_SUB_SLOTS: HeadSlotId[] = [
   'faceGroup',
   'nose',
@@ -114,31 +139,290 @@ const BODY_OUTLINER_SLOTS: BodySlotId[] = [
   'neckBody',
 ];
 
-function loadSavedProfile(): RigPoseProfile {
-  try {
-    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
-    if (!raw) return DEFAULT_POSE_PROFILE;
-    const parsed = JSON.parse(raw) as RigPoseProfile;
-    if (parsed && parsed.head3qYaw && parsed.headFrontYaw && parsed.bodyPose) {
-      return parsed;
-    }
-  } catch {
-    // ignore corrupted storage
+function anglePrefixForHead(ang: HeadAngle): 'Frt' | 'Aren' | 'Prof' | 'Back34' | 'Back0' {
+  if (ang === 'fr') return 'Frt';
+  if (ang === 'profile') return 'Prof';
+  if (ang === 'back34') return 'Back34';
+  if (ang === 'back0') return 'Back0';
+  return 'Aren';
+}
+
+function resolveOutlinerSlotMapping(
+  slot: RigSlotId,
+  bundle: RigAssetBundle,
+  expr: ExpressionState,
+  isCustom: boolean
+): { overrideKey: string; activeNodeKey: string } {
+  const pfx = anglePrefixForHead(expr.ang);
+  if (isCustom) {
+    const key = `Custom/${slot}/0`;
+    return { overrideKey: key, activeNodeKey: key };
   }
-  return DEFAULT_POSE_PROFILE;
+  switch (slot) {
+    case 'backHair':
+      return { overrideKey: `${pfx}/Back-Hair`, activeNodeKey: `${pfx}/Back-Hair` };
+    case 'headBase':
+      return { overrideKey: `${pfx}/Head-Base`, activeNodeKey: `${pfx}/Head-Base` };
+    case 'frontHair':
+      return { overrideKey: `${pfx}/Front-Hair`, activeNodeKey: `${pfx}/Front-Hair` };
+    case 'middleLock':
+      return { overrideKey: `${pfx}/Middle-Lock`, activeNodeKey: `${pfx}/Middle-Lock` };
+    case 'nearEar':
+      return { overrideKey: `${pfx}/Left-Ear`, activeNodeKey: `${pfx}/Left-Ear` };
+    case 'farEar':
+      return { overrideKey: `${pfx}/Right-Ear`, activeNodeKey: `${pfx}/Right-Ear` };
+    case 'neck': {
+      const kColor = `${pfx}/Neck/Base/Color`;
+      const kLine = `${pfx}/Neck/Base/Line`;
+      return {
+        overrideKey: bundle.nodes[kColor] ? kColor : bundle.nodes[kLine] ? kLine : kColor,
+        activeNodeKey: bundle.nodes[kColor] ? kColor : kLine,
+      };
+    }
+    case 'nose':
+      return { overrideKey: `${pfx}/Face/Nose`, activeNodeKey: `${pfx}/Face/Nose` };
+    case 'nearEye': {
+      if (pfx === 'Prof') return { overrideKey: 'Prof/Face/Eye', activeNodeKey: 'Prof/Face/Eye' };
+      const flat = `${pfx}/Face/Eyes/${expr.eyeL}/Left`;
+      const base = `${flat}/Base`;
+      const chosen = bundle.nodes[flat] ? flat : bundle.nodes[base] ? base : flat;
+      return { overrideKey: chosen, activeNodeKey: chosen };
+    }
+    case 'farEye': {
+      const flat = `${pfx}/Face/Eyes/${expr.eyeR}/Right`;
+      const base = `${flat}/Base`;
+      const chosen = bundle.nodes[flat] ? flat : bundle.nodes[base] ? base : flat;
+      return { overrideKey: chosen, activeNodeKey: chosen };
+    }
+    case 'nearBrow': {
+      if (pfx === 'Prof')
+        return { overrideKey: 'Prof/Face/Eyebrow', activeNodeKey: 'Prof/Face/Eyebrow' };
+      const bKey = `${pfx}/Face/Eyebrows/${expr.browL}/Left`;
+      return { overrideKey: bKey, activeNodeKey: bKey };
+    }
+    case 'farBrow': {
+      const bKey = `${pfx}/Face/Eyebrows/${expr.browR}/Right`;
+      return { overrideKey: bKey, activeNodeKey: bKey };
+    }
+    case 'faceGroup': {
+      if (pfx === 'Prof') return { overrideKey: 'Prof/Face/Mouth', activeNodeKey: 'Prof/Face/Mouth' };
+      const mKey =
+        expr.mouthMode === 'rest'
+          ? `${pfx}/Face/Resting-Mouth/${expr.rest}`
+          : `${pfx}/Face/Mouth-${expr.mouthMode}/${expr.letter}`;
+      return { overrideKey: mKey, activeNodeKey: mKey };
+    }
+    case 'torso': {
+      const ovKey = 'Body/Torso/Base';
+      const pfxKey = `${pfx}/${ovKey}`;
+      return { overrideKey: ovKey, activeNodeKey: bundle.nodes[pfxKey] ? pfxKey : ovKey };
+    }
+    case 'torsoShadow': {
+      const ovKey = 'Body/Torso/Shadow';
+      const pfxKey = `${pfx}/${ovKey}`;
+      return { overrideKey: ovKey, activeNodeKey: bundle.nodes[pfxKey] ? pfxKey : ovKey };
+    }
+    case 'legs': {
+      const legsPath =
+        expr.legsMode === 'front'
+          ? 'Body/Legs-F'
+          : expr.legsMode === 'q3'
+            ? 'Body/Legs-S'
+            : expr.legsMode === 'side'
+              ? 'Body/Legs-Side'
+              : expr.legsMode === 'back34'
+                ? 'Body/Legs-Back-3Q'
+                : expr.legsMode === 'back0'
+                  ? 'Body/Legs-Back-0'
+                  : expr.ang === 'fr'
+                    ? 'Body/Legs-F'
+                    : expr.ang === 'profile'
+                      ? 'Body/Legs-Side'
+                      : expr.ang === 'back34'
+                        ? 'Body/Legs-Back-3Q'
+                        : expr.ang === 'back0'
+                          ? 'Body/Legs-Back-0'
+                          : 'Body/Legs-S';
+      const pfxKey = `${pfx}/${legsPath}`;
+      const activeNodeKey = bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[legsPath] ? legsPath : pfxKey;
+      return { overrideKey: legsPath, activeNodeKey };
+    }
+    case 'neckBody': {
+      const pfxKey = `${pfx}/Neck/Shirt-Front`;
+      const sharedKey = 'Shared/Neck/Shirt-Front';
+      const activeNodeKey = bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[sharedKey] ? sharedKey : pfxKey;
+      return { overrideKey: `${pfx}/Neck/Shirt-Front`, activeNodeKey };
+    }
+    case 'armRight':
+    case 'armLeft': {
+      const side = slot === 'armRight' ? 'Right' : 'Left';
+      const list =
+        side === 'Right'
+          ? bundle.capabilities.armPosesRight
+          : bundle.capabilities.armPosesLeft;
+      const code = side === 'Right' ? expr.armR : expr.armL;
+      const found = list.find((a) => a.id === code) || list[0];
+      const ovKey = found?.layerPaths[0] || `Body/${side}-Upper-Arm`;
+      const pfxKey = `${pfx}/${ovKey}`;
+      return { overrideKey: ovKey, activeNodeKey: bundle.nodes[pfxKey] ? pfxKey : ovKey };
+    }
+    default:
+      return { overrideKey: `${pfx}/${slot}`, activeNodeKey: `${pfx}/${slot}` };
+  }
+}
+
+function isTransformEdited(t?: LayerKeyTransform): boolean {
+  if (!t) return false;
+  return (
+    Math.abs(t.dx) > 0.2 ||
+    Math.abs(t.dy) > 0.2 ||
+    Math.abs(t.scaleX - 1) > 0.004 ||
+    Math.abs(t.scaleY - 1) > 0.004 ||
+    Math.abs(t.rotation) > 0.2
+  );
+}
+
+function hasSlotStudioEdits(
+  slot: RigSlotId,
+  ang: HeadAngle,
+  profile: RigPoseProfile,
+  isBody: boolean,
+  isCustom: boolean
+): boolean {
+  if ((profile.zOverrides?.[ang]?.[slot] ?? 0) !== 0) return true;
+  if (isBody) {
+    const bodyKeys = getBodyPoseKeys(profile, ang);
+    if (isCustom) {
+      return (['minus1', 'zero', 'plus1'] as const).some((ext) =>
+        isTransformEdited(bodyKeys.custom?.[ext]?.[slot])
+      );
+    }
+    const bSlot = slot as BodySlotId;
+    return (['minus1', 'zero', 'plus1'] as const).some((ext) =>
+      isTransformEdited(bodyKeys[ext]?.[bSlot])
+    );
+  }
+  const yawMap = profile[getProfileMapKey(ang, 'yaw')];
+  const pitchMap = profile[getProfileMapKey(ang, 'pitch')];
+  for (const m of [yawMap, pitchMap]) {
+    if (!m) continue;
+    for (const ext of ['minus1', 'zero', 'plus1'] as const) {
+      const tr = isCustom ? m.custom?.[ext]?.[slot] : m[ext]?.[slot as HeadSlotId];
+      if (isTransformEdited(tr)) return true;
+    }
+  }
+  return false;
+}
+
+function clampExpressionForBundle(prev: ExpressionState, nextBundle: RigAssetBundle): ExpressionState {
+  const caps = nextBundle.capabilities;
+  const angOk =
+    (prev.ang === 'q3' && caps.hasQ3) ||
+    (prev.ang === 'fr' && caps.hasFront) ||
+    (prev.ang === 'profile' && caps.hasProfile) ||
+    (prev.ang === 'back34' && caps.hasBack34) ||
+    (prev.ang === 'back0' && caps.hasBack0);
+  const nextAng: HeadAngle = angOk
+    ? prev.ang
+    : caps.hasQ3
+      ? 'q3'
+      : caps.hasFront
+        ? 'fr'
+        : caps.hasProfile
+          ? 'profile'
+          : 'q3';
+
+  const nextEyeR =
+    caps.eyeStates.length === 0 || caps.eyeStates.includes(prev.eyeR)
+      ? prev.eyeR
+      : caps.eyeStates[0];
+  const nextEyeL =
+    caps.eyeStates.length === 0 || caps.eyeStates.includes(prev.eyeL)
+      ? prev.eyeL
+      : caps.eyeStates[0];
+
+  const nextBrowR =
+    caps.browStates.length === 0 || caps.browStates.includes(prev.browR)
+      ? prev.browR
+      : caps.browStates[0];
+  const nextBrowL =
+    caps.browStates.length === 0 || caps.browStates.includes(prev.browL)
+      ? prev.browL
+      : caps.browStates[0];
+
+  const nextRest =
+    caps.restingMouths.length === 0 || caps.restingMouths.includes(prev.rest)
+      ? prev.rest
+      : caps.restingMouths[0];
+
+  let nextMouthMode = prev.mouthMode;
+  if (nextMouthMode === 'rest') {
+    if (caps.restingMouths.length === 0 && caps.mouthCharts.length > 0) {
+      nextMouthMode = caps.mouthCharts[0];
+    }
+  } else if (!caps.mouthCharts.includes(nextMouthMode)) {
+    nextMouthMode =
+      caps.restingMouths.length > 0 ? 'rest' : caps.mouthCharts[0] || 'rest';
+  }
+
+  const nextLetter =
+    caps.mouthLetters.length === 0 || caps.mouthLetters.includes(prev.letter)
+      ? prev.letter
+      : caps.mouthLetters[0];
+
+  const armROk = caps.armPosesRight.some((a) => a.id === prev.armR);
+  const armLOk = caps.armPosesLeft.some((a) => a.id === prev.armL);
+
+  return {
+    ...prev,
+    ang: nextAng,
+    eyeR: nextEyeR,
+    eyeL: nextEyeL,
+    browR: nextBrowR,
+    browL: nextBrowL,
+    rest: nextRest,
+    mouthMode: nextMouthMode,
+    letter: nextLetter,
+    armR: armROk ? prev.armR : caps.armPosesRight[0]?.id || 'B.rest',
+    armL: armLOk ? prev.armL : caps.armPosesLeft[0]?.id || 'F.rest',
+  };
+}
+
+function clampSelectedSlotForBundle(prevSlot: RigSlotId, nextBundle: RigAssetBundle): RigSlotId {
+  const caps = nextBundle.capabilities;
+  if (
+    caps.availableHeadSlots.includes(prevSlot as HeadSlotId) ||
+    caps.availableBodySlots.includes(prevSlot as BodySlotId) ||
+    caps.customSlots.some((c) => c.id === prevSlot)
+  ) {
+    return prevSlot;
+  }
+  return (
+    caps.availableHeadSlots[0] ||
+    caps.availableBodySlots[0] ||
+    caps.customSlots[0]?.id ||
+    'headBase'
+  );
 }
 
 export default function App() {
-  const [section, setSection] = useState<TopSection>('studio');
+  const [section, setSection] = useState<TopSection>('psd');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('poses');
 
   const [bundle, setBundle] = useState<RigAssetBundle | null>(null);
-  const [defaultBundle, setDefaultBundle] = useState<RigAssetBundle | null>(null);
-  const [loadProgress, setLoadProgress] = useState({ loaded: 0, total: 181 });
+  const [bootingSaved, setBootingSaved] = useState(true);
+  const [characterList, setCharacterList] = useState<CharacterLibraryEntry[]>(loadCharacterIndex);
+  const [activeCharacterId, setActiveCharIdState] = useState<string>(getActiveCharacterId);
+  const [charDropdownOpen, setCharDropdownOpen] = useState(false);
+  const charMenuRef = useRef<HTMLDivElement | null>(null);
+  const layerPngInputRef = useRef<HTMLInputElement | null>(null);
+
   const [loadError, setLoadError] = useState<string | null>(null);
   const [lastPsdImport, setLastPsdImport] = useState<PsdImportResult | null>(null);
 
-  const [profile, setProfile] = useState<RigPoseProfile>(() => loadSavedProfile());
+  const [profile, setProfile] = useState<RigPoseProfile>(() =>
+    createNeutralPoseProfile('Nuevo Personaje')
+  );
   const [expressionLibrary, setExpressionLibrary] = useState<GestureAction[]>(loadGestureLibrary);
   const [historyPast, setHistoryPast] = useState<RigPoseProfile[]>([]);
   const [historyFuture, setHistoryFuture] = useState<RigPoseProfile[]>([]);
@@ -174,34 +458,128 @@ export default function App() {
   const lastRenderRef = useRef<RenderResult>({ slotBoxes: {}, hitOrder: [] });
   const panDragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number } | null>(null);
 
-  // Boot default Aren rig
+  // Empty-start boot: restore saved custom character from IndexedDB if present, otherwise start in PSD Importer
   useEffect(() => {
     let cancelled = false;
-    loadDefaultArenRig((loaded, total) => {
-      if (!cancelled) setLoadProgress({ loaded, total });
-    })
-      .then((loadedBundle) => {
-        if (cancelled) return;
-        setDefaultBundle(loadedBundle);
-        setBundle(loadedBundle);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setLoadError(err instanceof Error ? err.message : 'Error cargando el rig base.');
-      });
+    (async () => {
+      try {
+        const savedCharId = getActiveCharacterId();
+        if (savedCharId) {
+          const customData = await loadCustomCharacter(savedCharId);
+          if (!cancelled && customData) {
+            const restoredBundle = buildRigBundleFromRaw(
+              customData.sourceName,
+              true,
+              customData.canvasWidth,
+              customData.canvasHeight,
+              customData.rawLayers,
+              customData.rawImages,
+              customData.slotMap,
+              customData.rigDefinition
+            );
+            setBundle(restoredBundle);
+            setProfile(customData.profile);
+            setExpr((prev) => clampExpressionForBundle(prev, restoredBundle));
+            setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, restoredBundle));
+            setActiveCharIdState(customData.id);
+            setSection('studio');
+            return;
+          }
+        }
+        if (!cancelled) {
+          setActiveCharacterId('');
+          setActiveCharIdState('');
+          setBundle(null);
+          setSection('psd');
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error ? err.message : 'Error al restaurar personaje guardado.'
+          );
+          setSection('psd');
+        }
+      } finally {
+        if (!cancelled) setBootingSaved(false);
+      }
+    })();
     return () => {
       cancelled = true;
     };
   }, []);
 
-  // Persist profile edits locally
+  // Close character dropdown on outside click
   useEffect(() => {
-    try {
-      localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
-    } catch {
-      // ignore quota errors
+    if (!charDropdownOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (charMenuRef.current && !charMenuRef.current.contains(e.target as Node)) {
+        setCharDropdownOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [charDropdownOpen]);
+
+  // Persist profile edits to IndexedDB for saved custom characters
+  useEffect(() => {
+    if (bundle && activeCharacterId && bundle.rigDefinition.id === activeCharacterId) {
+      const t = window.setTimeout(() => {
+        updateCustomCharacterProfileOnly(activeCharacterId, profile);
+      }, 350);
+      return () => window.clearTimeout(t);
     }
-  }, [profile]);
+  }, [profile, activeCharacterId, bundle]);
+
+  const handleSelectCharacter = useCallback(async (targetId: string) => {
+    setCharDropdownOpen(false);
+    setTurntablePlaying(false);
+    try {
+      const data = await loadCustomCharacter(targetId);
+      if (!data) return;
+      const rebuilt = buildRigBundleFromRaw(
+        data.sourceName,
+        true,
+        data.canvasWidth,
+        data.canvasHeight,
+        data.rawLayers,
+        data.rawImages,
+        data.slotMap,
+        data.rigDefinition
+      );
+      setActiveCharacterId(data.id);
+      setActiveCharIdState(data.id);
+      setBundle(rebuilt);
+      setProfile(data.profile);
+      setHistoryPast([]);
+      setHistoryFuture([]);
+      setLastPsdImport(null);
+      setExpr((prev) => clampExpressionForBundle(prev, rebuilt));
+      setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
+      setSection((cur) => (cur === 'psd' ? 'studio' : cur));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleDeleteCharacter = useCallback(
+    async (id: string) => {
+      await deleteCustomCharacter(id);
+      const nextList = loadCharacterIndex();
+      setCharacterList(nextList);
+      if (activeCharacterId === id) {
+        if (nextList.length > 0) {
+          await handleSelectCharacter(nextList[0].id);
+        } else {
+          setActiveCharacterId('');
+          setActiveCharIdState('');
+          setBundle(null);
+          setLastPsdImport(null);
+          setSection('psd');
+        }
+      }
+    },
+    [activeCharacterId, handleSelectCharacter]
+  );
 
   // Persist shared Master Expression Library
   useEffect(() => {
@@ -286,9 +664,10 @@ export default function App() {
   }, [turntablePlaying, editAxis]);
 
   const effectiveExpr = useMemo<ExpressionState>(() => {
-    if (!blinkClosed) return expr;
-    return { ...expr, eyeR: 'Closed', eyeL: 'Closed' };
-  }, [expr, blinkClosed]);
+    if (!blinkClosed || !bundle || bundle.capabilities.eyeStates.length === 0) return expr;
+    const closedEye = bundle.capabilities.closedEyeStates[0] || 'Closed';
+    return { ...expr, eyeR: closedEye, eyeL: closedEye };
+  }, [expr, blinkClosed, bundle]);
 
   // Paint canvas whenever state/profile/view updates
   const redrawStage = useCallback(() => {
@@ -521,12 +900,22 @@ export default function App() {
     setSection('scene');
   }, [sceneGestureSession, restoreStudioAfterSceneEdit]);
 
+  const customSlotMap = useMemo(
+    () => new Map((bundle?.capabilities.customSlots || []).map((c) => [c.id, c])),
+    [bundle?.capabilities.customSlots]
+  );
+
   const handleAxisChange = (nextAxis: PoseAxis) => {
     setEditAxis(nextAxis);
-    if (nextAxis === 'body' && !(selectedSlot in BODY_SLOT_META)) {
-      setSelectedSlot('torso');
-    } else if (nextAxis !== 'body' && !(selectedSlot in HEAD_SLOT_META)) {
-      setSelectedSlot('frontHair');
+    const customDef = customSlotMap.get(selectedSlot);
+    const isCurrentBody = customDef
+      ? customDef.axisGroup === 'body'
+      : selectedSlot in BODY_SLOT_META;
+
+    if (nextAxis === 'body' && !isCurrentBody) {
+      setSelectedSlot(bundle?.capabilities.availableBodySlots[0] || 'torso');
+    } else if (nextAxis !== 'body' && isCurrentBody) {
+      setSelectedSlot(bundle?.capabilities.availableHeadSlots[0] || 'headBase');
     }
   };
 
@@ -534,7 +923,7 @@ export default function App() {
     setTurntablePlaying(false);
     setEditAxis(axis);
     setEditExtreme(extreme);
-    const val = extreme === 'plus1' ? 1 : -1;
+    const val = extreme === 'plus1' ? 1 : extreme === 'minus1' ? -1 : 0;
     if (axis === 'yaw') updateExpr({ yaw: val });
     else if (axis === 'pitch') updateExpr({ pitch: val });
     else updateExpr({ bodyTurn: val });
@@ -542,11 +931,47 @@ export default function App() {
 
   const handleSelectSlot = (slot: RigSlotId) => {
     setSelectedSlot(slot);
-    if (slot in BODY_SLOT_META) {
+    const customDef = customSlotMap.get(slot);
+    const isBody = customDef ? customDef.axisGroup === 'body' : slot in BODY_SLOT_META;
+    if (isBody) {
       setEditAxis('body');
     } else if (editAxis === 'body') {
       setEditAxis('yaw');
     }
+  };
+
+  const updateBodyPoseForCurrentView = (
+    prev: RigPoseProfile,
+    updater: (bk: RigPoseProfile['bodyPose']) => RigPoseProfile['bodyPose']
+  ) => {
+    const curBk = getBodyPoseKeys(prev, expr.ang);
+    const updatedBk = updater(curBk);
+    const bodyPoseByView = {
+      ...(prev.bodyPoseByView || {}),
+      [expr.ang]: updatedBk,
+    };
+    const bodyPose = expr.ang === 'q3' ? updatedBk : prev.bodyPose;
+    return {
+      ...prev,
+      bodyPose,
+      bodyPoseByView,
+    };
+  };
+
+  const updateCustomBodyPoseForCurrentView = (
+    prev: RigPoseProfile,
+    updater: (customMap: Record<KeyExtreme, Record<string, LayerKeyTransform>>) => Record<KeyExtreme, Record<string, LayerKeyTransform>>
+  ) => {
+    return updateBodyPoseForCurrentView(prev, (bk) => ({
+      ...bk,
+      custom: updater(
+        (bk.custom as Record<KeyExtreme, Record<string, LayerKeyTransform>>) ||
+          ({ minus1: {}, zero: {}, plus1: {} } as Record<
+            KeyExtreme,
+            Record<string, LayerKeyTransform>
+          >)
+      ),
+    }));
   };
 
   const handleUpdateTransform = (
@@ -556,45 +981,91 @@ export default function App() {
     patch: Partial<LayerKeyTransform>,
     coalesce = true
   ) => {
-    // Snap preview to the edited extreme if currently near 0 so user sees live sculpting immediately
+    // Snap preview to the edited keyframe (minus1, zero, or plus1) so user sees live sculpting immediately
     const curAxisVal =
       axis === 'yaw' ? expr.yaw : axis === 'pitch' ? expr.pitch : expr.bodyTurn;
-    const targetSign = extreme === 'plus1' ? 1 : -1;
-    if (Math.abs(curAxisVal) < 0.05 || Math.sign(curAxisVal) !== targetSign) {
+    const targetVal = extreme === 'plus1' ? 1 : extreme === 'minus1' ? -1 : 0;
+    const needsSnap =
+      extreme === 'zero'
+        ? Math.abs(curAxisVal) >= 0.04
+        : Math.abs(curAxisVal) < 0.05 || Math.sign(curAxisVal) !== targetVal;
+    if (needsSnap) {
       setTurntablePlaying(false);
-      if (axis === 'yaw') updateExpr({ yaw: targetSign });
-      else if (axis === 'pitch') updateExpr({ pitch: targetSign });
-      else updateExpr({ bodyTurn: targetSign });
+      if (axis === 'yaw') updateExpr({ yaw: targetVal });
+      else if (axis === 'pitch') updateExpr({ pitch: targetVal });
+      else updateExpr({ bodyTurn: targetVal });
     }
 
     const coalesceKey = coalesce ? `${expr.ang}:${axis}:${extreme}:${slot}` : undefined;
+    const customDef = customSlotMap.get(slot);
 
     commitProfileChange((prev) => {
       const next = { ...prev, updatedAt: new Date().toISOString() };
-      if (axis === 'body') {
-        const bSlot = slot as BodySlotId;
-        next.bodyPose = {
-          ...prev.bodyPose,
-          [extreme]: {
-            ...prev.bodyPose[extreme],
-            [bSlot]: { ...prev.bodyPose[extreme][bSlot], ...patch },
+
+      if (customDef) {
+        if (axis === 'body') {
+          return updateCustomBodyPoseForCurrentView(prev, (curCustom) => {
+            const curExt = curCustom[extreme] || {};
+            const baseT = curExt[slot] || { ...NEUTRAL_TRANSFORM, pivot9: customDef.defaultPivot9 };
+            return {
+              ...curCustom,
+              [extreme]: {
+                ...curExt,
+                [slot]: { ...baseT, ...patch },
+              },
+            };
+          });
+        }
+        const mapKey = getProfileMapKey(expr.ang, axis);
+        const curMap = prev[mapKey] || {
+          minus1: neutralHeadMap(),
+          zero: neutralHeadMap(),
+          plus1: neutralHeadMap(),
+        };
+        const curCustom = curMap.custom || {};
+        const curExt = curCustom[extreme] || {};
+        const baseT = curExt[slot] || { ...NEUTRAL_TRANSFORM, pivot9: customDef.defaultPivot9 };
+        next[mapKey] = {
+          ...curMap,
+          custom: {
+            ...curCustom,
+            [extreme]: {
+              ...curExt,
+              [slot]: { ...baseT, ...patch },
+            },
           },
         };
         return next;
+      }
+
+      if (axis === 'body') {
+        const bSlot = slot as BodySlotId;
+        return updateBodyPoseForCurrentView(prev, (curBk) => {
+          const curExtMap = curBk[extreme] || neutralBodyMap();
+          return {
+            ...curBk,
+            [extreme]: {
+              ...curExtMap,
+              [bSlot]: { ...(curExtMap[bSlot] || NEUTRAL_TRANSFORM), ...patch },
+            },
+          };
+        });
       }
 
       const hSlot = slot as HeadSlotId;
       const mapKey = getProfileMapKey(expr.ang, axis);
       const curMap = prev[mapKey] || {
         minus1: neutralHeadMap(),
+        zero: neutralHeadMap(),
         plus1: neutralHeadMap(),
       };
+      const curExtMap = curMap[extreme] || neutralHeadMap();
 
       next[mapKey] = {
         ...curMap,
         [extreme]: {
-          ...curMap[extreme],
-          [hSlot]: { ...curMap[extreme][hSlot], ...patch },
+          ...curExtMap,
+          [hSlot]: { ...(curExtMap[hSlot] || NEUTRAL_TRANSFORM), ...patch },
         },
       };
       return next;
@@ -606,29 +1077,88 @@ export default function App() {
     fromExtreme: KeyExtreme,
     slot: RigSlotId
   ) => {
+    if (fromExtreme === 'zero') return;
     const toExtreme: KeyExtreme = fromExtreme === 'plus1' ? 'minus1' : 'plus1';
+    const customDef = customSlotMap.get(slot);
+
     commitProfileChange((prev) => {
       const next = { ...prev, updatedAt: new Date().toISOString() };
-      if (axis === 'body') {
-        const src = prev.bodyPose[fromExtreme][slot as BodySlotId];
-        next.bodyPose = {
-          ...prev.bodyPose,
-          [toExtreme]: {
-            ...prev.bodyPose[toExtreme],
-            [slot]: {
-              ...src,
-              dx: -src.dx,
-              rotation: -src.rotation,
-              pivot9: mirrorPivotX(src.pivot9),
+
+      if (customDef) {
+        if (axis === 'body') {
+          return updateCustomBodyPoseForCurrentView(prev, (curCustom) => {
+            const src =
+              curCustom[fromExtreme]?.[slot] || {
+                ...NEUTRAL_TRANSFORM,
+                pivot9: customDef.defaultPivot9,
+              };
+            return {
+              ...curCustom,
+              [toExtreme]: {
+                ...(curCustom[toExtreme] || {}),
+                [slot]: {
+                  ...src,
+                  dx: -src.dx,
+                  rotation: -src.rotation,
+                  pivot9: mirrorPivotX(src.pivot9),
+                },
+              },
+            };
+          });
+        }
+        const mapKey = getProfileMapKey(expr.ang, axis);
+        const curMap = prev[mapKey] || {
+          minus1: neutralHeadMap(),
+          zero: neutralHeadMap(),
+          plus1: neutralHeadMap(),
+        };
+        const curCustom = curMap.custom || {};
+        const src =
+          curCustom[fromExtreme]?.[slot] || {
+            ...NEUTRAL_TRANSFORM,
+            pivot9: customDef.defaultPivot9,
+          };
+        next[mapKey] = {
+          ...curMap,
+          custom: {
+            ...curCustom,
+            [toExtreme]: {
+              ...(curCustom[toExtreme] || {}),
+              [slot]: {
+                ...src,
+                dx: axis === 'yaw' ? -src.dx : src.dx,
+                dy: axis === 'pitch' ? -src.dy : src.dy,
+                rotation: axis === 'yaw' ? -src.rotation : src.rotation,
+                pivot9: axis === 'yaw' ? mirrorPivotX(src.pivot9) : src.pivot9,
+              },
             },
           },
         };
         return next;
       }
 
+      if (axis === 'body') {
+        return updateBodyPoseForCurrentView(prev, (curBk) => {
+          const src = curBk[fromExtreme][slot as BodySlotId];
+          return {
+            ...curBk,
+            [toExtreme]: {
+              ...curBk[toExtreme],
+              [slot]: {
+                ...src,
+                dx: -src.dx,
+                rotation: -src.rotation,
+                pivot9: mirrorPivotX(src.pivot9),
+              },
+            },
+          };
+        });
+      }
+
       const mapKey = getProfileMapKey(expr.ang, axis);
       const curMap = prev[mapKey] || {
         minus1: neutralHeadMap(),
+        zero: neutralHeadMap(),
         plus1: neutralHeadMap(),
       };
       const src = curMap[fromExtreme][slot as HeadSlotId];
@@ -656,20 +1186,20 @@ export default function App() {
   };
 
   const handleSuggestFullPose = (axis: PoseAxis, extreme: KeyExtreme) => {
-    if (!bundle) return;
+    if (!bundle || extreme === 'zero') return;
     snapToKeyExtreme(axis, extreme);
     commitProfileChange((prev) => {
       const next = { ...prev, updatedAt: new Date().toISOString() };
       if (axis === 'body') {
-        next.bodyPose = {
-          ...prev.bodyPose,
-          [extreme]: suggestFullBodyPose(bundle, extreme),
-        };
-        return next;
+        return updateBodyPoseForCurrentView(prev, (curBk) => ({
+          ...curBk,
+          [extreme]: suggestFullBodyPose(bundle, extreme, expr.ang),
+        }));
       }
       const mapKey = getProfileMapKey(expr.ang, axis);
       const curMap = prev[mapKey] || {
         minus1: neutralHeadMap(),
+        zero: neutralHeadMap(),
         plus1: neutralHeadMap(),
       };
       next[mapKey] = {
@@ -681,7 +1211,14 @@ export default function App() {
   };
 
   const handleResetSlot = (axis: PoseAxis, extreme: KeyExtreme, slot: RigSlotId) => {
-    handleUpdateTransform(axis, extreme, slot, k(0, 0), false);
+    const customDef = customSlotMap.get(slot);
+    handleUpdateTransform(
+      axis,
+      extreme,
+      slot,
+      k(0, 0, 1, 1, 0, customDef?.defaultPivot9 || 'middle-center'),
+      false
+    );
   };
 
   const handleNudgeLayerZ = (slot: RigSlotId, delta: number) => {
@@ -715,11 +1252,15 @@ export default function App() {
   };
 
   const availableAngles = useMemo<HeadAngle[]>(() => {
-    const list: HeadAngle[] = ['q3', 'fr'];
-    if (bundle?.capabilities.hasProfile) list.push('profile');
-    if (bundle?.capabilities.hasBack34) list.push('back34');
-    if (bundle?.capabilities.hasBack0) list.push('back0');
-    return list;
+    if (!bundle) return ['fr'];
+    const caps = bundle.capabilities;
+    const list: HeadAngle[] = [];
+    if (caps.hasFront) list.push('fr');
+    if (caps.hasQ3) list.push('q3');
+    if (caps.hasProfile) list.push('profile');
+    if (caps.hasBack34) list.push('back34');
+    if (caps.hasBack0) list.push('back0');
+    return list.length > 0 ? list : ['fr'];
   }, [bundle]);
 
   const effectiveHeadStackTopFirst = useMemo(() => {
@@ -735,28 +1276,25 @@ export default function App() {
 
   const handleRandomizeExpr = () => {
     const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)];
-    const armsR = bundle?.capabilities.armPosesRight.map((a) => a.id) ?? [
-      'B.rest',
-      'B.palm',
-      'B.point',
-      'F.rest',
-      'F.palm',
-      'F.waist',
-    ];
-    const armsL = bundle?.capabilities.armPosesLeft.map((a) => a.id) ?? [
-      'B.rest',
-      'B.palm',
-      'B.point',
-      'F.rest',
-      'F.palm',
-      'F.waist',
-    ];
-    const useRest = Math.random() < 0.5;
+    const caps = bundle?.capabilities;
+    const eyes = caps?.eyeStates.length ? caps.eyeStates : RIG_CONSTANTS.eyes;
+    const brows = caps?.browStates || [];
+    const rests = caps?.restingMouths || [];
+    const letters = caps?.mouthLetters.length ? caps.mouthLetters : RIG_CONSTANTS.letters;
+    const charts = caps?.mouthCharts || [];
+    const armsR =
+      caps && caps.armPosesRight.length > 0
+        ? caps.armPosesRight.map((a) => a.id)
+        : ['B.rest', 'B.palm', 'B.point', 'F.rest', 'F.palm', 'F.waist'];
+    const armsL =
+      caps && caps.armPosesLeft.length > 0
+        ? caps.armPosesLeft.map((a) => a.id)
+        : ['B.rest', 'B.palm', 'B.point', 'F.rest', 'F.palm', 'F.waist'];
+    const useRest = rests.length > 0 && (charts.length === 0 || Math.random() < 0.5);
     updateExpr({
-      eyeR: pick(RIG_CONSTANTS.eyes),
-      eyeL: pick(RIG_CONSTANTS.eyes),
-      browR: pick(RIG_CONSTANTS.brows),
-      browL: pick(RIG_CONSTANTS.brows),
+      eyeR: pick(eyes),
+      eyeL: pick(eyes),
+      ...(brows.length > 0 ? { browR: pick(brows), browL: pick(brows) } : {}),
       browRy: Math.round(Math.random() * 14 - 7),
       browLy: Math.round(Math.random() * 14 - 7),
       browRr: Math.round(Math.random() * 24 - 12),
@@ -766,14 +1304,39 @@ export default function App() {
       tears: pick(['none', 'none', 'none', 'small', 'big']),
       armR: pick(armsR),
       armL: pick(armsL),
-      mouthMode: useRest ? 'rest' : pick(['Neutral', 'Smirk']),
-      rest: pick(RIG_CONSTANTS.restingMouths),
-      letter: pick(RIG_CONSTANTS.letters),
+      mouthMode: useRest ? 'rest' : charts.length > 0 ? pick(charts) : 'rest',
+      ...(rests.length > 0 ? { rest: pick(rests) } : {}),
+      letter: pick(letters),
     });
   };
 
   // Current active layer summary for outliner & stage bar
   const activeSlotInfo = useMemo(() => {
+    const customDef = customSlotMap.get(selectedSlot);
+    if (customDef) {
+      const meta = getSlotMeta(selectedSlot, bundle?.capabilities.customSlots, expr.ang);
+      if (customDef.axisGroup === 'body') {
+        const ev = evaluateCustomBodySlot(
+          selectedSlot,
+          expr.bodyTurn,
+          profile.bodyPose.custom,
+          customDef.defaultPivot9
+        );
+        return { label: meta.label, ...ev };
+      }
+      const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
+      const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
+      const ev = evaluateCustomHeadSlot(
+        selectedSlot,
+        expr.yaw,
+        expr.pitch,
+        yawKeys.custom,
+        pitchKeys.custom,
+        customDef.defaultPivot9
+      );
+      return { label: meta.label, ...ev };
+    }
+
     if (selectedSlot in BODY_SLOT_META) {
       const ev = evaluateBodySlot(
         selectedSlot as BodySlotId,
@@ -795,10 +1358,178 @@ export default function App() {
       pitchKeys
     );
     return {
-      label: HEAD_SLOT_META[selectedSlot as HeadSlotId].label,
+      label: getSlotMeta(selectedSlot, bundle?.capabilities.customSlots, expr.ang).label,
       ...ev,
     };
-  }, [selectedSlot, expr.ang, expr.yaw, expr.pitch, expr.bodyTurn, profile]);
+  }, [
+    selectedSlot,
+    customSlotMap,
+    bundle?.capabilities.customSlots,
+    expr.ang,
+    expr.yaw,
+    expr.pitch,
+    expr.bodyTurn,
+    profile,
+  ]);
+
+  const applyViewOverrideAndRebuild = useCallback(
+    (nextBundle: RigAssetBundle) => {
+      setBundle(nextBundle);
+      setExpr((prev) => clampExpressionForBundle(prev, nextBundle));
+      if (activeCharacterId && nextBundle.rigDefinition.id === activeCharacterId) {
+        saveCustomCharacter(
+          activeCharacterId,
+          nextBundle.rigDefinition.name,
+          nextBundle,
+          profile
+        ).then(() => {
+          setCharacterList(loadCharacterIndex());
+        });
+      }
+    },
+    [activeCharacterId, profile]
+  );
+
+  const selectedOutlinerMapping = useMemo(() => {
+    if (!bundle) return null;
+    const isCustom = customSlotMap.has(selectedSlot);
+    const customDef = customSlotMap.get(selectedSlot);
+    const isBody = isCustom ? customDef?.axisGroup === 'body' : selectedSlot in BODY_SLOT_META;
+    const mapping = resolveOutlinerSlotMapping(selectedSlot, bundle, expr, isCustom);
+    const node = bundle.nodes[mapping.activeNodeKey] || null;
+    const override = bundle.rigDefinition.viewOverrides?.[expr.ang]?.[mapping.overrideKey];
+    const edited = hasSlotStudioEdits(selectedSlot, expr.ang, profile, isBody, isCustom);
+    return {
+      ...mapping,
+      node,
+      override,
+      edited,
+      isBody,
+      isCustom,
+    };
+  }, [bundle, selectedSlot, customSlotMap, expr, profile]);
+
+  const handleReplaceSelectedLayerPng = useCallback(
+    async (file: File) => {
+      if (!bundle || !selectedOutlinerMapping) return;
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+        reader.readAsDataURL(file);
+      });
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Archivo de imagen inválido.'));
+        el.src = dataUrl;
+      });
+
+      const { overrideKey, node } = selectedOutlinerMapping;
+      const isFullCanvas =
+        img.naturalWidth === bundle.canvasWidth && img.naturalHeight === bundle.canvasHeight;
+      const anchorX = isFullCanvas
+        ? 0
+        : node
+          ? Math.round(node.x + (node.w - img.naturalWidth) * 0.5)
+          : Math.round((bundle.canvasWidth - img.naturalWidth) * 0.5);
+      const anchorY = isFullCanvas
+        ? 0
+        : node
+          ? Math.round(node.y + (node.h - img.naturalHeight) * 0.5)
+          : Math.round((bundle.canvasHeight - img.naturalHeight) * 0.35);
+
+      const swapKey = `CustomSwap/${expr.ang}/${overrideKey}/${Date.now()}`;
+      const centerOff = bundle.rigDefinition.viewAnchors.centerOffsetX || 0;
+      const nextRawLayers = {
+        ...bundle.rawLayers,
+        [swapKey]: {
+          path: swapKey,
+          name: file.name.replace(/\.[^.]+$/, ''),
+          x: anchorX - centerOff,
+          y: anchorY,
+          w: img.naturalWidth,
+          h: img.naturalHeight,
+          zIndex: node?.zIndex ?? 0,
+        },
+      };
+      const nextRawImages = {
+        ...bundle.rawImages,
+        [swapKey]: img,
+      };
+      const nextDef = {
+        ...bundle.rigDefinition,
+        viewOverrides: {
+          ...(bundle.rigDefinition.viewOverrides || {}),
+          [expr.ang]: {
+            ...(bundle.rigDefinition.viewOverrides?.[expr.ang] || {}),
+            [overrideKey]: {
+              sourceRawPath: swapKey,
+              isPngSwap: true,
+            },
+          },
+        },
+      };
+      const updatedBundle: RigAssetBundle = {
+        ...bundle,
+        rawLayers: nextRawLayers,
+        rawImages: nextRawImages,
+      };
+      const rebuilt = rebuildBundleWithDefinition(updatedBundle, bundle.slotMap, nextDef);
+      applyViewOverrideAndRebuild(rebuilt);
+    },
+    [bundle, selectedOutlinerMapping, expr.ang, applyViewOverrideAndRebuild]
+  );
+
+  const handleShareSelectedLayerFromRaw = useCallback(
+    (sourceRawPath: string) => {
+      if (!bundle || !selectedOutlinerMapping || !sourceRawPath) return;
+      const { overrideKey } = selectedOutlinerMapping;
+      const parsed = parseLayerNomenclature(sourceRawPath);
+      const nextDef = {
+        ...bundle.rigDefinition,
+        viewOverrides: {
+          ...(bundle.rigDefinition.viewOverrides || {}),
+          [expr.ang]: {
+            ...(bundle.rigDefinition.viewOverrides?.[expr.ang] || {}),
+            [overrideKey]: {
+              sourceRawPath,
+              sharedFromView: parsed.view,
+              isPngSwap: false,
+            },
+          },
+        },
+      };
+      const rebuilt = rebuildBundleWithDefinition(bundle, bundle.slotMap, nextDef);
+      applyViewOverrideAndRebuild(rebuilt);
+    },
+    [bundle, selectedOutlinerMapping, expr.ang, applyViewOverrideAndRebuild]
+  );
+
+  const handleRestoreSelectedLayerOrigin = useCallback(() => {
+    if (!bundle || !selectedOutlinerMapping) return;
+    const { overrideKey } = selectedOutlinerMapping;
+    const curAngOv = { ...(bundle.rigDefinition.viewOverrides?.[expr.ang] || {}) };
+    delete curAngOv[overrideKey];
+    const nextOverrides = { ...(bundle.rigDefinition.viewOverrides || {}) };
+    if (Object.keys(curAngOv).length > 0) {
+      nextOverrides[expr.ang] = curAngOv;
+    } else {
+      delete nextOverrides[expr.ang];
+    }
+    const rebuilt = rebuildBundleWithDefinition(bundle, bundle.slotMap, {
+      ...bundle.rigDefinition,
+      viewOverrides: nextOverrides,
+    });
+    applyViewOverrideAndRebuild(rebuilt);
+  }, [bundle, selectedOutlinerMapping, expr.ang, applyViewOverrideAndRebuild]);
+
+  const rawLayerShareOptions = useMemo(() => {
+    if (!bundle) return [];
+    return Object.keys(bundle.rawLayers)
+      .filter((k) => !k.startsWith('CustomSwap/'))
+      .sort((a, b) => a.localeCompare(b));
+  }, [bundle]);
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (e.button === 1 || e.shiftKey || e.altKey) {
@@ -822,7 +1553,8 @@ export default function App() {
       expr.view,
       zoom,
       pan.x,
-      pan.y
+      pan.y,
+      bundle || undefined
     );
     if (hit) {
       handleSelectSlot(hit);
@@ -849,17 +1581,101 @@ export default function App() {
     setZoom((z) => Math.max(0.5, Math.min(4, Number((z * factor).toFixed(2)))));
   };
 
+  const cameraViews = useMemo(() => getCameraViewsForBundle(bundle || undefined), [bundle]);
+  const activeCharacterLabel =
+    characterList.find((c) => c.id === activeCharacterId)?.name ||
+    bundle?.rigDefinition.name ||
+    'Sin personaje (Importar PSD)';
+
   return (
     <div className="min-h-screen h-screen flex flex-col bg-[#0F172A] text-slate-100 overflow-hidden">
       {/* Top Navigation Bar — Strict 3-Zone Contract */}
-      <header className="h-14 shrink-0 px-6 border-b border-slate-800/90 bg-[#0F172A] flex items-center justify-between gap-8">
-        <button
-          type="button"
-          onClick={() => navigateSection('studio')}
-          className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Aren Rig Studio
-        </button>
+      <header className="h-14 shrink-0 px-6 border-b border-slate-800/90 bg-[#0F172A] flex items-center justify-between gap-6">
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => navigateSection(bundle ? 'studio' : 'psd')}
+            className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Rig Studio 2D
+          </button>
+
+          {/* Multi-Character Switcher */}
+          <div className="relative" ref={charMenuRef}>
+            <button
+              type="button"
+              onClick={() => setCharDropdownOpen((v) => !v)}
+              className="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-slate-700/80 bg-[#141C2B] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+              title="Cambiar personaje activo o importar uno nuevo desde PSD"
+            >
+              <Users className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <span className="max-w-[160px] truncate font-medium">{activeCharacterLabel}</span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            </button>
+
+            {charDropdownOpen && (
+              <div className="absolute left-0 top-full mt-1.5 w-64 rounded-lg border border-slate-700/90 bg-[#141C2B] shadow-xl z-50 overflow-hidden">
+                <div className="px-3 py-2 border-b border-slate-800 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+                  Biblioteca de Personajes ({characterList.length})
+                </div>
+                <div className="max-h-60 overflow-y-auto studio-scroll divide-y divide-slate-800/60">
+                  {characterList.length === 0 ? (
+                    <div className="px-3 py-3 text-[11px] text-slate-400">
+                      Todavía no hay personajes guardados. Importa un archivo .PSD para comenzar.
+                    </div>
+                  ) : (
+                    characterList.map((char) => {
+                      const isActive = char.id === activeCharacterId;
+                      return (
+                        <div
+                          key={char.id}
+                          className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
+                            isActive
+                              ? 'bg-blue-600/15 text-blue-100'
+                              : 'text-slate-300 hover:bg-slate-800/70'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectCharacter(char.id)}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="font-medium truncate">{char.name}</div>
+                            <div className="text-[10px] text-slate-500 truncate font-mono">
+                              {char.canvasWidth}×{char.canvasHeight}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteCharacter(char.id);
+                            }}
+                            title="Eliminar personaje guardado"
+                            className="p-1 rounded text-slate-400 hover:text-red-300 hover:bg-red-500/10 cursor-pointer shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCharDropdownOpen(false);
+                    navigateSection('psd');
+                  }}
+                  className="w-full px-3 py-2 border-t border-slate-800 bg-[#0F172A] hover:bg-slate-800 text-xs font-medium text-blue-300 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Nuevo Personaje (PSD)
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
 
         <nav className="hidden md:flex items-center gap-6 text-xs font-medium">
           {(
@@ -911,32 +1727,92 @@ export default function App() {
         </main>
       )}
 
-      {!bundle ? (
+      {bootingSaved ? (
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-          {loadError ? (
-            <div className="max-w-md space-y-2">
+          <div className="text-sm font-medium text-slate-300">
+            Verificando biblioteca de personajes…
+          </div>
+        </div>
+      ) : section === 'psd' ? (
+        <main className="flex-1 overflow-y-auto studio-scroll">
+          <PsdImporterView
+            bundle={bundle}
+            activeCharacterId={activeCharacterId}
+            profile={profile}
+            lastImport={lastPsdImport}
+            onImportComplete={(res) => {
+              setBundle(res.bundle);
+              setLastPsdImport(res);
+              if (res.mode === 'new_character' || !bundle) {
+                const freshProfile = createNeutralPoseProfile(res.characterName);
+                setProfile(freshProfile);
+                setHistoryPast([]);
+                setHistoryFuture([]);
+                setActiveCharIdState(res.bundle.rigDefinition.id);
+              }
+              setExpr((prev) => clampExpressionForBundle(prev, res.bundle));
+              setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, res.bundle));
+            }}
+            onUpdateBundleAndDef={(rebuilt) => {
+              setBundle(rebuilt);
+              setExpr((prev) => clampExpressionForBundle(prev, rebuilt));
+              setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
+            }}
+            onSaveCharacter={async (name, mode, bundleToSave) => {
+              const targetId =
+                mode === 'new_character' || !activeCharacterId
+                  ? bundleToSave.rigDefinition.id.startsWith('char_')
+                    ? bundleToSave.rigDefinition.id
+                    : `char_${Date.now()}`
+                  : activeCharacterId;
+              const finalProfile =
+                mode === 'new_character' || !activeCharacterId
+                  ? createNeutralPoseProfile(name)
+                  : profile;
+              await saveCustomCharacter(targetId, name, bundleToSave, finalProfile);
+              setActiveCharacterId(targetId);
+              setActiveCharIdState(targetId);
+              setCharacterList(loadCharacterIndex());
+              const finalBundle: RigAssetBundle = {
+                ...bundleToSave,
+                rigDefinition: { ...bundleToSave.rigDefinition, id: targetId, name },
+              };
+              setBundle(finalBundle);
+              setProfile(finalProfile);
+            }}
+            onReturnToStudio={() => setSection('studio')}
+          />
+        </main>
+      ) : !bundle ? (
+        <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
+          <div className="max-w-md rounded-xl border border-slate-800 bg-[#141C2B] p-6 space-y-4">
+            {loadError ? (
               <p className="text-sm font-medium text-red-300">{loadError}</p>
-            </div>
-          ) : (
-            <div className="w-72 space-y-3">
-              <div className="text-sm font-medium text-slate-200">
-                Cargando capas del rig Aren…
-              </div>
-              <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-blue-500 transition-all duration-150"
-                  style={{
-                    width: `${Math.round(
-                      (loadProgress.loaded / Math.max(1, loadProgress.total)) * 100
-                    )}%`,
-                  }}
-                />
-              </div>
-              <div className="text-xs font-mono tabular-nums text-slate-400">
-                {loadProgress.loaded} / {loadProgress.total} recursos
-              </div>
-            </div>
-          )}
+            ) : (
+              <>
+                <div className="w-11 h-11 rounded-lg bg-blue-600/15 border border-blue-500/30 flex items-center justify-center mx-auto text-blue-400">
+                  <FileUp className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h2 className="text-base font-semibold text-slate-100">
+                    No hay ningún personaje cargado
+                  </h2>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    El estudio comienza vacío para trabajar con el esquema de capas estandarizado.
+                    Importa un archivo .PSD para activar el Estudio, Expresiones y Escenas.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSection('psd')}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white cursor-pointer"
+                >
+                  <FileUp className="w-4 h-4" />
+                  Ir a Importar PSD y Guía Oficial
+                </button>
+              </>
+            )}
+          </div>
         </div>
       ) : section === 'scene' ? null : section === 'matrix' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
@@ -972,47 +1848,6 @@ export default function App() {
       ) : section === 'sims' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
           <AnimationSimView bundle={bundle} profile={profile} baseExpr={expr} />
-        </main>
-      ) : section === 'psd' ? (
-        <main className="flex-1 overflow-y-auto studio-scroll">
-          <PsdImporterView
-            bundle={bundle}
-            defaultBundle={defaultBundle}
-            lastImport={lastPsdImport}
-            onImportComplete={(res) => {
-              setBundle(res.bundle);
-              setLastPsdImport(res);
-              setExpr((prev) => {
-                const caps = res.bundle.capabilities;
-                const angOk =
-                  prev.ang === 'q3' ||
-                  prev.ang === 'fr' ||
-                  (prev.ang === 'profile' && caps.hasProfile) ||
-                  (prev.ang === 'back34' && caps.hasBack34) ||
-                  (prev.ang === 'back0' && caps.hasBack0);
-                const armROk = caps.armPosesRight.some((a) => a.id === prev.armR);
-                const armLOk = caps.armPosesLeft.some((a) => a.id === prev.armL);
-                return {
-                  ...prev,
-                  ang: angOk ? prev.ang : 'q3',
-                  armR: armROk ? prev.armR : 'B.point',
-                  armL: armLOk ? prev.armL : 'F.palm',
-                };
-              });
-            }}
-            onUpdateSlotMap={(rebuilt) => setBundle(rebuilt)}
-            onRestoreDefaultAren={() => {
-              if (defaultBundle) {
-                setBundle(defaultBundle);
-                setLastPsdImport(null);
-                setExpr((prev) => ({
-                  ...prev,
-                  ang: prev.ang === 'fr' ? 'fr' : 'q3',
-                }));
-              }
-            }}
-            onReturnToStudio={() => setSection('studio')}
-          />
         </main>
       ) : section === 'export' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
@@ -1205,8 +2040,12 @@ export default function App() {
                 <div className="p-3 border-b border-slate-800/80 space-y-2.5">
                   <div className="flex items-center justify-between text-xs text-slate-400">
                     <span>Vista de Cabeza</span>
-                    <span className="font-mono tabular-nums text-[11px] text-slate-500">
-                      {bundle.isPsd ? 'PSD' : 'Aren Base'}
+                    <span className="font-mono tabular-nums text-[11px] text-slate-500 truncate max-w-[110px]">
+                      {bundle.rigDefinition.rigMode === 'flexible_standard'
+                        ? 'Flexible'
+                        : bundle.isPsd
+                          ? 'PSD'
+                          : 'Aren Base'}
                     </span>
                   </div>
                   <div
@@ -1265,12 +2104,21 @@ export default function App() {
                   const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
 
                   if (dSlot === 'faceBlock') {
+                    if (expr.ang === 'back34' || expr.ang === 'back0') return null;
+                    const visibleFaceSubs = FACE_SUB_SLOTS.filter((slot) => {
+                      if (!bundle.capabilities.availableHeadSlots.includes(slot)) return false;
+                      if (expr.ang === 'profile' && (slot === 'farEye' || slot === 'farBrow')) {
+                        return false;
+                      }
+                      return true;
+                    });
+                    if (visibleFaceSubs.length === 0) return null;
                     return (
                       <div key="faceBlock" className="pt-1 pb-1 space-y-0.5">
                         <div className="px-2 py-0.5 text-[10px] font-medium text-slate-500">
-                          Rasgos Faciales
+                          {expr.ang === 'profile' ? 'Rasgos de Perfil (1 lado)' : 'Rasgos Faciales'}
                         </div>
-                        {FACE_SUB_SLOTS.map((slot) => {
+                        {visibleFaceSubs.map((slot) => {
                           const isSel = selectedSlot === slot;
                           const ev = evaluateHeadSlot(
                             slot,
@@ -1283,6 +2131,18 @@ export default function App() {
                             Math.abs(ev.dx) > 0.2 ||
                             Math.abs(ev.dy) > 0.2 ||
                             Math.abs(ev.scaleX - 1) > 0.004;
+                          const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
+                          const node = bundle.nodes[mapping.activeNodeKey];
+                          const editedInView = hasSlotStudioEdits(
+                            slot,
+                            expr.ang,
+                            profile,
+                            false,
+                            false
+                          );
+                          const provTitle = node
+                            ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
+                            : 'Sin capa asignada en esta vista';
 
                           return (
                             <button
@@ -1292,14 +2152,28 @@ export default function App() {
                                 handleSelectSlot(slot);
                                 setInspectorTab('poses');
                               }}
+                              title={provTitle}
                               className={`w-full flex items-center justify-between gap-2 pl-3 pr-2 py-1 rounded text-xs transition-colors cursor-pointer ${
                                 isSel
                                   ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
                                   : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
                               }`}
                             >
-                              <span className="truncate">
-                                {HEAD_SLOT_META[slot].label.split(' (')[0]}
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <span className="truncate">
+                                  {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
+                                </span>
+                                {node?.provenance === 'png_custom' ? (
+                                  <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                                ) : node?.provenance === 'mirrored' ? (
+                                  <FlipHorizontal2 className="w-3 h-3 text-cyan-400 shrink-0" />
+                                ) : node?.provenance === 'shared' ? (
+                                  <Link2
+                                    className={`w-3 h-3 shrink-0 ${
+                                      editedInView ? 'text-amber-400' : 'text-slate-500'
+                                    }`}
+                                  />
+                                ) : null}
                               </span>
                               {changed && (
                                 <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
@@ -1317,6 +2191,10 @@ export default function App() {
                   }
 
                   const slot = dSlot as HeadSlotId;
+                  if (expr.ang === 'profile' && slot === 'farEar') return null;
+                  if (!bundle.capabilities.availableHeadSlots.includes(slot)) {
+                    return null;
+                  }
                   const isSel = selectedSlot === slot;
                   const ev = evaluateHeadSlot(slot, expr.yaw, expr.pitch, yawKeys, pitchKeys);
                   const changed =
@@ -1324,10 +2202,17 @@ export default function App() {
                     Math.abs(ev.dy) > 0.2 ||
                     Math.abs(ev.scaleX - 1) > 0.004;
                   const zOffset = profile.zOverrides?.[expr.ang]?.[slot] ?? 0;
+                  const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
+                  const node = bundle.nodes[mapping.activeNodeKey];
+                  const editedInView = hasSlotStudioEdits(slot, expr.ang, profile, false, false);
+                  const provTitle = node
+                    ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
+                    : 'Sin capa asignada en esta vista (puedes vincular o subir PNG)';
 
                   return (
                     <div
                       key={slot}
+                      title={provTitle}
                       className={`group flex items-center justify-between gap-1 px-2 py-1.5 rounded text-xs transition-colors ${
                         isSel
                           ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
@@ -1342,8 +2227,21 @@ export default function App() {
                         }}
                         className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                       >
-                        <span className="truncate">
-                          {HEAD_SLOT_META[slot].label.split(' (')[0]}
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <span className={`truncate ${!node ? 'text-slate-500' : ''}`}>
+                            {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
+                          </span>
+                          {node?.provenance === 'png_custom' ? (
+                            <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                          ) : node?.provenance === 'mirrored' ? (
+                            <FlipHorizontal2 className="w-3 h-3 text-cyan-400 shrink-0" />
+                          ) : node?.provenance === 'shared' ? (
+                            <Link2
+                              className={`w-3 h-3 shrink-0 ${
+                                editedInView ? 'text-amber-400' : 'text-slate-500'
+                              }`}
+                            />
+                          ) : null}
                         </span>
                         <span className="flex items-center gap-1 shrink-0">
                           {zOffset !== 0 && (
@@ -1366,7 +2264,7 @@ export default function App() {
                           type="button"
                           onClick={() => handleNudgeLayerZ(slot, 1)}
                           title="Subir capa en Z (más al frente)"
-                          aria-label={`Subir Z de ${HEAD_SLOT_META[slot].label}`}
+                          aria-label={`Subir Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
                           className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
                         >
                           <ArrowUp className="w-3 h-3" />
@@ -1375,7 +2273,7 @@ export default function App() {
                           type="button"
                           onClick={() => handleNudgeLayerZ(slot, -1)}
                           title="Bajar capa en Z (más atrás)"
-                          aria-label={`Bajar Z de ${HEAD_SLOT_META[slot].label}`}
+                          aria-label={`Bajar Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
                           className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
                         >
                           <ArrowDown className="w-3 h-3" />
@@ -1388,13 +2286,18 @@ export default function App() {
 
               <div className="space-y-1 pt-2 border-t border-slate-800/80">
                 <div className="px-2 text-[11px] font-medium text-slate-400">Cuerpo</div>
-                {BODY_OUTLINER_SLOTS.map((slot) => {
+                {BODY_OUTLINER_SLOTS.filter((slot) =>
+                  bundle.capabilities.availableBodySlots.includes(slot)
+                ).map((slot) => {
                   const isSel = selectedSlot === slot;
                   const ev = evaluateBodySlot(slot, expr.bodyTurn, profile.bodyPose);
                   const changed =
                     Math.abs(ev.dx) > 0.2 ||
                     Math.abs(ev.dy) > 0.2 ||
                     Math.abs(ev.scaleX - 1) > 0.004;
+                  const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
+                  const node = bundle.nodes[mapping.activeNodeKey];
+                  const editedInView = hasSlotStudioEdits(slot, expr.ang, profile, true, false);
                   return (
                     <button
                       key={slot}
@@ -1403,14 +2306,30 @@ export default function App() {
                         handleSelectSlot(slot);
                         setInspectorTab('poses');
                       }}
+                      title={
+                        node
+                          ? `${node.provenanceDetail || 'Base Compartida'}${editedInView ? ' · Editada en Estudio' : ''}`
+                          : 'Capa compartida de cuerpo'
+                      }
                       className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
                         isSel
                           ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
                           : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
                       }`}
                     >
-                      <span className="truncate">
-                        {BODY_SLOT_META[slot].label.split(' (')[0]}
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <span className="truncate">
+                          {BODY_SLOT_META[slot].label.split(' (')[0]}
+                        </span>
+                        {node?.provenance === 'png_custom' ? (
+                          <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                        ) : node?.provenance === 'shared' ? (
+                          <Link2
+                            className={`w-3 h-3 shrink-0 ${
+                              editedInView ? 'text-amber-400' : 'text-slate-500'
+                            }`}
+                          />
+                        ) : null}
                       </span>
                       {changed && (
                         <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
@@ -1421,7 +2340,151 @@ export default function App() {
                   );
                 })}
               </div>
+
+              {bundle.capabilities.customSlots.some(
+                (cs) => cs.views === 'all' || cs.views.includes(expr.ang)
+              ) && (
+                <div className="space-y-1 pt-2 border-t border-slate-800/80">
+                  <div className="px-2 text-[11px] font-medium text-amber-300/90">
+                    Slots Personalizados
+                  </div>
+                  {bundle.capabilities.customSlots
+                    .filter((cs) => cs.views === 'all' || cs.views.includes(expr.ang))
+                    .map((cs) => {
+                      const isSel = selectedSlot === cs.id;
+                      const ev =
+                        cs.axisGroup === 'body'
+                          ? evaluateCustomBodySlot(
+                              cs.id,
+                              expr.bodyTurn,
+                              profile.bodyPose.custom,
+                              cs.defaultPivot9
+                            )
+                          : evaluateCustomHeadSlot(
+                              cs.id,
+                              expr.yaw,
+                              expr.pitch,
+                              getHeadAxisKeys(profile, expr.ang, 'yaw').custom,
+                              getHeadAxisKeys(profile, expr.ang, 'pitch').custom,
+                              cs.defaultPivot9
+                            );
+                      const changed =
+                        Math.abs(ev.dx) > 0.2 ||
+                        Math.abs(ev.dy) > 0.2 ||
+                        Math.abs(ev.scaleX - 1) > 0.004;
+                      const mapping = resolveOutlinerSlotMapping(cs.id, bundle, expr, true);
+                      const node = bundle.nodes[mapping.activeNodeKey];
+                      const editedInView = hasSlotStudioEdits(
+                        cs.id,
+                        expr.ang,
+                        profile,
+                        cs.axisGroup === 'body',
+                        true
+                      );
+                      return (
+                        <button
+                          key={cs.id}
+                          type="button"
+                          onClick={() => {
+                            handleSelectSlot(cs.id);
+                            setInspectorTab('poses');
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                            isSel
+                              ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                              : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">{cs.label}</span>
+                            {node?.provenance === 'png_custom' ? (
+                              <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                            ) : editedInView ? (
+                              <Link2 className="w-3 h-3 text-amber-400 shrink-0" />
+                            ) : null}
+                          </span>
+                          {changed && (
+                            <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
+                              {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                 </div>
+              )}
+                </div>
+
+                {/* Selected Layer Quick Actions (PNG Swap + Cross-View Share + Origin Restore) */}
+                {selectedOutlinerMapping && (
+                  <div className="p-3 border-t border-slate-800/90 bg-[#0F172A]/85 space-y-2 shrink-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-slate-200 truncate">
+                        {activeSlotInfo.label.split(' (')[0]}
+                      </span>
+                      <span className="text-[10px] text-slate-400 shrink-0 truncate max-w-[125px]">
+                        {selectedOutlinerMapping.node
+                          ? selectedOutlinerMapping.node.provenance === 'mirrored'
+                            ? 'Espejada'
+                            : selectedOutlinerMapping.node.provenance === 'png_custom'
+                              ? 'PNG propio'
+                              : selectedOutlinerMapping.node.provenance === 'shared'
+                                ? selectedOutlinerMapping.edited
+                                  ? 'Compartida · Editada'
+                                  : 'Compartida'
+                                : 'Propia'
+                          : 'Sin capa'}
+                      </span>
+                    </div>
+
+                    <input
+                      ref={layerPngInputRef}
+                      type="file"
+                      accept="image/png,image/webp,image/jpeg"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleReplaceSelectedLayerPng(f);
+                        e.target.value = '';
+                      }}
+                    />
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => layerPngInputRef.current?.click()}
+                        className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>Reemplazar PNG</span>
+                      </button>
+                      {selectedOutlinerMapping.override && (
+                        <button
+                          type="button"
+                          onClick={handleRestoreSelectedLayerOrigin}
+                          title="Restaurar capa original del PSD"
+                          className="p-1.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 cursor-pointer shrink-0"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <select
+                      value={selectedOutlinerMapping.override?.sourceRawPath || ''}
+                      onChange={(e) => handleShareSelectedLayerFromRaw(e.target.value)}
+                      className="w-full px-2 py-1 text-[11px] bg-[#141C2B] border border-slate-700/90 rounded text-slate-300 truncate"
+                      title="Compartir o reutilizar una capa existente del PSD para esta vista"
+                    >
+                      <option value="">Compartir desde otra vista o capa…</option>
+                      {rawLayerShareOptions.map((rp) => (
+                        <option key={rp} value={rp}>
+                          {rp}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </>
             )}
           </aside>
@@ -1471,7 +2534,7 @@ export default function App() {
             <div className="px-4 py-2 border-b border-slate-800/90 bg-[#141C2B]/70 flex flex-wrap items-center justify-between gap-3">
               {/* Camera Encuadre */}
               <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md">
-                {(Object.keys(RIG_CONSTANTS.views) as CameraViewId[]).map((vId) => (
+                {(Object.keys(cameraViews) as CameraViewId[]).map((vId) => (
                   <button
                     key={vId}
                     type="button"
@@ -1486,7 +2549,7 @@ export default function App() {
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {RIG_CONSTANTS.views[vId].label}
+                    {cameraViews[vId].label}
                   </button>
                 ))}
               </div>
@@ -1746,8 +2809,12 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          setTurntablePlaying(false);
-                          updateExpr({ yaw: 0 });
+                          if (sceneGestureSession) {
+                            setTurntablePlaying(false);
+                            updateExpr({ yaw: 0 });
+                          } else {
+                            snapToKeyExtreme('yaw', 'zero');
+                          }
                         }}
                         className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                       >
@@ -1798,8 +2865,12 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          setTurntablePlaying(false);
-                          updateExpr({ pitch: 0 });
+                          if (sceneGestureSession) {
+                            setTurntablePlaying(false);
+                            updateExpr({ pitch: 0 });
+                          } else {
+                            snapToKeyExtreme('pitch', 'zero');
+                          }
                         }}
                         className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                       >
@@ -1850,8 +2921,12 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => {
-                          setTurntablePlaying(false);
-                          updateExpr({ bodyTurn: 0 });
+                          if (sceneGestureSession) {
+                            setTurntablePlaying(false);
+                            updateExpr({ bodyTurn: 0 });
+                          } else {
+                            snapToKeyExtreme('body', 'zero');
+                          }
                         }}
                         className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
                       >
@@ -1934,6 +3009,7 @@ export default function App() {
                   extreme={editExtreme}
                   selectedSlot={selectedSlot}
                   profile={profile}
+                  capabilities={bundle.capabilities}
                   onAxisChange={handleAxisChange}
                   onExtremeChange={(ext) => snapToKeyExtreme(editAxis, ext)}
                   onSelectSlot={handleSelectSlot}
@@ -1943,8 +3019,9 @@ export default function App() {
                   onSuggestFullPose={handleSuggestFullPose}
                   onResetSlot={handleResetSlot}
                   onResetProfileToDefault={() => {
-                    localStorage.removeItem(PROFILE_STORAGE_KEY);
-                    commitProfileChange(() => DEFAULT_POSE_PROFILE);
+                    commitProfileChange(() =>
+                      createNeutralPoseProfile(bundle.rigDefinition.name)
+                    );
                   }}
                 />
               ) : (

@@ -128,182 +128,212 @@ export function ExpressionControls({
         }))
       : RIG_CONSTANTS.armOptions.map(([id, label]) => ({ id, label }));
 
+  const showArmsSection =
+    caps.armPosesRight.length > 0 ||
+    caps.armPosesLeft.length > 0 ||
+    bundle.rigDefinition.rigMode === 'aren_legacy';
+  const showLegsOption = caps.availableBodySlots.includes('legs');
+  const showHairInertia =
+    caps.availableHeadSlots.includes('frontHair') ||
+    caps.availableHeadSlots.includes('backHair');
+
   if (mode === 'bodyPhysics') {
     return (
       <div className="space-y-4">
         {/* Arms */}
-        <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
-          <div className="text-xs font-medium text-slate-200">Brazos y Capas de Profundidad</div>
-          <div className="space-y-2">
-            <label className="block space-y-1">
-              <span className="text-[11px] text-slate-400">Brazo Derecho (personaje)</span>
-              <select
-                value={expr.armR}
-                onChange={(e) => onChange({ armR: e.target.value as ArmPoseCode })}
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
-              >
-                {rightArmOptions.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {(caps.hasSplitArmsRight || caps.handsRight.length > 0) && (
-              <div className="pl-2.5 border-l border-blue-500/40 space-y-2 py-1">
-                {caps.hasSplitArmsRight && (
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-slate-300">Codo Derecho (Antebrazo)</span>
-                      <span className="font-mono tabular-nums text-blue-300">
-                        {expr.forearmRotR ?? 0}°
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-110}
-                      max={110}
-                      step={1}
-                      value={expr.forearmRotR ?? 0}
-                      onChange={(e) =>
-                        onChange({
-                          armR: 'split:Front',
-                          forearmRotR: parseFloat(e.target.value),
-                        })
-                      }
-                      className="studio-slider"
-                    />
-                  </label>
-                )}
-                {caps.handsRight.length > 0 && (
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-slate-400">Mano Derecha (PSD)</span>
-                    <select
-                      value={
-                        expr.armR === 'split:Front'
-                          ? expr.handR || caps.handsRight[0]
-                          : expr.handR || ''
-                      }
-                      onChange={(e) =>
-                        onChange({
-                          handR: e.target.value || undefined,
-                        })
-                      }
-                      className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-                    >
-                      {expr.armR !== 'split:Front' && (
-                        <option value="">Integrada en dibujo de brazo</option>
-                      )}
-                      {caps.handsRight.map((h) => (
-                        <option key={h} value={h}>
-                          {h}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </div>
-            )}
-
-            <label className="block space-y-1">
-              <span className="text-[11px] text-slate-400">Brazo Izquierdo (personaje)</span>
-              <select
-                value={expr.armL}
-                onChange={(e) => onChange({ armL: e.target.value as ArmPoseCode })}
-                className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
-              >
-                {leftArmOptions.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            {(caps.hasSplitArmsLeft || caps.handsLeft.length > 0) && (
-              <div className="pl-2.5 border-l border-blue-500/40 space-y-2 py-1">
-                {caps.hasSplitArmsLeft && (
-                  <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px]">
-                      <span className="text-slate-300">Codo Izquierdo (Antebrazo)</span>
-                      <span className="font-mono tabular-nums text-blue-300">
-                        {expr.forearmRotL ?? 0}°
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-110}
-                      max={110}
-                      step={1}
-                      value={expr.forearmRotL ?? 0}
-                      onChange={(e) =>
-                        onChange({
-                          armL: 'split:Front',
-                          forearmRotL: parseFloat(e.target.value),
-                        })
-                      }
-                      className="studio-slider"
-                    />
-                  </label>
-                )}
-                {caps.handsLeft.length > 0 && (
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-slate-400">Mano Izquierda (PSD)</span>
-                    <select
-                      value={
-                        expr.armL === 'split:Front'
-                          ? expr.handL || caps.handsLeft[0]
-                          : expr.handL || ''
-                      }
-                      onChange={(e) =>
-                        onChange({
-                          handL: e.target.value || undefined,
-                        })
-                      }
-                      className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-                    >
-                      {expr.armL !== 'split:Front' && (
-                        <option value="">Integrada en dibujo de brazo</option>
-                      )}
-                      {caps.handsLeft.map((h) => (
-                        <option key={h} value={h}>
-                          {h}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </div>
-            )}
-
-            <div className="space-y-1 pt-1">
-              <span className="text-[11px] text-slate-400">Piernas</span>
-              <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
-                {(
-                  [
-                    ['auto', 'Auto'],
-                    ['side', 'Vista 3/4'],
-                    ['front', 'Frontal'],
-                  ] as const
-                ).map(([v, lbl]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => onChange({ legsMode: v })}
-                    className={`py-1 text-xs rounded transition-colors cursor-pointer ${
-                      expr.legsMode === v
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
+        {(showArmsSection || showLegsOption) && (
+          <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+            <div className="text-xs font-medium text-slate-200">Brazos y Capas de Profundidad</div>
+            <div className="space-y-2">
+              {(caps.armPosesRight.length > 0 || bundle.rigDefinition.rigMode === 'aren_legacy') && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-slate-400">Brazo Derecho (personaje)</span>
+                  <select
+                    value={expr.armR}
+                    onChange={(e) => onChange({ armR: e.target.value as ArmPoseCode })}
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
                   >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
+                    {rightArmOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {(caps.hasSplitArmsRight || caps.handsRight.length > 0) && (
+                <div className="pl-2.5 border-l border-blue-500/40 space-y-2 py-1">
+                  {caps.hasSplitArmsRight && (
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-slate-300">Codo Derecho (Antebrazo)</span>
+                        <span className="font-mono tabular-nums text-blue-300">
+                          {expr.forearmRotR ?? 0}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-110}
+                        max={110}
+                        step={1}
+                        value={expr.forearmRotR ?? 0}
+                        onChange={(e) =>
+                          onChange({
+                            armR: 'split:Front',
+                            forearmRotR: parseFloat(e.target.value),
+                          })
+                        }
+                        className="studio-slider"
+                      />
+                    </label>
+                  )}
+                  {caps.handsRight.length > 0 && (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-slate-400">Mano Derecha (PSD)</span>
+                      <select
+                        value={
+                          expr.armR === 'split:Front'
+                            ? expr.handR || caps.handsRight[0]
+                            : expr.handR || ''
+                        }
+                        onChange={(e) =>
+                          onChange({
+                            handR: e.target.value || undefined,
+                          })
+                        }
+                        className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      >
+                        {expr.armR !== 'split:Front' && (
+                          <option value="">Integrada en dibujo de brazo</option>
+                        )}
+                        {caps.handsRight.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {(caps.armPosesLeft.length > 0 || bundle.rigDefinition.rigMode === 'aren_legacy') && (
+                <label className="block space-y-1">
+                  <span className="text-[11px] text-slate-400">Brazo Izquierdo (personaje)</span>
+                  <select
+                    value={expr.armL}
+                    onChange={(e) => onChange({ armL: e.target.value as ArmPoseCode })}
+                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    {leftArmOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {(caps.hasSplitArmsLeft || caps.handsLeft.length > 0) && (
+                <div className="pl-2.5 border-l border-blue-500/40 space-y-2 py-1">
+                  {caps.hasSplitArmsLeft && (
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px]">
+                        <span className="text-slate-300">Codo Izquierdo (Antebrazo)</span>
+                        <span className="font-mono tabular-nums text-blue-300">
+                          {expr.forearmRotL ?? 0}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-110}
+                        max={110}
+                        step={1}
+                        value={expr.forearmRotL ?? 0}
+                        onChange={(e) =>
+                          onChange({
+                            armL: 'split:Front',
+                            forearmRotL: parseFloat(e.target.value),
+                          })
+                        }
+                        className="studio-slider"
+                      />
+                    </label>
+                  )}
+                  {caps.handsLeft.length > 0 && (
+                    <label className="block space-y-1">
+                      <span className="text-[11px] text-slate-400">Mano Izquierda (PSD)</span>
+                      <select
+                        value={
+                          expr.armL === 'split:Front'
+                            ? expr.handL || caps.handsLeft[0]
+                            : expr.handL || ''
+                        }
+                        onChange={(e) =>
+                          onChange({
+                            handL: e.target.value || undefined,
+                          })
+                        }
+                        className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      >
+                        {expr.armL !== 'split:Front' && (
+                          <option value="">Integrada en dibujo de brazo</option>
+                        )}
+                        {caps.handsLeft.map((h) => (
+                          <option key={h} value={h}>
+                            {h}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {showLegsOption && (
+                <div className="space-y-1 pt-1">
+                  <span className="text-[11px] text-slate-400">Piernas</span>
+                  <div className="flex flex-wrap gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                    {(
+                      [
+                        { id: 'auto' as const, lbl: 'Auto', show: true },
+                        { id: 'front' as const, lbl: 'Frontal 0', show: true },
+                        { id: 'q3' as const, lbl: '3/4', show: true },
+                        { id: 'side' as const, lbl: 'Perfil 90°', show: caps.hasLegsSide },
+                        {
+                          id: 'back34' as const,
+                          lbl: 'Esp. 3/4',
+                          show: Boolean(bundle.nodes['Body/Legs-Back-3Q'] || bundle.nodes['Back34/Body/Legs-Back-3Q']),
+                        },
+                        {
+                          id: 'back0' as const,
+                          lbl: 'Esp. 0',
+                          show: Boolean(bundle.nodes['Body/Legs-Back-0'] || bundle.nodes['Back0/Body/Legs-Back-0']),
+                        },
+                      ] as const
+                    )
+                      .filter((o) => o.show)
+                      .map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChange({ legsMode: opt.id })}
+                          className={`flex-1 min-w-[60px] py-1 px-1.5 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+                            expr.legsMode === opt.id || (opt.id === 'q3' && expr.legsMode === 'side' && !caps.hasLegsSide)
+                              ? 'bg-blue-600 text-white'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {opt.lbl}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
-        </div>
+        )}
 
         {/* Neck & Body Offsets */}
         <div className="space-y-3 pb-3 border-b border-slate-800/80">
@@ -375,83 +405,110 @@ export function ExpressionControls({
         </div>
 
         {/* Hair Spring */}
-        <div className="space-y-3">
-          <div className="text-xs font-medium text-slate-200">Inercia del Cabello (Secundario)</div>
-          <label className="block space-y-1">
-            <div className="flex justify-between text-xs">
-              <span className="text-slate-300">Sacudida del pelo X</span>
-              <span className="font-mono tabular-nums text-slate-400">{expr.hairX.toFixed(2)}</span>
-            </div>
-            <input
-              type="range"
-              min={-1}
-              max={1}
-              step={0.05}
-              value={expr.hairX}
-              onChange={(e) => onChange({ hairX: parseFloat(e.target.value) })}
-              className="studio-slider"
-            />
-          </label>
+        {showHairInertia && (
+          <div className="space-y-3">
+            <div className="text-xs font-medium text-slate-200">Inercia del Cabello (Secundario)</div>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-300">Sacudida del pelo X</span>
+                <span className="font-mono tabular-nums text-slate-400">{expr.hairX.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={-1}
+                max={1}
+                step={0.05}
+                value={expr.hairX}
+                onChange={(e) => onChange({ hairX: parseFloat(e.target.value) })}
+                className="studio-slider"
+              />
+            </label>
 
-          <label className="block space-y-1">
-            <div className="flex justify-between text-xs">
-              <span className="text-slate-300">Sacudida del pelo Y</span>
-              <span className="font-mono tabular-nums text-slate-400">{expr.hairY.toFixed(2)}</span>
-            </div>
-            <input
-              type="range"
-              min={-1}
-              max={1}
-              step={0.05}
-              value={expr.hairY}
-              onChange={(e) => onChange({ hairY: parseFloat(e.target.value) })}
-              className="studio-slider"
-            />
-          </label>
+            <label className="block space-y-1">
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-300">Sacudida del pelo Y</span>
+                <span className="font-mono tabular-nums text-slate-400">{expr.hairY.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={-1}
+                max={1}
+                step={0.05}
+                value={expr.hairY}
+                onChange={(e) => onChange({ hairY: parseFloat(e.target.value) })}
+                className="studio-slider"
+              />
+            </label>
 
-          {caps.hasCloak && (
-            <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
-              <div className="text-xs font-medium text-slate-200">Capa / Chaqueta (Secondary/Cloak)</div>
-              <label className="block space-y-1">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-300">Ondeo horizontal</span>
-                  <span className="font-mono tabular-nums text-slate-400">
-                    {(expr.cloakX ?? 0).toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={-1}
-                  max={1}
-                  step={0.05}
-                  value={expr.cloakX ?? 0}
-                  onChange={(e) => onChange({ cloakX: parseFloat(e.target.value) })}
-                  className="studio-slider"
-                />
-              </label>
-              <label className="block space-y-1">
-                <div className="flex justify-between text-xs">
-                  <span className="text-slate-300">Ondeo vertical</span>
-                  <span className="font-mono tabular-nums text-slate-400">
-                    {(expr.cloakY ?? 0).toFixed(2)}
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={-1}
-                  max={1}
-                  step={0.05}
-                  value={expr.cloakY ?? 0}
-                  onChange={(e) => onChange({ cloakY: parseFloat(e.target.value) })}
-                  className="studio-slider"
-                />
-              </label>
-            </div>
-          )}
-        </div>
+            {caps.hasCloak && (
+              <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
+                <div className="text-xs font-medium text-slate-200">Capa / Chaqueta (Secondary/Cloak)</div>
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-300">Ondeo horizontal</span>
+                    <span className="font-mono tabular-nums text-slate-400">
+                      {(expr.cloakX ?? 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={expr.cloakX ?? 0}
+                    onChange={(e) => onChange({ cloakX: parseFloat(e.target.value) })}
+                    className="studio-slider"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-300">Ondeo vertical</span>
+                    <span className="font-mono tabular-nums text-slate-400">
+                      {(expr.cloakY ?? 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-1}
+                    max={1}
+                    step={0.05}
+                    value={expr.cloakY ?? 0}
+                    onChange={(e) => onChange({ cloakY: parseFloat(e.target.value) })}
+                    className="studio-slider"
+                  />
+                </label>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     );
   }
+
+  const eyeOptions =
+    caps.eyeStates.length > 0
+      ? caps.eyeStates
+      : bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? [...RIG_CONSTANTS.eyes]
+        : [];
+  const browOptions =
+    caps.browStates.length > 0
+      ? caps.browStates
+      : bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? [...RIG_CONSTANTS.brows]
+        : [];
+  const restOptions =
+    caps.restingMouths.length > 0
+      ? caps.restingMouths
+      : bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? [...RIG_CONSTANTS.restingMouths]
+        : [];
+  const letterOptions =
+    caps.mouthLetters.length > 0
+      ? caps.mouthLetters
+      : bundle.rigDefinition.rigMode === 'aren_legacy'
+        ? [...RIG_CONSTANTS.letters]
+        : [];
 
   return (
     <div className="space-y-4">
@@ -651,313 +708,422 @@ export function ExpressionControls({
         </div>
       </div>
 
-      {/* Optional Anime Reactions (only shown if PSD contains Reactions/*) */}
-      {caps.reactions.length > 0 && (
-        <div className="space-y-2 pb-3 border-b border-slate-800/80">
-          <div className="text-xs font-medium text-slate-200">Reacciones Faciales (PSD)</div>
-          <div className="flex flex-wrap gap-1.5">
-            {caps.reactions.map((flag) => {
-              const active = Boolean(expr.reactions?.[flag]);
-              return (
-                <button
-                  key={flag}
-                  type="button"
-                  onClick={() =>
-                    onChange({
-                      reactions: { ...expr.reactions, [flag]: !active },
-                    })
-                  }
-                  className={`px-2 py-1 text-[11px] rounded border transition-colors cursor-pointer ${
-                    active
-                      ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                      : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
-                  }`}
+      {/* View-specific note when Back views omit facial anatomy */}
+      {(expr.ang === 'back34' || expr.ang === 'back0') ? (
+        <div className="p-3 rounded-md border border-slate-800 bg-[#0F172A]/70 text-xs text-slate-400 leading-relaxed">
+          Vista trasera ({expr.ang === 'back0' ? 'Espalda 0' : 'Espalda 3/4'}): ojos, cejas, nariz y boca están desactivados por regla anatómica. Cambia a Frontal, 3/4 o Perfil para editar expresiones faciales.
+        </div>
+      ) : (
+        <>
+          {/* Optional Anime Reactions (only shown if PSD contains Reactions/*) */}
+          {caps.reactions.length > 0 && (
+            <div className="space-y-2 pb-3 border-b border-slate-800/80">
+              <div className="text-xs font-medium text-slate-200">Reacciones Faciales (PSD)</div>
+              <div className="flex flex-wrap gap-1.5">
+                {caps.reactions.map((flag) => {
+                  const active = Boolean(expr.reactions?.[flag]);
+                  return (
+                    <button
+                      key={flag}
+                      type="button"
+                      onClick={() =>
+                        onChange({
+                          reactions: { ...expr.reactions, [flag]: !active },
+                        })
+                      }
+                      className={`px-2 py-1 text-[11px] rounded border transition-colors cursor-pointer ${
+                        active
+                          ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                          : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                      }`}
+                    >
+                      {REACTION_LABELS[flag]}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Eyes & Pupils (Hidden in Back views; Single Eye in Profile; Anatomical L/R in Frontal; Near/Far in 3/4) */}
+          {eyeOptions.length > 0 && (
+            <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+              <div className="flex items-center justify-between text-xs font-medium text-slate-200">
+                <span>Ojos y Pupilas ({eyeOptions.length})</span>
+                <span className="text-[11px] font-normal text-slate-400">
+                  {expr.ang === 'fr'
+                    ? 'Simetría Frontal (Izq/Der)'
+                    : expr.ang === 'profile'
+                      ? 'Perfil (1 ojo)'
+                      : expr.flipX
+                        ? '3/4 Inv. (Der cercano)'
+                        : '3/4 (Izq cercano · Der lejano)'}
+                </span>
+              </div>
+
+              {expr.ang === 'profile' ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400">Ojo de Perfil</span>
+                    <select
+                      value={expr.eyeL}
+                      onChange={(e) => {
+                        const val = e.target.value as EyeState;
+                        onChange({ eyeL: val, eyeR: val });
+                      }}
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    >
+                      {eyeOptions.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400">Pupila de Perfil</span>
+                    <select
+                      value={expr.pupL}
+                      onChange={(e) => {
+                        const val = e.target.value as PupilChoice;
+                        onChange({ pupL: val, pupR: val });
+                      }}
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    >
+                      {RIG_CONSTANTS.pupilOptions.map(([v, lbl]) => (
+                        <option key={v} value={v}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400">
+                      {expr.ang === 'fr'
+                        ? 'Ojo Derecho (anatómico)'
+                        : expr.flipX
+                          ? 'Ojo Derecho (cercano)'
+                          : 'Ojo Derecho (lejano)'}
+                    </span>
+                    <select
+                      value={expr.eyeR}
+                      onChange={(e) => onChange({ eyeR: e.target.value as EyeState })}
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    >
+                      {eyeOptions.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400">
+                      {expr.ang === 'fr'
+                        ? 'Ojo Izquierdo (anatómico)'
+                        : expr.flipX
+                          ? 'Ojo Izquierdo (lejano)'
+                          : 'Ojo Izquierdo (cercano)'}
+                    </span>
+                    <select
+                      value={expr.eyeL}
+                      onChange={(e) => onChange({ eyeL: e.target.value as EyeState })}
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    >
+                      {eyeOptions.map((o) => (
+                        <option key={o} value={o}>
+                          {o}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400">Pupila Der</span>
+                    <select
+                      value={expr.pupR}
+                      onChange={(e) => onChange({ pupR: e.target.value as PupilChoice })}
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    >
+                      {RIG_CONSTANTS.pupilOptions.map(([v, lbl]) => (
+                        <option key={v} value={v}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400">Pupila Izq</span>
+                    <select
+                      value={expr.pupL}
+                      onChange={(e) => onChange({ pupL: e.target.value as PupilChoice })}
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    >
+                      {RIG_CONSTANTS.pupilOptions.map(([v, lbl]) => (
+                        <option key={v} value={v}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <label className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-400">Mirada X</span>
+                    <span className="font-mono tabular-nums text-slate-300">{expr.gx}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-14}
+                    max={14}
+                    step={1}
+                    value={expr.gx}
+                    onChange={(e) => onChange({ gx: parseFloat(e.target.value) })}
+                    className="studio-slider"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-400">Mirada Y</span>
+                    <span className="font-mono tabular-nums text-slate-300">{expr.gy}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-10}
+                    max={10}
+                    step={1}
+                    value={expr.gy}
+                    onChange={(e) => onChange({ gy: parseFloat(e.target.value) })}
+                    className="studio-slider"
+                  />
+                </label>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+                <input
+                  type="checkbox"
+                  checked={expr.clip}
+                  onChange={(e) => onChange({ clip: e.target.checked })}
+                  className="rounded border-slate-700 bg-[#0F172A] text-blue-500"
+                />
+                Recortar pupilas dentro de la esclerótica
+              </label>
+            </div>
+          )}
+
+          {/* Brows */}
+          {browOptions.length > 0 && (
+            <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-slate-200">
+                  Cejas ({browOptions.length})
+                </span>
+                <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                  {(['center', 'inner'] as const).map((pv) => (
+                    <button
+                      key={pv}
+                      type="button"
+                      onClick={() => onChange({ bpivot: pv })}
+                      className={`px-2 py-0.5 text-[11px] rounded cursor-pointer ${
+                        expr.bpivot === pv ? 'bg-blue-600 text-white' : 'text-slate-400'
+                      }`}
+                    >
+                      {pv === 'center' ? 'Centro' : 'Interno'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {expr.ang === 'profile' ? (
+                <select
+                  value={expr.browL}
+                  onChange={(e) => {
+                    const val = e.target.value as BrowState;
+                    onChange({ browL: val, browR: val });
+                  }}
+                  className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
                 >
-                  {REACTION_LABELS[flag]}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+                  {browOptions.map((o) => (
+                    <option key={o} value={o}>
+                      Perfil: {o}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={expr.browR}
+                    onChange={(e) => onChange({ browR: e.target.value as BrowState })}
+                    className="px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                  >
+                    {browOptions.map((o) => (
+                      <option key={o} value={o}>
+                        {expr.ang === 'fr' ? `Der: ${o}` : expr.flipX ? `Der (Cercana): ${o}` : `Der (Lejana): ${o}`}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={expr.browL}
+                    onChange={(e) => onChange({ browL: e.target.value as BrowState })}
+                    className="px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                  >
+                    {browOptions.map((o) => (
+                      <option key={o} value={o}>
+                        {expr.ang === 'fr' ? `Izq: ${o}` : expr.flipX ? `Izq (Lejana): ${o}` : `Izq (Cercana): ${o}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-400">Altura {expr.ang === 'profile' ? 'Perfil' : 'Der / Izq'}</span>
+                    <span className="font-mono tabular-nums text-slate-300">{expr.browRy}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-16}
+                    max={16}
+                    step={1}
+                    value={expr.browRy}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      onChange({ browRy: v, browLy: v });
+                    }}
+                    className="studio-slider"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <div className="flex justify-between text-[11px]">
+                    <span className="text-slate-400">Ángulo {expr.ang === 'profile' ? 'Perfil' : 'Der / Izq'}</span>
+                    <span className="font-mono tabular-nums text-slate-300">{expr.browRr}°</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-28}
+                    max={28}
+                    step={1}
+                    value={expr.browRr}
+                    onChange={(e) => {
+                      const v = parseFloat(e.target.value);
+                      onChange({ browRr: v, browLr: v });
+                    }}
+                    className="studio-slider"
+                  />
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* Mouth & Tears */}
+          {(restOptions.length > 0 || caps.mouthCharts.length > 0 || eyeOptions.length > 0) && (
+            <div className="space-y-2.5">
+              <div className="text-xs font-medium text-slate-200">Boca y Lágrimas</div>
+              {(restOptions.length > 0 || caps.mouthCharts.length > 0) ? (
+                <>
+                  <div className="flex flex-wrap gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                    {restOptions.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onChange({ mouthMode: 'rest' })}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
+                          expr.mouthMode === 'rest'
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Resting
+                      </button>
+                    )}
+                    {caps.mouthCharts.map((chart) => (
+                      <button
+                        key={chart}
+                        type="button"
+                        onClick={() => onChange({ mouthMode: chart })}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
+                          expr.mouthMode === chart
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {chart}
+                      </button>
+                    ))}
+                  </div>
+
+                  {expr.mouthMode === 'rest' && restOptions.length > 0 ? (
+                    <select
+                      value={expr.rest}
+                      onChange={(e) => onChange({ rest: e.target.value })}
+                      className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    >
+                      {restOptions.map((m) => (
+                        <option key={m} value={m}>
+                          {formatMouthLabel(m)}
+                        </option>
+                      ))}
+                    </select>
+                  ) : letterOptions.length > 0 ? (
+                    <div className="grid grid-cols-4 gap-1">
+                      {letterOptions.map((l) => (
+                        <button
+                          key={l}
+                          type="button"
+                          onClick={() => onChange({ letter: l })}
+                          className={`py-1.5 text-xs font-mono rounded border cursor-pointer ${
+                            expr.letter === l
+                              ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                              : 'border-slate-700/70 bg-[#0F172A] text-slate-300'
+                          }`}
+                          title={RIG_CONSTANTS.sounds[l] || l}
+                        >
+                          {l}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                <div className="text-[11px] text-slate-400">
+                  No hay variantes de boca asignadas a este personaje.
+                </div>
+              )}
+
+              {eyeOptions.length > 0 && (
+                <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                  {(
+                    [
+                      ['none', 'Sin lágrimas'],
+                      ['small', 'Small-Tears'],
+                      ['big', 'Tears'],
+                    ] as const
+                  ).map(([v, lbl]) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => onChange({ tears: v as TearLevel })}
+                      className={`py-1 text-[11px] rounded cursor-pointer ${
+                        expr.tears === v
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </>
       )}
-
-      {/* Eyes & Pupils */}
-      <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
-        <div className="text-xs font-medium text-slate-200">Ojos y Pupilas</div>
-        <div className="grid grid-cols-2 gap-2">
-          <label className="space-y-1">
-            <span className="text-[11px] text-slate-400">Ojo Derecho (lejano)</span>
-            <select
-              value={expr.eyeR}
-              onChange={(e) => onChange({ eyeR: e.target.value as EyeState })}
-              className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-            >
-              {RIG_CONSTANTS.eyes.map((o) => (
-                <option key={o} value={o}>
-                  {o}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] text-slate-400">Ojo Izquierdo (cercano)</span>
-            <select
-              value={expr.eyeL}
-              onChange={(e) => onChange({ eyeL: e.target.value as EyeState })}
-              className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-            >
-              {RIG_CONSTANTS.eyes.map((o) => (
-                <option key={o} value={o}>
-                  {o}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] text-slate-400">Pupila Der</span>
-            <select
-              value={expr.pupR}
-              onChange={(e) => onChange({ pupR: e.target.value as PupilChoice })}
-              className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-            >
-              {RIG_CONSTANTS.pupilOptions.map(([v, lbl]) => (
-                <option key={v} value={v}>
-                  {lbl}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="space-y-1">
-            <span className="text-[11px] text-slate-400">Pupila Izq</span>
-            <select
-              value={expr.pupL}
-              onChange={(e) => onChange({ pupL: e.target.value as PupilChoice })}
-              className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-            >
-              {RIG_CONSTANTS.pupilOptions.map(([v, lbl]) => (
-                <option key={v} value={v}>
-                  {lbl}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3 pt-1">
-          <label className="space-y-1">
-            <div className="flex justify-between text-[11px]">
-              <span className="text-slate-400">Mirada X</span>
-              <span className="font-mono tabular-nums text-slate-300">{expr.gx}px</span>
-            </div>
-            <input
-              type="range"
-              min={-14}
-              max={14}
-              step={1}
-              value={expr.gx}
-              onChange={(e) => onChange({ gx: parseFloat(e.target.value) })}
-              className="studio-slider"
-            />
-          </label>
-          <label className="space-y-1">
-            <div className="flex justify-between text-[11px]">
-              <span className="text-slate-400">Mirada Y</span>
-              <span className="font-mono tabular-nums text-slate-300">{expr.gy}px</span>
-            </div>
-            <input
-              type="range"
-              min={-10}
-              max={10}
-              step={1}
-              value={expr.gy}
-              onChange={(e) => onChange({ gy: parseFloat(e.target.value) })}
-              className="studio-slider"
-            />
-          </label>
-        </div>
-
-        <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
-          <input
-            type="checkbox"
-            checked={expr.clip}
-            onChange={(e) => onChange({ clip: e.target.checked })}
-            className="rounded border-slate-700 bg-[#0F172A] text-blue-500"
-          />
-          Recortar pupilas dentro de la esclerótica
-        </label>
-      </div>
-
-      {/* Brows */}
-      <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-200">Cejas</span>
-          <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
-            {(['center', 'inner'] as const).map((pv) => (
-              <button
-                key={pv}
-                type="button"
-                onClick={() => onChange({ bpivot: pv })}
-                className={`px-2 py-0.5 text-[11px] rounded cursor-pointer ${
-                  expr.bpivot === pv ? 'bg-blue-600 text-white' : 'text-slate-400'
-                }`}
-              >
-                {pv === 'center' ? 'Centro' : 'Interno'}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <select
-            value={expr.browR}
-            onChange={(e) => onChange({ browR: e.target.value as BrowState })}
-            className="px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-          >
-            {RIG_CONSTANTS.brows.map((o) => (
-              <option key={o} value={o}>
-                Der: {o}
-              </option>
-            ))}
-          </select>
-          <select
-            value={expr.browL}
-            onChange={(e) => onChange({ browL: e.target.value as BrowState })}
-            className="px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-          >
-            {RIG_CONSTANTS.brows.map((o) => (
-              <option key={o} value={o}>
-                Izq: {o}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <label className="space-y-1">
-            <div className="flex justify-between text-[11px]">
-              <span className="text-slate-400">Altura Der / Izq</span>
-              <span className="font-mono tabular-nums text-slate-300">{expr.browRy}px</span>
-            </div>
-            <input
-              type="range"
-              min={-16}
-              max={16}
-              step={1}
-              value={expr.browRy}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                onChange({ browRy: v, browLy: v });
-              }}
-              className="studio-slider"
-            />
-          </label>
-          <label className="space-y-1">
-            <div className="flex justify-between text-[11px]">
-              <span className="text-slate-400">Ángulo Der / Izq</span>
-              <span className="font-mono tabular-nums text-slate-300">{expr.browRr}°</span>
-            </div>
-            <input
-              type="range"
-              min={-28}
-              max={28}
-              step={1}
-              value={expr.browRr}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                onChange({ browRr: v, browLr: v });
-              }}
-              className="studio-slider"
-            />
-          </label>
-        </div>
-      </div>
-
-      {/* Mouth & Tears */}
-      <div className="space-y-2.5">
-        <div className="text-xs font-medium text-slate-200">Boca y Lágrimas</div>
-        <div className="flex flex-wrap gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
-          <button
-            type="button"
-            onClick={() => onChange({ mouthMode: 'rest' })}
-            className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
-              expr.mouthMode === 'rest'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            Resting
-          </button>
-          {(bundle?.capabilities.mouthCharts ?? ['Neutral', 'Smirk']).map((chart) => (
-            <button
-              key={chart}
-              type="button"
-              onClick={() => onChange({ mouthMode: chart })}
-              className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
-                expr.mouthMode === chart
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {chart}
-            </button>
-          ))}
-        </div>
-
-        {expr.mouthMode === 'rest' ? (
-          <select
-            value={expr.rest}
-            onChange={(e) => onChange({ rest: e.target.value })}
-            className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-          >
-            {RIG_CONSTANTS.restingMouths.map((m) => (
-              <option key={m} value={m}>
-                {formatMouthLabel(m)}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <div className="grid grid-cols-4 gap-1">
-            {RIG_CONSTANTS.letters.map((l) => (
-              <button
-                key={l}
-                type="button"
-                onClick={() => onChange({ letter: l })}
-                className={`py-1.5 text-xs font-mono rounded border cursor-pointer ${
-                  expr.letter === l
-                    ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                    : 'border-slate-700/70 bg-[#0F172A] text-slate-300'
-                }`}
-                title={RIG_CONSTANTS.sounds[l]}
-              >
-                {l}
-              </button>
-            ))}
-          </div>
-        )}
-
-        <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
-          {(
-            [
-              ['none', 'Sin lágrimas'],
-              ['small', 'Small-Tears'],
-              ['big', 'Tears'],
-            ] as const
-          ).map(([v, lbl]) => (
-            <button
-              key={v}
-              type="button"
-              onClick={() => onChange({ tears: v as TearLevel })}
-              className={`py-1 text-[11px] rounded cursor-pointer ${
-                expr.tears === v
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
-              }`}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
-      </div>
     </div>
   );
 }
