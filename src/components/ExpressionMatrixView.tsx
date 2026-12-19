@@ -296,7 +296,10 @@ function TurnaroundViewCard({
         armRInfo?.forearmPath,
         armRInfo?.pass || 'Behind',
         isBackView,
-        armRInfo?.pass === 'Behind'
+        armRInfo?.pass === 'Behind',
+        armRInfo?.upperArmPath,
+        'Right',
+        armRInfo?.label
       ),
     [bundle.rigDefinition, viewAngle, mergedExpr.armR, armRInfo, isBackView]
   );
@@ -309,7 +312,10 @@ function TurnaroundViewCard({
         armLInfo?.forearmPath,
         armLInfo?.pass || 'Front',
         isBackView,
-        armLInfo?.pass === 'Behind'
+        armLInfo?.pass === 'Behind',
+        armLInfo?.upperArmPath,
+        'Left',
+        armLInfo?.label
       ),
     [bundle.rigDefinition, viewAngle, mergedExpr.armL, armLInfo, isBackView]
   );
@@ -398,7 +404,10 @@ function BodyPoseCard({
     armRInfo?.forearmPath,
     armRInfo?.pass || 'Behind',
     isBackView,
-    armRInfo?.pass === 'Behind'
+    armRInfo?.pass === 'Behind',
+    armRInfo?.upperArmPath,
+    'Right',
+    armRInfo?.label
   );
   const ruleL = resolveArmEffectiveRule(
     bundle.rigDefinition,
@@ -407,7 +416,10 @@ function BodyPoseCard({
     armLInfo?.forearmPath,
     armLInfo?.pass || 'Front',
     isBackView,
-    armLInfo?.pass === 'Behind'
+    armLInfo?.pass === 'Behind',
+    armLInfo?.upperArmPath,
+    'Left',
+    armLInfo?.label
   );
 
   useEffect(() => {
@@ -638,25 +650,37 @@ export function ExpressionMatrixView({
     const cfg = bundle.rigDefinition.armRigConfig;
     const rows: Array<{ scope: string; target: string; summary: string }> = [];
     if (!cfg) return rows;
-    if (cfg.forearmLinksByView) {
-      for (const [v, map] of Object.entries(cfg.forearmLinksByView)) {
+    if (cfg.forearmLinks) {
+      for (const [k, r] of Object.entries(cfg.forearmLinks)) {
+        if (!r) continue;
+        const upLabel =
+          r.upperArmPath === 'none'
+            ? 'Solo antebrazo'
+            : r.upperArmPath
+              ? r.upperArmPath.split('/').pop() || r.upperArmPath
+              : 'Auto';
+        const orderLabel =
+          r.elbowOrder === 'upper_over_forearm'
+            ? 'Brazo sup. encima'
+            : 'Antebrazo encima';
+        rows.push({
+          scope: 'Por pose',
+          target: k,
+          summary: `Upper=${upLabel} · ${orderLabel}`,
+        });
+      }
+    }
+    if (cfg.forearmTransformsByView || cfg.forearmLinksByView) {
+      const legacyEntries = Object.entries(cfg.forearmLinksByView || {});
+      const viewEntries = Object.entries(cfg.forearmTransformsByView || {});
+      for (const [v, map] of [...viewEntries, ...legacyEntries]) {
         if (!map) continue;
         for (const [k, r] of Object.entries(map)) {
           if (!r) continue;
-          const upLabel =
-            r.upperArmPath === 'none'
-              ? 'Solo antebrazo'
-              : r.upperArmPath
-                ? r.upperArmPath.split('/').pop() || r.upperArmPath
-                : 'Auto';
-          const orderLabel =
-            r.elbowOrder === 'upper_over_forearm'
-              ? 'Brazo sup. encima'
-              : 'Antebrazo encima';
           rows.push({
-            scope: `Solo ${HEAD_ANGLE_LABELS[v as HeadAngle] || v}`,
+            scope: `Ajuste ${HEAD_ANGLE_LABELS[v as HeadAngle] || v}`,
             target: k,
-            summary: `Upper=${upLabel} · ${orderLabel}`,
+            summary: `Δ(${r.offsetX ?? 0}, ${r.offsetY ?? 0}) · Rot=${r.rotDeg ?? 0}°`,
           });
         }
       }

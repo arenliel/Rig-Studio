@@ -13,6 +13,7 @@ import {
 import type {
   BodySlotId,
   CharacterView,
+  CustomArmCombination,
   CustomRigSlotDef,
   CustomSlotParent,
   DiscoveredArmPose,
@@ -73,9 +74,6 @@ const CANONICAL_ARM_LEAVES = new Set([
 ]);
 
 const PRO_ARM_LABELS: Record<string, string> = {
-  '90°-Out': '90° Horizontal (Extendida)',
-  '135°-Raised': '135° Arriba / Saludo',
-  'Crossed-Arms': 'Brazos Cruzados',
   'Hand-On-Chest': 'Mano en el Pecho',
   'Behind-Back': 'Detrás de la Espalda',
 };
@@ -124,9 +122,15 @@ export function createDefaultArenRigDefinition(
       ...(overrides?.variantFolders || {}),
     },
     customSlots: overrides?.customSlots || [],
+    ...(overrides?.viewVariantFolders ? { viewVariantFolders: overrides.viewVariantFolders } : {}),
+    ...(overrides?.viewOverrides ? { viewOverrides: overrides.viewOverrides } : {}),
+    ...(overrides?.detectedViews ? { detectedViews: overrides.detectedViews } : {}),
     ...(overrides?.parentHierarchy ? { parentHierarchy: overrides.parentHierarchy } : {}),
     ...(overrides?.parentHierarchyByView ? { parentHierarchyByView: overrides.parentHierarchyByView } : {}),
     ...(overrides?.hierarchyCompensation ? { hierarchyCompensation: overrides.hierarchyCompensation } : {}),
+    ...(overrides?.armRigConfig ? { armRigConfig: overrides.armRigConfig } : {}),
+    ...(overrides?.customArmCombinations ? { customArmCombinations: overrides.customArmCombinations } : {}),
+    ...(overrides?.bodyPoses ? { bodyPoses: overrides.bodyPoses } : {}),
   };
 }
 
@@ -154,9 +158,15 @@ export function createFlexibleRigDefinition(
     bodySquashPivot: overrides?.bodySquashPivot || { x: 640, y: 1100 },
     variantFolders,
     customSlots,
+    ...(overrides?.viewVariantFolders ? { viewVariantFolders: overrides.viewVariantFolders } : {}),
+    ...(overrides?.viewOverrides ? { viewOverrides: overrides.viewOverrides } : {}),
+    ...(overrides?.detectedViews ? { detectedViews: overrides.detectedViews } : {}),
     ...(overrides?.parentHierarchy ? { parentHierarchy: overrides.parentHierarchy } : {}),
     ...(overrides?.parentHierarchyByView ? { parentHierarchyByView: overrides.parentHierarchyByView } : {}),
     ...(overrides?.hierarchyCompensation ? { hierarchyCompensation: overrides.hierarchyCompensation } : {}),
+    ...(overrides?.armRigConfig ? { armRigConfig: overrides.armRigConfig } : {}),
+    ...(overrides?.customArmCombinations ? { customArmCombinations: overrides.customArmCombinations } : {}),
+    ...(overrides?.bodyPoses ? { bodyPoses: overrides.bodyPoses } : {}),
   };
 }
 
@@ -292,12 +302,7 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
   (['Right', 'Left'] as const).forEach((side) => {
     const sideEs = side === 'Right' ? 'Der' : 'Izq';
     slots.push(
-      { internalPath: `Body/${side}-Arm-Front/90°-Out`, defaultRawPath: `Shared/Arm-${side}-Over/90°-Out`, label: `Brazos ${sideEs} · 90° Horizontal (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
-      { internalPath: `Body/${side}-Arm-Front/135°-Raised`, defaultRawPath: `Shared/Arm-${side}-Over/135°-Raised`, label: `Brazos ${sideEs} · 135° Arriba (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
-      { internalPath: `Body/${side}-Arm-Front/Crossed-Arms`, defaultRawPath: `Shared/Arm-${side}-Over/Crossed-Arms`, label: `Brazos ${sideEs} · Cruzados (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
       { internalPath: `Body/${side}-Arm-Front/Hand-On-Chest`, defaultRawPath: `Shared/Arm-${side}-Over/Hand-On-Chest`, label: `Brazos ${sideEs} · Mano en Pecho (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
-      { internalPath: `Body/${side}-Arm-Behind/90°-Out`, defaultRawPath: `Shared/Arm-${side}-Under/90°-Out`, label: `Brazos ${sideEs} · 90° Horizontal (Under)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
-      { internalPath: `Body/${side}-Arm-Behind/135°-Raised`, defaultRawPath: `Shared/Arm-${side}-Under/135°-Raised`, label: `Brazos ${sideEs} · 135° Arriba (Under)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
       { internalPath: `Body/${side}-Arm-Behind/Behind-Back`, defaultRawPath: `Shared/Arm-${side}-Under/Behind-Back`, label: `Brazos ${sideEs} · Detrás Espalda (Under)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
       { internalPath: `Body/${side}-Upper-Arm`, defaultRawPath: `Shared/Arm-${side}-Over/Upper-Arm`, label: `Brazo Articulado ${sideEs} · Brazo Superior (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
       { internalPath: `Body/${side}-Forearm`, defaultRawPath: `Shared/Arm-${side}-Over/Forearm`, label: `Brazo Articulado ${sideEs} · Antebrazo (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true }
@@ -336,7 +341,8 @@ function buildArmPoseDiscovery(
   nodes: Record<string, RigLayerAsset>,
   side: 'Left' | 'Right',
   hasSplit: boolean,
-  hands: string[]
+  hands: string[],
+  customArmCombinations: CustomArmCombination[] = []
 ): { poses: DiscoveredArmPose[]; upperArms: DiscoveredUpperArm[] } {
   const poses: DiscoveredArmPose[] = [];
   const discoveredUpperArms: DiscoveredUpperArm[] = [];
@@ -421,6 +427,7 @@ function buildArmPoseDiscovery(
   (['Behind', 'Front'] as const).forEach((pass) => {
     const grouped = new Map<string, string[]>();
     const groupedViews = new Map<string, Set<CharacterView | 'shared'>>();
+    const fullEntries = new Map<string, string>();
     const fullViews = new Map<string, Set<CharacterView | 'shared'>>();
     const upperArms = new Map<string, { key: string; path: string; angle?: string }>();
     const forearms = new Map<string, { key: string; path: string; angle?: string }>();
@@ -487,22 +494,13 @@ function buildArmPoseDiscovery(
           continue;
         }
 
-        // Full/* explicit 1-piece arm swaps
+        // Full/* explicit 1-piece arm swaps (acumular TODAS las vistas antes de registrar pose)
         if (topCompact === 'full' || topCompact === 'completo') {
           const leafKey = segments.slice(1).join('/') || topSegment;
           mergeViews(fullViews, leafKey, vr.view);
-          const friendly = PRO_ARM_LABELS[leafKey] || leafKey;
-          const availViews = toAvailableViews(fullViews.get(leafKey) || new Set());
-          pushPose({
-            id: `ext:${pass}:Full/${leafKey}`,
-            side,
-            pass,
-            label: `${friendly} (completo)`,
-            layerPaths: [canonicalPath],
-            isExtra: true,
-            isSplit: false,
-            ...(availViews ? { availableViews: availViews } : {}),
-          });
+          if (!fullEntries.has(leafKey)) {
+            fullEntries.set(leafKey, canonicalPath);
+          }
           continue;
         }
 
@@ -514,6 +512,21 @@ function buildArmPoseDiscovery(
           grouped.set(topSegment, [...prev, canonicalPath]);
         }
       }
+    }
+
+    for (const [leafKey, canonicalPath] of fullEntries.entries()) {
+      const friendly = PRO_ARM_LABELS[leafKey] || leafKey;
+      const availViews = toAvailableViews(fullViews.get(leafKey) || new Set());
+      pushPose({
+        id: `ext:${pass}:Full/${leafKey}`,
+        side,
+        pass,
+        label: `${friendly} (completo)`,
+        layerPaths: [canonicalPath],
+        isExtra: true,
+        isSplit: false,
+        ...(availViews ? { availableViews: availViews } : {}),
+      });
     }
 
     // Extra / custom non-standard entries:
@@ -608,6 +621,39 @@ function buildArmPoseDiscovery(
     });
   }
 
+  // Register custom Upper-Arm + Forearm/PNG combinations created by the user in Studio
+  for (const combo of customArmCombinations) {
+    if (combo.side !== side) continue;
+    const upperNode =
+      nodes[combo.upperArmPath] ||
+      nodes[`Frt/${combo.upperArmPath}`] ||
+      nodes[`Aren/${combo.upperArmPath}`];
+    const foreNode =
+      nodes[combo.forearmPath] ||
+      nodes[`Frt/${combo.forearmPath}`] ||
+      nodes[`Aren/${combo.forearmPath}`];
+    if (!foreNode && !upperNode) continue;
+    const matchAngle =
+      extractArmAngleToken(combo.upperArmPath) ||
+      extractArmAngleToken(combo.forearmPath);
+    const foreName =
+      combo.label ||
+      combo.forearmPath.split('/').pop() ||
+      'Combinación';
+    pushPose({
+      id: combo.id,
+      side,
+      pass: combo.pass,
+      label: foreName,
+      layerPaths: [combo.upperArmPath, combo.forearmPath],
+      isExtra: true,
+      isSplit: true,
+      upperArmPath: combo.upperArmPath,
+      forearmPath: combo.forearmPath,
+      ...(matchAngle ? { matchAngle } : {}),
+    });
+  }
+
   return { poses, upperArms: discoveredUpperArms };
 }
 
@@ -665,7 +711,8 @@ function createHorizontallyMirroredCanvas(
   img: HTMLImageElement | HTMLCanvasElement,
   w: number,
   h: number
-): HTMLCanvasElement {
+): HTMLImageElement | HTMLCanvasElement {
+  if (typeof document === 'undefined') return img;
   const c = document.createElement('canvas');
   c.width = Math.max(1, w);
   c.height = Math.max(1, h);
@@ -731,6 +778,15 @@ export function buildRigBundleFromRaw(
   }
   if (rigDefInput?.hierarchyCompensation) {
     rigDefinition.hierarchyCompensation = rigDefInput.hierarchyCompensation;
+  }
+  if (rigDefInput?.armRigConfig) {
+    rigDefinition.armRigConfig = rigDefInput.armRigConfig;
+  }
+  if (rigDefInput?.customArmCombinations) {
+    rigDefinition.customArmCombinations = rigDefInput.customArmCombinations;
+  }
+  if (rigDefInput?.bodyPoses) {
+    rigDefinition.bodyPoses = rigDefInput.bodyPoses;
   }
 
   const centerOffsetX = rigDefinition.viewAnchors.centerOffsetX;
@@ -1305,16 +1361,34 @@ export function buildRigBundleFromRaw(
     }
   }
 
+  // Register any custom PNG arm combination nodes from rawLayers if not already mapped
+  for (const combo of rigDefinition.customArmCombinations || []) {
+    if (combo.forearmPath && !nodes[combo.forearmPath] && rawLayers[combo.forearmPath] && rawImages[combo.forearmPath]) {
+      setNodeFromRaw(combo.forearmPath, combo.forearmPath, centerOffsetX, 0, {
+        provenance: combo.isPngCustom ? 'png_custom' : 'own',
+        detail: combo.isPngCustom ? 'PNG subido en Estudio (guardado en personaje)' : 'Combinación en Estudio',
+      });
+    }
+    if (combo.upperArmPath && !nodes[combo.upperArmPath] && rawLayers[combo.upperArmPath] && rawImages[combo.upperArmPath]) {
+      setNodeFromRaw(combo.upperArmPath, combo.upperArmPath, centerOffsetX, 0, {
+        provenance: 'own',
+        detail: 'Brazo superior en Estudio',
+      });
+    }
+  }
+
   // Frontal (0) Automatic Symmetry Mirroring:
   // If Eye-Right, Brow-Right, or Ear-Right is missing in Frontal view,
   // duplicate and mirror Left across Frontal Head-Base's horizontal center axis.
   if (rigMode === 'flexible_standard') {
     const frtHead = nodes['Frt/Head-Base'] || nodes['Frt/Front-Hair'] || nodes['Frt/Back-Hair'];
     const frtAxisX = frtHead ? frtHead.x + frtHead.w * 0.5 : canvasWidth * 0.5;
+    const frOv = rigDefinition.viewOverrides?.fr || {};
 
     const mirrorAssetNode = (srcKey: string, dstKey: string, detail: string) => {
       const srcNode = nodes[srcKey];
       if (!srcNode || nodes[dstKey]) return;
+      if (frOv[dstKey] || frOv[`${dstKey}/Base`]) return;
       const mirroredImg = createHorizontallyMirroredCanvas(srcNode.image, srcNode.w, srcNode.h);
       nodes[dstKey] = {
         ...srcNode,
@@ -1327,7 +1401,7 @@ export function buildRigBundleFromRaw(
       };
     };
 
-    if (!effectiveRightEyeFrt && !rigDefinition.viewOverrides?.fr?.['Frt/Right-Eye']) {
+    if (!effectiveRightEyeFrt && !frOv['Frt/Right-Eye']) {
       for (const k of Object.keys(nodes)) {
         if (k.startsWith('Frt/Face/Eyes/') && k.includes('/Left')) {
           mirrorAssetNode(k, k.replace('/Left', '/Right'), 'Espejado simétrico desde Eye-Left');
@@ -1345,7 +1419,7 @@ export function buildRigBundleFromRaw(
       }
     }
 
-    if (!nodes['Frt/Right-Ear'] && nodes['Frt/Left-Ear'] && !rigDefinition.viewOverrides?.fr?.['Frt/Right-Ear']?.hidden) {
+    if (!nodes['Frt/Right-Ear'] && nodes['Frt/Left-Ear'] && !frOv['Frt/Right-Ear']?.hidden) {
       mirrorAssetNode('Frt/Left-Ear', 'Frt/Right-Ear', 'Espejado simétrico desde Ear-Left');
     }
   }
@@ -1533,8 +1607,20 @@ export function buildRigBundleFromRaw(
   );
   const hasBrows = browStates.length > 0 || Boolean(nodes['Prof/Face/Eyebrow']);
 
-  const discoveredRight = buildArmPoseDiscovery(nodes, 'Right', hasSplitArmsRight, handsRight);
-  const discoveredLeft = buildArmPoseDiscovery(nodes, 'Left', hasSplitArmsLeft, handsLeft);
+  const discoveredRight = buildArmPoseDiscovery(
+    nodes,
+    'Right',
+    hasSplitArmsRight,
+    handsRight,
+    rigDefinition.customArmCombinations || []
+  );
+  const discoveredLeft = buildArmPoseDiscovery(
+    nodes,
+    'Left',
+    hasSplitArmsLeft,
+    handsLeft,
+    rigDefinition.customArmCombinations || []
+  );
   const armPosesRight = discoveredRight.poses;
   const armPosesLeft = discoveredLeft.poses;
   const availableUpperArmsRight = discoveredRight.upperArms;

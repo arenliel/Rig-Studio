@@ -12,14 +12,17 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
-  extractForearmRuleKey,
   resolveArmPoseForIntent,
 } from '../rig/armResolver';
 import { HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
-import type { GestureAction, GestureCategory } from '../rig/sceneDirector';
+import {
+  inferMouthChartForCategory,
+  resolveAvailableMouthChart,
+  resolveMatchingRestMouthForChart,
+  type GestureAction,
+  type GestureCategory,
+} from '../rig/sceneDirector';
 import type {
-  ArmForearmLinkRule,
-  ArmRigConfig,
   BrowState,
   ExpressionState,
   EyeState,
@@ -35,15 +38,6 @@ interface AuditWarning {
   severity: 'info' | 'warning' | 'error';
 }
 
-interface ForearmSuggestion {
-  side: 'Right' | 'Left';
-  forearmKey: string;
-  poseId: string;
-  upperArmPath: string;
-  elbowOrder: 'forearm_over_upper' | 'upper_over_forearm';
-  reason: string;
-}
-
 interface RescuedFinding {
   label: string;
   pathHint: string;
@@ -53,7 +47,6 @@ interface RescuedFinding {
 interface AuditResult {
   summary: string;
   warnings: AuditWarning[];
-  forearmSuggestions: ForearmSuggestion[];
   rescuedFindings: RescuedFinding[];
 }
 
@@ -84,7 +77,6 @@ interface GeneratedExpressionsResult {
 interface StudioAiAssistantProps {
   bundle: RigAssetBundle;
   expr: ExpressionState;
-  onUpdateArmConfig: (armRigConfig: ArmRigConfig) => void;
   onPreviewExpression: (patch: Partial<ExpressionState>) => void;
   onSaveToLibrary: (item: GestureAction) => void;
 }
@@ -113,7 +105,6 @@ function clampNum(v: number, min: number, max: number, fallback = 0): number {
 export function StudioAiAssistant({
   bundle,
   expr,
-  onUpdateArmConfig,
   onPreviewExpression,
   onSaveToLibrary,
 }: StudioAiAssistantProps) {
@@ -123,7 +114,6 @@ export function StudioAiAssistant({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [auditResult, setAuditResult] = useState<AuditResult | null>(null);
-  const [appliedKeys, setAppliedKeys] = useState<Record<string, boolean>>({});
   const [genResult, setGenResult] = useState<GeneratedExpressionsResult | null>(null);
   const [savedNames, setSavedNames] = useState<Record<string, boolean>>({});
 
@@ -150,18 +140,16 @@ export function StudioAiAssistant({
       label: p.label,
       pass: p.pass,
       isSplit: Boolean(p.isSplit),
-      upperArmPath: p.upperArmPath || null,
-      forearmPath: p.forearmPath || null,
-      forearmKey: extractForearmRuleKey(p.forearmPath, p.id),
+      isCustomCombination: p.id.startsWith('custom_arm:'),
+      ...(p.availableViews ? { availableViews: p.availableViews } : {}),
     }));
     const allArmL = caps.armPosesLeft.map((p) => ({
       id: p.id,
       label: p.label,
       pass: p.pass,
       isSplit: Boolean(p.isSplit),
-      upperArmPath: p.upperArmPath || null,
-      forearmPath: p.forearmPath || null,
-      forearmKey: extractForearmRuleKey(p.forearmPath, p.id),
+      isCustomCombination: p.id.startsWith('custom_arm:'),
+      ...(p.availableViews ? { availableViews: p.availableViews } : {}),
     }));
 
     return {
@@ -179,24 +167,13 @@ export function StudioAiAssistant({
       handsLeft: caps.handsLeft,
       armPosesRight: allArmR,
       armPosesLeft: allArmL,
-      availableUpperArmsRight: (caps.availableUpperArmsRight || []).map((u) => ({
-        key: u.key,
-        path: u.path,
-        pass: u.pass,
-      })),
-      availableUpperArmsLeft: (caps.availableUpperArmsLeft || []).map((u) => ({
-        key: u.key,
-        path: u.path,
-        pass: u.pass,
-      })),
-      currentArmRigConfig: bundle.rigDefinition.armRigConfig || {},
+      armRigConfigReadOnly: bundle.rigDefinition.armRigConfig || {},
     };
   };
 
   const handleRunAudit = async () => {
     setLoading(true);
     setErrorMsg(null);
-    setAppliedKeys({});
     try {
       const res = await fetch('/api/studio/ai-assist', {
         method: 'POST',
@@ -211,26 +188,9 @@ export function StudioAiAssistant({
       if (!res.ok || !data.result) {
         throw new Error(data.error || `Error del servidor (${res.status}).`);
       }
-      // Validate forearmSuggestions defensively against real rig assets and canonicalize scoped forearmKey
-      const upperPathsR = new Set((caps.availableUpperArmsRight || []).map((u) => u.path));
-      const upperPathsL = new Set((caps.availableUpperArmsLeft || []).map((u) => u.path));
-      const validSuggestions = (data.result.forearmSuggestions || [])
-        .map((s) => {
-          const posePool = s.side === 'Left' ? caps.armPosesLeft : caps.armPosesRight;
-          const matchedPose = posePool.find((p) => p.id === s.poseId);
-          const canonicalKey = matchedPose
-            ? extractForearmRuleKey(matchedPose.forearmPath, matchedPose.id)
-            : null;
-          return canonicalKey ? { ...s, forearmKey: canonicalKey } : s;
-        })
-        .filter((s) => {
-          const pool = s.side === 'Left' ? upperPathsL : upperPathsR;
-          return pool.size === 0 || s.upperArmPath === 'none' || pool.has(s.upperArmPath);
-        });
       setAuditResult({
         summary: data.result.summary || 'Auditoría completada.',
         warnings: data.result.warnings || [],
-        forearmSuggestions: validSuggestions,
         rescuedFindings: data.result.rescuedFindings || [],
       });
     } catch (err) {
@@ -238,31 +198,6 @@ export function StudioAiAssistant({
     } finally {
       setLoading(false);
     }
-  };
-
-  const applyForearmSuggestions = (items: ForearmSuggestion[]) => {
-    if (items.length === 0) return;
-    const cfg = bundle.rigDefinition.armRigConfig || {};
-    const nextByView = { ...(cfg.forearmLinksByView || {}) };
-    const viewMap: Record<string, ArmForearmLinkRule> = { ...(nextByView[expr.ang] || {}) };
-    const nextApplied = { ...appliedKeys };
-
-    for (const s of items) {
-      const existing = viewMap[s.forearmKey] || {};
-      viewMap[s.forearmKey] = {
-        ...existing,
-        upperArmPath: s.upperArmPath,
-        elbowOrder: s.elbowOrder,
-      };
-      nextApplied[`${s.side}:${s.forearmKey}`] = true;
-    }
-
-    nextByView[expr.ang] = viewMap;
-    onUpdateArmConfig({
-      ...cfg,
-      forearmLinksByView: nextByView,
-    });
-    setAppliedKeys(nextApplied);
   };
 
   const sanitizeExpression = (raw: GeneratedExpressionRaw) => {
@@ -278,23 +213,29 @@ export function StudioAiAssistant({
     const validBrowL = caps.browStates.includes(raw.browL)
       ? raw.browL
       : caps.browStates[0] || 'Neutral';
-    const validRest =
-      caps.restingMouths.length > 0
-        ? caps.restingMouths.includes(raw.rest)
-          ? raw.rest
-          : caps.restingMouths[0]
-        : '';
+    const validCategory: GestureCategory = VALID_CATEGORIES.has(raw.category)
+      ? raw.category
+      : 'Personalizado';
     const validChart: MouthChartId =
       raw.mouthChart === 'rest' || caps.mouthCharts.includes(raw.mouthChart as MouthChartId)
         ? (raw.mouthChart as MouthChartId)
         : caps.restingMouths.length > 0
           ? 'rest'
           : caps.mouthCharts[0] || 'rest';
+    const speakingChart: MouthChartId =
+      validChart !== 'rest' && caps.mouthCharts.includes(validChart)
+        ? validChart
+        : resolveAvailableMouthChart(inferMouthChartForCategory(validCategory), caps);
+    const validRest =
+      caps.restingMouths.length > 0
+        ? resolveMatchingRestMouthForChart(
+            speakingChart,
+            caps,
+            caps.restingMouths.includes(raw.rest) ? raw.rest : caps.restingMouths[0]
+          )
+        : '';
     const tearsNum = hasTears ? Math.round(clampNum(raw.tears, 0, 2, 0)) : 0;
     const tearsLevel: TearLevel = tearsNum >= 2 ? 'big' : tearsNum === 1 ? 'small' : 'none';
-    const validCategory: GestureCategory = VALID_CATEGORIES.has(raw.category)
-      ? raw.category
-      : 'Personalizado';
     const reactionsMap: Partial<Record<ReactionFlag, boolean>> = {};
     for (const r of raw.reactions || []) {
       const clean = r.trim() as ReactionFlag;
@@ -313,6 +254,7 @@ export function StudioAiAssistant({
       browL: validBrowL as BrowState,
       rest: validRest,
       mouthChart: validChart,
+      speakingChart,
       tears: tearsLevel,
       reactions: reactionsMap,
       gx: clampNum(raw.gx, -1, 1, 0),
@@ -405,13 +347,11 @@ export function StudioAiAssistant({
         browLy: s.browDy,
         browRr: s.browRot,
         browLr: -s.browRot,
-        mouthChart: s.mouthChart,
+        mouthChart: s.speakingChart,
         restMouth: s.rest || 'Neutral',
         tears: s.tears,
         armR: expr.armR || resolveArmPoseForIntent(caps, 'Right', 'rest'),
         armL: expr.armL || resolveArmPoseForIntent(caps, 'Left', 'rest'),
-        forearmRotR: expr.forearmRotR ?? 0,
-        forearmRotL: expr.forearmRotL ?? 0,
         reactions: s.reactions,
         headYaw: expr.yaw,
         headPitch: expr.pitch,
@@ -437,8 +377,7 @@ export function StudioAiAssistant({
           </span>
         </div>
         <p className="text-[11px] text-slate-400 leading-relaxed">
-          Audita discrepancias del rig respetando las reglas fijas o crea nuevas variantes de
-          expresión usando únicamente las capas reales de tu PSD.
+          Audita discrepancias del rig respetando las combinaciones de brazos y reglas fijas de Estudio, o crea nuevas variantes de expresión usando únicamente tus capas reales.
         </p>
       </div>
 
@@ -521,66 +460,6 @@ export function StudioAiAssistant({
               <div className="p-2.5 rounded-lg bg-[#0F172A] border border-slate-800 text-xs text-slate-200 leading-relaxed">
                 {auditResult.summary}
               </div>
-
-              {auditResult.forearmSuggestions.length > 0 && (
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-slate-200">
-                      Vínculos Forearm → Upper-Arm ({auditResult.forearmSuggestions.length})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => applyForearmSuggestions(auditResult.forearmSuggestions)}
-                      className="text-[10px] font-medium text-blue-300 hover:text-blue-200 cursor-pointer whitespace-nowrap"
-                    >
-                      Aplicar todas
-                    </button>
-                  </div>
-                  <div className="space-y-1.5">
-                    {auditResult.forearmSuggestions.map((s) => {
-                      const key = `${s.side}:${s.forearmKey}`;
-                      const isApplied = Boolean(appliedKeys[key]);
-                      return (
-                        <div
-                          key={key}
-                          className="p-2 rounded-md bg-[#0F172A]/90 border border-slate-800 space-y-1.5"
-                        >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="text-[11px] font-medium text-slate-100 truncate">
-                                {s.side === 'Left' ? 'Izq' : 'Der'} ·{' '}
-                                {s.forearmKey.split('/').pop() || s.forearmKey}
-                              </div>
-                              <div className="text-[10px] text-cyan-300/90 font-mono truncate">
-                                → {s.upperArmPath.split('/').pop()} ·{' '}
-                                {s.elbowOrder === 'forearm_over_upper' ? 'F>U' : 'U>F'}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => applyForearmSuggestions([s])}
-                              className={`px-2 py-1 rounded text-[10px] font-medium shrink-0 transition-colors cursor-pointer ${
-                                isApplied
-                                  ? 'bg-emerald-600/25 border border-emerald-500/40 text-emerald-300'
-                                  : 'bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200'
-                              }`}
-                            >
-                              {isApplied ? (
-                                <span className="flex items-center gap-1">
-                                  <Check className="w-3 h-3" /> Aplicado
-                                </span>
-                              ) : (
-                                'Aplicar'
-                              )}
-                            </button>
-                          </div>
-                          <p className="text-[10px] text-slate-400 leading-relaxed">{s.reason}</p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
 
               {auditResult.warnings.length > 0 && (
                 <div className="space-y-1.5">

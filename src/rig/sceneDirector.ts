@@ -1645,7 +1645,7 @@ export const DEFAULT_GESTURES: GestureAction[] = [
       browLy: -4,
       browRr: 3,
       browLr: -2,
-      mouthChart: 'Angry',
+      mouthChart: 'Smirk',
       restMouth: 'Smirk',
       tears: 'none',
       armR: 'B.rest',
@@ -1779,8 +1779,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
       browLy: 1,
       browRr: 3,
       browLr: 2,
-      mouthChart: 'Disgust',
-      restMouth: 'Smirk',
+      mouthChart: 'Clenched',
+      restMouth: 'Closed-Lower-Lip',
       tears: 'none',
       armR: 'B.rest',
       armL: 'F.rest',
@@ -2475,15 +2475,182 @@ export function resolveAvailableMouthChart(
 ): MouthChartId {
   if (!caps || caps.mouthCharts.includes(preferred)) return preferred;
   if (preferred === 'Angry' || preferred === 'Clenched' || preferred === 'Disgust') {
-    return caps.mouthCharts.includes('Smirk') ? 'Smirk' : 'Neutral';
+    return caps.mouthCharts.includes('Smirk') ? 'Smirk' : caps.mouthCharts[0] ?? 'Neutral';
   }
   return caps.mouthCharts[0] ?? 'Neutral';
+}
+
+const CHART_REST_PREFERENCES: Array<{ rx: RegExp; candidates: string[] }> = [
+  {
+    rx: /angry|rage|fury|enojo|furia|shout|yell|growl/i,
+    candidates: [
+      'Downturn-Pouting',
+      'Open-Jaw-Drop',
+      'Wide-Open-Jaw-Drop',
+      'Downturned-Lips',
+      'Pouting',
+      'Nervous-Lips',
+      'Closed-Lower-Lip',
+      'Neutral',
+    ],
+  },
+  {
+    rx: /clench|tense|grit|apretad|tension|teeth|dientes|strain/i,
+    candidates: [
+      'Nervous-Lips',
+      'Closed-Lower-Lip',
+      'Downturn-Pouting',
+      'Pouting',
+      'Smile-Teeth',
+      'Downturned-Lips',
+      'Neutral',
+    ],
+  },
+  {
+    rx: /disgust|sad|trist|asco|down|frown|cry|melancol|grief/i,
+    candidates: [
+      'Downturned-Lips',
+      'Closed-Lower-Lip',
+      'Downturn-Pouting',
+      'Downward-Smile',
+      'Pouting',
+      'Nervous-Lips',
+      'Neutral',
+    ],
+  },
+  {
+    rx: /smirk|smile|happy|alegr|sonris|grin|joy|playful|mock/i,
+    candidates: [
+      'Smirk',
+      'Smile-Teeth',
+      'Paint Layer 25',
+      'Tongue-Out',
+      'Downward-Smile',
+      'Neutral',
+    ],
+  },
+  {
+    rx: /wide|open|shock|surpris|asombr|gasp/i,
+    candidates: [
+      'Open-Jaw-Drop',
+      'Wide-Open-Jaw-Drop',
+      'Neutral',
+    ],
+  },
+];
+
+/**
+ * Picks ONE single coherent resting mouth (mood) matching a chosen mouthChart
+ * so speaking frames (A-H) and pause frames (X) never mix contradictory moods.
+ */
+export function resolveMatchingRestMouthForChart(
+  mouthChart: MouthChartId,
+  caps: RigCapabilities | undefined,
+  fallbackRest?: string
+): string {
+  const available = caps?.restingMouths || [];
+  if (available.length === 0) {
+    return fallbackRest || 'Neutral';
+  }
+  const findCaseInsensitive = (cand: string) =>
+    available.find((r) => r.toLowerCase() === cand.toLowerCase());
+
+  // 1. Direct token match between custom chart name and resting mouth name
+  const chartTokens = mouthChart
+    .toLowerCase()
+    .split(/[-_\s]+/)
+    .filter((t) => t.length >= 3 && t !== 'chart');
+  if (chartTokens.length > 0 && mouthChart !== 'Neutral') {
+    const tokenHit = available.find((r) => {
+      const rl = r.toLowerCase();
+      return chartTokens.some((tok) => rl.includes(tok));
+    });
+    if (tokenHit) return tokenHit;
+  }
+
+  // 2. Semantic mood table
+  for (const group of CHART_REST_PREFERENCES) {
+    if (group.rx.test(mouthChart)) {
+      for (const cand of group.candidates) {
+        const hit = findCaseInsensitive(cand);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  // 3. Neutral default or fallback
+  if (fallbackRest && available.includes(fallbackRest)) {
+    // Avoid keeping clearly happy rest with tense/angry chart, or vice versa
+    const chartIsTense = /angry|clench|disgust|sad|rage|frown/i.test(mouthChart);
+    const restIsHappy = /smirk|smile|tongue|paint layer 25/i.test(fallbackRest);
+    const chartIsHappy = /smirk|smile|happy|joy/i.test(mouthChart);
+    const restIsAngry = /downturn|pout|nervous/i.test(fallbackRest);
+    if (!(chartIsTense && restIsHappy) && !(chartIsHappy && restIsAngry)) {
+      return fallbackRest;
+    }
+  }
+
+  return (
+    findCaseInsensitive('Neutral') ||
+    findCaseInsensitive('Closed-Lower-Lip') ||
+    available[0]
+  );
+}
+
+type BeatEmotionalContext = 'shout' | 'angry' | 'tense' | 'sad' | 'happy' | 'curious' | 'calm';
+
+const CONTEXT_CHART_PREFERENCES: Record<BeatEmotionalContext, RegExp[]> = {
+  shout: [/angry|rage|fury|shout/i, /wide|open|shock/i, /clench|tense/i],
+  angry: [/angry|rage|fury/i, /clench|tense|teeth/i, /disgust|frown/i],
+  tense: [/clench|tense|grit|teeth/i, /disgust|frown/i, /angry/i],
+  sad: [/disgust|sad|cry|down|frown/i, /clench|tense/i, /neutral/i],
+  happy: [/smirk|smile|happy|joy|grin/i, /neutral/i],
+  curious: [/neutral/i, /smirk|smile/i, /disgust|clench/i],
+  calm: [/neutral/i, /smirk/i],
+};
+
+function selectContextualMouthPairForBeat(
+  caps: RigCapabilities | undefined,
+  context: BeatEmotionalContext,
+  baseGesture: GestureAction,
+  usedCharts: Set<MouthChartId>
+): { mouthChart: MouthChartId; restMouth: string } | null {
+  const availableCharts = caps?.mouthCharts || [];
+  if (availableCharts.length === 0) return null;
+
+  const baseChart = resolveAvailableMouthChart(baseGesture.patch.mouthChart, caps);
+  const prefs = CONTEXT_CHART_PREFERENCES[context];
+  const candidates: MouthChartId[] = [];
+  for (const rx of prefs) {
+    for (const ch of availableCharts) {
+      if (rx.test(ch) && !candidates.includes(ch)) {
+        candidates.push(ch);
+      }
+    }
+  }
+
+  // Prefer an unused contextual chart first when the context justifies it, otherwise top semantic match
+  const unusedMatch = candidates.find((c) => !usedCharts.has(c));
+  const chosenChart = unusedMatch || candidates[0] || baseChart;
+  if (!chosenChart) return null;
+
+  const matchedRest = resolveMatchingRestMouthForChart(
+    chosenChart,
+    caps,
+    baseGesture.patch.restMouth
+  );
+  usedCharts.add(chosenChart);
+  return {
+    mouthChart: chosenChart,
+    restMouth: matchedRest,
+  };
 }
 
 /**
  * Local Rule-Based Scene Director:
  * Converts ElevenLabs transcript segments, punctuation, ambient tags and pauses
  * into View Beats (separate track) + View-Agnostic Gesture Beats + Accent Markers.
+ * Keeps ONE cohesive mouthChart + matching restMouth per beat aligned with context.
  */
 export function autoDirectSceneFromTranscript(
   transcript: ParsedTranscript,
@@ -2499,6 +2666,8 @@ export function autoDirectSceneFromTranscript(
   const segments = transcript.segments;
 
   const hasGesture = (id: string) => gestures.some((g) => g.id === id);
+  const findGestureObj = (id: string) =>
+    gestures.find((g) => g.id === id) ?? gestures[0] ?? DEFAULT_GESTURES[0];
   const pickGesture = (id: string, fallback: string) =>
     hasGesture(id) ? id : hasGesture(fallback) ? fallback : gestures[0]?.id || 'escucha_neutro';
 
@@ -2506,6 +2675,7 @@ export function autoDirectSceneFromTranscript(
   const gestureBeats: GestureBeat[] = [];
   const viewBeats: ViewBeat[] = [];
   const accents: SceneAccentMarker[] = [];
+  const usedCharts = new Set<MouthChartId>();
 
   if (segments.length === 0) {
     return {
@@ -2538,11 +2708,13 @@ export function autoDirectSceneFromTranscript(
   let cursorSec = 0;
 
   if (firstWord?.isAmbientTag && firstWord.endSec > 0.4) {
+    const idleId = pickGesture('escucha_neutro', 'escucha_neutro');
+    usedCharts.add(resolveAvailableMouthChart(findGestureObj(idleId).patch.mouthChart, capabilities));
     gestureBeats.push({
       id: `gb_amb`,
       startSec: 0,
       endSec: Number(firstWord.endSec.toFixed(3)),
-      gestureId: pickGesture('escucha_neutro', 'escucha_neutro'),
+      gestureId: idleId,
       note: `Silencio / ambiente: ${firstWord.text}`,
     });
     cursorSec = firstWord.endSec;
@@ -2568,16 +2740,27 @@ export function autoDirectSceneFromTranscript(
     const lower = seg.text.toLowerCase();
     const hasExclamation = seg.text.includes('!');
     const hasQuestion = seg.text.includes('?');
-    const angryKeywords = /(malparid|hijueput|perra|careverga|robaste|bloqueaste|mondá|verga)/i.test(
+    const angryKeywords = /(malparid|hijueput|perra|careverga|robaste|bloqueaste|mondá|verga|odio|idiota|imbécil|imbecil|calla|muere)/i.test(
+      lower
+    );
+    const tenseKeywords = /(cuidado|basta|espera|mentira|acaso|juro|tengo que|nunca|imposible|por qué)/i.test(
+      lower
+    );
+    const sadKeywords = /(triste|llor|perdón|perdon|perdona|lamento|asco|horrible|duele|solo|culpa)/i.test(
+      lower
+    );
+    const happyKeywords = /(hola|gracias|genial|excelente|bueno|bien|jaja|haha|feliz|amigo|alegro|perfecto)/i.test(
       lower
     );
 
     let gId = pickGesture('escucha_neutro', 'escucha_neutro');
     let entryDynamic: GestureEntryDynamic | undefined;
+    let beatContext: BeatEmotionalContext = 'calm';
 
     if (hasExclamation) {
       gId = pickGesture('grito_enfasis', 'reclamo_senalando');
       entryDynamic = 'impact_shake';
+      beatContext = angryKeywords || tenseKeywords ? 'shout' : happyKeywords ? 'happy' : 'shout';
       accents.push({
         id: `ac_pop_${idx}`,
         timeSec: Number(start.toFixed(3)),
@@ -2585,24 +2768,67 @@ export function autoDirectSceneFromTranscript(
         durationSec: 0.22,
       });
     } else if (hasQuestion) {
-      gId = pickGesture('pregunta_duda', 'pensar');
+      gId = angryKeywords || tenseKeywords
+        ? pickGesture('pregunta_confrontacion', 'pregunta_duda')
+        : pickGesture('pregunta_duda', 'pensar');
       entryDynamic = 'tilt_curious';
+      beatContext = angryKeywords ? 'tense' : 'curious';
     } else if (angryKeywords) {
       gId =
         idx % 2 === 0
           ? pickGesture('reclamo_senalando', 'rabia_contenida')
           : pickGesture('rabia_contenida', 'reclamo_senalando');
       entryDynamic = 'snap_squash';
-    } else if (idx === 0) {
-      gId = pickGesture('saludar', 'escucha_neutro');
+      beatContext = idx % 2 === 0 ? 'angry' : 'tense';
+    } else if (sadKeywords) {
+      gId = pickGesture('tristeza_decepcion', 'pensar');
+      entryDynamic = 'smooth';
+      beatContext = 'sad';
+    } else if (tenseKeywords) {
+      gId = pickGesture('rabia_contenida', 'pensar');
       entryDynamic = 'nod_accent';
+      beatContext = 'tense';
+    } else if (happyKeywords || idx === 0) {
+      gId = idx === 0
+        ? pickGesture('saludar', 'smirk_confiado')
+        : pickGesture('sonrisa_abierta', 'smirk_confiado');
+      entryDynamic = idx === 0 ? 'nod_accent' : 'smooth';
+      beatContext = 'happy';
     } else {
       gId = pickGesture('pensar', 'escucha_neutro');
+      beatContext = 'calm';
     }
 
-    // Merge consecutive beats with same gestureId to keep timeline clean
+    const baseGesture = findGestureObj(gId);
+    const pair = selectContextualMouthPairForBeat(
+      capabilities,
+      beatContext,
+      baseGesture,
+      usedCharts
+    );
+    const needsMouthOverride =
+      pair &&
+      (pair.mouthChart !== baseGesture.patch.mouthChart ||
+        pair.restMouth !== baseGesture.patch.restMouth);
+    const beatOverrides: Partial<GestureRigPatch> | undefined = needsMouthOverride && pair
+      ? {
+          mouthChart: pair.mouthChart,
+          restMouth: pair.restMouth,
+        }
+      : undefined;
+
+    // Merge consecutive beats ONLY if both gestureId and coherent mouth pair match
     const prevGb = gestureBeats[gestureBeats.length - 1];
-    if (prevGb && prevGb.gestureId === gId && !hasExclamation && !hasQuestion) {
+    const sameMouthOverride =
+      (prevGb?.overrides?.mouthChart ?? findGestureObj(prevGb?.gestureId).patch.mouthChart) ===
+      (beatOverrides?.mouthChart ?? baseGesture.patch.mouthChart);
+    if (
+      prevGb &&
+      prevGb.gestureId === gId &&
+      sameMouthOverride &&
+      !hasExclamation &&
+      !hasQuestion
+    ) {
       prevGb.endSec = end;
     } else {
       if (prevGb && prevGb.endSec < start) {
@@ -2614,6 +2840,7 @@ export function autoDirectSceneFromTranscript(
         endSec: end,
         gestureId: gId,
         entryDynamic,
+        ...(beatOverrides ? { overrides: beatOverrides } : {}),
         note: seg.text.slice(0, 48),
       });
     }
@@ -3183,6 +3410,13 @@ export function evaluateSceneFrame(
   const chosenLetter = activePhoneme
     ? activePhoneme.customOverride ?? activePhoneme.v
     : 'X';
+  const mouthOverrideChangedChart =
+    Boolean(activeGestureBeat?.overrides?.mouthChart) &&
+    !activeGestureBeat?.overrides?.restMouth &&
+    activeGestureBeat?.overrides?.mouthChart !== activeGesture.patch.mouthChart;
+  const effectiveRestRequest = mouthOverrideChangedChart
+    ? resolveMatchingRestMouthForChart(mouthChart, capabilities, curPatch.restMouth)
+    : curPatch.restMouth;
 
   // 5. Scene Accent Markers (Blinks, Head Bob, Squash Pop)
   let eyeR: EyeState = curPatch.eyeR;
@@ -3226,14 +3460,24 @@ export function evaluateSceneFrame(
     safeAng,
     resolvedArmR,
     armInfoR?.forearmPath,
-    armInfoR?.pass || 'Front'
+    armInfoR?.pass || 'Front',
+    safeAng === 'back34' || safeAng === 'back0',
+    false,
+    armInfoR?.upperArmPath,
+    'Right',
+    armInfoR?.label
   );
   const safeRuleL = resolveArmEffectiveRule(
     rigDefinition,
     safeAng,
     resolvedArmL,
     armInfoL?.forearmPath,
-    armInfoL?.pass || 'Front'
+    armInfoL?.pass || 'Front',
+    safeAng === 'back34' || safeAng === 'back0',
+    false,
+    armInfoL?.upperArmPath,
+    'Left',
+    armInfoL?.label
   );
 
   const expr: ExpressionState = {
@@ -3264,7 +3508,7 @@ export function evaluateSceneFrame(
     browRr,
     browLr,
     mouthMode: chosenLetter === 'X' ? 'rest' : mouthChart,
-    rest: resolveRestMouthForBundle(capabilities, curPatch.restMouth),
+    rest: resolveRestMouthForBundle(capabilities, effectiveRestRequest),
     letter: chosenLetter === 'X' ? 'A' : chosenLetter,
     tears: curPatch.tears,
     armR: resolvedArmR,

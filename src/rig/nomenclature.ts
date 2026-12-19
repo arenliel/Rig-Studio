@@ -561,11 +561,11 @@ export const SLOT_NOMENCLATURE_ALIASES: Record<string, string[]> = {
 };
 
 const MOUTH_CHART_ALIASES: Array<{ chart: MouthChartId; tokens: string[] }> = [
-  { chart: 'Neutral', tokens: ['neutral-chart', 'neutral', 'neutro', 'base-chart', 'default'] },
-  { chart: 'Smirk', tokens: ['smirk-chart', 'smirk', 'sonrisa', 'smile', 'happy'] },
-  { chart: 'Angry', tokens: ['angry-chart', 'angry-tense-chart', 'angry', 'enojo', 'furia'] },
-  { chart: 'Disgust', tokens: ['disgust-chart', 'disgust-sad-chart', 'disgust', 'sad', 'asco', 'tristeza'] },
-  { chart: 'Clenched', tokens: ['clenched-chart', 'clenched', 'tense', 'dientes-apretados'] },
+  { chart: 'Neutral', tokens: ['neutral-chart', 'chart-neutral', 'neutral', 'neutro', 'base-chart', 'default'] },
+  { chart: 'Smirk', tokens: ['smirk-chart', 'chart-smirk', 'smirk', 'sonrisa', 'smile', 'happy'] },
+  { chart: 'Angry', tokens: ['angry-chart', 'chart-angry', 'angry-tense-chart', 'angry', 'enojo', 'furia'] },
+  { chart: 'Disgust', tokens: ['disgust-chart', 'chart-disgust', 'disgust-sad-chart', 'disgust', 'sad', 'asco', 'tristeza'] },
+  { chart: 'Clenched', tokens: ['clenched-chart', 'chart-clenched', 'clenched', 'tense', 'dientes-apretados'] },
 ];
 
 export function matchMouthChartName(folderName: string): MouthChartId | null {

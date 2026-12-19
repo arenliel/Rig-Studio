@@ -220,13 +220,35 @@ export function getAvailableAnglesFromCapabilities(
 }
 
 /**
- * Extracts a unique forearm rule key scoped by side and pass (Over/Under)
- * so opposite arms or Front/Behind folders sharing a leaf name (e.g. "Resting-Down")
- * never collide or overwrite each other inside forearmLinksByView.
- * Examples:
- *  - "Q3/Body/Arm-Left-Over/Fore-Arm/Resting-Down" -> "Body/Arm-Left-Over/Fore-Arm/Resting-Down"
- *  - "Body/Arm-Right-Under/Fore-Arm/Resting-Down"  -> "Body/Arm-Right-Under/Fore-Arm/Resting-Down"
- *  - "split:Front:Upper-Arm-0|Resting-Down"        -> "split:Front|Resting-Down"
+ * Stable pose-level rule key scoped by side + poseId (independent of mutable layer file paths).
+ */
+export function getArmPoseRuleKey(
+  side: 'Right' | 'Left',
+  armPoseId: string
+): string {
+  return `${side}:${armPoseId}`;
+}
+
+/**
+ * Sugiere orden del codo por nombre de la pose/antebrazo (editable siempre por el usuario):
+ * - Resting / Reposo / Descanso -> Brazo superior encima (`upper_over_forearm`)
+ * - Resto -> Antebrazo encima (`forearm_over_upper`)
+ */
+export function getSuggestedElbowOrder(
+  poseId?: string,
+  forearmPath?: string,
+  label?: string
+): Exclude<ArmElbowOrder, 'auto'> {
+  const haystack = `${poseId || ''} ${forearmPath || ''} ${label || ''}`;
+  if (/(resting|reposo|descanso)/i.test(haystack)) {
+    return 'upper_over_forearm';
+  }
+  return 'forearm_over_upper';
+}
+
+/**
+ * Extracts a legacy forearm rule key scoped by side and pass (Over/Under)
+ * for backwards compatibility with older saved characters.
  */
 export function extractForearmRuleKey(
   forearmPath?: string,
@@ -321,11 +343,10 @@ export function filterArmPosesForView(
   const byView = all.filter(
     (p) => !p.availableViews || p.availableViews.length === 0 || p.availableViews.includes(view)
   );
-  const viewPool = byView.length > 0 ? byView : all;
   const { passFilter } = getArmPerspectiveRole(view, side);
-  if (!passFilter) return viewPool;
-  const filtered = viewPool.filter((p) => p.pass === passFilter);
-  return filtered.length > 0 ? filtered : viewPool;
+  if (!passFilter) return byView;
+  const filtered = byView.filter((p) => p.pass === passFilter);
+  return filtered.length > 0 ? filtered : byView;
 }
 
 export interface ResolvedArmEffectiveRule extends ArmPoseSegmentRule {
@@ -334,17 +355,26 @@ export interface ResolvedArmEffectiveRule extends ArmPoseSegmentRule {
   resolvedElbowOrder: Exclude<ArmElbowOrder, 'auto'>;
   resolvedUpperArmPath?: string;
   hasViewLinkOverride?: boolean;
-  ruleSource: 'view_link' | 'view+pose' | 'forearm' | 'pose' | 'view_default' | 'engine_default';
+  ruleSource: 'pose_link' | 'view_link' | 'view+pose' | 'forearm' | 'pose' | 'view_default' | 'engine_default';
+}
+
+export interface ForearmLinkLookupContext {
+  side?: 'Right' | 'Left';
+  armPoseId?: string;
+  forearmPath?: string;
+  label?: string;
 }
 
 export function resolveForearmLinkRule(
   rigDef: RigDefinition | undefined,
   view: CharacterView,
   forearmKey: string | null | undefined,
-  defaultUpperArmPath?: string
+  defaultUpperArmPath?: string,
+  ctx?: ForearmLinkLookupContext
 ): {
   upperArmPath?: string;
   elbowOrder: Exclude<ArmElbowOrder, 'auto'>;
+  suggestedElbowOrder: Exclude<ArmElbowOrder, 'auto'>;
   forearmRotMinDeg?: number;
   forearmRotMaxDeg?: number;
   shoulderPivotNorm?: { x: number; y: number };
@@ -354,30 +384,68 @@ export function resolveForearmLinkRule(
   rotDeg: number;
   scaleX: number;
   scaleY: number;
+  hasPoseOverride: boolean;
   hasViewOverride: boolean;
 } {
   const cfg = rigDef?.armRigConfig;
-  const viewLink: ArmForearmLinkRule | undefined = forearmKey
-    ? cfg?.forearmLinksByView?.[view]?.[forearmKey]
-    : undefined;
-  const globalLink: ArmForearmLinkRule | undefined = forearmKey
-    ? cfg?.forearmLinks?.[forearmKey]
-    : undefined;
-  const merged = viewLink || globalLink;
+  const poseRuleKey =
+    ctx?.side && ctx?.armPoseId ? getArmPoseRuleKey(ctx.side, ctx.armPoseId) : undefined;
+
+  const poseLink: ArmForearmLinkRule | undefined =
+    (poseRuleKey ? cfg?.forearmLinks?.[poseRuleKey] : undefined) ||
+    (forearmKey ? cfg?.forearmLinks?.[forearmKey] : undefined);
+
+  const viewTransform: ArmForearmLinkRule | undefined =
+    (poseRuleKey ? cfg?.forearmTransformsByView?.[view]?.[poseRuleKey] : undefined) ||
+    (forearmKey ? cfg?.forearmTransformsByView?.[view]?.[forearmKey] : undefined);
+
+  const legacyViewLink: ArmForearmLinkRule | undefined =
+    (poseRuleKey ? cfg?.forearmLinksByView?.[view]?.[poseRuleKey] : undefined) ||
+    (forearmKey ? cfg?.forearmLinksByView?.[view]?.[forearmKey] : undefined);
+
+  const suggestedElbowOrder = getSuggestedElbowOrder(
+    ctx?.armPoseId,
+    ctx?.forearmPath || forearmKey || undefined,
+    ctx?.label
+  );
+
+  // Vínculo Upper-Arm y orden del codo se resuelven UNA VEZ POR POSE (forearmLinks),
+  // usando legacyViewLink solo si no existe aún entrada a nivel pose.
+  const upperArmPath =
+    poseLink?.upperArmPath !== undefined
+      ? poseLink.upperArmPath
+      : legacyViewLink?.upperArmPath !== undefined
+        ? legacyViewLink.upperArmPath
+        : defaultUpperArmPath;
+
+  const elbowOrder =
+    poseLink?.elbowOrder ||
+    legacyViewLink?.elbowOrder ||
+    suggestedElbowOrder;
+
+  const fineSource = viewTransform || legacyViewLink || poseLink;
+
   return {
-    upperArmPath:
-      merged?.upperArmPath !== undefined ? merged.upperArmPath : defaultUpperArmPath,
-    elbowOrder: merged?.elbowOrder || 'forearm_over_upper',
-    forearmRotMinDeg: merged?.forearmRotMinDeg,
-    forearmRotMaxDeg: merged?.forearmRotMaxDeg,
-    shoulderPivotNorm: merged?.shoulderPivotNorm,
-    elbowPivotNorm: merged?.elbowPivotNorm,
-    offsetX: merged?.offsetX ?? 0,
-    offsetY: merged?.offsetY ?? 0,
-    rotDeg: merged?.rotDeg ?? 0,
-    scaleX: merged?.scaleX ?? 1,
-    scaleY: merged?.scaleY ?? 1,
-    hasViewOverride: Boolean(viewLink),
+    upperArmPath,
+    elbowOrder,
+    suggestedElbowOrder,
+    forearmRotMinDeg: poseLink?.forearmRotMinDeg ?? legacyViewLink?.forearmRotMinDeg,
+    forearmRotMaxDeg: poseLink?.forearmRotMaxDeg ?? legacyViewLink?.forearmRotMaxDeg,
+    shoulderPivotNorm: fineSource?.shoulderPivotNorm,
+    elbowPivotNorm: fineSource?.elbowPivotNorm,
+    offsetX: fineSource?.offsetX ?? 0,
+    offsetY: fineSource?.offsetY ?? 0,
+    rotDeg: fineSource?.rotDeg ?? 0,
+    scaleX: fineSource?.scaleX ?? 1,
+    scaleY: fineSource?.scaleY ?? 1,
+    hasPoseOverride: Boolean(
+      poseLink &&
+        (poseLink.upperArmPath !== undefined ||
+          poseLink.elbowOrder !== undefined ||
+          poseLink.forearmRotMinDeg !== undefined ||
+          poseLink.forearmRotMaxDeg !== undefined)
+    ),
+    hasViewOverride: Boolean(viewTransform || legacyViewLink),
   };
 }
 
@@ -389,30 +457,50 @@ export function resolveArmEffectiveRule(
   baseAssetPass: 'Behind' | 'Front',
   isBackView = false,
   hasOwnBehindPass = false,
-  defaultUpperArmPath?: string
+  defaultUpperArmPath?: string,
+  side?: 'Right' | 'Left',
+  poseLabel?: string
 ): ResolvedArmEffectiveRule {
   const cfg = rigDef?.armRigConfig;
+  const poseRuleKey = side && armPoseId ? getArmPoseRuleKey(side, armPoseId) : undefined;
   const forearmKey = extractForearmRuleKey(forearmPath, armPoseId);
 
-  const viewLink = forearmKey ? cfg?.forearmLinksByView?.[view]?.[forearmKey] : undefined;
+  const poseLink =
+    (poseRuleKey ? cfg?.forearmLinks?.[poseRuleKey] : undefined) ||
+    (forearmKey ? cfg?.forearmLinks?.[forearmKey] : undefined);
+  const viewTransform =
+    (poseRuleKey ? cfg?.forearmTransformsByView?.[view]?.[poseRuleKey] : undefined) ||
+    (forearmKey ? cfg?.forearmTransformsByView?.[view]?.[forearmKey] : undefined);
+  const legacyViewLink =
+    (poseRuleKey ? cfg?.forearmLinksByView?.[view]?.[poseRuleKey] : undefined) ||
+    (forearmKey ? cfg?.forearmLinksByView?.[view]?.[forearmKey] : undefined);
+
   const viewAndPose =
+    (poseRuleKey ? cfg?.byViewAndPose?.[view]?.[poseRuleKey] : undefined) ||
     (forearmKey ? cfg?.byViewAndPose?.[view]?.[forearmKey] : undefined) ||
     cfg?.byViewAndPose?.[view]?.[armPoseId];
-  const byForearm = forearmKey ? cfg?.byPoseOrForearm?.[forearmKey] : undefined;
+  const byForearm =
+    (poseRuleKey ? cfg?.byPoseOrForearm?.[poseRuleKey] : undefined) ||
+    (forearmKey ? cfg?.byPoseOrForearm?.[forearmKey] : undefined);
   const byPose = cfg?.byPoseOrForearm?.[armPoseId];
   const byViewDefault = cfg?.defaultByView?.[view];
 
-  const ruleSource: ResolvedArmEffectiveRule['ruleSource'] = viewLink
-    ? 'view_link'
-    : viewAndPose
-      ? 'view+pose'
-      : byForearm
-        ? 'forearm'
-        : byPose
-          ? 'pose'
-          : byViewDefault
-            ? 'view_default'
-            : 'engine_default';
+  const ruleSource: ResolvedArmEffectiveRule['ruleSource'] = poseLink
+    ? 'pose_link'
+    : viewTransform || legacyViewLink
+      ? 'view_link'
+      : viewAndPose
+        ? 'view+pose'
+        : byForearm
+          ? 'forearm'
+          : byPose
+            ? 'pose'
+            : byViewDefault
+              ? 'view_default'
+              : 'engine_default';
+
+  const activeFine = viewTransform || legacyViewLink;
+  const activePoseRule = poseLink || legacyViewLink;
 
   const merged: ArmPoseSegmentRule = {
     elbowOrder: 'auto',
@@ -422,17 +510,21 @@ export function resolveArmEffectiveRule(
     ...(byPose || {}),
     ...(byForearm || {}),
     ...(viewAndPose || {}),
-    ...(viewLink
+    ...(activePoseRule
       ? {
-          ...(viewLink.elbowOrder ? { elbowOrder: viewLink.elbowOrder } : {}),
-          ...(viewLink.forearmRotMinDeg !== undefined
-            ? { forearmRotMinDeg: viewLink.forearmRotMinDeg }
+          ...(activePoseRule.elbowOrder ? { elbowOrder: activePoseRule.elbowOrder } : {}),
+          ...(activePoseRule.forearmRotMinDeg !== undefined
+            ? { forearmRotMinDeg: activePoseRule.forearmRotMinDeg }
             : {}),
-          ...(viewLink.forearmRotMaxDeg !== undefined
-            ? { forearmRotMaxDeg: viewLink.forearmRotMaxDeg }
+          ...(activePoseRule.forearmRotMaxDeg !== undefined
+            ? { forearmRotMaxDeg: activePoseRule.forearmRotMaxDeg }
             : {}),
-          ...(viewLink.shoulderPivotNorm ? { shoulderPivotNorm: viewLink.shoulderPivotNorm } : {}),
-          ...(viewLink.elbowPivotNorm ? { elbowPivotNorm: viewLink.elbowPivotNorm } : {}),
+        }
+      : {}),
+    ...(activeFine
+      ? {
+          ...(activeFine.shoulderPivotNorm ? { shoulderPivotNorm: activeFine.shoulderPivotNorm } : {}),
+          ...(activeFine.elbowPivotNorm ? { elbowPivotNorm: activeFine.elbowPivotNorm } : {}),
         }
       : {}),
   };
@@ -453,12 +545,14 @@ export function resolveArmEffectiveRule(
   const resolvedElbowOrder: Exclude<ArmElbowOrder, 'auto'> =
     merged.elbowOrder && merged.elbowOrder !== 'auto'
       ? merged.elbowOrder
-      : 'forearm_over_upper';
+      : getSuggestedElbowOrder(armPoseId, forearmPath, poseLabel);
 
   const resolvedUpperArmPath =
-    viewLink?.upperArmPath !== undefined
-      ? viewLink.upperArmPath
-      : defaultUpperArmPath;
+    poseLink?.upperArmPath !== undefined
+      ? poseLink.upperArmPath
+      : legacyViewLink?.upperArmPath !== undefined
+        ? legacyViewLink.upperArmPath
+        : defaultUpperArmPath;
 
   return {
     ...merged,
@@ -466,7 +560,7 @@ export function resolveArmEffectiveRule(
     resolvedForearmPass,
     resolvedElbowOrder,
     resolvedUpperArmPath,
-    hasViewLinkOverride: Boolean(viewLink),
+    hasViewLinkOverride: Boolean(viewTransform || legacyViewLink),
     ruleSource,
   };
 }
@@ -730,7 +824,9 @@ export function bodyPoseToExpressionPatch(
     armRInfo?.pass || 'Front',
     view === 'back34' || view === 'back0',
     false,
-    armRInfo?.upperArmPath
+    armRInfo?.upperArmPath,
+    'Right',
+    armRInfo?.label
   );
   const ruleL = resolveArmEffectiveRule(
     rigDef,
@@ -740,7 +836,9 @@ export function bodyPoseToExpressionPatch(
     armLInfo?.pass || 'Front',
     view === 'back34' || view === 'back0',
     false,
-    armLInfo?.upperArmPath
+    armLInfo?.upperArmPath,
+    'Left',
+    armLInfo?.label
   );
 
   return {

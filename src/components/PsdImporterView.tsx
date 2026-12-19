@@ -23,13 +23,16 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import {
+  LayerPickerModal,
+  type LayerPickerFilterHint,
+} from './LayerPickerModal';
 import { getAvailableAnglesFromCapabilities, resolveArmPoseForIntent } from '../rig/armResolver';
 import { DEFAULT_EXPRESSION, HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
 import {
   autoDetectVariantFoldersByView,
   detectNestedBrowInEyesWarning,
   formatParsedTokensLabel,
-  getPsdFolders,
   parseLayerNomenclature,
   scanEyeFolder,
   scanMouthFolder,
@@ -201,6 +204,58 @@ const VARIANT_CARDS: Array<{
   },
 ];
 
+function inferCanonicalSlotFilterHint(defaultRawPath: string, label: string): LayerPickerFilterHint {
+  const parsed = parseLayerNomenclature(defaultRawPath);
+  const side: LayerPickerFilterHint['side'] =
+    parsed.side === 'left' || parsed.side === 'near'
+      ? 'Left'
+      : parsed.side === 'right' || parsed.side === 'far'
+        ? 'Right'
+        : undefined;
+  const roles: LayerPickerFilterHint['roles'] =
+    parsed.role !== 'custom'
+      ? parsed.role === 'hair'
+        ? ['hair', 'middleLock', 'secondary']
+        : parsed.role === 'arm' || parsed.role === 'upperArm' || parsed.role === 'forearm'
+          ? ['upperArm', 'forearm', 'arm']
+          : [parsed.role]
+      : undefined;
+  return {
+    ...(roles ? { roles } : {}),
+    ...(side ? { side } : {}),
+    label: label.split(' (')[0],
+  };
+}
+
+function inferVariantFilterHint(field: keyof VariantGroupAssignments, title: string): LayerPickerFilterHint {
+  switch (field) {
+    case 'mouthFolder':
+      return { roles: ['mouth'], label: title };
+    case 'eyesLeftFolder':
+      return { roles: ['eye'], side: 'Left', label: 'Ojo Izq / Cercano' };
+    case 'eyesRightFolder':
+      return { roles: ['eye'], side: 'Right', label: 'Ojo Der / Lejano' };
+    case 'browsLeftFolder':
+      return { roles: ['brow'], side: 'Left', label: 'Ceja Izq / Cercana' };
+    case 'browsRightFolder':
+      return { roles: ['brow'], side: 'Right', label: 'Ceja Der / Lejana' };
+    case 'armsLeftBehindFolder':
+      return { roles: ['arm', 'upperArm', 'forearm'], side: 'Left', armPass: 'Behind', label: 'Brazo Izq Under' };
+    case 'armsLeftFrontFolder':
+      return { roles: ['arm', 'upperArm', 'forearm'], side: 'Left', armPass: 'Front', label: 'Brazo Izq Over' };
+    case 'armsRightBehindFolder':
+      return { roles: ['arm', 'upperArm', 'forearm'], side: 'Right', armPass: 'Behind', label: 'Brazo Der Under' };
+    case 'armsRightFrontFolder':
+      return { roles: ['arm', 'upperArm', 'forearm'], side: 'Right', armPass: 'Front', label: 'Brazo Der Over' };
+    case 'handsLeftFolder':
+      return { roles: ['hand', 'arm'], side: 'Left', label: 'Manos Izq' };
+    case 'handsRightFolder':
+      return { roles: ['hand', 'arm'], side: 'Right', label: 'Manos Der' };
+    default:
+      return {};
+  }
+}
+
 export function PsdImporterView({
   bundle,
   activeCharacterId,
@@ -256,6 +311,17 @@ export function PsdImporterView({
   const [customViewsMode, setCustomViewsMode] = useState<'all' | 'subset'>('all');
   const [customSelectedViews, setCustomSelectedViews] = useState<HeadAngle[]>(['q3', 'fr']);
   const [customPivot9, setCustomPivot9] = useState<Pivot9>('middle-center');
+  const [pickerState, setPickerState] = useState<{
+    kind: 'base' | 'variant' | 'custom';
+    title: string;
+    targetDescription?: string;
+    currentPath: string;
+    mode: 'layer' | 'folder';
+    filterHint?: LayerPickerFilterHint;
+    internalPath?: string;
+    defaultRawPath?: string;
+    variantField?: keyof VariantGroupAssignments;
+  } | null>(null);
 
   // Assembled Live Preview state
   const [previewAng, setPreviewAng] = useState<HeadAngle>('fr');
@@ -297,10 +363,6 @@ export function PsdImporterView({
     return buildPsdTreeFromRawLayers(bundle.rawLayers, thumbnails);
   }, [lastImport, bundle, thumbnails]);
 
-  const psdFolders = useMemo(
-    () => (bundle ? getPsdFolders(bundle.rawLayers) : []),
-    [bundle]
-  );
   const rawPaths = useMemo(
     () => (bundle ? Object.keys(bundle.rawLayers).sort((a, b) => a.localeCompare(b)) : []),
     [bundle]
@@ -524,17 +586,15 @@ export function PsdImporterView({
     slotPngInputRef.current?.click();
   };
 
-  const handleSlotPngFileSelected = (file: File | undefined) => {
-    const target = pendingSlotRef.current;
-    pendingSlotRef.current = null;
-    if (!file || !target || !bundle) return;
+  const handleUploadPngToSlot = (internalPath: string, defaultRawPath: string, file: File) => {
+    if (!bundle) return;
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
       const isFirstLayer = Object.keys(bundle.rawLayers).length === 0;
       const nextCanvasW = isFirstLayer ? img.naturalWidth || bundle.canvasWidth : bundle.canvasWidth;
       const nextCanvasH = isFirstLayer ? img.naturalHeight || bundle.canvasHeight : bundle.canvasHeight;
-      const rawPath = target.defaultRawPath || `PNG/${target.internalPath}`;
+      const rawPath = defaultRawPath || `PNG/${internalPath}`;
       const nextRawLayers = {
         ...bundle.rawLayers,
         [rawPath]: {
@@ -553,7 +613,7 @@ export function PsdImporterView({
       const octx = offscreen.getContext('2d');
       octx?.drawImage(img, 0, 0);
       const nextRawImages = { ...bundle.rawImages, [rawPath]: offscreen };
-      const nextSlotMap = { ...bundle.slotMap, [target.internalPath]: rawPath };
+      const nextSlotMap = { ...bundle.slotMap, [internalPath]: rawPath };
       const rebuilt = buildRigBundleFromRaw(
         bundle.sourceName,
         bundle.isPsd,
@@ -572,6 +632,13 @@ export function PsdImporterView({
       setError(`No se pudo cargar la imagen "${file.name}". Usa un PNG o WebP válido.`);
     };
     img.src = url;
+  };
+
+  const handleSlotPngFileSelected = (file: File | undefined) => {
+    const target = pendingSlotRef.current;
+    pendingSlotRef.current = null;
+    if (!file || !target) return;
+    handleUploadPngToSlot(target.internalPath, target.defaultRawPath, file);
   };
 
   const handleVariantFolderChange = (
@@ -845,7 +912,7 @@ export function PsdImporterView({
               Importar Personaje (.PSD) · Esquema Oficial
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              El espacio inicia vacío. Importa un PSD estructurado con Base Compartida (<span className="font-mono text-slate-200">Shared/</span>) y carpetas de vista de cuerpo completo (<span className="font-mono text-slate-200">View-Front/</span>, <span className="font-mono text-slate-200">View-3Q/</span>, etc.; también acepta alias <span className="font-mono text-slate-300">Head-*</span>) y tripletes opcionales <span className="font-mono text-slate-200">[Color, Shadow, Line]</span>.
+              El espacio inicia vacío. Importa un PSD estructurado con Base Compartida (<span className="font-mono text-slate-200">Shared/</span>), carpetas de vista de cuerpo completo (<span className="font-mono text-slate-200">View-Front/</span>, <span className="font-mono text-slate-200">View-3Q/</span>, etc.) y tripletes opcionales <span className="font-mono text-slate-200">[Color, Shadow, Line]</span>.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -885,7 +952,7 @@ export function PsdImporterView({
               Arrastra tu archivo .PSD aquí o selecciónalo desde tu equipo
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              La herramienta detecta automáticamente vistas de cuerpo completo (<span className="font-mono text-slate-200">View-Front</span>, <span className="font-mono text-slate-200">View-3Q</span>, <span className="font-mono text-slate-200">View-Side</span>, <span className="font-mono text-slate-200">View-Back-3Q</span>, <span className="font-mono text-slate-200">View-Back-0</span>; alias <span className="font-mono text-slate-300">Head-*</span>), clasifica por <span className="text-slate-200 font-medium">Rol · Lado/Perspectiva · Profundidad · Vista</span>, soporta tripletes <span className="font-mono text-slate-200">[Color, Shadow, Line]</span> en cualquier carpeta y aplica simetría automática en Frontal si omites el ojo, ceja u oreja derecha.
+              La herramienta detecta automáticamente vistas de cuerpo completo (<span className="font-mono text-slate-200">View-Front</span>, <span className="font-mono text-slate-200">View-3Q</span>, <span className="font-mono text-slate-200">View-Side</span>, <span className="font-mono text-slate-200">View-Back-3Q</span>, <span className="font-mono text-slate-200">View-Back-0</span>), clasifica por <span className="text-slate-200 font-medium">Rol · Lado/Perspectiva · Profundidad · Vista</span>, soporta tripletes <span className="font-mono text-slate-200">[Color, Shadow, Line]</span> en cualquier carpeta y aplica simetría automática en Frontal si omites el ojo, ceja u oreja derecha.
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-2">
               <label htmlFor="empty-char-name" className="text-xs text-slate-400">
@@ -938,6 +1005,16 @@ export function PsdImporterView({
             <span>{error}</span>
           </div>
         )}
+
+        {/* Over/Under vs Near/Far Conceptual Guide */}
+        <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3.5 text-xs text-slate-300 leading-relaxed space-y-1.5">
+          <div className="font-semibold text-amber-300">
+            ¿Por qué existen Over/Under y Near/Far por separado?
+          </div>
+          <p className="text-[11px] text-slate-400">
+            <span className="font-mono text-slate-200">Over/Under</span> define el apilado físico entre piezas del cuerpo (qué va delante o detrás de otra pieza en tu rig, como <span className="font-mono">Shirt-Over/Under</span> o <span className="font-mono">Arm-Over/Under</span> respecto al torso) y nunca se invierte al girar o espejar. En cambio, <span className="font-mono text-slate-200">Near/Far</span> define perspectiva respecto a la cámara en vistas 3/4 (<span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>) y sí cambia cuando el personaje voltea hacia el otro lado.
+          </p>
+        </div>
 
         {/* Full Official PSD Structure Guide */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
@@ -1165,7 +1242,7 @@ export function PsdImporterView({
                 Guía Oficial de Estructura .PSD (Rol + Lado + Profundidad + Vista)
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Usa <span className="font-mono text-slate-200">Shared/</span> para piezas compartidas y <span className="font-mono text-slate-200">View-Front / View-3Q / View-Side / View-Back-3Q / View-Back-0</span> (alias <span className="font-mono text-slate-300">Head-*</span>) solo para lo específico de cada ángulo. Cualquier carpeta admite <span className="font-mono text-slate-200">[Color, Shadow, Line]</span>.
+                Usa <span className="font-mono text-slate-200">Shared/</span> para piezas compartidas y <span className="font-mono text-slate-200">View-Front / View-3Q / View-Side / View-Back-3Q / View-Back-0</span> solo para lo específico de cada ángulo. Cualquier carpeta admite <span className="font-mono text-slate-200">[Color, Shadow, Line]</span>.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -1189,9 +1266,9 @@ export function PsdImporterView({
           </div>
 
           <div className="p-2.5 rounded bg-[#0F172A]/80 border border-slate-800 text-[11px] text-slate-300 leading-relaxed">
-            <span className="font-semibold text-amber-300">Refrescamiento · Over/Under vs Near/Far:</span>{' '}
-            <span className="font-mono text-slate-200">Over/Under</span> indica si una capa va sobre o bajo otra dentro del mismo rig y no cambia nunca con la vista (ej. <span className="font-mono">Shirt-Over/Under</span>, <span className="font-mono">Arm-Over/Under</span>).{' '}
-            <span className="font-mono text-slate-200">Near/Far</span> indica qué tan cerca está de la cámara en 3/4 y sí cambia al girar o voltear (ej. <span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>).
+            <span className="font-semibold text-amber-300">Por qué Over/Under vs Near/Far:</span>{' '}
+            <span className="font-mono text-slate-200">Over/Under</span> describe apilado físico dentro del cuerpo (ej. <span className="font-mono">Shirt-Over/Under</span> sobre el cuello o <span className="font-mono">Arm-Over/Under</span> sobre el torso) y nunca cambia al girar o espejar.{' '}
+            <span className="font-mono text-slate-200">Near/Far</span> describe perspectiva respecto a la cámara en vistas 3/4 (ej. <span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>) y sí se intercambia cuando el personaje gira o se voltea horizontalmente.
           </div>
           {bundle.capabilities.refAnchors && bundle.capabilities.refAnchors.length > 0 && (
             <div className="p-2.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200">
@@ -1599,18 +1676,29 @@ export function PsdImporterView({
                         </div>
 
                         <div className="flex items-center gap-1.5">
-                          <select
-                            value={mapped}
-                            onChange={(e) => handleRemapChange(slot.internalPath, e.target.value)}
-                            className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPickerState({
+                                kind: 'base',
+                                title: slot.label,
+                                targetDescription: `Reemplazará: ${slot.label} (${slot.defaultRawPath})`,
+                                currentPath: mapped,
+                                mode: 'layer',
+                                filterHint: inferCanonicalSlotFilterHint(slot.defaultRawPath, slot.label),
+                                internalPath: slot.internalPath,
+                                defaultRawPath: slot.defaultRawPath,
+                              })
+                            }
+                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-mono bg-[#0F172A] hover:bg-slate-800 border border-slate-700/70 rounded text-slate-200 cursor-pointer text-left"
                           >
-                            <option value="">-- Sin capa asignada --</option>
-                            {rawPaths.map((rp) => (
-                              <option key={rp} value={rp}>
-                                {rp}
-                              </option>
-                            ))}
-                          </select>
+                            <span className="truncate">
+                              {mapped || '-- Elegir capa del PSD o PNG --'}
+                            </span>
+                            <span className="text-[10px] text-blue-300 font-sans shrink-0">
+                              Elegir
+                            </span>
+                          </button>
 
                           <button
                             type="button"
@@ -1700,18 +1788,28 @@ export function PsdImporterView({
                         </div>
 
                         <div className="flex items-center gap-1.5">
-                          <select
-                            value={folderPath}
-                            onChange={(e) => handleVariantFolderChange(card.field, e.target.value)}
-                            className="flex-1 min-w-0 px-2 py-1.5 text-xs font-mono bg-[#141C2B] border border-slate-700/80 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPickerState({
+                                kind: 'variant',
+                                title: card.title,
+                                targetDescription: `Carpeta de variantes: ${card.title}`,
+                                currentPath: folderPath,
+                                mode: 'folder',
+                                filterHint: inferVariantFilterHint(card.field, card.title),
+                                variantField: card.field,
+                              })
+                            }
+                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-mono bg-[#141C2B] hover:bg-slate-800 border border-slate-700/80 rounded text-slate-200 cursor-pointer text-left"
                           >
-                            <option value="">-- Sin carpeta asignada --</option>
-                            {psdFolders.map((fp) => (
-                              <option key={fp} value={fp}>
-                                {fp}
-                              </option>
-                            ))}
-                          </select>
+                            <span className="truncate">
+                              {folderPath || '-- Elegir carpeta del PSD --'}
+                            </span>
+                            <span className="text-[10px] text-blue-300 font-sans shrink-0">
+                              Elegir
+                            </span>
+                          </button>
 
                           {selectedTreeNode?.type === 'folder' && (
                             <button
@@ -1857,18 +1955,31 @@ export function PsdImporterView({
                           <option value="layer">Capa</option>
                           <option value="folder">Carpeta</option>
                         </select>
-                        <select
-                          value={customSourcePath}
-                          onChange={(e) => setCustomSourcePath(e.target.value)}
-                          className="flex-1 min-w-0 px-2 py-1.5 text-xs font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPickerState({
+                              kind: 'custom',
+                              title:
+                                customSourceKind === 'folder'
+                                  ? 'Elegir carpeta para Custom Slot'
+                                  : 'Elegir capa para Custom Slot',
+                              targetDescription: customLabel
+                                ? `Destino: Custom Slot «${customLabel}»`
+                                : 'Destino: Nuevo Custom Rig Slot',
+                              currentPath: customSourcePath,
+                              mode: customSourceKind,
+                            })
+                          }
+                          className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-mono bg-[#141C2B] hover:bg-slate-800 border border-slate-700 rounded text-slate-200 cursor-pointer text-left"
                         >
-                          <option value="">-- Seleccionar --</option>
-                          {(customSourceKind === 'folder' ? psdFolders : rawPaths).map((p) => (
-                            <option key={p} value={p}>
-                              {p}
-                            </option>
-                          ))}
-                        </select>
+                          <span className="truncate">
+                            {customSourcePath || '-- Seleccionar --'}
+                          </span>
+                          <span className="text-[10px] text-blue-300 font-sans shrink-0">
+                            Elegir
+                          </span>
+                        </button>
                       </div>
                     </div>
 
@@ -2355,6 +2466,53 @@ export function PsdImporterView({
           </div>
         </div>
       </div>
+
+      {pickerState && (
+        <LayerPickerModal
+          isOpen={Boolean(pickerState)}
+          title={pickerState.title}
+          targetDescription={pickerState.targetDescription}
+          bundle={bundle}
+          thumbnails={thumbnails}
+          currentPath={pickerState.currentPath}
+          mode={pickerState.mode}
+          filterHint={pickerState.filterHint}
+          allowUploadPng={pickerState.kind === 'base'}
+          allowClear={Boolean(pickerState.currentPath)}
+          onSelect={(selectedPath) => {
+            if (pickerState.kind === 'base' && pickerState.internalPath) {
+              handleRemapChange(pickerState.internalPath, selectedPath);
+            } else if (pickerState.kind === 'variant' && pickerState.variantField) {
+              handleVariantFolderChange(pickerState.variantField, selectedPath);
+            } else if (pickerState.kind === 'custom') {
+              setCustomSourcePath(selectedPath);
+              if (!customLabel.trim()) {
+                setCustomLabel(selectedPath.split('/').pop() || selectedPath);
+              }
+            }
+          }}
+          onUploadPng={
+            pickerState.kind === 'base' && pickerState.internalPath
+              ? (file) =>
+                  handleUploadPngToSlot(
+                    pickerState.internalPath!,
+                    pickerState.defaultRawPath || pickerState.internalPath!,
+                    file
+                  )
+              : undefined
+          }
+          onClear={() => {
+            if (pickerState.kind === 'base' && pickerState.internalPath) {
+              handleRemapChange(pickerState.internalPath, '');
+            } else if (pickerState.kind === 'variant' && pickerState.variantField) {
+              handleVariantFolderChange(pickerState.variantField, '');
+            } else if (pickerState.kind === 'custom') {
+              setCustomSourcePath('');
+            }
+          }}
+          onClose={() => setPickerState(null)}
+        />
+      )}
     </div>
   );
 }

@@ -225,7 +225,9 @@ export function ExpressionControls({
       armInfoR?.pass || 'Front',
       isBackView,
       false,
-      armInfoR?.upperArmPath
+      armInfoR?.upperArmPath,
+      'Right',
+      armInfoR?.label
     );
     const ruleL = resolveArmEffectiveRule(
       bundle.rigDefinition,
@@ -235,7 +237,9 @@ export function ExpressionControls({
       armInfoL?.pass || 'Front',
       isBackView,
       false,
-      armInfoL?.upperArmPath
+      armInfoL?.upperArmPath,
+      'Left',
+      armInfoL?.label
     );
 
     const buildCurrentViewOverride = () => ({

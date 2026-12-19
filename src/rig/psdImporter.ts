@@ -586,6 +586,12 @@ export async function importPsdFile(
         viewAnchors: prevDef.viewAnchors,
         viewVariantFolders: mergedViewFolders,
         viewOverrides: prevDef.viewOverrides,
+        parentHierarchy: prevDef.parentHierarchy,
+        parentHierarchyByView: prevDef.parentHierarchyByView,
+        hierarchyCompensation: prevDef.hierarchyCompensation,
+        armRigConfig: prevDef.armRigConfig,
+        customArmCombinations: prevDef.customArmCombinations,
+        bodyPoses: prevDef.bodyPoses,
       }
     );
   } else {
@@ -597,6 +603,9 @@ export async function importPsdFile(
         ...detectedVariantFolders,
       },
       customSlots: options.previousBundle?.rigDefinition.customSlots || [],
+      armRigConfig: options.previousBundle?.rigDefinition.armRigConfig,
+      customArmCombinations: options.previousBundle?.rigDefinition.customArmCombinations,
+      bodyPoses: options.previousBundle?.rigDefinition.bodyPoses,
     });
   }
 

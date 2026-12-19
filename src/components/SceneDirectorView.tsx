@@ -53,6 +53,7 @@ import {
   GESTURE_DYNAMIC_LABELS,
   getSceneCastEntries,
   resolveEffectiveSceneGestures,
+  resolveMatchingRestMouthForChart,
   resolveSceneBackground,
   resolveSceneOutput,
   SCENE_OUTPUT_PRESETS,
@@ -3214,19 +3215,57 @@ export function SceneDirectorView({
                         activeBaseGesture?.patch.mouthChart ??
                         'Neutral'
                       }
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextChart = e.target.value as MouthChartId;
+                        const matchingRest = resolveMatchingRestMouthForChart(
+                          nextChart,
+                          bundle.capabilities,
+                          activeGestureBeat.overrides?.restMouth ??
+                            activeBaseGesture?.patch.restMouth
+                        );
                         updateGestureBeat(activeGestureBeat.id, {
                           overrides: {
                             ...activeGestureBeat.overrides,
-                            mouthChart: e.target.value as MouthChartId,
+                            mouthChart: nextChart,
+                            restMouth: matchingRest,
                           },
-                        })
-                      }
+                        });
+                      }}
                       className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
                     >
                       {bundle.capabilities.mouthCharts.map((mc) => (
                         <option key={mc} value={mc}>
                           {mc}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400">Boca Reposo (Mood)</span>
+                    <select
+                      value={
+                        activeGestureBeat.overrides?.restMouth ??
+                        activeBaseGesture?.patch.restMouth ??
+                        bundle.capabilities.restingMouths[0] ??
+                        'Neutral'
+                      }
+                      onChange={(e) =>
+                        updateGestureBeat(activeGestureBeat.id, {
+                          overrides: {
+                            ...activeGestureBeat.overrides,
+                            restMouth: e.target.value,
+                          },
+                        })
+                      }
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    >
+                      {(bundle.capabilities.restingMouths.length > 0
+                        ? bundle.capabilities.restingMouths
+                        : RIG_CONSTANTS.restingMouths
+                      ).map((rm) => (
+                        <option key={rm} value={rm}>
+                          {formatMouthLabel(rm)}
                         </option>
                       ))}
                     </select>

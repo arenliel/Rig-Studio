@@ -5,14 +5,15 @@ import {
   resolveBodyPosesForRig,
 } from './armResolver';
 import { HEAD_ANGLE_LABELS } from './defaultProfiles';
-import type {
-  GestureAction,
-  GestureBeat,
-  GestureEntryDynamic,
-  SceneAccentMarker,
-  SceneProject,
-  ViewBeat,
-  ViewTransitionDynamic,
+import {
+  resolveMatchingRestMouthForChart,
+  type GestureAction,
+  type GestureBeat,
+  type GestureEntryDynamic,
+  type SceneAccentMarker,
+  type SceneProject,
+  type ViewBeat,
+  type ViewTransitionDynamic,
 } from './sceneDirector';
 import type {
   CameraViewId,
@@ -96,16 +97,44 @@ export function buildAiDirectionJsonSchema(
 ): Record<string, unknown> {
   const availableViews = getAvailableViewsFromCapabilities(caps);
   const mouthCharts = caps.mouthCharts.length > 0 ? caps.mouthCharts : ['Neutral'];
+  const restingMouths = caps.restingMouths;
   const armRIds = caps.armPosesRight.map((a) => a.id);
   const armLIds = caps.armPosesLeft.map((a) => a.id);
   const safeGestureIds = gestureIds.length > 0 ? gestureIds : ['escucha_neutro'];
   const bodyPoseIds = resolveBodyPosesForRig(rigDefinition, caps).map((p) => p.id);
 
   const overridesProps: Record<string, unknown> = {
-    mouthChart: { type: 'string', enum: mouthCharts },
+    mouthChart: {
+      type: 'string',
+      enum: mouthCharts,
+      description:
+        'Single speaking mouth-chart for this entire beat (always keep ONE chart per beat and match restMouth to its mood).',
+    },
   };
-  if (armRIds.length > 0) overridesProps.armR = { type: 'string', enum: armRIds };
-  if (armLIds.length > 0) overridesProps.armL = { type: 'string', enum: armLIds };
+  if (restingMouths.length > 0) {
+    overridesProps.restMouth = {
+      type: 'string',
+      enum: restingMouths,
+      description:
+        'Single resting mouth (mood) used in pauses during this beat; MUST stay emotionally coherent with mouthChart.',
+    };
+  }
+  if (armRIds.length > 0) {
+    overridesProps.armR = {
+      type: 'string',
+      enum: armRIds,
+      description:
+        'Pre-resolved arm pose/combination ID from rigCapabilities.armPosesRight (respect view and armDepthRulesSummary). NEVER choose upper-arm angles independently, alter elbowOrder, swap Over/Under, or move forearms.',
+    };
+  }
+  if (armLIds.length > 0) {
+    overridesProps.armL = {
+      type: 'string',
+      enum: armLIds,
+      description:
+        'Pre-resolved arm pose/combination ID from rigCapabilities.armPosesLeft (respect view and armDepthRulesSummary). NEVER choose upper-arm angles independently, alter elbowOrder, swap Over/Under, or move forearms.',
+    };
+  }
   if (caps.handsRight.length > 0) overridesProps.handR = { type: 'string', enum: caps.handsRight };
   if (caps.handsLeft.length > 0) overridesProps.handL = { type: 'string', enum: caps.handsLeft };
 
@@ -238,7 +267,9 @@ export interface AiSceneContextPackage {
       pass: 'Behind' | 'Front';
       isSplit: boolean;
       isExtra: boolean;
+      isCustomCombination?: boolean;
       matchAngle?: string;
+      availableViews?: HeadAngle[];
     }>;
     armPosesLeft: Array<{
       id: string;
@@ -246,7 +277,9 @@ export interface AiSceneContextPackage {
       pass: 'Behind' | 'Front';
       isSplit: boolean;
       isExtra: boolean;
+      isCustomCombination?: boolean;
       matchAngle?: string;
+      availableViews?: HeadAngle[];
     }>;
     hasSplitArmsRight: boolean;
     hasSplitArmsLeft: boolean;
@@ -267,6 +300,8 @@ export interface AiSceneContextPackage {
     id: string;
     name: string;
     category: string;
+    defaultMouthChart: MouthChartId;
+    defaultRestMouth: string;
     entryDynamic: GestureEntryDynamic;
     description: string;
   }>;
@@ -390,6 +425,7 @@ export function buildAiContextPackage(
     pass: a.pass,
     isSplit: Boolean(a.isSplit),
     isExtra: Boolean(a.isExtra),
+    ...(a.id.startsWith('custom_arm:') ? { isCustomCombination: true } : {}),
     ...(a.matchAngle ? { matchAngle: a.matchAngle } : {}),
     ...(a.availableViews ? { availableViews: a.availableViews } : {}),
   });
@@ -403,10 +439,12 @@ export function buildAiContextPackage(
     rules: [
       'Responde ÚNICAMENTE con un objeto JSON válido que cumpla outputJsonSchema.',
       'Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats controla actuación reutilizable independiente de la vista.',
-      'Usa ÚNICAMENTE los IDs exactos de rigCapabilities (availableViews, mouthCharts, armPosesRight, armPosesLeft, handsRight, handsLeft), gestureCatalog y opcionalmente bodyPoseId de bodyPosesCatalog.',
-      'Reglas deterministas de brazos: (1) Carpetas Over (Front) siempre van delante del torso y Under (Behind) siempre detrás; (2) cada Forearm se vincula 1:1 a su Upper-Arm y orden de codo según armDepthRulesSummary (el Forearm hereda siempre las transformaciones del Upper-Arm); (3) en 3/4 (q3) el brazo cercano (Left) es Over y el lejano (Right) es Under (inverso en back34); en Frontal 0 (fr) la postura neutra inicia con ambos brazos Under.',
+      'Usa ÚNICAMENTE los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft), gestureCatalog y opcionalmente bodyPoseId de bodyPosesCatalog.',
+      'Coherencia y uso estratégico de bocas (mouthCharts y restingMouths): usa UN SOLO mouthChart y UN SOLO mood/restMouth coherente por cada gesto o beat (nunca los mezcles arbitrariamente ni combines una boca de reposo contradictoria con el mouthChart activo). Aprovecha estratégicamente los distintos mouthCharts disponibles en rigCapabilities.mouthCharts mediante gestureCatalog o overrides.{ mouthChart, restMouth } según el contexto emocional de la escena.',
+      'Límites estrictos sobre brazos (armRigConfig): recibes en rigCapabilities.armPosesRight y rigCapabilities.armPosesLeft todas las combinaciones ya resueltas por el usuario (incluidas combinaciones personalizadas custom_arm:*). Elige únicamente entre esas combinaciones pre-resueltas (o bodyPoseId) según la vista actual (availableViews) y armDepthRulesSummary. NUNCA elijas el ángulo del brazo superior (Upper-Arm) por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso (pass Front vs Behind) ni muevas, rotes o escales el antebrazo (Forearm).',
+      'Reglas deterministas de Estudio (solo lectura): (1) Over (Front) siempre dibuja delante del torso y Under (Behind) detrás; (2) cada Forearm hereda su vínculo 1:1 con Upper-Arm y orden de codo configurados en armRigConfig (armDepthRulesSummary); (3) en 3/4 (q3) el brazo cercano (Left) es Over y el lejano (Right) es Under (inverso en back34); en Frontal 0 (fr) la postura neutra inicia con ambos brazos Under.',
       'Cuando combines expresión facial (gestureId) con una postura corporal base del personaje (bodyPoseId), respeta las allowedViews indicadas en bodyPosesCatalog. El motor aplica automáticamente las reglas de profundidad de brazos y ajustes hijos Forearm configurados en Estudio.',
-      'Respeta la convención de profundidad Over/Under (pass: Front vs Behind) para brazos y Near/Far para perspectiva de cámara. Solo usa handR/handL como override cuando existan manos en handsRight/handsLeft (si están vacíos, asume manos pegadas al Forearm).',
+      'Respeta la convención Over/Under (profundidad respecto al torso) frente a Near/Far (perspectiva respecto a cámara). Solo usa handR/handL como override cuando existan manos en handsRight/handsLeft (si están vacíos, asume manos pegadas al Forearm).',
       'El rig hereda capas desde Shared/ y soporta tripletes dinámicos [Color, Shadow, Line] (C/S/L) y overrides por vista (View-*). No pidas duplicar capas en otras vistas si ya están en Shared/.',
       'Nunca inventes IDs no soportados dentro de viewBeats o gestureBeats. Si una vista, gesto o recurso faltante mejoraría la escena, repórtalo dentro del array suggestions.',
       'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
@@ -448,6 +486,8 @@ export function buildAiContextPackage(
       id: g.id,
       name: g.name,
       category: g.category,
+      defaultMouthChart: g.patch.mouthChart,
+      defaultRestMouth: g.patch.restMouth,
       entryDynamic: g.entryDynamic,
       description: g.description,
     })),
@@ -526,6 +566,7 @@ export function validateSceneAgainstRig(
     resolveBodyPosesForRig(bundle.rigDefinition, caps).map((p) => p.id)
   );
   const mouthSet = new Set<string>(caps.mouthCharts);
+  const restMouthSet = new Set<string>(caps.restingMouths);
   const armRSet = new Set(caps.armPosesRight.map((a) => a.id));
   const armLSet = new Set(caps.armPosesLeft.map((a) => a.id));
   const handRSet = new Set(caps.handsRight);
@@ -666,6 +707,15 @@ export function validateSceneAgainstRig(
             suggestion: `Usar "${caps.mouthCharts[0] ?? 'Neutral'}".`,
           });
         }
+        if (ov.restMouth && restMouthSet.size > 0 && !restMouthSet.has(ov.restMouth)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_rest_mouth',
+            path: `${path}.overrides.restMouth`,
+            message: `Boca de reposo "${ov.restMouth}" no existe en este rig.`,
+            suggestion: `Usar "${caps.restingMouths[0] ?? 'Neutral'}".`,
+          });
+        }
         if (ov.armR && armRSet.size > 0 && !armRSet.has(ov.armR)) {
           warnings.push({
             severity: 'warning',
@@ -700,6 +750,16 @@ export function validateSceneAgainstRig(
             path: `${path}.overrides.handL`,
             message: `Mano izquierda "${ov.handL}" no existe en este rig.`,
             suggestion: 'Omitir override.',
+          });
+        }
+        if (ov.forearmRotR !== undefined || ov.forearmRotL !== undefined) {
+          warnings.push({
+            severity: 'warning',
+            code: 'forbidden_forearm_transform',
+            path: `${path}.overrides`,
+            message:
+              'La IA no debe mover ni rotar el antebrazo (forearmRotR/L); se ignorará para respetar las reglas de armRigConfig.',
+            suggestion: 'Eliminar forearmRotR y forearmRotL de overrides.',
           });
         }
       }
@@ -757,6 +817,7 @@ export function normalizeDirectionForRig(
   );
   const fallbackGestureId = gestures[0]?.id ?? 'escucha_neutro';
   const mouthSet = new Set<string>(caps.mouthCharts);
+  const restMouthSet = new Set<string>(caps.restingMouths);
   const armRSet = new Set(caps.armPosesRight.map((a) => a.id));
   const armLSet = new Set(caps.armPosesLeft.map((a) => a.id));
   const handRSet = new Set(caps.handsRight);
@@ -805,9 +866,26 @@ export function normalizeDirectionForRig(
           const start = Math.max(0, Math.min(maxDur - 0.05, Number(g.startSec.toFixed(3))));
           const end = Math.max(start + 0.05, Math.min(maxDur, Number(g.endSec.toFixed(3))));
           const ov = g.overrides ? { ...g.overrides } : undefined;
+          const resolvedGestureId = gestureSet.has(g.gestureId) ? g.gestureId : fallbackGestureId;
+          const baseGesture = gestures.find((item) => item.id === resolvedGestureId);
           if (ov) {
             if (ov.mouthChart && mouthSet.size > 0 && !mouthSet.has(ov.mouthChart)) {
               delete ov.mouthChart;
+            }
+            if (ov.restMouth && restMouthSet.size > 0 && !restMouthSet.has(ov.restMouth)) {
+              delete ov.restMouth;
+            }
+            if (
+              ov.mouthChart &&
+              !ov.restMouth &&
+              baseGesture &&
+              ov.mouthChart !== baseGesture.patch.mouthChart
+            ) {
+              ov.restMouth = resolveMatchingRestMouthForChart(
+                ov.mouthChart,
+                caps,
+                baseGesture.patch.restMouth
+              );
             }
             if (ov.armR && armRSet.size > 0 && !armRSet.has(ov.armR)) {
               delete ov.armR;
@@ -821,13 +899,16 @@ export function normalizeDirectionForRig(
             if (ov.handL && handLSet.size > 0 && !handLSet.has(ov.handL)) {
               delete ov.handL;
             }
+            // Task 7: La IA nunca mueve ni rota el antebrazo por su cuenta
+            delete ov.forearmRotR;
+            delete ov.forearmRotL;
           }
           const cleanOv = ov && Object.keys(ov).length > 0 ? ov : undefined;
           return {
             id: typeof g.id === 'string' && g.id ? g.id : `gb_ai_${i}`,
             startSec: start,
             endSec: end,
-            gestureId: gestureSet.has(g.gestureId) ? g.gestureId : fallbackGestureId,
+            gestureId: resolvedGestureId,
             ...(g.bodyPoseId && bodyPoseSet.has(g.bodyPoseId)
               ? { bodyPoseId: g.bodyPoseId }
               : {}),

@@ -132,6 +132,70 @@ function runFfmpeg(args: string[]): Promise<void> {
   });
 }
 
+const GEMINI_MODEL = 'gemini-4-hydrogen';
+
+class EmptyGeminiOutputError extends Error {
+  constructor() {
+    super('El modelo devolvió una respuesta vacía.');
+  }
+}
+
+function getGeminiApiKeyOrRespond(res: Response, missingMsg: string): string | null {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    res.status(503).json({ error: missingMsg });
+    return null;
+  }
+  return apiKey;
+}
+
+async function runStructuredGeminiJson(opts: {
+  apiKey: string;
+  systemInstruction: string;
+  userPrompt: string;
+  schema: Record<string, unknown>;
+}): Promise<Record<string, unknown>> {
+  const ai = new GoogleGenAI({
+    apiKey: opts.apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+
+  const interaction = await ai.interactions.create({
+    model: GEMINI_MODEL,
+    input: opts.userPrompt,
+    system_instruction: opts.systemInstruction,
+    generation_config: { thinking_level: 'low' },
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: opts.schema,
+    },
+    store: false,
+  });
+
+  const rawText = interaction.output_text?.trim();
+  if (!rawText) {
+    throw new EmptyGeminiOutputError();
+  }
+
+  return JSON.parse(rawText) as Record<string, unknown>;
+}
+
+function sendGeminiError(res: Response, err: unknown): void {
+  if (err instanceof EmptyGeminiOutputError) {
+    res.status(502).json({ error: err.message });
+    return;
+  }
+  const msg = err instanceof Error ? err.message : 'Error llamando a la API de Gemini.';
+  const statusMatch =
+    msg.includes('403') || msg.includes('PERMISSION_DENIED')
+      ? 403
+      : msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')
+        ? 429
+        : 500;
+  res.status(statusMatch).json({ error: msg });
+}
+
 async function startServer(): Promise<void> {
   ensureExportRoot();
   const app = express();
@@ -147,18 +211,16 @@ async function startServer(): Promise<void> {
   app.get('/api/scene/ai-status', (_req: Request, res: Response) => {
     res.json({
       configured: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0),
-      model: 'gemini-4-hydrogen',
+      model: GEMINI_MODEL,
     });
   });
 
   app.post('/api/scene/direct', express.json({ limit: '512kb' }), async (req: Request, res: Response) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
-      res.status(503).json({
-        error: 'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets o usa "Copiar paquete para otra IA".',
-      });
-      return;
-    }
+    const apiKey = getGeminiApiKeyOrRespond(
+      res,
+      'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets o usa "Copiar paquete para otra IA".'
+    );
+    if (!apiKey) return;
 
     const body = (req.body || {}) as {
       instruction?: unknown;
@@ -188,15 +250,16 @@ async function startServer(): Promise<void> {
       'Devuelve ÚNICAMENTE el objeto JSON que cumple el esquema proporcionado.',
       'Reglas obligatorias:',
       '1. Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats solo controla actuación reutilizable independiente de la vista.',
-      '2. Trabaja ESTRICTAMENTE con los IDs exactos de rigCapabilities (availableViews, mouthCharts, armPosesRight, armPosesLeft, handsRight, handsLeft) y gestureCatalog. Los brazos unificados Over/Under usan IDs ext:* (1 pieza) o split:* (articulado Upper-Arm + Forearm); nunca asumas códigos legacy (B.rest, F.palm, B.point, F.waist) si no están listados.',
-      '3. Respeta Over/Under (profundidad Front/Behind en pass) vs Near/Far (perspectiva de cámara). Usa handR/handL solo cuando exista en handsRight/handsLeft (idealmente con brazos isSplit: true).',
-      '4. Nunca inventes IDs inexistentes en viewBeats ni gestureBeats. Si una vista, gesto, brazo, mano o reacción que falta mejoraría la actuación, añádela al arreglo suggestions con un título claro, motivo en español y timeSec aproximado.',
-      '5. En vistas traseras (back34, back0) no uses expresiones que dependan de ojos, cejas o boca visibles.',
-      '6. Cubre de forma continua desde 0 hasta durationSec sin huecos ni solapamientos en viewBeats y gestureBeats.',
-      '7. Acompaña el ritmo de la transcripción cuando esté disponible (palabras, pausas, signos de exclamación/pregunta) y agrega acentos útiles (blink, head_bob, squash_pop, impact_bw) con criterio.',
+      '2. Trabaja ESTRICTAMENTE con los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft) y gestureCatalog. Los brazos ya vienen pre-resueltos como combinaciones finales en armPosesRight/armPosesLeft (IDs ext:*, split:* o custom_arm:*); nunca asumas códigos legacy (B.rest, F.palm, B.point, F.waist) si no están listados.',
+      '3. Límites estrictos de la IA sobre brazos (armRigConfig): elige únicamente entre las combinaciones de brazo ya resueltas según la vista actual y armDepthRulesSummary, respetando Over/Under (profundidad Front/Behind con el torso) vs Near/Far (perspectiva de cámara). NUNCA elijas el ángulo del Upper-Arm por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso ni muevas o rotes el antebrazo (Forearm). Usa handR/handL solo cuando exista en handsRight/handsLeft.',
+      '4. Coherencia estricta de boca por beat: usa UN SOLO mouthChart y UN SOLO restMouth (mood en reposo) emocionalmente coherente por beat según el contexto de la escena (ej: Angry/Fury con Downturn-Pouting o Open-Jaw-Drop; Clenched con Nervous-Lips o Closed-Lower-Lip; Disgust con Downturned-Lips; Smirk con Smirk o Smile-Teeth; Neutral con Neutral). Aprovecha estratégicamente todos los mouthCharts disponibles en rigCapabilities según la curva emocional del diálogo, sin mezclarlos arbitrariamente ni combinar estados contradictorios.',
+      '5. Nunca inventes IDs inexistentes en viewBeats ni gestureBeats. Si una vista, gesto, brazo, mano o reacción que falta mejoraría la actuación, añádela al arreglo suggestions con un título claro, motivo en español y timeSec aproximado.',
+      '6. En vistas traseras (back34, back0) no uses expresiones que dependan de ojos, cejas o boca visibles.',
+      '7. Cubre de forma continua desde 0 hasta durationSec sin huecos ni solapamientos en viewBeats y gestureBeats.',
+      '8. Acompaña el ritmo de la transcripción cuando esté disponible (palabras, pausas, signos de exclamación/pregunta) y agrega acentos útiles (blink, head_bob, squash_pop, impact_bw) con criterio.',
       mode === 'refine'
-        ? '8. Estás REFINANDO una escena ya creada por el usuario (currentScene): mejora lo que pide la instrucción conservando los buenos cortes y tiempos existentes.'
-        : '8. Estás creando la PRIMERA VERSIÓN dirigida por IA de la escena para que el usuario luego la edite manualmente en la línea de tiempo.',
+        ? '9. Estás REFINANDO una escena ya creada por el usuario (currentScene): mejora lo que pide la instrucción conservando los buenos cortes y tiempos existentes.'
+        : '9. Estás creando la PRIMERA VERSIÓN dirigida por IA de la escena para que el usuario luego la edite manualmente en la línea de tiempo.',
     ].join('\n');
 
     const promptContext = { ...pkg };
@@ -210,52 +273,24 @@ async function startServer(): Promise<void> {
     ].join('\n\n');
 
     try {
-      const ai = new GoogleGenAI({
+      const parsed = await runStructuredGeminiJson({
         apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        systemInstruction,
+        userPrompt,
+        schema: pkg.outputJsonSchema as Record<string, unknown>,
       });
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: userPrompt,
-        system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'low' },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: pkg.outputJsonSchema as Record<string, unknown>,
-        },
-        store: false,
-      });
-
-      const rawText = interaction.output_text?.trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'El modelo devolvió una respuesta vacía.' });
-        return;
-      }
-
-      const parsed = JSON.parse(rawText) as Record<string, unknown>;
-      res.json({ direction: parsed, model: 'gemini-4-hydrogen' });
+      res.json({ direction: parsed, model: GEMINI_MODEL });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Error llamando a la API de Gemini.';
-      const statusMatch =
-        msg.includes('403') || msg.includes('PERMISSION_DENIED')
-          ? 403
-          : msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')
-            ? 429
-            : 500;
-      res.status(statusMatch).json({ error: msg });
+      sendGeminiError(res, err);
     }
   });
 
   app.post('/api/studio/ai-assist', express.json({ limit: '512kb' }), async (req: Request, res: Response) => {
-    const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (!apiKey) {
-      res.status(503).json({
-        error: 'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets para usar IA Estudio.',
-      });
-      return;
-    }
+    const apiKey = getGeminiApiKeyOrRespond(
+      res,
+      'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets para usar IA Estudio.'
+    );
+    if (!apiKey) return;
 
     const body = (req.body || {}) as {
       mode?: unknown;
@@ -294,21 +329,6 @@ async function startServer(): Promise<void> {
             required: ['title', 'detail', 'severity'],
           },
         },
-        forearmSuggestions: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              side: { type: 'string', enum: ['Right', 'Left'] },
-              forearmKey: { type: 'string' },
-              poseId: { type: 'string' },
-              upperArmPath: { type: 'string' },
-              elbowOrder: { type: 'string', enum: ['forearm_over_upper', 'upper_over_forearm'] },
-              reason: { type: 'string' },
-            },
-            required: ['side', 'forearmKey', 'poseId', 'upperArmPath', 'elbowOrder', 'reason'],
-          },
-        },
         rescuedFindings: {
           type: 'array',
           items: {
@@ -322,7 +342,7 @@ async function startServer(): Promise<void> {
           },
         },
       },
-      required: ['summary', 'warnings', 'forearmSuggestions', 'rescuedFindings'],
+      required: ['summary', 'warnings', 'rescuedFindings'],
     };
 
     const expressionsSchema = {
@@ -399,12 +419,12 @@ async function startServer(): Promise<void> {
         ? [
             'Eres un supervisor técnico de rigging 2D para Aren Rig Studio.',
             'Analiza el rig real proporcionado en rigSnapshot y devuelve ÚNICAMENTE JSON válido según el esquema.',
-            'Debes respetar ESTRICTAMENTE las 3 reglas deterministas del estudio:',
-            '1. Carpetas Over (Front) siempre van DELANTE del torso; carpetas Under (Behind) siempre van DETRÁS del torso.',
-            '2. Cada Forearm (antebrazo) se vincula 1:1 a un Upper-Arm (brazo superior) del mismo lado y pase, con un orden de codo explícito ("forearm_over_upper" o "upper_over_forearm").',
-            '3. En vistas 3/4 (q3) y back34 los brazos se rigen por cercanía a cámara: en q3, Left es Cercano (Front/Over) y Right es Lejano (Behind/Under); en back34 se invierte. En Frontal 0 (fr), la pose neutra inicia con ambos brazos en Under.',
+            'Límites estrictos (solo lectura sobre brazos):',
+            '1. Las combinaciones de brazos (armPosesRight, armPosesLeft, incluidas custom_arm:*) y las reglas guardadas en armRigConfigReadOnly son FIJAS y fueron definidas por el usuario en Estudio.',
+            '2. NUNCA elijas ángulos de Upper-Arm por tu cuenta, NUNCA propongas cambiar el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso ni sugieras mover o rotar el antebrazo (Forearm).',
+            '3. Respeta que Over/Under es profundidad respecto al torso (Front/Behind) y Near/Far es perspectiva de cámara en 3/4 (Left=Near/Over, Right=Far/Under en q3; inverso en back34).',
             'Si handsRight/handsLeft están vacíos, asume correctamente que las manos vienen pegadas al Forearm (no pidas crear carpetas de manos si no son necesarias).',
-            'En forearmSuggestions: sugiere ÚNICAMENTE rutas exactas de upperArmPath que existan en availableUpperArmsRight/availableUpperArmsLeft del mismo side y pass, y forearmKey/poseId exactos que existan en armPosesRight/armPosesLeft con isSplit: true. Si no hay nada que corregir en brazos, devuelve un arreglo vacío.',
+            'En warnings: reporta únicamente inconsistencias de nomenclatura, vistas o piezas faltantes (sin sugerir cambios a combinaciones de brazos, codos, Over/Under o posición de antebrazos).',
             'En rescuedFindings: señala variantes reales de ojos (como Softly-Closed, Tight-Closed, Upper-Closed), cejas, bocas o capas atípicas presentes en rigSnapshot que puedan aprovecharse mejor.',
             'Responde siempre en español claro y conciso.',
           ].join('\n')
@@ -415,7 +435,7 @@ async function startServer(): Promise<void> {
             '1. eyeR y eyeL DEBEN existir exactamente en rigSnapshot.eyeStates.',
             '2. browR y browL DEBEN existir exactamente en rigSnapshot.browStates.',
             '3. rest DEBE existir exactamente en rigSnapshot.restingMouths (o "" si está vacío).',
-            '4. mouthChart DEBE ser "rest" o un ID exacto en rigSnapshot.mouthCharts.',
+            '4. Usa UN SOLO mouthChart y UN SOLO rest (mood en reposo) emocionalmente coherentes por expresión según la intención solicitada: mouthChart DEBE ser un ID exacto en rigSnapshot.mouthCharts (o "rest" solo si no se va a hablar) y rest debe pertenecer al mismo estado emocional sin mezclar moods contradictorios.',
             '5. reactions solo puede contener IDs exactos de rigSnapshot.reactions (por ejemplo: blush, sweat, anger, gloomy, shock, etc. si están presentes).',
             '6. tears debe ser un entero entre 0 y 2 (0 si no hay lágrimas).',
             '7. gx y gy están en rango -1 a 1; headRot entre -15 y 15 grados; browDy entre -12 y 12 px; browRot entre -15 y 15 grados.',
@@ -437,41 +457,15 @@ async function startServer(): Promise<void> {
           ].join('\n\n');
 
     try {
-      const ai = new GoogleGenAI({
+      const parsed = await runStructuredGeminiJson({
         apiKey,
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+        systemInstruction,
+        userPrompt,
+        schema: (mode === 'audit' ? auditSchema : expressionsSchema) as Record<string, unknown>,
       });
-
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: userPrompt,
-        system_instruction: systemInstruction,
-        generation_config: { thinking_level: 'low' },
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: (mode === 'audit' ? auditSchema : expressionsSchema) as Record<string, unknown>,
-        },
-        store: false,
-      });
-
-      const rawText = interaction.output_text?.trim();
-      if (!rawText) {
-        res.status(502).json({ error: 'El modelo devolvió una respuesta vacía.' });
-        return;
-      }
-
-      const parsed = JSON.parse(rawText) as Record<string, unknown>;
-      res.json({ mode, result: parsed, model: 'gemini-4-hydrogen' });
+      res.json({ mode, result: parsed, model: GEMINI_MODEL });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Error llamando a la API de Gemini.';
-      const statusMatch =
-        msg.includes('403') || msg.includes('PERMISSION_DENIED')
-          ? 403
-          : msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')
-            ? 429
-            : 500;
-      res.status(statusMatch).json({ error: msg });
+      sendGeminiError(res, err);
     }
   });
 

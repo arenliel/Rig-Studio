@@ -5,6 +5,7 @@ import {
   filterArmPosesForView,
   formatArmPoseLabelClean,
   getArmPerspectiveRole,
+  getArmPoseRuleKey,
   resolveForearmLinkRule,
 } from '../rig/armResolver';
 import {
@@ -441,20 +442,28 @@ export function PoseInspector({
         </div>
       </div>
 
-      {/* Simplified Deterministic Arm Rules (strictly independent per view) */}
+      {/* Simplified Deterministic Arm Rules:
+          - Upper-Arm link + Elbow order saved ONCE PER POSE (stable key: side + poseId)
+          - Fine Forearm transforms saved PER VIEW (stable key: view + side + poseId) */}
       {isArmSlot && onUpdateArmConfig && (
         <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-2.5">
           {(() => {
             const roleInfo = getArmPerspectiveRole(ang, activeArmSide);
             const poseId = activeArmPoseInfo?.id || activeArmCode || '';
-            const forearmKey = extractForearmRuleKey(activeArmPoseInfo?.forearmPath, poseId);
-            const triggerKey = forearmKey || poseId;
+            const poseRuleKey = getArmPoseRuleKey(activeArmSide, poseId);
+            const legacyForearmKey = extractForearmRuleKey(activeArmPoseInfo?.forearmPath, poseId);
             const pass = activeArmPoseInfo?.pass || 'Front';
             const linkRule = resolveForearmLinkRule(
               rigDefinition,
               ang,
-              triggerKey,
-              activeArmPoseInfo?.upperArmPath
+              legacyForearmKey || poseId,
+              activeArmPoseInfo?.upperArmPath,
+              {
+                side: activeArmSide,
+                armPoseId: poseId,
+                forearmPath: activeArmPoseInfo?.forearmPath,
+                label: activeArmPoseInfo?.label,
+              }
             );
             const upperOptions = (
               (activeArmSide === 'Right'
@@ -469,31 +478,49 @@ export function PoseInspector({
             const usableUpperOptions =
               upperOptions.length > 0 ? upperOptions : allUpperFallback;
 
-            const updateViewLink = (patch: Partial<ArmForearmLinkRule> | null) => {
+            const updatePoseLink = (patch: Partial<ArmForearmLinkRule> | null) => {
               const cfg = rigDefinition?.armRigConfig || {};
-              const nextByView = { ...(cfg.forearmLinksByView || {}) };
-              const viewMap = { ...(nextByView[ang] || {}) };
+              const nextForearmLinks = { ...(cfg.forearmLinks || {}) };
               if (patch === null) {
-                delete viewMap[triggerKey];
-                if (Object.keys(viewMap).length === 0) {
-                  delete nextByView[ang];
-                } else {
-                  nextByView[ang] = viewMap;
-                }
+                delete nextForearmLinks[poseRuleKey];
               } else {
-                const existing = viewMap[triggerKey] || {
+                const existing = nextForearmLinks[poseRuleKey] || {
                   upperArmPath: linkRule.upperArmPath,
                   elbowOrder: linkRule.elbowOrder,
                 };
-                viewMap[triggerKey] = {
+                nextForearmLinks[poseRuleKey] = {
                   ...existing,
                   ...patch,
                 };
-                nextByView[ang] = viewMap;
               }
               onUpdateArmConfig({
                 ...cfg,
-                forearmLinksByView: nextByView,
+                forearmLinks: nextForearmLinks,
+              });
+            };
+
+            const updateViewFineTransform = (patch: Partial<ArmForearmLinkRule> | null) => {
+              const cfg = rigDefinition?.armRigConfig || {};
+              const nextTransformsByView = { ...(cfg.forearmTransformsByView || {}) };
+              const viewMap = { ...(nextTransformsByView[ang] || {}) };
+              if (patch === null) {
+                delete viewMap[poseRuleKey];
+                if (Object.keys(viewMap).length === 0) {
+                  delete nextTransformsByView[ang];
+                } else {
+                  nextTransformsByView[ang] = viewMap;
+                }
+              } else {
+                const existing = viewMap[poseRuleKey] || {};
+                viewMap[poseRuleKey] = {
+                  ...existing,
+                  ...patch,
+                };
+                nextTransformsByView[ang] = viewMap;
+              }
+              onUpdateArmConfig({
+                ...cfg,
+                forearmTransformsByView: nextTransformsByView,
               });
             };
 
@@ -518,13 +545,16 @@ export function PoseInspector({
                       </span>
                     </div>
                   </div>
-                  {linkRule.hasViewOverride && (
+                  {(linkRule.hasPoseOverride || linkRule.hasViewOverride) && (
                     <button
                       type="button"
-                      onClick={() => updateViewLink(null)}
+                      onClick={() => {
+                        if (linkRule.hasViewOverride) updateViewFineTransform(null);
+                        else updatePoseLink(null);
+                      }}
                       className="text-[10px] text-amber-300/90 hover:text-amber-200 cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      Restaurar
+                      {linkRule.hasViewOverride ? 'Restaurar vista' : 'Restaurar pose'}
                     </button>
                   )}
                 </div>
@@ -583,14 +613,19 @@ export function PoseInspector({
                       </div>
                     </div>
 
-                    {/* 1:1 Upper-Arm Binding */}
+                    {/* 1:1 Upper-Arm Binding (guardado UNA VEZ por pose) */}
                     <label className="block space-y-1">
-                      <span className="text-[10px] text-slate-400 block">
-                        ¿Qué Brazo Superior (Upper-Arm) usa esta pose?
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-slate-400">
+                          Brazo Superior (Upper-Arm)
+                        </span>
+                        <span className="text-[9px] font-mono text-slate-500">
+                          Guardado por pose
+                        </span>
+                      </div>
                       <select
                         value={linkRule.upperArmPath || 'none'}
-                        onChange={(e) => updateViewLink({ upperArmPath: e.target.value })}
+                        onChange={(e) => updatePoseLink({ upperArmPath: e.target.value })}
                         className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
                       >
                         <option value="none">Ninguno (solo antebrazo)</option>
@@ -602,15 +637,23 @@ export function PoseInspector({
                       </select>
                     </label>
 
-                    {/* Plain-language Elbow Order */}
+                    {/* Plain-language Elbow Order (guardado UNA VEZ por pose) */}
                     <div className="space-y-1">
-                      <span className="text-[10px] text-slate-400 block">
-                        En el codo, ¿qué se ve encima?
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-slate-400">
+                          En el codo, ¿qué se ve encima?
+                        </span>
+                        <span className="text-[9px] font-mono text-slate-500">
+                          Sugerido:{' '}
+                          {linkRule.suggestedElbowOrder === 'upper_over_forearm'
+                            ? 'Brazo sup.'
+                            : 'Antebrazo'}
+                        </span>
+                      </div>
                       <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
                         <button
                           type="button"
-                          onClick={() => updateViewLink({ elbowOrder: 'forearm_over_upper' })}
+                          onClick={() => updatePoseLink({ elbowOrder: 'forearm_over_upper' })}
                           className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
                             linkRule.elbowOrder === 'forearm_over_upper'
                               ? 'bg-blue-600/85 text-white'
@@ -621,7 +664,7 @@ export function PoseInspector({
                         </button>
                         <button
                           type="button"
-                          onClick={() => updateViewLink({ elbowOrder: 'upper_over_forearm' })}
+                          onClick={() => updatePoseLink({ elbowOrder: 'upper_over_forearm' })}
                           className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
                             linkRule.elbowOrder === 'upper_over_forearm'
                               ? 'bg-blue-600/85 text-white'
@@ -638,12 +681,12 @@ export function PoseInspector({
                       <div className="pt-2 border-t border-cyan-500/25 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-[11px] font-semibold text-cyan-200">
-                            Posición exacta de Forearm (Hijo)
+                            Posición exacta de Forearm ({HEAD_ANGLE_LABELS[ang]})
                           </span>
                           <button
                             type="button"
                             onClick={() =>
-                              updateViewLink({
+                              updateViewFineTransform({
                                 offsetX: 0,
                                 offsetY: 0,
                                 rotDeg: 0,
@@ -657,8 +700,8 @@ export function PoseInspector({
                           </button>
                         </div>
                         <p className="text-[10px] text-slate-400 leading-relaxed">
-                          El antebrazo hereda las transformaciones del Upper-Arm. Estos ajustes solo
-                          afectan a esta pose en {HEAD_ANGLE_LABELS[ang]}.
+                          El antebrazo hereda las transformaciones del Upper-Arm. Estos ajustes finos
+                          solo afectan a esta pose en {HEAD_ANGLE_LABELS[ang]}.
                         </p>
 
                         <SliderRow
@@ -668,7 +711,7 @@ export function PoseInspector({
                           max={200}
                           step={1}
                           unit="px"
-                          onChange={(offsetX) => updateViewLink({ offsetX })}
+                          onChange={(offsetX) => updateViewFineTransform({ offsetX })}
                         />
                         <SliderRow
                           label="Desplazamiento Forearm ΔY"
@@ -677,7 +720,7 @@ export function PoseInspector({
                           max={200}
                           step={1}
                           unit="px"
-                          onChange={(offsetY) => updateViewLink({ offsetY })}
+                          onChange={(offsetY) => updateViewFineTransform({ offsetY })}
                         />
                         <SliderRow
                           label="Rotación Forearm"
@@ -686,7 +729,7 @@ export function PoseInspector({
                           max={180}
                           step={1}
                           unit="°"
-                          onChange={(rotDeg) => updateViewLink({ rotDeg })}
+                          onChange={(rotDeg) => updateViewFineTransform({ rotDeg })}
                         />
                         <SliderRow
                           label="Escala Horizontal Forearm"
@@ -696,7 +739,7 @@ export function PoseInspector({
                           step={0.01}
                           unit="%"
                           displayValue={(linkRule.scaleX * 100).toFixed(0)}
-                          onChange={(scaleX) => updateViewLink({ scaleX })}
+                          onChange={(scaleX) => updateViewFineTransform({ scaleX })}
                         />
                         <SliderRow
                           label="Escala Vertical Forearm"
@@ -706,7 +749,7 @@ export function PoseInspector({
                           step={0.01}
                           unit="%"
                           displayValue={(linkRule.scaleY * 100).toFixed(0)}
-                          onChange={(scaleY) => updateViewLink({ scaleY })}
+                          onChange={(scaleY) => updateViewFineTransform({ scaleY })}
                         />
 
                         <div className="grid grid-cols-2 gap-2 pt-1">
@@ -721,7 +764,7 @@ export function PoseInspector({
                               step={2}
                               value={Math.round((linkRule.elbowPivotNorm?.x ?? 0.5) * 100)}
                               onChange={(e) =>
-                                updateViewLink({
+                                updateViewFineTransform({
                                   elbowPivotNorm: {
                                     x: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
                                     y: linkRule.elbowPivotNorm?.y ?? 0.12,
@@ -742,7 +785,7 @@ export function PoseInspector({
                               step={2}
                               value={Math.round((linkRule.elbowPivotNorm?.y ?? 0.12) * 100)}
                               onChange={(e) =>
-                                updateViewLink({
+                                updateViewFineTransform({
                                   elbowPivotNorm: {
                                     x: linkRule.elbowPivotNorm?.x ?? 0.5,
                                     y: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
@@ -783,7 +826,7 @@ export function PoseInspector({
                                 step={5}
                                 value={linkRule.forearmRotMinDeg ?? -90}
                                 onChange={(e) =>
-                                  updateViewLink({
+                                  updatePoseLink({
                                     forearmRotMinDeg: Number(e.target.value) || -90,
                                   })
                                 }
@@ -799,7 +842,7 @@ export function PoseInspector({
                                 step={5}
                                 value={linkRule.forearmRotMaxDeg ?? 90}
                                 onChange={(e) =>
-                                  updateViewLink({
+                                  updatePoseLink({
                                     forearmRotMaxDeg: Number(e.target.value) || 90,
                                   })
                                 }
@@ -820,7 +863,7 @@ export function PoseInspector({
                                 step={2}
                                 value={Math.round((linkRule.elbowPivotNorm?.x ?? 0.5) * 100)}
                                 onChange={(e) =>
-                                  updateViewLink({
+                                  updateViewFineTransform({
                                     elbowPivotNorm: {
                                       x: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
                                       y: linkRule.elbowPivotNorm?.y ?? 0.12,
@@ -841,7 +884,7 @@ export function PoseInspector({
                                 step={2}
                                 value={Math.round((linkRule.elbowPivotNorm?.y ?? 0.12) * 100)}
                                 onChange={(e) =>
-                                  updateViewLink({
+                                  updateViewFineTransform({
                                     elbowPivotNorm: {
                                       x: linkRule.elbowPivotNorm?.x ?? 0.5,
                                       y: Math.max(0, Math.min(1, Number(e.target.value) / 100)),

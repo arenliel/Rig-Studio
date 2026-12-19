@@ -76,14 +76,14 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         path: 'View-Front/[Head-Base, Hair-Over, Middle-Lock, Hair-Under, Ear-Left, Ear-Right?, Nose, Torso?, Neck?, Legs?]',
         tag: 'View-Front (Vista 0)',
         purpose: 'Vista frontal simétrica Left/Right (sin Near/Far).',
-        economyTip: 'Si omites Ear-Right, Eye-Right o Brow-Right, se espejan desde Left. También acepta Head-Front/.',
+        economyTip: 'Si omites Ear-Right, Eye-Right o Brow-Right, se espejan desde Left usando el eje central.',
         matchPrefixes: ['View-Front/Head-Base', 'Head-Front/Head-Base', 'Front-View/0-Head/Head-Front/Head-Base'],
       },
       {
         path: 'View-3Q/[Head-Base, Hair-Over, Middle-Lock, Hair-Under, Ear-Near, Ear-Far, Nose, Eye-Near?, Eye-Far?, Brow-Near?, Brow-Far?, Torso?, Neck?, Legs?]',
         tag: 'View-3Q (Vista 3/4)',
-        purpose: 'Perspectiva relativa a cámara: Near (cercano) y Far (lejano), sin mezclar con Left/Right.',
-        economyTip: 'Al usar Espejo Horizontal en Estudio, Near y Far se invierten dinámicamente. También acepta Head-3Q/ y alias Left/Right.',
+        purpose: 'Perspectiva relativa a cámara: Near (cercano) y Far (lejano), sin mezclar con Left/Right ni con Over/Under.',
+        economyTip: 'Al usar Espejo Horizontal en Estudio, Near y Far se invierten dinámicamente respecto a la cámara.',
         matchPrefixes: ['View-3Q/Head-Base', 'Head-3Q/Head-Base', 'Front-View/3-4-Head/Front-Head/Head-Base'],
       },
       {
@@ -170,13 +170,12 @@ export function isBlueprintItemDetected(
 export function buildPsdFolderChecklistText(): string {
   return `GUÍA OFICIAL DE ESTRUCTURA .PSD — PERSONAJE COMPLETO (View-* + Shared/)
 ═══════════════════════════════════════════════════════════════════════════════
-Refrescamiento clave — Over/Under vs Near/Far (no mezclar conceptos):
-• Over/Under dice si la capa va SOBRE o BAJO otra dentro del mismo rig, y NO cambia nunca con la vista ni al voltear (ej. Shirt-Over / Shirt-Under respecto al cuello; Arm-Over / Arm-Under respecto al torso).
-• Near/Far dice qué tan CERCA está de la cámara en vistas 3/4, y SÍ cambia si el personaje gira o se voltea (ej. Eye-Near / Eye-Far, Brow-Near / Brow-Far, Ear-Near / Ear-Far).
-• No uses Over/Under y Near/Far como sinónimos entre piezas distintas.
+Por qué existen Over/Under y Near/Far por separado (no mezclar conceptos):
+• Over/Under es profundidad FÍSICA DE APILADO dentro del cuerpo: define si una pieza va delante o detrás de otra pieza del rig (ej. Shirt-Over/Shirt-Under respecto al cuello; Arm-Over/Arm-Under respecto al torso). Como es una relación estructural entre capas, NO cambia al rotar o voltear al personaje en espejo.
+• Near/Far es PERSPECTIVA RESPECTO A LA CÁMARA en vistas 3/4 (ej. Eye-Near/Eye-Far, Brow-Near/Brow-Far, Ear-Near/Ear-Far). Existe porque al girar la cabeza o aplicar Espejo Horizontal, qué lado queda más cerca de la cámara SÍ cambia, mientras el orden Over/Under entre prendas/brazos sigue siendo independiente.
 
 Reglas clave del estándar de Rigging:
-• Las vistas son de CUERPO COMPLETO: View-Front, View-3Q, View-Side, View-Back-3Q, View-Back-0 (también acepta alias Head-*).
+• Las vistas son de CUERPO COMPLETO y usan siempre el prefijo View-*: View-Front, View-3Q, View-Side, View-Back-3Q, View-Back-0.
 • Herencia Universal: todo lo que falte en una View-* se hereda automáticamente de Shared/. Si pones Torso/, Neck/ o Legs/ dentro de una View-*, sobreescribe a Shared/ solo en esa vista.
 • Triplete [Color, Shadow, Line]: en Photoshop apila siempre Color abajo, Shadow en medio y Line arriba. CUALQUIER carpeta (Torso, Neck, Legs, Head-Base, Hair-Over, Arms, Cloak, etc.) lo soporta.
 • Nombres por forma/ángulo (sin emociones) + Variantes libres: los nombres canónicos son Open/Neutral/Lower-Lifted/Narrowed/Wide-Open/Softly-Closed/Closed (ojos), Neutral/Raised/Upward/Downward/Furrowed/Furrowed-Frown (cejas) y cualquier nombre adicional de ojo, ceja, boca en reposo o mouth-chart (ej. Teeth, Wide-Open, Downward) se importa y expone automáticamente.

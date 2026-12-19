@@ -449,10 +449,22 @@ export interface ArmRigConfig {
   byPoseOrForearm?: Record<string, ArmPoseSegmentRule>;
   /** Overrides específicos cuando una pose/forearm cambia de regla según la vista */
   byViewAndPose?: Partial<Record<CharacterView, Record<string, ArmPoseSegmentRule>>>;
-  /** Vinculación fija 1:1 por Forearm (qué Upper-Arm usa y orden del codo) */
+  /** Vinculación 1:1 y orden del codo guardados UNA VEZ POR POSE (clave estable: `${side}:${poseId}`) */
   forearmLinks?: Record<string, ArmForearmLinkRule>;
-  /** Overrides estrictamente por vista de la vinculación 1:1 */
+  /** Ajustes finos del antebrazo por vista (offsetX/Y, rotDeg, scaleX/Y, pivotes; clave estable: `${side}:${poseId}`) */
+  forearmTransformsByView?: Partial<Record<CharacterView, Record<string, ArmForearmLinkRule>>>;
+  /** Legacy: overrides combinados por vista (solo lectura de respaldo para rigs guardados previos) */
   forearmLinksByView?: Partial<Record<CharacterView, Record<string, ArmForearmLinkRule>>>;
+}
+
+export interface CustomArmCombination {
+  id: string;
+  side: 'Right' | 'Left';
+  pass: 'Behind' | 'Front';
+  upperArmPath: string;
+  forearmPath: string;
+  label?: string;
+  isPngCustom?: boolean;
 }
 
 export type BodyPoseCategory =
@@ -527,6 +539,8 @@ export interface RigDefinition {
   hierarchyCompensation?: HierarchyCompensationMode;
   /** Reglas de profundidad/codo por Forearm, Pose de Brazo y Vista */
   armRigConfig?: ArmRigConfig;
+  /** Combinaciones personalizadas (Upper-Arm + Forearm/PNG) creadas en Estudio */
+  customArmCombinations?: CustomArmCombination[];
   /** Elenco de poses corporales base configurado en Estudio */
   bodyPoses?: BodyPosePreset[];
 }

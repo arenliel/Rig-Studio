@@ -28,6 +28,11 @@ import {
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExpressionControls } from './components/ExpressionControls';
+import {
+  AddArmCombinationModal,
+  type AddArmCombinationContext,
+} from './components/AddArmCombinationModal';
+import { LayerPickerModal } from './components/LayerPickerModal';
 import { mirrorPivotX, PoseInspector } from './components/PoseInspector';
 import { StudioAiAssistant } from './components/StudioAiAssistant';
 import type {
@@ -59,6 +64,7 @@ import {
   filterArmPosesForView,
   formatArmPoseLabelClean,
   getArmPerspectiveRole,
+  getArmPoseRuleKey,
   getAvailableAnglesFromCapabilities,
   resolveArmPoseForIntent,
   resolveArmPoseId,
@@ -132,13 +138,19 @@ import {
   type GestureCategory,
   type GestureEntryDynamic,
 } from './rig/sceneDirector';
+import {
+  inferOutlinerSlotFilterHint,
+  resolveOutlinerSlotMapping,
+} from './rig/slotMapping';
 import type {
+  ArmElbowOrder,
   ArmPoseCode,
   ArmRigConfig,
   BodyPosePreset,
   BodySlotId,
   CameraViewId,
   CharacterLibraryEntry,
+  CustomArmCombination,
   CustomSlotParent,
   ExpressionState,
   HeadAngle,
@@ -212,214 +224,6 @@ function anglePrefixForHead(ang: HeadAngle): 'Frt' | 'Aren' | 'Prof' | 'Back34' 
   if (ang === 'back34') return 'Back34';
   if (ang === 'back0') return 'Back0';
   return 'Aren';
-}
-
-function resolveOutlinerSlotMapping(
-  slot: RigSlotId,
-  bundle: RigAssetBundle,
-  expr: ExpressionState,
-  isCustom: boolean
-): { overrideKey: string; activeNodeKey: string } {
-  const pfx = anglePrefixForHead(expr.ang);
-  if (isCustom) {
-    const key = `Custom/${slot}/0`;
-    return { overrideKey: key, activeNodeKey: key };
-  }
-  switch (slot) {
-    case 'backHair':
-      return { overrideKey: `${pfx}/Back-Hair`, activeNodeKey: `${pfx}/Back-Hair` };
-    case 'headBase':
-      return { overrideKey: `${pfx}/Head-Base`, activeNodeKey: `${pfx}/Head-Base` };
-    case 'frontHair':
-      return { overrideKey: `${pfx}/Front-Hair`, activeNodeKey: `${pfx}/Front-Hair` };
-    case 'middleLock':
-      return { overrideKey: `${pfx}/Middle-Lock`, activeNodeKey: `${pfx}/Middle-Lock` };
-    case 'nearEar':
-      return { overrideKey: `${pfx}/Left-Ear`, activeNodeKey: `${pfx}/Left-Ear` };
-    case 'farEar':
-      return { overrideKey: `${pfx}/Right-Ear`, activeNodeKey: `${pfx}/Right-Ear` };
-    case 'neck': {
-      const kColor = `${pfx}/Neck/Base/Color`;
-      const kLine = `${pfx}/Neck/Base/Line`;
-      return {
-        overrideKey: bundle.nodes[kColor] ? kColor : bundle.nodes[kLine] ? kLine : kColor,
-        activeNodeKey: bundle.nodes[kColor] ? kColor : kLine,
-      };
-    }
-    case 'nose':
-      return { overrideKey: `${pfx}/Face/Nose`, activeNodeKey: `${pfx}/Face/Nose` };
-    case 'nearEye': {
-      if (pfx === 'Prof') return { overrideKey: 'Prof/Face/Eye', activeNodeKey: 'Prof/Face/Eye' };
-      const flat = `${pfx}/Face/Eyes/${expr.eyeL}/Left`;
-      const base = `${flat}/Base`;
-      const fallback = Object.keys(bundle.nodes).find(
-        (k) =>
-          k.startsWith(`${pfx}/Face/Eyes/`) &&
-          (k.endsWith('/Left') || k.endsWith('/Left/Base')) &&
-          !k.endsWith('__Shadow') &&
-          !k.endsWith('__Line')
-      );
-      const chosen = bundle.nodes[flat]
-        ? flat
-        : bundle.nodes[base]
-          ? base
-          : fallback || flat;
-      return { overrideKey: chosen, activeNodeKey: chosen };
-    }
-    case 'farEye': {
-      const flat = `${pfx}/Face/Eyes/${expr.eyeR}/Right`;
-      const base = `${flat}/Base`;
-      const fallback = Object.keys(bundle.nodes).find(
-        (k) =>
-          k.startsWith(`${pfx}/Face/Eyes/`) &&
-          (k.endsWith('/Right') || k.endsWith('/Right/Base')) &&
-          !k.endsWith('__Shadow') &&
-          !k.endsWith('__Line')
-      );
-      const chosen = bundle.nodes[flat]
-        ? flat
-        : bundle.nodes[base]
-          ? base
-          : fallback || flat;
-      return { overrideKey: chosen, activeNodeKey: chosen };
-    }
-    case 'nearBrow': {
-      if (pfx === 'Prof')
-        return { overrideKey: 'Prof/Face/Eyebrow', activeNodeKey: 'Prof/Face/Eyebrow' };
-      const bKey = `${pfx}/Face/Eyebrows/${expr.browL}/Left`;
-      const chosen = bundle.nodes[bKey]
-        ? bKey
-        : Object.keys(bundle.nodes).find(
-            (k) =>
-              k.startsWith(`${pfx}/Face/Eyebrows/`) &&
-              k.endsWith('/Left') &&
-              !k.endsWith('__Shadow') &&
-              !k.endsWith('__Line')
-          ) || bKey;
-      return { overrideKey: chosen, activeNodeKey: chosen };
-    }
-    case 'farBrow': {
-      const bKey = `${pfx}/Face/Eyebrows/${expr.browR}/Right`;
-      const chosen = bundle.nodes[bKey]
-        ? bKey
-        : Object.keys(bundle.nodes).find(
-            (k) =>
-              k.startsWith(`${pfx}/Face/Eyebrows/`) &&
-              k.endsWith('/Right') &&
-              !k.endsWith('__Shadow') &&
-              !k.endsWith('__Line')
-          ) || bKey;
-      return { overrideKey: chosen, activeNodeKey: chosen };
-    }
-    case 'faceGroup': {
-      if (pfx === 'Prof') return { overrideKey: 'Prof/Face/Mouth', activeNodeKey: 'Prof/Face/Mouth' };
-      const mKey =
-        expr.mouthMode === 'rest'
-          ? `${pfx}/Face/Resting-Mouth/${expr.rest}`
-          : `${pfx}/Face/Mouth-${expr.mouthMode}/${expr.letter}`;
-      const chosen = bundle.nodes[mKey]
-        ? mKey
-        : Object.keys(bundle.nodes).find(
-            (k) =>
-              (k.startsWith(`${pfx}/Face/Resting-Mouth/`) || k.startsWith(`${pfx}/Face/Mouth-`)) &&
-              !k.endsWith('/Face-Hair') &&
-              !k.endsWith('__Shadow') &&
-              !k.endsWith('__Line')
-          ) || mKey;
-      return { overrideKey: chosen, activeNodeKey: chosen };
-    }
-    case 'torso': {
-      const ovKey = 'Body/Torso/Base';
-      const pfxKey = `${pfx}/${ovKey}`;
-      return { overrideKey: ovKey, activeNodeKey: bundle.nodes[pfxKey] ? pfxKey : ovKey };
-    }
-    case 'torsoShadow': {
-      const ovKey = 'Body/Torso/Shadow';
-      const pfxKey = `${pfx}/${ovKey}`;
-      return { overrideKey: ovKey, activeNodeKey: bundle.nodes[pfxKey] ? pfxKey : ovKey };
-    }
-    case 'legs': {
-      const legsPath =
-        expr.legsMode === 'front'
-          ? 'Body/Legs-F'
-          : expr.legsMode === 'q3'
-            ? 'Body/Legs-S'
-            : expr.legsMode === 'side'
-              ? 'Body/Legs-Side'
-              : expr.legsMode === 'back34'
-                ? 'Body/Legs-Back-3Q'
-                : expr.legsMode === 'back0'
-                  ? 'Body/Legs-Back-0'
-                  : expr.ang === 'fr'
-                    ? 'Body/Legs-F'
-                    : expr.ang === 'profile'
-                      ? 'Body/Legs-Side'
-                      : expr.ang === 'back34'
-                        ? 'Body/Legs-Back-3Q'
-                        : expr.ang === 'back0'
-                          ? 'Body/Legs-Back-0'
-                          : 'Body/Legs-S';
-      const pfxKey = `${pfx}/${legsPath}`;
-      const activeNodeKey = bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[legsPath] ? legsPath : pfxKey;
-      return { overrideKey: legsPath, activeNodeKey };
-    }
-    case 'mole':
-      return { overrideKey: `${pfx}/Mole`, activeNodeKey: `${pfx}/Mole` };
-    case 'faceHair':
-      return {
-        overrideKey: `${pfx}/Face/Resting-Mouth/Face-Hair`,
-        activeNodeKey: `${pfx}/Face/Resting-Mouth/Face-Hair`,
-      };
-    case 'neckShadow': {
-      const pfxKey = `${pfx}/Neck/Base/Shadow`;
-      const sharedKey = 'Shared/Neck/Base/Shadow';
-      return {
-        overrideKey: pfxKey,
-        activeNodeKey: bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[sharedKey] ? sharedKey : pfxKey,
-      };
-    }
-    case 'sideHairRight':
-      return { overrideKey: 'Secondary/Side-Hair-Right', activeNodeKey: 'Secondary/Side-Hair-Right' };
-    case 'sideHairLeft':
-      return { overrideKey: 'Secondary/Side-Hair-Left', activeNodeKey: 'Secondary/Side-Hair-Left' };
-    case 'cloak':
-      return { overrideKey: 'Secondary/Cloak', activeNodeKey: 'Secondary/Cloak' };
-    case 'blush':
-      return { overrideKey: 'Reactions/Blush', activeNodeKey: 'Reactions/Blush' };
-    case 'foreheadShadow':
-      return { overrideKey: 'Reactions/Forehead-Shadow', activeNodeKey: 'Reactions/Forehead-Shadow' };
-    case 'sweatDrop':
-      return { overrideKey: 'Reactions/Sweat-Drop', activeNodeKey: 'Reactions/Sweat-Drop' };
-    case 'angerVein':
-      return { overrideKey: 'Reactions/Anger-Vein', activeNodeKey: 'Reactions/Anger-Vein' };
-    case 'neckBody': {
-      const pfxKey = `${pfx}/Neck/Shirt-Front`;
-      const sharedKey = 'Shared/Neck/Shirt-Front';
-      const activeNodeKey = bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[sharedKey] ? sharedKey : pfxKey;
-      return { overrideKey: `${pfx}/Neck/Shirt-Front`, activeNodeKey };
-    }
-    case 'shirtBack': {
-      const pfxKey = `${pfx}/Neck/Shirt-Back`;
-      const sharedKey = 'Shared/Neck/Shirt-Back';
-      const activeNodeKey = bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[sharedKey] ? sharedKey : pfxKey;
-      return { overrideKey: `${pfx}/Neck/Shirt-Back`, activeNodeKey };
-    }
-    case 'armRight':
-    case 'armLeft': {
-      const side = slot === 'armRight' ? 'Right' : 'Left';
-      const list =
-        side === 'Right'
-          ? bundle.capabilities.armPosesRight
-          : bundle.capabilities.armPosesLeft;
-      const code = side === 'Right' ? expr.armR : expr.armL;
-      const found = list.find((a) => a.id === code) || list[0];
-      const ovKey = found?.layerPaths[0] || `Body/${side}-Upper-Arm`;
-      const pfxKey = `${pfx}/${ovKey}`;
-      return { overrideKey: ovKey, activeNodeKey: bundle.nodes[pfxKey] ? pfxKey : ovKey };
-    }
-    default:
-      return { overrideKey: `${pfx}/${slot}`, activeNodeKey: `${pfx}/${slot}` };
-  }
 }
 
 function isTransformEdited(t?: LayerKeyTransform): boolean {
@@ -591,6 +395,9 @@ export default function App() {
   const [expandedArms, setExpandedArms] = useState<Record<string, boolean>>({});
   const [expandedUpperAngles, setExpandedUpperAngles] = useState<Record<string, boolean>>({});
   const [armEditTarget, setArmEditTarget] = useState<'upper' | 'forearm'>('upper');
+  const [layerPickerOpen, setLayerPickerOpen] = useState(false);
+  const [addArmComboContext, setAddArmComboContext] =
+    useState<AddArmCombinationContext | null>(null);
 
   // Stage visual aids
   const [onionSkinZero, setOnionSkinZero] = useState(true);
@@ -1697,7 +1504,7 @@ export default function App() {
     const isCustom = customSlotMap.has(selectedSlot);
     const customDef = customSlotMap.get(selectedSlot);
     const isBody = isCustom ? customDef?.axisGroup === 'body' : selectedSlot in BODY_SLOT_META;
-    const mapping = resolveOutlinerSlotMapping(selectedSlot, bundle, expr, isCustom);
+    const mapping = resolveOutlinerSlotMapping(selectedSlot, bundle, expr, isCustom, armEditTarget);
     const node = bundle.nodes[mapping.activeNodeKey] || null;
     const override = bundle.rigDefinition.viewOverrides?.[expr.ang]?.[mapping.overrideKey];
     const edited = hasSlotStudioEdits(selectedSlot, expr.ang, profile, isBody, isCustom);
@@ -1709,7 +1516,7 @@ export default function App() {
       isBody,
       isCustom,
     };
-  }, [bundle, selectedSlot, customSlotMap, expr, profile]);
+  }, [bundle, selectedSlot, customSlotMap, expr, profile, armEditTarget]);
 
   const handleReplaceSelectedLayerPng = useCallback(
     async (file: File) => {
@@ -1826,12 +1633,189 @@ export default function App() {
     applyViewOverrideAndRebuild(rebuilt);
   }, [bundle, selectedOutlinerMapping, expr.ang, applyViewOverrideAndRebuild]);
 
-  const rawLayerShareOptions = useMemo(() => {
-    if (!bundle) return [];
-    return Object.keys(bundle.rawLayers)
-      .filter((k) => !k.startsWith('CustomSwap/'))
-      .sort((a, b) => a.localeCompare(b));
-  }, [bundle]);
+  const handleCreatePsdArmCombination = useCallback(
+    ({
+      context,
+      label,
+      forearmPath,
+      elbowOrder,
+    }: {
+      context: AddArmCombinationContext;
+      label: string;
+      forearmPath: string;
+      elbowOrder: Exclude<ArmElbowOrder, 'auto'>;
+    }) => {
+      if (!bundle) return;
+      const comboId = `custom_arm:${context.side}:${context.pass}:${Date.now().toString(36)}`;
+      const poseRuleKey = getArmPoseRuleKey(context.side, comboId);
+      const newCombo: CustomArmCombination = {
+        id: comboId,
+        side: context.side,
+        pass: context.pass,
+        label,
+        upperArmPath: context.upperArmPath,
+        forearmPath,
+        isPngCustom: false,
+      };
+      const cfg = bundle.rigDefinition.armRigConfig || {};
+      const nextDef: RigDefinition = {
+        ...bundle.rigDefinition,
+        customArmCombinations: [
+          ...(bundle.rigDefinition.customArmCombinations || []),
+          newCombo,
+        ],
+        armRigConfig: {
+          ...cfg,
+          forearmLinks: {
+            ...(cfg.forearmLinks || {}),
+            [poseRuleKey]: {
+              upperArmPath: context.upperArmPath,
+              elbowOrder,
+            },
+          },
+        },
+      };
+      const rebuilt = rebuildBundleWithDefinition(bundle, bundle.slotMap, nextDef);
+      applyViewOverrideAndRebuild(rebuilt);
+      updateExpr(
+        context.side === 'Right'
+          ? { armR: comboId as ArmPoseCode }
+          : { armL: comboId as ArmPoseCode }
+      );
+      setArmEditTarget('forearm');
+      setInspectorTab('poses');
+    },
+    [bundle, applyViewOverrideAndRebuild, updateExpr]
+  );
+
+  const handleCreatePngArmCombination = useCallback(
+    async ({
+      context,
+      label,
+      file,
+      elbowOrder,
+    }: {
+      context: AddArmCombinationContext;
+      label: string;
+      file: File;
+      elbowOrder: Exclude<ArmElbowOrder, 'auto'>;
+    }) => {
+      if (!bundle) return;
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+        reader.readAsDataURL(file);
+      });
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Archivo de imagen inválido.'));
+        el.src = dataUrl;
+      });
+
+      const comboId = `custom_arm:${context.side}:${context.pass}:${Date.now().toString(36)}`;
+      const poseRuleKey = getArmPoseRuleKey(context.side, comboId);
+      const cleanStem = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const forearmPath = `CustomArmPng/${context.side}/${context.pass}/${Date.now()}_${cleanStem}`;
+      const upperNode =
+        bundle.nodes[context.upperArmPath] ||
+        bundle.nodes[`Frt/${context.upperArmPath}`] ||
+        bundle.nodes[`Aren/${context.upperArmPath}`];
+      const isFullCanvas =
+        img.naturalWidth === bundle.canvasWidth && img.naturalHeight === bundle.canvasHeight;
+      const anchorX = isFullCanvas
+        ? 0
+        : upperNode
+          ? Math.round(upperNode.x + (upperNode.w - img.naturalWidth) * 0.5)
+          : Math.round((bundle.canvasWidth - img.naturalWidth) * 0.5);
+      const anchorY = isFullCanvas
+        ? 0
+        : upperNode
+          ? Math.round(upperNode.y + upperNode.h * 0.72)
+          : Math.round((bundle.canvasHeight - img.naturalHeight) * 0.45);
+      const centerOff = bundle.rigDefinition.viewAnchors.centerOffsetX || 0;
+
+      const updatedBundle: RigAssetBundle = {
+        ...bundle,
+        rawLayers: {
+          ...bundle.rawLayers,
+          [forearmPath]: {
+            path: forearmPath,
+            name: label,
+            x: anchorX - centerOff,
+            y: anchorY,
+            w: img.naturalWidth,
+            h: img.naturalHeight,
+            zIndex: upperNode?.zIndex ?? 0,
+          },
+        },
+        rawImages: {
+          ...bundle.rawImages,
+          [forearmPath]: img,
+        },
+      };
+
+      const newCombo: CustomArmCombination = {
+        id: comboId,
+        side: context.side,
+        pass: context.pass,
+        label,
+        upperArmPath: context.upperArmPath,
+        forearmPath,
+        isPngCustom: true,
+      };
+      const cfg = bundle.rigDefinition.armRigConfig || {};
+      const nextDef: RigDefinition = {
+        ...bundle.rigDefinition,
+        customArmCombinations: [
+          ...(bundle.rigDefinition.customArmCombinations || []),
+          newCombo,
+        ],
+        armRigConfig: {
+          ...cfg,
+          forearmLinks: {
+            ...(cfg.forearmLinks || {}),
+            [poseRuleKey]: {
+              upperArmPath: context.upperArmPath,
+              elbowOrder,
+            },
+          },
+        },
+      };
+      const rebuilt = rebuildBundleWithDefinition(updatedBundle, bundle.slotMap, nextDef);
+      applyViewOverrideAndRebuild(rebuilt);
+      updateExpr(
+        context.side === 'Right'
+          ? { armR: comboId as ArmPoseCode }
+          : { armL: comboId as ArmPoseCode }
+      );
+      setArmEditTarget('forearm');
+      setInspectorTab('poses');
+    },
+    [bundle, applyViewOverrideAndRebuild, updateExpr]
+  );
+
+  const handleDeleteCustomArmCombination = useCallback(
+    (comboId: string, side: 'Right' | 'Left') => {
+      if (!bundle) return;
+      const nextCombos = (bundle.rigDefinition.customArmCombinations || []).filter(
+        (c) => c.id !== comboId
+      );
+      const nextDef: RigDefinition = {
+        ...bundle.rigDefinition,
+        customArmCombinations: nextCombos,
+      };
+      const rebuilt = rebuildBundleWithDefinition(bundle, bundle.slotMap, nextDef);
+      applyViewOverrideAndRebuild(rebuilt);
+      if (side === 'Right' && expr.armR === comboId) {
+        updateExpr({ armR: resolveArmPoseId(rebuilt.capabilities, 'Right', undefined) as ArmPoseCode });
+      } else if (side === 'Left' && expr.armL === comboId) {
+        updateExpr({ armL: resolveArmPoseId(rebuilt.capabilities, 'Left', undefined) as ArmPoseCode });
+      }
+    },
+    [bundle, applyViewOverrideAndRebuild, expr.armR, expr.armL, updateExpr]
+  );
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (e.button === 1 || e.shiftKey || e.altKey) {
@@ -2914,22 +2898,44 @@ export default function App() {
                             groupKey: string;
                             label: string;
                             pass: 'Front' | 'Behind';
+                            upperArmPath?: string;
                             poses: typeof armPosesForSide;
                           }
                         >();
+                        const passFilter = armRoleInfo?.passFilter || null;
+                        for (const u of upperPool) {
+                          if (passFilter && u.pass !== passFilter) continue;
+                          if (!byUpperKey.has(u.path)) {
+                            byUpperKey.set(u.path, {
+                              groupKey: u.path,
+                              label: `${u.key} (${u.pass === 'Behind' ? 'Under' : 'Over'})`,
+                              pass: u.pass,
+                              upperArmPath: u.path,
+                              poses: [],
+                            });
+                          }
+                        }
                         for (const p of armPosesForSide) {
                           const foreKey = extractForearmRuleKey(p.forearmPath, p.id) || p.id;
                           const link = resolveForearmLinkRule(
                             bundle.rigDefinition,
                             expr.ang,
                             foreKey,
-                            p.upperArmPath
+                            p.upperArmPath,
+                            { side: armSide, armPoseId: p.id, forearmPath: p.forearmPath, label: p.label }
                           );
                           const matchedUpper = link.upperArmPath
                             ? upperPool.find((u) => u.path === link.upperArmPath)
                             : undefined;
+                          const resolvedUpperPath =
+                            p.isSplit
+                              ? matchedUpper?.path ||
+                                (link.upperArmPath && link.upperArmPath !== 'none'
+                                  ? link.upperArmPath
+                                  : undefined)
+                              : undefined;
                           const groupKey = p.isSplit
-                            ? matchedUpper?.path || link.upperArmPath || `split_none_${p.pass}`
+                            ? resolvedUpperPath || `split_none_${p.pass}`
                             : `full_${p.pass}`;
                           const groupLabel = p.isSplit
                             ? matchedUpper
@@ -2946,6 +2952,7 @@ export default function App() {
                               groupKey,
                               label: groupLabel,
                               pass: p.pass,
+                              upperArmPath: resolvedUpperPath,
                               poses: [p],
                             });
                           }
@@ -3101,6 +3108,7 @@ export default function App() {
                                   <div className="pl-3 space-y-0.5">
                                     {grp.poses.map((pose) => {
                                       const isActivePose = pose.id === activeArmPoseId;
+                                      const poseRuleKey = getArmPoseRuleKey(armSide, pose.id);
                                       const foreKey =
                                         extractForearmRuleKey(pose.forearmPath, pose.id) || pose.id;
                                       const linkRule = pose.isSplit
@@ -3108,7 +3116,13 @@ export default function App() {
                                             bundle.rigDefinition,
                                             expr.ang,
                                             foreKey,
-                                            pose.upperArmPath
+                                            pose.upperArmPath,
+                                            {
+                                              side: armSide,
+                                              armPoseId: pose.id,
+                                              forearmPath: pose.forearmPath,
+                                              label: pose.label,
+                                            }
                                           )
                                         : null;
                                       const isForearmOver =
@@ -3149,30 +3163,28 @@ export default function App() {
                                               onClick={(e) => {
                                                 e.stopPropagation();
                                                 const cfg = bundle.rigDefinition.armRigConfig || {};
-                                                const nextByView = {
-                                                  ...(cfg.forearmLinksByView || {}),
+                                                const nextForearmLinks = {
+                                                  ...(cfg.forearmLinks || {}),
                                                 };
-                                                const viewMap = { ...(nextByView[expr.ang] || {}) };
-                                                const existing = viewMap[foreKey] || {
+                                                const existing = nextForearmLinks[poseRuleKey] || {
                                                   upperArmPath: linkRule.upperArmPath,
                                                   elbowOrder: linkRule.elbowOrder,
                                                 };
-                                                viewMap[foreKey] = {
+                                                nextForearmLinks[poseRuleKey] = {
                                                   ...existing,
                                                   elbowOrder: isForearmOver
                                                     ? 'upper_over_forearm'
                                                     : 'forearm_over_upper',
                                                 };
-                                                nextByView[expr.ang] = viewMap;
                                                 handleUpdateArmConfig({
                                                   ...cfg,
-                                                  forearmLinksByView: nextByView,
+                                                  forearmLinks: nextForearmLinks,
                                                 });
                                               }}
                                               title={
                                                 isForearmOver
-                                                  ? 'Antebrazo encima del brazo superior (clic para invertir)'
-                                                  : 'Brazo superior encima del antebrazo (clic para invertir)'
+                                                  ? 'Antebrazo encima del brazo superior (clic para invertir, guardado por pose)'
+                                                  : 'Brazo superior encima del antebrazo (clic para invertir, guardado por pose)'
                                               }
                                               className={`px-1 py-px rounded font-mono text-[9px] leading-none border cursor-pointer shrink-0 transition-colors ${
                                                 isForearmOver
@@ -3183,9 +3195,40 @@ export default function App() {
                                               {isForearmOver ? 'F>U' : 'U>F'}
                                             </button>
                                           )}
+                                          {pose.id.startsWith('custom_arm:') && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                handleDeleteCustomArmCombination(pose.id, armSide);
+                                              }}
+                                              title="Eliminar combinación personalizada"
+                                              className="p-0.5 rounded text-slate-500 hover:text-red-300 cursor-pointer shrink-0"
+                                            >
+                                              <Trash2 className="w-2.5 h-2.5" />
+                                            </button>
+                                          )}
                                         </div>
                                       );
                                     })}
+                                    {grp.upperArmPath && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setAddArmComboContext({
+                                            side: armSide,
+                                            pass: grp.pass,
+                                            upperArmPath: grp.upperArmPath!,
+                                            upperAngleLabel: grp.label,
+                                          })
+                                        }
+                                        className="w-full flex items-center gap-1 px-1.5 py-1 rounded text-[10px] text-blue-300/90 hover:text-blue-200 hover:bg-blue-600/15 border border-dashed border-slate-700/80 cursor-pointer"
+                                        title="Combinar este Upper-Arm con otro Forearm del PSD o subir un PNG"
+                                      >
+                                        <Plus className="w-3 h-3 shrink-0" />
+                                        <span>Añadir</span>
+                                      </button>
+                                    )}
                                   </div>
                                 )}
                               </div>
@@ -3564,6 +3607,16 @@ export default function App() {
                       </span>
                     </div>
 
+                    <div
+                      title={selectedOutlinerMapping.overrideKey}
+                      className="text-[10px] text-slate-400 truncate"
+                    >
+                      Reemplazará:{' '}
+                      <span className="text-slate-200 font-medium">
+                        {selectedOutlinerMapping.targetLabel}
+                      </span>
+                    </div>
+
                     <input
                       ref={layerPngInputRef}
                       type="file"
@@ -3583,7 +3636,11 @@ export default function App() {
                         className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
                       >
                         <ImagePlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        <span>Reemplazar PNG</span>
+                        <span>
+                          {selectedOutlinerMapping.node
+                            ? 'Reemplazar PNG'
+                            : 'Añadir PNG a esta pose'}
+                        </span>
                       </button>
                       {selectedOutlinerMapping.override && (
                         <button
@@ -3597,19 +3654,22 @@ export default function App() {
                       )}
                     </div>
 
-                    <select
-                      value={selectedOutlinerMapping.override?.sourceRawPath || ''}
-                      onChange={(e) => handleShareSelectedLayerFromRaw(e.target.value)}
-                      className="w-full px-2 py-1 text-[11px] bg-[#141C2B] border border-slate-700/90 rounded text-slate-300 truncate"
-                      title="Compartir o reutilizar una capa existente del PSD para esta vista"
+                    <button
+                      type="button"
+                      onClick={() => setLayerPickerOpen(true)}
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-[#141C2B] hover:bg-slate-800 border border-slate-700/90 rounded text-slate-200 cursor-pointer"
+                      title="Abrir selector visual con miniaturas del PSD o subir PNG"
                     >
-                      <option value="">Compartir desde otra vista o capa…</option>
-                      {rawLayerShareOptions.map((rp) => (
-                        <option key={rp} value={rp}>
-                          {rp}
-                        </option>
-                      ))}
-                    </select>
+                      <span className="flex items-center gap-1.5 min-w-0 truncate">
+                        <Layers className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                        <span className="truncate">
+                          {selectedOutlinerMapping.override?.sourceRawPath
+                            ? selectedOutlinerMapping.override.sourceRawPath
+                            : 'Compartir desde otra vista o capa…'}
+                        </span>
+                      </span>
+                      <span className="text-[10px] text-blue-300 shrink-0">Elegir</span>
+                    </button>
                   </div>
                 )}
               </>
@@ -4143,7 +4203,6 @@ export default function App() {
                 <StudioAiAssistant
                   bundle={bundle}
                   expr={expr}
-                  onUpdateArmConfig={handleUpdateArmConfig}
                   onPreviewExpression={(patch) => setExpr((prev) => ({ ...prev, ...patch }))}
                   onSaveToLibrary={handleUpsertLibraryItem}
                 />
@@ -4225,6 +4284,41 @@ export default function App() {
             </div>
           </aside>
         </div>
+      )}
+
+      {bundle && selectedOutlinerMapping && (
+        <LayerPickerModal
+          isOpen={layerPickerOpen}
+          title={`Elegir capa para ${activeSlotInfo.label.split(' (')[0]}`}
+          targetDescription={`Reemplazará: ${selectedOutlinerMapping.targetLabel}`}
+          bundle={bundle}
+          currentPath={
+            selectedOutlinerMapping.override?.sourceRawPath ||
+            selectedOutlinerMapping.node?.sourcePath ||
+            ''
+          }
+          mode="layer"
+          filterHint={{
+            ...inferOutlinerSlotFilterHint(selectedSlot, armEditTarget),
+            view: expr.ang,
+          }}
+          allowUploadPng
+          allowClear={Boolean(selectedOutlinerMapping.override)}
+          onSelect={(rp) => handleShareSelectedLayerFromRaw(rp)}
+          onUploadPng={(file) => handleReplaceSelectedLayerPng(file)}
+          onClear={() => handleRestoreSelectedLayerOrigin()}
+          onClose={() => setLayerPickerOpen(false)}
+        />
+      )}
+
+      {bundle && (
+        <AddArmCombinationModal
+          context={addArmComboContext}
+          bundle={bundle}
+          onCreatePsdCombination={handleCreatePsdArmCombination}
+          onCreatePngCombination={handleCreatePngArmCombination}
+          onClose={() => setAddArmComboContext(null)}
+        />
       )}
     </div>
   );

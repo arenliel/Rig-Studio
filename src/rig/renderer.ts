@@ -589,20 +589,24 @@ function resolveArmLayerPaths(
   forearmPath?: string;
   matchAngle?: string;
 } {
+  const list =
+    side === 'Right' ? bundle.capabilities.armPosesRight : bundle.capabilities.armPosesLeft;
+  const discoveredMatch = list.find((a) => a.id === code);
+  if (discoveredMatch) {
+    return {
+      pass: discoveredMatch.pass,
+      paths: discoveredMatch.layerPaths,
+      isSplit: Boolean(discoveredMatch.isSplit),
+      upperArmPath:
+        discoveredMatch.upperArmPath ||
+        (discoveredMatch.isSplit ? discoveredMatch.layerPaths[0] : undefined),
+      forearmPath:
+        discoveredMatch.forearmPath ||
+        (discoveredMatch.isSplit ? discoveredMatch.layerPaths[1] : undefined),
+      matchAngle: discoveredMatch.matchAngle,
+    };
+  }
   if (code.startsWith('split:')) {
-    const list =
-      side === 'Right' ? bundle.capabilities.armPosesRight : bundle.capabilities.armPosesLeft;
-    const found = list.find((a) => a.id === code);
-    if (found) {
-      return {
-        pass: found.pass,
-        paths: found.layerPaths,
-        isSplit: true,
-        upperArmPath: found.upperArmPath || found.layerPaths[0],
-        forearmPath: found.forearmPath || found.layerPaths[1],
-        matchAngle: found.matchAngle,
-      };
-    }
     const pass = code.startsWith('split:Behind') ? 'Behind' : 'Front';
     return {
       pass,
@@ -611,21 +615,6 @@ function resolveArmLayerPaths(
       upperArmPath: `Body/${side}-Upper-Arm`,
       forearmPath: `Body/${side}-Forearm`,
     };
-  }
-  if (code.startsWith('ext:')) {
-    const list =
-      side === 'Right' ? bundle.capabilities.armPosesRight : bundle.capabilities.armPosesLeft;
-    const found = list.find((a) => a.id === code);
-    if (found) {
-      return {
-        pass: found.pass,
-        paths: found.layerPaths,
-        isSplit: Boolean(found.isSplit),
-        upperArmPath: found.upperArmPath,
-        forearmPath: found.forearmPath,
-        matchAngle: found.matchAngle,
-      };
-    }
   }
   const pass = code.charAt(0) === 'B' ? 'Behind' : 'Front';
   const files = ARM_POSE_FILES[pass][code.slice(2)] || [];
@@ -1447,6 +1436,11 @@ function drawRigScene(
     const hasOwnBehind =
       resolved.pass === 'Behind' &&
       resolved.paths.some((p) => bundle.nodes[`${pfx}/${p}`]?.provenance === 'own');
+    const armPoseInfo = (
+      side === 'Right'
+        ? bundle.capabilities.armPosesRight
+        : bundle.capabilities.armPosesLeft
+    ).find((p) => p.id === code);
     const armRule = resolveArmEffectiveRule(
       bundle.rigDefinition,
       s.ang,
@@ -1455,7 +1449,9 @@ function drawRigScene(
       resolved.pass,
       isBackView,
       hasOwnBehind,
-      resolved.upperArmPath
+      resolved.upperArmPath,
+      side,
+      armPoseInfo?.label
     );
 
     const drawUpperHere = armRule.resolvedUpperPass === pass;
@@ -1548,7 +1544,13 @@ function drawRigScene(
           bundle.rigDefinition,
           s.ang,
           foreKey,
-          resolved.upperArmPath
+          resolved.upperArmPath,
+          {
+            side,
+            armPoseId: code,
+            forearmPath: resolved.forearmPath,
+            label: armPoseInfo?.label,
+          }
         );
         const dynamicElbowRot =
           (side === 'Right' ? s.forearmRotR || 0 : s.forearmRotL || 0) +
