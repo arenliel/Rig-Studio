@@ -1,13 +1,22 @@
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_EXPRESSION, RIG_CONSTANTS } from '../rig/defaultProfiles';
-import { paintRigStage } from '../rig/renderer';
+import {
+  getAvailableAnglesFromCapabilities,
+  resolveArmPoseForIntent,
+  resolveBrowForBundle,
+  resolveEyeForBundle,
+  resolveRestMouthForBundle,
+  resolveSplitArmPoseId,
+} from '../rig/armResolver';
+import { DEFAULT_EXPRESSION } from '../rig/defaultProfiles';
+import { getCameraViewsForBundle, paintRigStage } from '../rig/renderer';
 import type {
   ArmPoseCode,
   CameraViewId,
   ExpressionState,
   HeadAngle,
   RigAssetBundle,
+  RigCapabilities,
   RigPoseProfile,
 } from '../types/rig';
 
@@ -148,6 +157,7 @@ interface SimEvalOptions {
   enableBreathing: boolean;
   has360Views: boolean;
   hasSplitArm: boolean;
+  capabilities: RigCapabilities;
 }
 
 interface SimFrameResult {
@@ -182,9 +192,24 @@ function evaluateSimFrame(
   base: ExpressionState,
   opts: SimEvalOptions
 ): SimFrameResult {
+  const caps = opts.capabilities;
+  const availableAngles = getAvailableAnglesFromCapabilities(caps);
+  const pickAng = (preferred: HeadAngle): HeadAngle =>
+    availableAngles.includes(preferred) ? preferred : availableAngles[0];
+  const rArm = (intent: 'rest' | 'palm' | 'point' | 'waist' | 'split'): ArmPoseCode =>
+    resolveArmPoseForIntent(caps, 'Right', intent);
+  const lArm = (intent: 'rest' | 'palm' | 'point' | 'waist' | 'split'): ArmPoseCode =>
+    resolveArmPoseForIntent(caps, 'Left', intent);
+  const eye = (st: string) => resolveEyeForBundle(caps, st);
+  const brow = (st: string) => resolveBrowForBundle(caps, st);
+  const restM = (st: string) => resolveRestMouthForBundle(caps, st);
+
   const cleanBase: ExpressionState = {
     ...DEFAULT_EXPRESSION,
     ...base,
+    ang: pickAng(base.ang),
+    armR: resolveArmPoseForIntent(caps, 'Right', 'rest', base.armR),
+    armL: resolveArmPoseForIntent(caps, 'Left', 'rest', base.armL),
     yaw: 0,
     pitch: 0,
     bodyTurn: 0,
@@ -220,11 +245,11 @@ function evaluateSimFrame(
     let eyeR = cleanBase.eyeR;
     let eyeL = cleanBase.eyeL;
     if (f === 44 || f === 48) {
-      eyeR = 'Upper-Closed';
-      eyeL = 'Upper-Closed';
+      eyeR = eye('Upper-Closed');
+      eyeL = eye('Upper-Closed');
     } else if (f >= 45 && f <= 47) {
-      eyeR = 'Closed';
-      eyeL = 'Closed';
+      eyeR = eye('Closed');
+      eyeL = eye('Closed');
     }
 
     const phaseLabel =
@@ -268,8 +293,8 @@ function evaluateSimFrame(
     let headSquashY = 1;
     let hairY = 0;
     let hairX = 0;
-    let armR: ArmPoseCode = 'B.rest';
-    let armL: ArmPoseCode = 'F.rest';
+    let armR: ArmPoseCode = rArm('rest');
+    let armL: ArmPoseCode = lArm('rest');
     let rotR = 0;
     let ghostPose: ArmPoseCode | undefined;
     let ghostAlpha = 0;
@@ -295,13 +320,13 @@ function evaluateSimFrame(
         headSquashY = lerp(1, 0.95, t);
         headSquashX = lerp(1, 1.05, t);
       }
-      armR = 'B.rest';
+      armR = rArm('rest');
       rotR = -7 * t;
       hairY = -0.35 * t;
-      eyeR = 'Tight-Closed';
-      eyeL = 'Tight-Closed';
-      browR = 'Downward';
-      browL = 'Downward';
+      eyeR = eye('Tight-Closed');
+      eyeL = eye('Tight-Closed');
+      browR = brow('Downward');
+      browL = brow('Downward');
       phaseLabel = opts.enableSquashStretch
         ? 'Anticipación comprimida (Squash conservando volumen)'
         : 'Anticipación hacia pose de salida';
@@ -318,18 +343,18 @@ function evaluateSimFrame(
         headSquashY = stretch;
         headSquashX = 1 / stretch;
       }
-      armR = f < 11 ? 'B.palm' : 'B.point';
-      armL = 'F.waist';
+      armR = f < 11 ? rArm('palm') : rArm('point');
+      armL = lArm('waist');
       rotR = f < 11 ? -14 : 6;
-      ghostPose = f < 11 ? 'B.rest' : 'B.palm';
+      ghostPose = f < 11 ? rArm('rest') : rArm('palm');
       ghostAlpha = opts.enableGhostTrail ? 0.34 : 0;
       hairY = 1.0;
       hairX = -0.85;
-      eyeR = 'Wide-Open';
-      eyeL = 'Wide-Open';
-      browR = 'Raised';
-      browL = 'Raised';
-      rest = 'Open-Jaw-Drop';
+      eyeR = eye('Wide-Open');
+      eyeL = eye('Wide-Open');
+      browR = brow('Raised');
+      browL = brow('Raised');
+      rest = restM('Open-Jaw-Drop');
       mouthMode = 'rest';
       if (opts.enableImpactFrame && f <= 12) {
         shakeX = (f % 2 === 0 ? 1 : -1) * (13 - f) * 3.5;
@@ -346,22 +371,22 @@ function evaluateSimFrame(
       bodyDy = -2 * (1 - t) + Math.abs(damp) * 2;
       hairY = damp * 0.9;
       hairX = -damp * 0.8;
-      armR = 'B.point';
-      armL = 'F.waist';
+      armR = rArm('point');
+      armL = lArm('waist');
       rotR = damp * 5;
-      eyeR = 'Open';
-      eyeL = 'Open';
-      browR = 'Raised';
-      browL = 'Raised';
-      rest = 'Smirk';
+      eyeR = eye('Open');
+      eyeL = eye('Open');
+      browR = brow('Raised');
+      browL = brow('Raised');
+      rest = restM('Smirk');
       phaseLabel = 'Overshoot y amortiguación de cabello en resorte';
     } else {
       yaw = 0.2;
       pitch = -0.1;
-      armR = 'B.point';
-      armL = 'F.waist';
-      browR = 'Raised';
-      rest = 'Smirk';
+      armR = rArm('point');
+      armL = lArm('waist');
+      browR = brow('Raised');
+      rest = restM('Smirk');
       phaseLabel = 'Lectura limpia de pose heroica';
     }
 
@@ -497,10 +522,10 @@ function evaluateSimFrame(
           headDy: arcDrop,
           hairX: (hairLagYaw - yaw) * 1.4,
           cloakX: (hairLagYaw - yaw) * 1.1,
-          browR: 'Downward',
-          browL: 'Downward',
+          browR: brow('Downward'),
+          browL: brow('Downward'),
           mouthMode: 'rest',
-          rest: 'Frown-Neutral',
+          rest: restM('Neutral'),
         },
         f,
         opts
@@ -608,18 +633,18 @@ function evaluateSimFrame(
       expr: applySecondaryLife(
         {
           ...cleanBase,
-          ang: isFront ? 'fr' : 'q3',
+          ang: pickAng(isFront ? 'fr' : 'q3'),
           yaw,
           bodyTurn,
           headDy: crossBell * 4.5,
           bodyDy: opts.includeBodyTurn ? crossBell * 3 : 0,
           hairX,
           cloakX: hairX * 0.9,
-          eyeR,
-          eyeL,
+          eyeR: eye(eyeR),
+          eyeL: eye(eyeL),
           legsMode: opts.includeBodyTurn ? (isFront ? 'front' : 'side') : cleanBase.legsMode,
-          armR: opts.includeBodyTurn ? (isFront ? 'B.rest' : 'B.point') : cleanBase.armR,
-          armL: opts.includeBodyTurn ? (isFront ? 'B.rest' : 'F.palm') : cleanBase.armL,
+          armR: opts.includeBodyTurn ? (isFront ? rArm('rest') : rArm('point')) : cleanBase.armR,
+          armL: opts.includeBodyTurn ? (isFront ? lArm('rest') : lArm('palm')) : cleanBase.armL,
           tsh,
         },
         f,
@@ -671,11 +696,11 @@ function evaluateSimFrame(
     }
 
     if (f === 14 || f === 16 || f === 29 || f === 31) {
-      eyeR = 'Upper-Closed';
-      eyeL = 'Upper-Closed';
+      eyeR = eye('Upper-Closed');
+      eyeL = eye('Upper-Closed');
     } else if (f === 15 || f === 30) {
-      eyeR = 'Closed';
-      eyeL = 'Closed';
+      eyeR = eye('Closed');
+      eyeL = eye('Closed');
     }
 
     const phaseLabel =
@@ -689,7 +714,7 @@ function evaluateSimFrame(
       expr: applySecondaryLife(
         {
           ...cleanBase,
-          ang,
+          ang: pickAng(ang),
           flipX,
           preserveMoleSide: opts.preserveMoleSide,
           yaw,
@@ -697,8 +722,8 @@ function evaluateSimFrame(
           eyeR,
           eyeL,
           legsMode: ang === 'fr' ? 'front' : 'side',
-          armR: ang === 'fr' ? 'B.rest' : 'B.palm',
-          armL: ang === 'fr' ? 'B.rest' : 'B.rest',
+          armR: ang === 'fr' ? rArm('rest') : rArm('palm'),
+          armL: ang === 'fr' ? lArm('rest') : lArm('rest'),
         },
         f,
         opts
@@ -714,21 +739,23 @@ function evaluateSimFrame(
 
   // 'armSmear' — Supports both 3-pose limited-2D smears AND split elbow/forearm smears when present in PSD!
   const isRight = opts.smearArmSide === 'Right';
-  const restPose: ArmPoseCode = opts.hasSplitArm
-    ? 'split:Front'
+  const sideKey = isRight ? 'Right' : 'Left';
+  const splitPoseId = opts.hasSplitArm ? resolveSplitArmPoseId(caps, sideKey) : null;
+  const restPose: ArmPoseCode = splitPoseId
+    ? splitPoseId
     : isRight
-      ? 'B.rest'
-      : 'F.rest';
-  const midPose: ArmPoseCode = opts.hasSplitArm
-    ? 'split:Front'
+      ? rArm('rest')
+      : lArm('rest');
+  const midPose: ArmPoseCode = splitPoseId
+    ? splitPoseId
     : isRight
-      ? 'B.palm'
-      : 'F.palm';
-  const targetPose: ArmPoseCode = opts.hasSplitArm
-    ? 'split:Front'
+      ? rArm('palm')
+      : lArm('palm');
+  const targetPose: ArmPoseCode = splitPoseId
+    ? splitPoseId
     : isRight
-      ? 'B.point'
-      : 'F.waist';
+      ? rArm('point')
+      : lArm('waist');
   const dir = isRight ? 1 : -1;
 
   let activePose: ArmPoseCode = restPose;
@@ -836,8 +863,8 @@ function evaluateSimFrame(
     expr: applySecondaryLife(
       {
         ...cleanBase,
-        armR: isRight ? activePose : 'B.rest',
-        armL: !isRight ? activePose : 'F.rest',
+        armR: isRight ? activePose : rArm('rest'),
+        armL: !isRight ? activePose : lArm('rest'),
         armOverrideR: isRight ? override : undefined,
         armOverrideL: !isRight ? override : undefined,
         bodyDy,
@@ -940,6 +967,7 @@ export function AnimationSimView({ bundle, profile, baseExpr }: AnimationSimView
         enableBreathing,
         has360Views,
         hasSplitArm,
+        capabilities: bundle.capabilities,
       }),
     [
       simId,
@@ -957,6 +985,7 @@ export function AnimationSimView({ bundle, profile, baseExpr }: AnimationSimView
       enableBreathing,
       has360Views,
       hasSplitArm,
+      bundle.capabilities,
     ]
   );
 
@@ -1070,7 +1099,7 @@ export function AnimationSimView({ bundle, profile, baseExpr }: AnimationSimView
                   : 'text-slate-400 hover:text-slate-100'
               }`}
             >
-              {RIG_CONSTANTS.views[vId].label}
+              {getCameraViewsForBundle(bundle)[vId].label}
             </button>
           ))}
         </div>

@@ -63,9 +63,20 @@ export function getPsdFolders(rawLayers: Record<string, RawLayerMeta>): string[]
   return Array.from(folderSet).sort((a, b) => a.localeCompare(b));
 }
 
+function isArmPassSegment(seg: string): boolean {
+  return (
+    /(?:^|-)(?:left|right)-arm-(?:front|behind|over|under)$/.test(seg) ||
+    /^arm-(?:left|right)-(?:front|behind|over|under)$/.test(seg)
+  );
+}
+
 export function detectViewFromNormalizedPath(normPath: string): RigLayerViewScope {
   const segments = normPath.split('/');
   const joined = segments.join('/');
+  const root = segments[0] || '';
+  if (root === 'shared' || root === 'compartido' || root === 'common' || root === 'global') {
+    return 'shared';
+  }
 
   if (
     segments.some(
@@ -77,9 +88,9 @@ export function detectViewFromNormalizedPath(normPath: string): RigLayerViewScop
         s === 'head-back3q' ||
         s === '3-4-back-head' ||
         s === 'back-3q' ||
-        s === 'back34'
-    ) ||
-    /-back-?3q$/.test(segments[segments.length - 1] || '')
+        s === 'back34' ||
+        /-back-?3q$/.test(s)
+    )
   ) {
     return 'back34';
   }
@@ -93,9 +104,9 @@ export function detectViewFromNormalizedPath(normPath: string): RigLayerViewScop
         s === 'head-back0' ||
         s === '0-back-head' ||
         s === 'back-0' ||
-        s === 'back0'
-    ) ||
-    /-back-?0$/.test(segments[segments.length - 1] || '')
+        s === 'back0' ||
+        /-back-?0$/.test(s)
+    )
   ) {
     return 'back0';
   }
@@ -109,9 +120,9 @@ export function detectViewFromNormalizedPath(normPath: string): RigLayerViewScop
         s === 'head-side' ||
         s === 'head-profile' ||
         s === 'profile-head' ||
-        s === 'side-head'
-    ) ||
-    /-(side|profile)$/.test(segments[segments.length - 1] || '')
+        s === 'side-head' ||
+        /-(side|profile)$/.test(s)
+    )
   ) {
     return 'profile';
   }
@@ -124,10 +135,10 @@ export function detectViewFromNormalizedPath(normPath: string): RigLayerViewScop
         s === 'head-3q' ||
         s === '3q-head' ||
         s === '3-4-head' ||
-        s === 'head-3-4'
+        s === 'head-3-4' ||
+        /-3q$/.test(s)
     ) ||
-    joined.includes('far-eye/') ||
-    /-3q$/.test(segments[segments.length - 1] || '')
+    joined.includes('far-eye/')
   ) {
     return 'q3';
   }
@@ -140,10 +151,10 @@ export function detectViewFromNormalizedPath(normPath: string): RigLayerViewScop
         s === 'head-front' ||
         s === 'front-head' ||
         s === '0-head' ||
-        s === 'head-0'
+        s === 'head-0' ||
+        (!isArmPassSegment(s) && /-front$/.test(s))
     ) ||
-    joined.includes('right-side/') ||
-    /-front$/.test(segments[segments.length - 1] || '')
+    joined.includes('right-side/')
   ) {
     return 'fr';
   }
@@ -160,8 +171,13 @@ export function parseLayerNomenclature(rawPath: string): ParsedLayerTokens {
 
   const view = detectViewFromNormalizedPath(norm);
 
+  // Perspective / Anatomical side (never force near/far into left/right)
   let side: RigSide | undefined;
-  if (allTokens.includes('left') || allTokens.includes('izq') || allTokens.includes('izquierda')) {
+  if (allTokens.includes('near') || allTokens.includes('cercano') || allTokens.includes('cercana')) {
+    side = 'near';
+  } else if (allTokens.includes('far') || allTokens.includes('lejano') || allTokens.includes('lejana')) {
+    side = 'far';
+  } else if (allTokens.includes('left') || allTokens.includes('izq') || allTokens.includes('izquierda')) {
     side = 'left';
   } else if (allTokens.includes('right') || allTokens.includes('der') || allTokens.includes('derecha')) {
     side = 'right';
@@ -171,35 +187,55 @@ export function parseLayerNomenclature(rawPath: string): ParsedLayerTokens {
     side = 'center';
   }
 
+  // Internal rig stacking order (Over/Under never changes with view or flip).
+  // Do NOT match view folders like "view-front/" or "head-front/" as "over".
+  const hasArmFrontFolder = parts.slice(0, -1).some((p) => isArmPassSegment(p) && p.endsWith('-front'));
+  const hasArmBehindFolder = parts.slice(0, -1).some((p) => isArmPassSegment(p) && (p.endsWith('-behind') || p.endsWith('-under')));
+
   let depth: RigDepth | undefined;
-  if (
-    allTokens.includes('over') ||
-    allTokens.includes('fore') ||
-    leaf === 'front-hair' ||
-    leaf === 'front-shirt' ||
-    norm.includes('-front/')
-  ) {
-    depth = 'over';
+  if (leafTokens.includes('shadow') || leafTokens.includes('sombra')) {
+    depth = 'shadow';
+  } else if (leafTokens.includes('line') || leafTokens.includes('linea') || leafTokens.includes('lineart')) {
+    depth = 'line';
+  } else if (leaf === 'base' || leaf === 'color' || leaf === 'fill' || leaf === 'relleno') {
+    depth = 'base';
   } else if (
     allTokens.includes('under') ||
     allTokens.includes('rear') ||
     leaf === 'back-hair' ||
     leaf === 'back-head' ||
     leaf === 'back-shirt' ||
-    norm.includes('-behind/')
+    hasArmBehindFolder
   ) {
     depth = 'under';
-  } else if (allTokens.includes('near')) {
-    depth = 'near';
-  } else if (allTokens.includes('far')) {
-    depth = 'far';
-  } else if (leaf === 'shadow' || allTokens.includes('shadow') || allTokens.includes('sombra')) {
-    depth = 'shadow';
-  } else if (leaf === 'line' || allTokens.includes('line') || allTokens.includes('linea')) {
-    depth = 'line';
-  } else if (leaf === 'base' || leaf === 'color') {
-    depth = 'base';
+  } else if (
+    allTokens.includes('over') ||
+    allTokens.includes('fore') ||
+    leaf === 'front-hair' ||
+    leaf === 'front-shirt' ||
+    hasArmFrontFolder
+  ) {
+    depth = 'over';
   }
+
+  const isFaceHair =
+    leaf === 'face-hair' ||
+    leaf === 'facehair' ||
+    leaf.includes('face-hair') ||
+    leaf.includes('vello-facial') ||
+    leafTokens.includes('stubble') ||
+    leafTokens.includes('beard') ||
+    leafTokens.includes('barba') ||
+    leafTokens.includes('mustache') ||
+    leafTokens.includes('bigote') ||
+    (allTokens.includes('face') && allTokens.includes('hair')) ||
+    (allTokens.includes('vello') && allTokens.includes('facial'));
+
+  const isMole =
+    leaf === 'mole' ||
+    leafTokens.includes('mole') ||
+    leafTokens.includes('lunar') ||
+    leaf.includes('birthmark');
 
   let role: RigRole = 'custom';
   let subRole: string | undefined;
@@ -207,6 +243,12 @@ export function parseLayerNomenclature(rawPath: string): ParsedLayerTokens {
 
   if (leaf.startsWith('head-base') || (parent === 'head-base' && depth === 'base')) {
     role = 'headBase';
+    confidence = 'exact';
+  } else if (isMole) {
+    role = 'mole';
+    confidence = 'exact';
+  } else if (isFaceHair) {
+    role = 'faceHair';
     confidence = 'exact';
   } else if (leaf.includes('middle-lock') || leaf.includes('hair-lock') || leaf.includes('mechon')) {
     role = 'middleLock';
@@ -226,10 +268,15 @@ export function parseLayerNomenclature(rawPath: string): ParsedLayerTokens {
     confidence = 'exact';
   } else if (allTokens.includes('ear') || allTokens.includes('oreja')) {
     role = 'ear';
-    if (!side && depth === 'near') side = 'left';
-    if (!side && depth === 'far') side = 'right';
     confidence = 'exact';
-  } else if (allTokens.includes('brow') || allTokens.includes('brows') || allTokens.includes('eyebrow') || allTokens.includes('eyebrows') || allTokens.includes('ceja') || allTokens.includes('cejas')) {
+  } else if (
+    allTokens.includes('brow') ||
+    allTokens.includes('brows') ||
+    allTokens.includes('eyebrow') ||
+    allTokens.includes('eyebrows') ||
+    allTokens.includes('ceja') ||
+    allTokens.includes('cejas')
+  ) {
     role = 'brow';
     confidence = 'exact';
   } else if (
@@ -252,12 +299,15 @@ export function parseLayerNomenclature(rawPath: string): ParsedLayerTokens {
   } else if (allTokens.includes('nose') || allTokens.includes('nariz')) {
     role = 'nose';
     confidence = 'exact';
-  } else if (allTokens.includes('mouth') || allTokens.includes('boca') || allTokens.includes('face-hair') || allTokens.includes('mole')) {
+  } else if (allTokens.includes('mouth') || allTokens.includes('boca')) {
     role = 'mouth';
-    if (leaf === 'mole') subRole = 'mole';
-    if (leaf === 'face-hair') subRole = 'face-hair';
     confidence = 'exact';
-  } else if (allTokens.includes('shirt') || allTokens.includes('camisa') || allTokens.includes('collar') || allTokens.includes('cuello-camisa')) {
+  } else if (
+    allTokens.includes('shirt') ||
+    allTokens.includes('camisa') ||
+    allTokens.includes('collar') ||
+    norm.includes('cuello-camisa')
+  ) {
     role = 'shirt';
     confidence = 'exact';
   } else if (allTokens.includes('neck') || allTokens.includes('cuello')) {
@@ -266,13 +316,21 @@ export function parseLayerNomenclature(rawPath: string): ParsedLayerTokens {
   } else if (allTokens.includes('torso') || allTokens.includes('chest')) {
     role = 'torso';
     confidence = 'exact';
-  } else if (allTokens.includes('upper-arm') || (allTokens.includes('upper') && allTokens.includes('arm'))) {
+  } else if (
+    norm.includes('upper-arm') ||
+    (allTokens.includes('upper') && allTokens.includes('arm'))
+  ) {
     role = 'upperArm';
     confidence = 'exact';
   } else if (allTokens.includes('forearm') || allTokens.includes('antebrazo')) {
     role = 'forearm';
     confidence = 'exact';
-  } else if (allTokens.includes('hand') || allTokens.includes('hands') || allTokens.includes('mano') || allTokens.includes('manos')) {
+  } else if (
+    allTokens.includes('hand') ||
+    allTokens.includes('hands') ||
+    allTokens.includes('mano') ||
+    allTokens.includes('manos')
+  ) {
     role = 'hand';
     confidence = 'exact';
   } else if (allTokens.includes('arm') || allTokens.includes('brazo')) {
@@ -281,10 +339,17 @@ export function parseLayerNomenclature(rawPath: string): ParsedLayerTokens {
   } else if (allTokens.includes('legs') || allTokens.includes('leg') || allTokens.includes('piernas')) {
     role = 'legs';
     confidence = 'exact';
-  } else if (allTokens.includes('reactions') || ['blush', 'forehead-shadow', 'sweat-drop', 'anger-vein'].includes(leaf)) {
+  } else if (
+    allTokens.includes('reactions') ||
+    ['blush', 'forehead-shadow', 'sweat-drop', 'anger-vein'].includes(leaf)
+  ) {
     role = 'reaction';
     confidence = 'exact';
-  } else if (allTokens.includes('secondary') || allTokens.includes('cloak') || leafTokens.includes('cape')) {
+  } else if (
+    allTokens.includes('secondary') ||
+    allTokens.includes('cloak') ||
+    leafTokens.includes('cape')
+  ) {
     role = 'secondary';
     confidence = 'exact';
   } else {
@@ -310,6 +375,8 @@ const ROLE_LABELS_ES: Record<RigRole, string> = {
   brow: 'Ceja',
   nose: 'Nariz',
   mouth: 'Boca',
+  mole: 'Lunar / Marca',
+  faceHair: 'Vello Facial',
   neck: 'Cuello',
   shirt: 'Cuello Camisa',
   torso: 'Torso',
@@ -341,9 +408,13 @@ export function formatParsedTokensLabel(tokens: ParsedLayerTokens): string {
         ? 'Izq'
         : tokens.side === 'right'
           ? 'Der'
-          : tokens.side === 'side'
-            ? 'Perfil'
-            : 'Centro'
+          : tokens.side === 'near'
+            ? 'Near'
+            : tokens.side === 'far'
+              ? 'Far'
+              : tokens.side === 'side'
+                ? 'Perfil'
+                : 'Centro'
     );
   }
   if (tokens.depth) {
@@ -367,20 +438,20 @@ export function detectViewsFromRawLayers(rawLayers: Record<string, RawLayerMeta>
 
 /**
  * Aliases for structural head/body slots under Standardized Flexible Nomenclature
- * (Shared/ + Head-Front/ + Head-3Q/ + Head-Side/ + Head-Back-3Q/ + Head-Back-0/)
- * as well as Aren legacy paths when remapping manually.
+ * (Shared/ + View-Front/ + View-3Q/ + View-Side/ + View-Back-3Q/ + View-Back-0/)
+ * as well as legacy Head-* / Aren paths when remapping manually.
  */
 export const SLOT_NOMENCLATURE_ALIASES: Record<string, string[]> = {
-  // 3/4 View (Aren internal prefix)
+  // 3/4 View (Aren internal prefix; official relative perspective: Ear-Near / Ear-Far)
   'Aren/Head-Base': ['view-3q/head-base', 'view-3q/head-base/color', 'view-3q/head-base/base', 'head-3q/head-base', 'head-3q/head-base/color', 'head-3q/head-base/base', 'head-3q/head-base-3q', '3q-head/head-base', '3-4-head/front-head/head-base', 'head-base-3q', 'cabeza-3q/base'],
   'Aren/Back-Hair': ['view-3q/hair-under', 'view-3q/hair-under/color', 'view-3q/hair-under/base', 'head-3q/hair-under', 'head-3q/hair-far', 'head-3q/back-hair', 'head-3q/back-head', '3-4-head/back-head', 'hair-under-3q', 'hair-far-3q', 'pelo-trasero-3q'],
   'Aren/Front-Hair': ['view-3q/hair-over', 'view-3q/hair-over/color', 'view-3q/hair-over/base', 'head-3q/hair-over', 'head-3q/hair-near', 'head-3q/front-hair', '3-4-head/front-head/front-hair', 'hair-over-3q', 'hair-near-3q', 'pelo-frontal-3q'],
   'Aren/Middle-Lock': ['view-3q/middle-lock', 'view-3q/middle-lock/color', 'view-3q/middle-lock/base', 'head-3q/middle-lock', 'head-3q/hair-lock', '3-4-head/front-head/middle-lock', 'middle-lock-3q', 'mechon-3q'],
-  'Aren/Left-Ear': ['view-3q/ear-left', 'view-3q/ear-left/color', 'view-3q/ear-left/base', 'head-3q/ear-left', 'head-3q/left-ear', 'head-3q/ear-near', '3-4-head/front-head/left-ear', 'ear-left-3q', 'oreja-izq-3q'],
-  'Aren/Right-Ear': ['view-3q/ear-right', 'view-3q/ear-right/color', 'view-3q/ear-right/base', 'head-3q/ear-right', 'head-3q/right-ear', 'head-3q/ear-far', '0-head/head-front/right-ear', 'ear-right-3q', 'oreja-der-3q'],
+  'Aren/Left-Ear': ['view-3q/ear-near', 'view-3q/ear-near/color', 'view-3q/ear-near/base', 'head-3q/ear-near', 'view-3q/ear-left', 'view-3q/ear-left/color', 'view-3q/ear-left/base', 'head-3q/ear-left', 'head-3q/left-ear', '3-4-head/front-head/left-ear', 'ear-near-3q', 'ear-left-3q', 'oreja-izq-3q'],
+  'Aren/Right-Ear': ['view-3q/ear-far', 'view-3q/ear-far/color', 'view-3q/ear-far/base', 'head-3q/ear-far', 'view-3q/ear-right', 'view-3q/ear-right/color', 'view-3q/ear-right/base', 'head-3q/ear-right', 'head-3q/right-ear', '0-head/head-front/right-ear', 'ear-far-3q', 'ear-right-3q', 'oreja-der-3q'],
   'Aren/Face/Nose': ['view-3q/nose', 'head-3q/nose', 'head-3q/nose-3q', '3-4-head/nose', 'nose-3q', 'nariz-3q', 'shared/nose', 'nose'],
-  'Aren/Mole': ['view-3q/mole', 'head-3q/mole', '3-4-head/mole', 'shared/mole', 'lunar'],
-  'Aren/Face/Resting-Mouth/Face-Hair': ['view-3q/face-hair', 'head-3q/face-hair', '3-4-head/face-hair', 'shared/face-hair'],
+  'Aren/Mole': ['view-3q/facial-features/mole', 'view-3q/mole', 'head-3q/mole', '3-4-head/mole', 'shared/facial-features/mole', 'shared/mole', 'lunar'],
+  'Aren/Face/Resting-Mouth/Face-Hair': ['view-3q/facial-features/face-hair', 'view-3q/face-hair', 'head-3q/face-hair', '3-4-head/face-hair', 'shared/facial-features/face-hair', 'shared/face-hair'],
   'Aren/Neck/Base/Color': ['view-3q/neck/color', 'view-3q/neck/base', 'head-3q/neck/color', 'head-3q/neck/base', 'shared/neck/color', 'shared/neck/base', '3-4-head/neck/base/color', 'neck/color', 'neck/base', 'cuello/color'],
   'Aren/Neck/Base/Shadow': ['view-3q/neck/shadow', 'head-3q/neck/shadow', 'shared/neck/shadow', '3-4-head/neck/base/shadow', 'neck/shadow', 'cuello/sombra'],
   'Aren/Neck/Base/Line': ['view-3q/neck/line', 'head-3q/neck/line', 'shared/neck/line', '3-4-head/neck/line', 'neck/line', 'cuello/linea'],
@@ -389,7 +460,7 @@ export const SLOT_NOMENCLATURE_ALIASES: Record<string, string[]> = {
   'Aren/Body/Torso/Base': ['view-3q/torso/base', 'view-3q/torso/color', 'view-3q/torso', 'head-3q/torso/base', 'head-3q/torso/color', 'head-3q/torso'],
   'Aren/Body/Torso/Shadow': ['view-3q/torso/shadow', 'head-3q/torso/shadow'],
   'Aren/Body/Torso/Line': ['view-3q/torso/line', 'head-3q/torso/line'],
-  'Aren/Body/Legs-S': ['view-3q/legs', 'view-3q/legs/color', 'view-3q/legs/base', 'view-3q/legs-3q', 'head-3q/legs'],
+  'Aren/Body/Legs-S': ['view-3q/legs', 'view-3q/legs/color', 'view-3q/legs/base', 'view-3q/legs-3q', 'view-3q/legs-3q/color', 'view-3q/legs-3q/base', 'head-3q/legs', 'head-3q/legs-3q'],
 
   // Front (0) View
   'Frt/Head-Base': ['view-front/head-base', 'view-front/head-base/color', 'view-front/head-base/base', 'head-front/head-base', 'head-front/head-base/color', 'head-front/head-base/base', 'front-head/head-base', '0-head/head-front/head-base', 'head-base-front', 'cabeza-frontal/base'],
@@ -399,8 +470,8 @@ export const SLOT_NOMENCLATURE_ALIASES: Record<string, string[]> = {
   'Frt/Left-Ear': ['view-front/ear-left', 'view-front/ear-left/color', 'view-front/ear-left/base', 'head-front/ear-left', 'head-front/left-ear', '0-head/head-front/left-ear', 'ear-left-front', 'oreja-izq-frontal'],
   'Frt/Right-Ear': ['view-front/ear-right', 'view-front/ear-right/color', 'view-front/ear-right/base', 'head-front/ear-right', 'head-front/right-ear', '0-head/head-front/right-ear', 'ear-right-front', 'oreja-der-frontal'],
   'Frt/Face/Nose': ['view-front/nose', 'head-front/nose', 'head-front/nose-front', '0-head/nose', 'nose-front', 'nariz-frontal', 'shared/nose', 'nose'],
-  'Frt/Mole': ['view-front/mole', 'head-front/mole', '0-head/mole', 'shared/mole'],
-  'Frt/Face/Resting-Mouth/Face-Hair': ['view-front/face-hair', 'head-front/face-hair', '0-head/face-hair', 'shared/face-hair'],
+  'Frt/Mole': ['view-front/facial-features/mole', 'view-front/mole', 'head-front/mole', '0-head/mole', 'shared/facial-features/mole', 'shared/mole'],
+  'Frt/Face/Resting-Mouth/Face-Hair': ['view-front/facial-features/face-hair', 'view-front/face-hair', 'head-front/face-hair', '0-head/face-hair', 'shared/facial-features/face-hair', 'shared/face-hair'],
   'Frt/Neck/Base/Color': ['view-front/neck/color', 'view-front/neck/base', 'head-front/neck/color', 'head-front/neck/base', 'shared/neck/color', 'shared/neck/base', '0-head/neck/base/color', 'neck/color', 'neck/base'],
   'Frt/Neck/Base/Shadow': ['view-front/neck/shadow', 'head-front/neck/shadow', 'shared/neck/shadow', '0-head/neck/base/shadow', 'neck/shadow'],
   'Frt/Neck/Base/Line': ['view-front/neck/line', 'head-front/neck/line', 'shared/neck/line', '0-head/neck/line', 'neck/line'],
@@ -409,7 +480,7 @@ export const SLOT_NOMENCLATURE_ALIASES: Record<string, string[]> = {
   'Frt/Body/Torso/Base': ['view-front/torso/base', 'view-front/torso/color', 'view-front/torso', 'head-front/torso/base', 'head-front/torso/color', 'head-front/torso'],
   'Frt/Body/Torso/Shadow': ['view-front/torso/shadow', 'head-front/torso/shadow'],
   'Frt/Body/Torso/Line': ['view-front/torso/line', 'head-front/torso/line'],
-  'Frt/Body/Legs-F': ['view-front/legs', 'view-front/legs/color', 'view-front/legs/base', 'view-front/legs-front', 'head-front/legs'],
+  'Frt/Body/Legs-F': ['view-front/legs', 'view-front/legs/color', 'view-front/legs/base', 'view-front/legs-front', 'view-front/legs-front/color', 'view-front/legs-front/base', 'head-front/legs', 'head-front/legs-front'],
 
   // Profile (90) View
   'Prof/Head-Base': ['view-side/head-base', 'view-side/head-base/color', 'view-side/head-base/base', 'head-side/head-base', 'head-profile/head-base', 'profile-head/front-head/head-base', 'head-base-side'],
@@ -430,7 +501,7 @@ export const SLOT_NOMENCLATURE_ALIASES: Record<string, string[]> = {
   'Prof/Body/Torso/Base': ['view-side/torso/base', 'view-side/torso/color', 'view-side/torso', 'head-side/torso/base', 'head-side/torso'],
   'Prof/Body/Torso/Shadow': ['view-side/torso/shadow', 'head-side/torso/shadow'],
   'Prof/Body/Torso/Line': ['view-side/torso/line', 'head-side/torso/line'],
-  'Prof/Body/Legs-Side': ['view-side/legs', 'view-side/legs/color', 'view-side/legs/base', 'view-side/legs-side', 'head-side/legs'],
+  'Prof/Body/Legs-Side': ['view-side/legs', 'view-side/legs/color', 'view-side/legs/base', 'view-side/legs-side', 'view-side/legs-side/color', 'view-side/legs-side/base', 'head-side/legs', 'head-side/legs-side'],
 
   // Back 3/4 & Back 0 Views
   'Back34/Head-Base': ['view-back-3q/head-base', 'view-back-3q/head-base/color', 'view-back-3q/head-base/base', 'head-back-3q/head-base', 'head-back3q/head-base', '3-4-back-head/head-back/head-base'],
@@ -446,7 +517,7 @@ export const SLOT_NOMENCLATURE_ALIASES: Record<string, string[]> = {
   'Back34/Body/Torso/Base': ['view-back-3q/torso/base', 'view-back-3q/torso/color', 'view-back-3q/torso', 'head-back-3q/torso/base', 'head-back-3q/torso'],
   'Back34/Body/Torso/Shadow': ['view-back-3q/torso/shadow', 'head-back-3q/torso/shadow'],
   'Back34/Body/Torso/Line': ['view-back-3q/torso/line', 'head-back-3q/torso/line'],
-  'Back34/Body/Legs-Back-3Q': ['view-back-3q/legs', 'view-back-3q/legs/color', 'view-back-3q/legs/base', 'head-back-3q/legs'],
+  'Back34/Body/Legs-Back-3Q': ['view-back-3q/legs', 'view-back-3q/legs/color', 'view-back-3q/legs/base', 'view-back-3q/legs-back-3q', 'view-back-3q/legs-back-3q/color', 'view-back-3q/legs-back-3q/base', 'head-back-3q/legs'],
 
   'Back0/Head-Base': ['view-back-0/head-base', 'view-back-0/head-base/color', 'view-back-0/head-base/base', 'head-back-0/head-base', 'head-back0/head-base', '0-back-head/head-back/head-base'],
   'Back0/Back-Hair': ['view-back-0/hair-under', 'view-back-0/hair-under/color', 'view-back-0/hair-under/base', 'head-back-0/hair-under', 'head-back0/hair-far', '0-back-head/back-head'],
@@ -461,13 +532,13 @@ export const SLOT_NOMENCLATURE_ALIASES: Record<string, string[]> = {
   'Back0/Body/Torso/Base': ['view-back-0/torso/base', 'view-back-0/torso/color', 'view-back-0/torso', 'head-back-0/torso/base', 'head-back-0/torso'],
   'Back0/Body/Torso/Shadow': ['view-back-0/torso/shadow', 'head-back-0/torso/shadow'],
   'Back0/Body/Torso/Line': ['view-back-0/torso/line', 'head-back-0/torso/line'],
-  'Back0/Body/Legs-Back-0': ['view-back-0/legs', 'view-back-0/legs/color', 'view-back-0/legs/base', 'head-back-0/legs'],
+  'Back0/Body/Legs-Back-0': ['view-back-0/legs', 'view-back-0/legs/color', 'view-back-0/legs/base', 'view-back-0/legs-back-0', 'view-back-0/legs-back-0/color', 'view-back-0/legs-back-0/base', 'head-back-0/legs'],
 
   // Shared Body (Torso + Explicit Legs)
   'Body/Torso/Base': ['shared/torso/base', 'shared/torso/color', 'shared/torso', 'torso/base', 'torso/color', 'body/torso/base', 'torso', 'cuerpo/torso'],
   'Body/Torso/Shadow': ['shared/torso/shadow', 'torso/shadow', 'body/torso/shadow', 'torso-shadow'],
   'Body/Torso/Line': ['shared/torso/line', 'torso/line', 'body/torso/line', 'torso-line'],
-  'Body/Legs-F': ['shared/legs-front/color', 'shared/legs-front/base', 'shared/legs-front', 'legs-front', 'legs-front-view', 'body/legs-front', 'piernas-frontal', 'legs'],
+  'Body/Legs-F': ['shared/legs-front/color', 'shared/legs-front/base', 'shared/legs-front', 'shared/legs/color', 'shared/legs/base', 'shared/legs', 'legs-front', 'legs-front-view', 'body/legs-front', 'piernas-frontal', 'legs/color', 'legs/base', 'legs'],
   'Body/Legs-S': ['shared/legs-3q/color', 'shared/legs-3q/base', 'shared/legs-3q', 'legs-3q', 'body/legs-3q', 'piernas-3q'],
   'Body/Legs-Side': ['shared/legs-side/color', 'shared/legs-side/base', 'shared/legs-side', 'legs-side', 'legs-side-view', 'legs-90', 'body/legs-side', 'piernas-perfil', 'piernas-lado'],
   'Body/Legs-Back-3Q': ['shared/legs-back-3q/color', 'shared/legs-back-3q/base', 'shared/legs-back-3q', 'legs-back-3q'],
@@ -500,7 +571,7 @@ const MOUTH_CHART_ALIASES: Array<{ chart: MouthChartId; tokens: string[] }> = [
 export function matchMouthChartName(folderName: string): MouthChartId | null {
   const norm = normalizeToken(folderName);
   for (const entry of MOUTH_CHART_ALIASES) {
-    if (entry.tokens.some((t) => norm === t || norm.includes(t))) {
+    if (entry.tokens.some((t) => norm === t || (t.includes('chart') && norm.includes(t)))) {
       return entry.chart;
     }
   }
@@ -522,13 +593,25 @@ const EYE_STATE_CANONICAL_ORDER = [
 
 export function isClosedEyeStateName(stateName: string): boolean {
   const n = normalizeToken(stateName);
+  if (
+    n.includes('upper-closed') ||
+    n.includes('upperclosed') ||
+    n.includes('semi-closed') ||
+    n.includes('half-closed') ||
+    n.includes('lower-lifted') ||
+    n.includes('entrecerrad')
+  ) {
+    return false;
+  }
   return (
     n === 'closed' ||
     n === 'softly-closed' ||
     n === 'tight-closed' ||
-    n.includes('closed') ||
-    n.includes('cerrad') ||
-    n === 'blink'
+    n === 'blink' ||
+    n === 'cerrado' ||
+    n === 'cerrados' ||
+    (n.includes('closed') && !n.includes('upper') && !n.includes('semi') && !n.includes('half')) ||
+    n.includes('cerrad')
   );
 }
 
@@ -593,6 +676,20 @@ export function scanMouthFolder(
         });
         continue;
       }
+      // Dynamic custom mouth charts (e.g. Teeth, Wide-Open, Downward):
+      // any subfolder containing mouth frames is kept under its own folder name.
+      const cleanChartName = groupName.trim();
+      if (cleanChartName) {
+        const isSingleLetter = /^[A-Ha-h]$/.test(leaf.trim());
+        results.push({
+          kind: 'chart',
+          chart: cleanChartName,
+          key: isSingleLetter ? leaf.trim().toUpperCase() : leaf.trim(),
+          label: `${cleanChartName} · ${leaf.trim()}`,
+          rawPath: layer.path,
+        });
+        continue;
+      }
     }
 
     // Flat mouth layers directly in the folder: check if single letter A-H or resting expression
@@ -630,18 +727,46 @@ export function scanEyeFolder(
   const byState = new Map<string, RawLayerMeta[]>();
   for (const layer of entries) {
     const rel = layer.path.slice(prefix.length);
-    const top = rel.split('/')[0];
+    const parts = rel.split('/');
+    const top = parts[0];
     // Skip tears or brow layers if user pointed to a shared eye/brow folder
     const nt = normalizeToken(top);
-    if (nt === 'tear' || nt === 'tears' || nt === 'small-tear' || nt === 'small-tears' || nt === 'eyebrow' || nt === 'eyebrows' || nt === 'brow' || nt === 'brows') {
+    if (
+      nt === 'tear' ||
+      nt === 'tears' ||
+      nt === 'small-tear' ||
+      nt === 'small-tears' ||
+      nt === 'eyebrow' ||
+      nt === 'eyebrows' ||
+      nt === 'brow' ||
+      nt === 'brows'
+    ) {
       continue;
     }
+
+    // Rescue nested variants inside Closed/ container (e.g. Closed/Softly-Closed, Closed/Tight-Closed, Closed/Softly-Closed/Eyelids)
+    const isClosedContainer =
+      nt === 'closed' || nt === 'closed-eyes' || nt === 'cerrado' || nt === 'cerrados';
+    if (isClosedContainer && parts.length >= 2) {
+      const subName = parts[1];
+      const subRole = classifyEyeChildRole(subName);
+      if (subRole === 'other') {
+        const subKey = subName;
+        byState.set(subKey, [...(byState.get(subKey) || []), layer]);
+        continue;
+      }
+    }
+
     byState.set(top, [...(byState.get(top) || []), layer]);
   }
 
   const variants: DiscoveredEyeVariant[] = [];
   for (const [stateName, layers] of byState.entries()) {
-    if (layers.length === 1 && layers[0].path === `${prefix}${stateName}`) {
+    const directFlatMatch =
+      layers.length === 1 &&
+      (layers[0].path === `${prefix}${stateName}` ||
+        layers[0].path.endsWith(`/${stateName}`));
+    if (directFlatMatch) {
       variants.push({
         stateName,
         isClosed: isClosedEyeStateName(stateName),
@@ -715,6 +840,14 @@ function isTripletLeafName(name: string): 'base' | 'shadow' | 'line' | null {
   return null;
 }
 
+export function extractArmAngleToken(name: string): string | undefined {
+  const m = /(\d+(?:\.\d+)?)\s*°/.exec(name);
+  if (m) return `${m[1]}°`;
+  const deg = /(\d+(?:\.\d+)?)\s*deg\b/i.exec(name);
+  if (deg) return `${deg[1]}°`;
+  return undefined;
+}
+
 export function scanSimpleFolder(
   rawLayers: Record<string, RawLayerMeta>,
   folderPath: string
@@ -724,29 +857,42 @@ export function scanSimpleFolder(
     .filter((l) => l.path.startsWith(prefix))
     .sort((a, b) => a.zIndex - b.zIndex);
 
-  // Group direct/nested triplet folders like "Resting-Down-0°/[Color, Shadow, Line]" into 1 variant
-  const byTop = new Map<string, RawLayerMeta[]>();
+  // Group direct/nested triplet folders like "Resting-Down-0°/[Color, Shadow, Line]"
+  // or "Upper-Arm/75°/[Color, Shadow, Line]" into 1 variant
+  const byParent = new Map<string, RawLayerMeta[]>();
+  const flatLeaves: Array<{ rel: string; layer: RawLayerMeta }> = [];
+
   for (const l of entries) {
     const rel = l.path.slice(prefix.length);
-    const top = rel.split('/')[0];
-    byTop.set(top, [...(byTop.get(top) || []), l]);
+    const lastSlash = rel.lastIndexOf('/');
+    if (lastSlash === -1) {
+      flatLeaves.push({ rel, layer: l });
+    } else {
+      const parentRel = rel.slice(0, lastSlash);
+      byParent.set(parentRel, [...(byParent.get(parentRel) || []), l]);
+    }
   }
 
   const results: DiscoveredSimpleVariant[] = [];
-  for (const [topKey, list] of byTop.entries()) {
-    const hasNested = list.some((l) => l.path.slice(prefix.length).includes('/'));
-    if (hasNested) {
-      const tripletRoles = list.map((l) => ({ l, role: isTripletLeafName(l.name) }));
-      const baseEntry = tripletRoles.find((r) => r.role === 'base')?.l;
-      const allTripletLeaves = tripletRoles.every((r) => r.role !== null);
-      if (baseEntry && allTripletLeaves) {
-        results.push({
-          key: topKey,
-          label: topKey,
-          rawPath: baseEntry.path,
-        });
-        continue;
-      }
+  for (const { rel, layer } of flatLeaves) {
+    results.push({
+      key: rel,
+      label: rel,
+      rawPath: layer.path,
+    });
+  }
+
+  for (const [parentRel, list] of byParent.entries()) {
+    const tripletRoles = list.map((l) => ({ l, role: isTripletLeafName(l.name) }));
+    const baseEntry = tripletRoles.find((r) => r.role === 'base')?.l;
+    const allTripletLeaves = tripletRoles.every((r) => r.role !== null);
+    if (baseEntry && allTripletLeaves) {
+      results.push({
+        key: parentRel,
+        label: parentRel,
+        rawPath: baseEntry.path,
+      });
+      continue;
     }
     for (const l of list) {
       const rel = l.path.slice(prefix.length);
@@ -812,9 +958,20 @@ function detectVariantFoldersInScope(
       [(n) => n.endsWith('/mouth') || n.endsWith('/bocas') || n.includes('mouth-charts')]
     ),
     eyesLeftFolder: findFolder(
-      ['shared/eye-left', 'eye-left', 'eyes-left', 'left-side/eye', 'ojos-izq', 'ojo-izq'],
+      [
+        'eye-near',
+        'eyes-near',
+        'shared/eye-left',
+        'eye-left',
+        'eyes-left',
+        'left-side/eye',
+        'ojos-izq',
+        'ojo-izq',
+      ],
       [
         (n) =>
+          n.endsWith('/eye-near') ||
+          n.endsWith('/eyes-near') ||
           n.endsWith('/eye-left') ||
           n.endsWith('/eyes-left') ||
           (n.includes('left') && n.endsWith('/eye')),
@@ -822,6 +979,8 @@ function detectVariantFoldersInScope(
     ),
     eyesRightFolder: findFolder(
       [
+        'eye-far',
+        'eyes-far',
         'shared/eye-right',
         'eye-right',
         'eyes-right',
@@ -832,6 +991,8 @@ function detectVariantFoldersInScope(
       ],
       [
         (n) =>
+          n.endsWith('/eye-far') ||
+          n.endsWith('/eyes-far') ||
           n.endsWith('/eye-right') ||
           n.endsWith('/eyes-right') ||
           n.endsWith('far-eye/eyes') ||
@@ -840,6 +1001,8 @@ function detectVariantFoldersInScope(
     ),
     browsLeftFolder: findFolder(
       [
+        'brow-near',
+        'brows-near',
         'shared/brow-left',
         'brow-left',
         'brows-left',
@@ -849,6 +1012,8 @@ function detectVariantFoldersInScope(
       ],
       [
         (n) =>
+          n.endsWith('/brow-near') ||
+          n.endsWith('/brows-near') ||
           n.endsWith('/brow-left') ||
           n.endsWith('/brows-left') ||
           (n.includes('left') && (n.endsWith('/brow') || n.endsWith('/eyebrow'))),
@@ -856,6 +1021,8 @@ function detectVariantFoldersInScope(
     ),
     browsRightFolder: findFolder(
       [
+        'brow-far',
+        'brows-far',
         'shared/brow-right',
         'brow-right',
         'brows-right',
@@ -866,6 +1033,8 @@ function detectVariantFoldersInScope(
       ],
       [
         (n) =>
+          n.endsWith('/brow-far') ||
+          n.endsWith('/brows-far') ||
           n.endsWith('/brow-right') ||
           n.endsWith('/brows-right') ||
           n.endsWith('far-eye/eyebrows') ||
@@ -936,6 +1105,10 @@ function detectVariantFoldersInScope(
       [
         'shared/hands-left',
         'hands-left',
+        'shared/arm-left-over/hands',
+        'shared/arm-left-under/hands',
+        'arm-left-over/hands',
+        'arm-left-under/hands',
         'shared/arm-left-split/hands',
         'left-arm-split/hands',
         'manos-izq',
@@ -946,6 +1119,10 @@ function detectVariantFoldersInScope(
       [
         'shared/hands-right',
         'hands-right',
+        'shared/arm-right-over/hands',
+        'shared/arm-right-under/hands',
+        'arm-right-over/hands',
+        'arm-right-under/hands',
         'shared/arm-right-split/hands',
         'right-arm-split/hands',
         'manos-der',
@@ -990,4 +1167,62 @@ export function autoDetectVariantFoldersByView(
   }
 
   return { shared, byView };
+}
+
+export type RefAnchorTarget =
+  | 'eyeLeft'
+  | 'eyeRight'
+  | 'browLeft'
+  | 'browRight'
+  | 'mouth'
+  | 'nose'
+  | 'mole'
+  | 'faceHair';
+
+export interface ParsedRefAnchor {
+  view: HeadAngle;
+  target: RefAnchorTarget;
+}
+
+/**
+ * Recognizes flattened reference locator layers like:
+ * - View-3Q/Ref-Shared-Eye-Left  (or Ref-Eye-Near)
+ * - View-3Q/Ref-Shared-Eye-Right (or Ref-Eye-Far)
+ * - View-3Q/Ref-Shared-Brow-Left (or Ref-Brow-Near)
+ * - View-3Q/Ref-Mouth            (or Ref-Shared-Mouth)
+ * - View-Front/Ref-Nose, etc.
+ * Their pixels are never drawn; only their bounding center is used to offset
+ * the inherited Shared/ group inside that specific view.
+ */
+export function parseRefAnchorLayer(rawPath: string): ParsedRefAnchor | null {
+  const parts = rawPath.split('/');
+  if (parts.length < 2) return null;
+  const leafNorm = normalizeToken(parts[parts.length - 1]);
+  if (!leafNorm.startsWith('ref-')) return null;
+
+  const view = detectViewFromNormalizedPath(normalizeToken(parts.slice(0, -1).join('/')));
+  if (!view || view === 'shared' || view === 'back34' || view === 'back0') return null;
+
+  const body = leafNorm.slice(4).replace(/^shared-/, '');
+  let target: RefAnchorTarget | null = null;
+  if (/^(eye|eyes)-(left|near|side)$/.test(body) || body === 'eye') {
+    target = 'eyeLeft';
+  } else if (/^(eye|eyes)-(right|far)$/.test(body)) {
+    target = 'eyeRight';
+  } else if (/^(brow|brows|eyebrow|eyebrows)-(left|near|side)$/.test(body) || body === 'brow' || body === 'eyebrow') {
+    target = 'browLeft';
+  } else if (/^(brow|brows|eyebrow|eyebrows)-(right|far)$/.test(body)) {
+    target = 'browRight';
+  } else if (body.includes('mouth') || body.includes('boca')) {
+    target = 'mouth';
+  } else if (body.includes('nose') || body.includes('nariz')) {
+    target = 'nose';
+  } else if (body.includes('mole') || body.includes('lunar')) {
+    target = 'mole';
+  } else if (body.includes('face-hair') || body.includes('beard') || body.includes('mustache')) {
+    target = 'faceHair';
+  }
+
+  if (!target) return null;
+  return { view, target };
 }

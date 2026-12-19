@@ -1,0 +1,764 @@
+import type {
+  ArmElbowOrder,
+  ArmForearmLinkRule,
+  ArmPoseSegmentRule,
+  BodyPoseCategory,
+  BodyPosePreset,
+  BodyPoseViewOverride,
+  CharacterView,
+  DiscoveredArmPose,
+  ExpressionState,
+  HeadAngle,
+  RigCapabilities,
+  RigDefinition,
+} from '../types/rig';
+
+export type ArmSemanticIntent = 'rest' | 'palm' | 'point' | 'waist' | 'split';
+
+const INTENT_LEGACY_ID: Record<'Right' | 'Left', Record<Exclude<ArmSemanticIntent, 'split'>, string>> = {
+  Right: {
+    rest: 'B.rest',
+    palm: 'B.palm',
+    point: 'B.point',
+    waist: 'F.waist',
+  },
+  Left: {
+    rest: 'F.rest',
+    palm: 'F.palm',
+    point: 'B.point',
+    waist: 'F.waist',
+  },
+};
+
+const INTENT_KEYWORDS: Record<Exclude<ArmSemanticIntent, 'split'>, RegExp> = {
+  rest: /(rest|descanso|down|0°|0deg|\b0\b|neutral|relaxed|relax|idle)/i,
+  palm: /(palm|palma|open|45°|45deg|bent-45|present|wave)/i,
+  point: /(point|señal|seña|raise|up|75°|75deg|135°|135deg|90°)/i,
+  waist: /(waist|cintura|hip|cadera|on-waist|chest|pecho|crossed|cruz)/i,
+};
+
+function getArmList(caps: RigCapabilities | undefined, side: 'Right' | 'Left'): DiscoveredArmPose[] {
+  if (!caps) return [];
+  return side === 'Right' ? caps.armPosesRight : caps.armPosesLeft;
+}
+
+export function isSplitArmPose(
+  caps: RigCapabilities | undefined,
+  side: 'Right' | 'Left',
+  code: string | undefined
+): boolean {
+  if (!code) return false;
+  if (code.startsWith('split:')) return true;
+  return Boolean(getArmList(caps, side).find((p) => p.id === code)?.isSplit);
+}
+
+/**
+ * Returns the best articulated (split) arm pose ID available on the rig,
+ * preferring the currently selected pose if it is already articulated,
+ * or matching the requested pass ('Front' | 'Behind').
+ */
+export function resolveSplitArmPoseId(
+  caps: RigCapabilities | undefined,
+  side: 'Right' | 'Left',
+  currentCode?: string,
+  preferredPass: 'Front' | 'Behind' = 'Front'
+): string | null {
+  const list = getArmList(caps, side);
+  if (currentCode) {
+    const cur = list.find((p) => p.id === currentCode);
+    if (cur?.isSplit) return cur.id;
+  }
+  const splitPoses = list.filter((p) => Boolean(p.isSplit));
+  if (splitPoses.length === 0) return null;
+  return (
+    splitPoses.find((p) => p.pass === preferredPass)?.id ||
+    splitPoses[0].id
+  );
+}
+
+/**
+ * Resolves a semantic arm intent ('rest' | 'palm' | 'point' | 'waist' | 'split')
+ * against the active rig's real discovered poses (canonical, ext:*, or split:*).
+ */
+export function resolveArmPoseForIntent(
+  caps: RigCapabilities | undefined,
+  side: 'Right' | 'Left',
+  intent: ArmSemanticIntent,
+  fallbackId?: string
+): string {
+  const list = getArmList(caps, side);
+  const legacyDefault =
+    intent === 'split' ? 'split:Front' : INTENT_LEGACY_ID[side][intent];
+
+  if (list.length === 0) {
+    return fallbackId || legacyDefault;
+  }
+
+  if (intent === 'split') {
+    return resolveSplitArmPoseId(caps, side, fallbackId) || list[0].id;
+  }
+
+  // 1. Exact canonical legacy ID if present in this rig
+  const canonicalId = INTENT_LEGACY_ID[side][intent];
+  if (list.some((p) => p.id === canonicalId)) {
+    return canonicalId;
+  }
+
+  // 2. Semantic match across unified Full/ext/split pose IDs & labels
+  const preferredPass: 'Behind' | 'Front' =
+    canonicalId.startsWith('B.') ? 'Behind' : 'Front';
+  const rx = INTENT_KEYWORDS[intent];
+
+  const byPassAndKeyword = list.find(
+    (p) => p.pass === preferredPass && rx.test(`${p.id} ${p.label}`)
+  );
+  if (byPassAndKeyword) return byPassAndKeyword.id;
+
+  const byKeyword = list.find((p) => rx.test(`${p.id} ${p.label}`));
+  if (byKeyword) return byKeyword.id;
+
+  // 3. Fallback to any pose on the preferred pass, then first available pose
+  const byPass = list.find((p) => p.pass === preferredPass);
+  if (byPass) return byPass.id;
+
+  return list[0].id;
+}
+
+/**
+ * Resolves any requested arm pose ID (exact or legacy B.rest/F.palm/B.point/F.waist/split:Front)
+ * to a pose ID that actually exists in the rig's capabilities.
+ */
+export function resolveArmPoseId(
+  caps: RigCapabilities | undefined,
+  side: 'Right' | 'Left',
+  requestedId: string | undefined
+): string {
+  const list = getArmList(caps, side);
+  if (!requestedId) {
+    return list[0]?.id || (side === 'Right' ? 'B.rest' : 'F.rest');
+  }
+  if (list.length === 0) return requestedId;
+  if (list.some((p) => p.id === requestedId)) return requestedId;
+
+  if (requestedId === 'split:Front' || requestedId.startsWith('split:')) {
+    const preferredPass = requestedId.startsWith('split:Behind') ? 'Behind' : 'Front';
+    return resolveSplitArmPoseId(caps, side, undefined, preferredPass) || list[0].id;
+  }
+
+  const lower = requestedId.toLowerCase();
+  if (lower.endsWith('.rest') || lower.includes('rest')) {
+    return resolveArmPoseForIntent(caps, side, 'rest', requestedId);
+  }
+  if (lower.endsWith('.palm') || lower.includes('palm')) {
+    return resolveArmPoseForIntent(caps, side, 'palm', requestedId);
+  }
+  if (lower.endsWith('.point') || lower.includes('point')) {
+    return resolveArmPoseForIntent(caps, side, 'point', requestedId);
+  }
+  if (lower.endsWith('.waist') || lower.includes('waist')) {
+    return resolveArmPoseForIntent(caps, side, 'waist', requestedId);
+  }
+
+  return list[0].id;
+}
+
+export function resolveEyeForBundle(
+  caps: RigCapabilities | undefined,
+  requested: string | undefined
+): string {
+  if (!caps || caps.eyeStates.length === 0) return requested || 'Open';
+  if (requested && caps.eyeStates.includes(requested)) return requested;
+  const closedSet = new Set([
+    'Closed',
+    'Softly-Closed',
+    'Tight-Closed',
+    'Blink',
+    ...caps.closedEyeStates,
+  ]);
+  if (requested && closedSet.has(requested) && caps.closedEyeStates.length > 0) {
+    return caps.closedEyeStates[0];
+  }
+  return (
+    caps.eyeStates.find((st) => st === 'Open' || st === 'Neutral') ||
+    caps.eyeStates.find((st) => !caps.closedEyeStates.includes(st)) ||
+    caps.eyeStates[0]
+  );
+}
+
+export function resolveBrowForBundle(
+  caps: RigCapabilities | undefined,
+  requested: string | undefined
+): string {
+  if (!caps || caps.browStates.length === 0) return requested || 'Neutral';
+  if (requested && caps.browStates.includes(requested)) return requested;
+  return caps.browStates.includes('Neutral') ? 'Neutral' : caps.browStates[0];
+}
+
+export function resolveRestMouthForBundle(
+  caps: RigCapabilities | undefined,
+  requested: string | undefined
+): string {
+  if (!caps || caps.restingMouths.length === 0) return requested || 'Neutral';
+  if (requested && caps.restingMouths.includes(requested)) return requested;
+  return caps.restingMouths.includes('Neutral') ? 'Neutral' : caps.restingMouths[0];
+}
+
+export function getAvailableAnglesFromCapabilities(
+  caps: RigCapabilities | undefined
+): HeadAngle[] {
+  if (!caps) return ['q3', 'fr'];
+  const views: HeadAngle[] = [];
+  if (caps.hasQ3) views.push('q3');
+  if (caps.hasFront) views.push('fr');
+  if (caps.hasProfile) views.push('profile');
+  if (caps.hasBack34) views.push('back34');
+  if (caps.hasBack0) views.push('back0');
+  if (views.length === 0) {
+    return ['fr'];
+  }
+  return views;
+}
+
+/**
+ * Extracts a unique forearm rule key scoped by side and pass (Over/Under)
+ * so opposite arms or Front/Behind folders sharing a leaf name (e.g. "Resting-Down")
+ * never collide or overwrite each other inside forearmLinksByView.
+ * Examples:
+ *  - "Q3/Body/Arm-Left-Over/Fore-Arm/Resting-Down" -> "Body/Arm-Left-Over/Fore-Arm/Resting-Down"
+ *  - "Body/Arm-Right-Under/Fore-Arm/Resting-Down"  -> "Body/Arm-Right-Under/Fore-Arm/Resting-Down"
+ *  - "split:Front:Upper-Arm-0|Resting-Down"        -> "split:Front|Resting-Down"
+ */
+export function extractForearmRuleKey(
+  forearmPath?: string,
+  armPoseId?: string
+): string | null {
+  if (forearmPath) {
+    const normalized = forearmPath
+      .replace(/\\/g, '/')
+      .replace(/^(?:Q3|FR|Front|Profile|Back34|Back0|Shared|Body-Shared)\//i, '')
+      .trim();
+    if (normalized) return normalized;
+  }
+  if (armPoseId && armPoseId.startsWith('split:') && armPoseId.includes('|')) {
+    const [prefix, forePart] = armPoseId.split('|');
+    const passMatch = prefix.match(/^split:(Front|Behind)/i);
+    const passToken = passMatch ? passMatch[1] : 'Front';
+    const cleanFore = forePart?.trim();
+    if (cleanFore) return `split:${passToken}|${cleanFore}`;
+  }
+  return null;
+}
+
+export interface ArmPerspectiveRole {
+  role: 'near' | 'far' | 'neutral';
+  label: string;
+  /** En 3/4 y back34 restringe de forma determinista a Over (Front) o Under (Behind). Null en Frontal 0. */
+  passFilter: 'Behind' | 'Front' | null;
+  hint: string;
+}
+
+/**
+ * Regla determinista #3: en 3/4 (y back34) los brazos se organizan por cercanía a cámara,
+ * no por izquierda/derecha.
+ */
+export function getArmPerspectiveRole(
+  view: CharacterView,
+  side: 'Right' | 'Left'
+): ArmPerspectiveRole {
+  if (view === 'q3') {
+    return side === 'Left'
+      ? {
+          role: 'near',
+          label: 'Brazo Cercano',
+          passFilter: 'Front',
+          hint: 'Delante del torso (Over)',
+        }
+      : {
+          role: 'far',
+          label: 'Brazo Lejano',
+          passFilter: 'Behind',
+          hint: 'Detrás del torso (Under)',
+        };
+  }
+  if (view === 'back34') {
+    return side === 'Right'
+      ? {
+          role: 'near',
+          label: 'Brazo Cercano',
+          passFilter: 'Front',
+          hint: 'Delante del torso (Over)',
+        }
+      : {
+          role: 'far',
+          label: 'Brazo Lejano',
+          passFilter: 'Behind',
+          hint: 'Detrás del torso (Under)',
+        };
+  }
+  return {
+    role: 'neutral',
+    label: side === 'Right' ? 'Brazo Derecho (personaje)' : 'Brazo Izquierdo (personaje)',
+    passFilter: null,
+    hint: 'Under (detrás) o Over (apoyo delante)',
+  };
+}
+
+/** Limpia prefijos duplicados heredados tipo "Delante · Delante · ..." */
+export function formatArmPoseLabelClean(pose: Pick<DiscoveredArmPose, 'pass' | 'label'>): string {
+  const cleaned = pose.label
+    .replace(/^(?:(?:Detrás|Delante|Over|Under)\s*·\s*)+/i, '')
+    .trim();
+  return cleaned || pose.label;
+}
+
+/** Filtra las poses disponibles de un brazo según las reglas deterministas de la vista y existencia real en esa vista */
+export function filterArmPosesForView(
+  caps: RigCapabilities | undefined,
+  side: 'Right' | 'Left',
+  view: CharacterView
+): DiscoveredArmPose[] {
+  const all = getArmList(caps, side);
+  const byView = all.filter(
+    (p) => !p.availableViews || p.availableViews.length === 0 || p.availableViews.includes(view)
+  );
+  const viewPool = byView.length > 0 ? byView : all;
+  const { passFilter } = getArmPerspectiveRole(view, side);
+  if (!passFilter) return viewPool;
+  const filtered = viewPool.filter((p) => p.pass === passFilter);
+  return filtered.length > 0 ? filtered : viewPool;
+}
+
+export interface ResolvedArmEffectiveRule extends ArmPoseSegmentRule {
+  resolvedUpperPass: 'Behind' | 'Front';
+  resolvedForearmPass: 'Behind' | 'Front';
+  resolvedElbowOrder: Exclude<ArmElbowOrder, 'auto'>;
+  resolvedUpperArmPath?: string;
+  hasViewLinkOverride?: boolean;
+  ruleSource: 'view_link' | 'view+pose' | 'forearm' | 'pose' | 'view_default' | 'engine_default';
+}
+
+export function resolveForearmLinkRule(
+  rigDef: RigDefinition | undefined,
+  view: CharacterView,
+  forearmKey: string | null | undefined,
+  defaultUpperArmPath?: string
+): {
+  upperArmPath?: string;
+  elbowOrder: Exclude<ArmElbowOrder, 'auto'>;
+  forearmRotMinDeg?: number;
+  forearmRotMaxDeg?: number;
+  shoulderPivotNorm?: { x: number; y: number };
+  elbowPivotNorm?: { x: number; y: number };
+  offsetX: number;
+  offsetY: number;
+  rotDeg: number;
+  scaleX: number;
+  scaleY: number;
+  hasViewOverride: boolean;
+} {
+  const cfg = rigDef?.armRigConfig;
+  const viewLink: ArmForearmLinkRule | undefined = forearmKey
+    ? cfg?.forearmLinksByView?.[view]?.[forearmKey]
+    : undefined;
+  const globalLink: ArmForearmLinkRule | undefined = forearmKey
+    ? cfg?.forearmLinks?.[forearmKey]
+    : undefined;
+  const merged = viewLink || globalLink;
+  return {
+    upperArmPath:
+      merged?.upperArmPath !== undefined ? merged.upperArmPath : defaultUpperArmPath,
+    elbowOrder: merged?.elbowOrder || 'forearm_over_upper',
+    forearmRotMinDeg: merged?.forearmRotMinDeg,
+    forearmRotMaxDeg: merged?.forearmRotMaxDeg,
+    shoulderPivotNorm: merged?.shoulderPivotNorm,
+    elbowPivotNorm: merged?.elbowPivotNorm,
+    offsetX: merged?.offsetX ?? 0,
+    offsetY: merged?.offsetY ?? 0,
+    rotDeg: merged?.rotDeg ?? 0,
+    scaleX: merged?.scaleX ?? 1,
+    scaleY: merged?.scaleY ?? 1,
+    hasViewOverride: Boolean(viewLink),
+  };
+}
+
+export function resolveArmEffectiveRule(
+  rigDef: RigDefinition | undefined,
+  view: CharacterView,
+  armPoseId: string,
+  forearmPath: string | undefined,
+  baseAssetPass: 'Behind' | 'Front',
+  isBackView = false,
+  hasOwnBehindPass = false,
+  defaultUpperArmPath?: string
+): ResolvedArmEffectiveRule {
+  const cfg = rigDef?.armRigConfig;
+  const forearmKey = extractForearmRuleKey(forearmPath, armPoseId);
+
+  const viewLink = forearmKey ? cfg?.forearmLinksByView?.[view]?.[forearmKey] : undefined;
+  const viewAndPose =
+    (forearmKey ? cfg?.byViewAndPose?.[view]?.[forearmKey] : undefined) ||
+    cfg?.byViewAndPose?.[view]?.[armPoseId];
+  const byForearm = forearmKey ? cfg?.byPoseOrForearm?.[forearmKey] : undefined;
+  const byPose = cfg?.byPoseOrForearm?.[armPoseId];
+  const byViewDefault = cfg?.defaultByView?.[view];
+
+  const ruleSource: ResolvedArmEffectiveRule['ruleSource'] = viewLink
+    ? 'view_link'
+    : viewAndPose
+      ? 'view+pose'
+      : byForearm
+        ? 'forearm'
+        : byPose
+          ? 'pose'
+          : byViewDefault
+            ? 'view_default'
+            : 'engine_default';
+
+  const merged: ArmPoseSegmentRule = {
+    elbowOrder: 'auto',
+    upperPass: 'auto_view',
+    forearmPass: 'auto_view',
+    ...(byViewDefault || {}),
+    ...(byPose || {}),
+    ...(byForearm || {}),
+    ...(viewAndPose || {}),
+    ...(viewLink
+      ? {
+          ...(viewLink.elbowOrder ? { elbowOrder: viewLink.elbowOrder } : {}),
+          ...(viewLink.forearmRotMinDeg !== undefined
+            ? { forearmRotMinDeg: viewLink.forearmRotMinDeg }
+            : {}),
+          ...(viewLink.forearmRotMaxDeg !== undefined
+            ? { forearmRotMaxDeg: viewLink.forearmRotMaxDeg }
+            : {}),
+          ...(viewLink.shoulderPivotNorm ? { shoulderPivotNorm: viewLink.shoulderPivotNorm } : {}),
+          ...(viewLink.elbowPivotNorm ? { elbowPivotNorm: viewLink.elbowPivotNorm } : {}),
+        }
+      : {}),
+  };
+
+  // Regla determinista #1:
+  // Over (Front) va siempre delante del torso; Under (Behind) va siempre detrás del torso.
+  const deterministicPass: 'Behind' | 'Front' = isBackView
+    ? hasOwnBehindPass
+      ? baseAssetPass
+      : baseAssetPass === 'Front'
+        ? 'Behind'
+        : 'Front'
+    : baseAssetPass;
+
+  const resolvedUpperPass: 'Behind' | 'Front' = deterministicPass;
+  const resolvedForearmPass: 'Behind' | 'Front' = deterministicPass;
+
+  const resolvedElbowOrder: Exclude<ArmElbowOrder, 'auto'> =
+    merged.elbowOrder && merged.elbowOrder !== 'auto'
+      ? merged.elbowOrder
+      : 'forearm_over_upper';
+
+  const resolvedUpperArmPath =
+    viewLink?.upperArmPath !== undefined
+      ? viewLink.upperArmPath
+      : defaultUpperArmPath;
+
+  return {
+    ...merged,
+    resolvedUpperPass,
+    resolvedForearmPass,
+    resolvedElbowOrder,
+    resolvedUpperArmPath,
+    hasViewLinkOverride: Boolean(viewLink),
+    ruleSource,
+  };
+}
+
+export function clampForearmRotation(
+  deg: number | undefined,
+  rule: Pick<ArmPoseSegmentRule, 'forearmRotMinDeg' | 'forearmRotMaxDeg'> | undefined
+): number {
+  const val = Number.isFinite(deg) ? (deg as number) : 0;
+  const min = rule?.forearmRotMinDeg ?? -90;
+  const max = rule?.forearmRotMaxDeg ?? 90;
+  return Math.max(min, Math.min(max, val));
+}
+
+export function describeArmRuleShort(rule: ResolvedArmEffectiveRule): string {
+  const elbow =
+    rule.resolvedElbowOrder === 'upper_over_forearm'
+      ? 'Upper > Forearm'
+      : 'Forearm > Upper';
+  const passText =
+    rule.resolvedUpperPass === 'Behind' ? 'Detrás torso' : 'Delante torso';
+  return `${elbow} · ${passText}`;
+}
+
+export const BODY_POSE_CATEGORY_LABEL: Record<BodyPoseCategory, string> = {
+  neutral: 'Reposo / Neutro',
+  open: 'Abierto / Presentar',
+  assertive: 'Asertivo / Señalar',
+  defensive: 'Defensivo / Proteger',
+  confident: 'Confiado / Cintura',
+  closed: 'Cerrado / Espalda',
+};
+
+export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] {
+  const allViews = getAvailableAnglesFromCapabilities(caps);
+  const frontViews = allViews.filter((v) => v !== 'back34' && v !== 'back0');
+  const safeViews: CharacterView[] = frontViews.length > 0 ? frontViews : allViews;
+
+  const findHand = (side: 'Right' | 'Left', rx: RegExp): string | undefined => {
+    const list = side === 'Right' ? caps?.handsRight || [] : caps?.handsLeft || [];
+    return list.find((h) => rx.test(h)) || list[0];
+  };
+
+  const findUnderPose = (side: 'Right' | 'Left', rx: RegExp): string => {
+    const list = getArmList(caps, side).filter((p) => p.pass === 'Behind');
+    return (
+      list.find((p) => rx.test(`${p.id} ${p.label}`))?.id ||
+      list[0]?.id ||
+      resolveArmPoseForIntent(caps, side, 'rest')
+    );
+  };
+  const findOverPose = (side: 'Right' | 'Left', rx: RegExp): string => {
+    const list = getArmList(caps, side).filter((p) => p.pass === 'Front');
+    return (
+      list.find((p) => rx.test(`${p.id} ${p.label}`))?.id ||
+      list[0]?.id ||
+      resolveArmPoseForIntent(caps, side, 'rest')
+    );
+  };
+
+  const presets: BodyPosePreset[] = [
+    {
+      id: 'pose_idle_neutral',
+      name: 'Reposo Neutro',
+      category: 'neutral',
+      isBuiltIn: true,
+      armR: findUnderPose('Right', INTENT_KEYWORDS.rest),
+      armL: findOverPose('Left', INTENT_KEYWORDS.rest),
+      handR: findHand('Right', /(relax|rest|open|neutral)/i),
+      handL: findHand('Left', /(relax|rest|open|neutral)/i),
+      forearmRotR: 0,
+      forearmRotL: 0,
+      bodyTurn: 0,
+      byView: {
+        // En Frontal 0 ambos brazos parten detrás del torso (Under)
+        fr: {
+          armR: findUnderPose('Right', INTENT_KEYWORDS.rest),
+          armL: findUnderPose('Left', INTENT_KEYWORDS.rest),
+          forearmRotR: 0,
+          forearmRotL: 0,
+          bodyTurn: 0,
+        },
+        // En 3/4: brazo lejano (R) Under, brazo cercano (L) Over
+        q3: {
+          armR: findUnderPose('Right', INTENT_KEYWORDS.rest),
+          armL: findOverPose('Left', INTENT_KEYWORDS.rest),
+          forearmRotR: 0,
+          forearmRotL: 0,
+          bodyTurn: 0,
+        },
+      },
+      allowedViews: allViews,
+      aiUsageHint: 'Postura base relajada para escucha, transición o diálogo neutro.',
+    },
+    {
+      id: 'pose_palm_up_present',
+      name: 'Palma Abierta / Explicar',
+      category: 'open',
+      isBuiltIn: true,
+      armR: resolveArmPoseForIntent(caps, 'Right', 'palm'),
+      armL: resolveArmPoseForIntent(caps, 'Left', 'palm'),
+      handR: findHand('Right', /(open|palm|present)/i),
+      handL: findHand('Left', /(open|palm|present)/i),
+      forearmRotR: -8,
+      forearmRotL: 8,
+      bodyTurn: 0.15,
+      allowedViews: safeViews,
+      aiUsageHint: 'Explicar una idea, ofrecer un argumento o responder con apertura.',
+    },
+    {
+      id: 'pose_waist_confident',
+      name: 'Mano en Cintura',
+      category: 'confident',
+      isBuiltIn: true,
+      armR: resolveArmPoseForIntent(caps, 'Right', 'waist'),
+      armL: resolveArmPoseForIntent(caps, 'Left', 'rest'),
+      handR: findHand('Right', /(fist|hip|waist|closed)/i),
+      forearmRotR: 0,
+      forearmRotL: 0,
+      bodyTurn: 0.25,
+      allowedViews: safeViews,
+      aiUsageHint: 'Actitud segura, desafío elegante, orgullo o pausa con carácter.',
+    },
+    {
+      id: 'pose_point_assertive',
+      name: 'Señalar / Énfasis',
+      category: 'assertive',
+      isBuiltIn: true,
+      armR: resolveArmPoseForIntent(caps, 'Right', 'point'),
+      armL: resolveArmPoseForIntent(caps, 'Left', 'palm'),
+      handR: findHand('Right', /(point|index|finger)/i),
+      forearmRotR: -12,
+      forearmRotL: 0,
+      bodyTurn: 0.35,
+      allowedViews: safeViews,
+      aiUsageHint: 'Remarcar una acusación, dato clave o clímax verbal.',
+    },
+    {
+      id: 'pose_crossed_defensive',
+      name: 'Brazos Cruzados / Pecho',
+      category: 'defensive',
+      isBuiltIn: true,
+      armR:
+        caps?.armPosesRight.find((p) => /(cross|chest|pecho)/i.test(`${p.id} ${p.label}`))?.id ||
+        resolveArmPoseForIntent(caps, 'Right', 'waist'),
+      armL:
+        caps?.armPosesLeft.find((p) => /(cross|chest|pecho)/i.test(`${p.id} ${p.label}`))?.id ||
+        resolveArmPoseForIntent(caps, 'Left', 'waist'),
+      bodyTurn: -0.15,
+      allowedViews: safeViews.filter((v) => v !== 'profile'),
+      aiUsageHint: 'Desacuerdo, sospecha, cierre emocional o sarcasmo contenido.',
+    },
+    {
+      id: 'pose_behind_back',
+      name: 'Manos a la Espalda',
+      category: 'closed',
+      isBuiltIn: true,
+      armR:
+        caps?.armPosesRight.find((p) => /(behind-back|espalda|under)/i.test(`${p.id} ${p.label}`))
+          ?.id || resolveArmPoseForIntent(caps, 'Right', 'rest'),
+      armL:
+        caps?.armPosesLeft.find((p) => /(behind-back|espalda|under)/i.test(`${p.id} ${p.label}`))
+          ?.id || resolveArmPoseForIntent(caps, 'Left', 'rest'),
+      bodyTurn: 0,
+      allowedViews: allViews,
+      aiUsageHint: 'Calma formal, caminata tranquila, ocultamiento o escucha atenta.',
+    },
+  ];
+
+  // If the rig includes split articulated arms, include a dedicated split-ready pose
+  if (caps?.hasSplitArmsRight || caps?.hasSplitArmsLeft) {
+    presets.push({
+      id: 'pose_split_expressive',
+      name: 'Articulado Expresivo',
+      category: 'open',
+      isBuiltIn: true,
+      armR: resolveSplitArmPoseId(caps, 'Right', undefined, 'Front') ||
+        resolveArmPoseForIntent(caps, 'Right', 'palm'),
+      armL: resolveSplitArmPoseId(caps, 'Left', undefined, 'Front') ||
+        resolveArmPoseForIntent(caps, 'Left', 'rest'),
+      handR: findHand('Right', /(open|palm)/i),
+      handL: findHand('Left', /(relax|open)/i),
+      forearmRotR: -14,
+      forearmRotL: 6,
+      bodyTurn: 0.2,
+      allowedViews: safeViews,
+      aiUsageHint: 'Pose articulada de codo libre ideal para gestos de diálogo dinámico.',
+    });
+  }
+
+  return presets;
+}
+
+export function resolveBodyPosesForRig(
+  rigDef: RigDefinition | undefined,
+  caps: RigCapabilities | undefined
+): BodyPosePreset[] {
+  const defaults = buildDefaultBodyPoses(caps);
+  const custom = rigDef?.bodyPoses || [];
+  if (custom.length === 0) return defaults;
+  const byId = new Map<string, BodyPosePreset>();
+  for (const d of defaults) byId.set(d.id, d);
+  for (const c of custom) byId.set(c.id, c);
+  return Array.from(byId.values());
+}
+
+export function resolveBodyPoseForView(
+  pose: BodyPosePreset,
+  view: CharacterView
+): BodyPoseViewOverride & { armR: string; armL: string } {
+  const ov = pose.byView?.[view];
+  return {
+    armR: ov?.armR ?? pose.armR,
+    armL: ov?.armL ?? pose.armL,
+    forearmRotR: ov?.forearmRotR ?? pose.forearmRotR ?? 0,
+    forearmRotL: ov?.forearmRotL ?? pose.forearmRotL ?? 0,
+    handR: ov?.handR !== undefined ? ov.handR : pose.handR,
+    handL: ov?.handL !== undefined ? ov.handL : pose.handL,
+    bodyTurn: ov?.bodyTurn ?? pose.bodyTurn,
+    bodyDy: ov?.bodyDy ?? pose.bodyDy,
+    bodySquashX: ov?.bodySquashX ?? pose.bodySquashX,
+    bodySquashY: ov?.bodySquashY ?? pose.bodySquashY,
+    legsMode: ov?.legsMode ?? pose.legsMode,
+  };
+}
+
+export function bodyPoseToExpressionPatch(
+  pose: BodyPosePreset,
+  caps: RigCapabilities | undefined,
+  rigDef?: RigDefinition,
+  view: CharacterView = 'q3'
+): Partial<ExpressionState> {
+  const resolved = resolveBodyPoseForView(pose, view);
+  let armR = resolveArmPoseId(caps, 'Right', resolved.armR);
+  let armL = resolveArmPoseId(caps, 'Left', resolved.armL);
+
+  // Regla determinista #3: en 3/4 y back34 respetar estrictamente Brazo Lejano (Under) y Cercano (Over)
+  const roleR = getArmPerspectiveRole(view, 'Right');
+  const roleL = getArmPerspectiveRole(view, 'Left');
+  if (roleR.passFilter) {
+    const allowedR = filterArmPosesForView(caps, 'Right', view);
+    if (allowedR.length > 0 && !allowedR.some((p) => p.id === armR)) {
+      armR = allowedR[0].id;
+    }
+  }
+  if (roleL.passFilter) {
+    const allowedL = filterArmPosesForView(caps, 'Left', view);
+    if (allowedL.length > 0 && !allowedL.some((p) => p.id === armL)) {
+      armL = allowedL[0].id;
+    }
+  }
+
+  const armRInfo = caps?.armPosesRight.find((a) => a.id === armR);
+  const armLInfo = caps?.armPosesLeft.find((a) => a.id === armL);
+
+  const ruleR = resolveArmEffectiveRule(
+    rigDef,
+    view,
+    armR,
+    armRInfo?.forearmPath,
+    armRInfo?.pass || 'Front',
+    view === 'back34' || view === 'back0',
+    false,
+    armRInfo?.upperArmPath
+  );
+  const ruleL = resolveArmEffectiveRule(
+    rigDef,
+    view,
+    armL,
+    armLInfo?.forearmPath,
+    armLInfo?.pass || 'Front',
+    view === 'back34' || view === 'back0',
+    false,
+    armLInfo?.upperArmPath
+  );
+
+  return {
+    armR,
+    armL,
+    forearmRotR: clampForearmRotation(resolved.forearmRotR ?? 0, ruleR),
+    forearmRotL: clampForearmRotation(resolved.forearmRotL ?? 0, ruleL),
+    ...(resolved.handR !== undefined && (caps?.handsRight.length ?? 0) > 0
+      ? { handR: resolved.handR }
+      : {}),
+    ...(resolved.handL !== undefined && (caps?.handsLeft.length ?? 0) > 0
+      ? { handL: resolved.handL }
+      : {}),
+    ...(typeof resolved.bodyTurn === 'number' ? { bodyTurn: resolved.bodyTurn } : {}),
+    ...(typeof resolved.bodyDy === 'number' ? { bodyDy: resolved.bodyDy } : {}),
+    ...(typeof resolved.bodySquashX === 'number' ? { bodySquashX: resolved.bodySquashX } : {}),
+    ...(typeof resolved.bodySquashY === 'number' ? { bodySquashY: resolved.bodySquashY } : {}),
+    ...(resolved.legsMode ? { legsMode: resolved.legsMode } : {}),
+  };
+}
+

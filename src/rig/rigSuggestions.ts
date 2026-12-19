@@ -45,6 +45,36 @@ function getBoundsOrFallback(
   return n ? { w: n.w, h: n.h, x: n.x, y: n.y } : { w: fallbackW, h: fallbackH, x: 500, y: 300 };
 }
 
+function getEyeBoundsOrFallback(
+  bundle: RigAssetBundle,
+  pfx: string,
+  side: 'Right' | 'Left',
+  fallbackW: number,
+  fallbackH: number
+) {
+  const candidates = [
+    `${pfx}/Face/Eyes/Open/${side}/Base`,
+    `${pfx}/Face/Eyes/Open/${side}`,
+  ];
+  for (const st of bundle.capabilities.eyeStates) {
+    candidates.push(`${pfx}/Face/Eyes/${st}/${side}/Base`, `${pfx}/Face/Eyes/${st}/${side}`);
+  }
+  for (const c of candidates) {
+    const n = bundle.nodes[c];
+    if (n) return { w: n.w, h: n.h, x: n.x, y: n.y };
+  }
+  const anyEye = Object.values(bundle.nodes).find(
+    (n) =>
+      n.path.startsWith(`${pfx}/Face/Eyes/`) &&
+      (n.path.includes(`/${side}/`) || n.path.endsWith(`/${side}`)) &&
+      !n.path.endsWith('__Shadow') &&
+      !n.path.endsWith('__Line')
+  );
+  return anyEye
+    ? { w: anyEye.w, h: anyEye.h, x: anyEye.x, y: anyEye.y }
+    : { w: fallbackW, h: fallbackH, x: 500, y: 300 };
+}
+
 export function suggestHeadLayerTransform(
   bundle: RigAssetBundle,
   ang: HeadAngle,
@@ -76,8 +106,8 @@ export function suggestHeadLayerTransform(
   const frontHairBox = getBoundsOrFallback(bundle, `${pfx}/Front-Hair`, 345, 175);
   const midLockBox = getBoundsOrFallback(bundle, `${pfx}/Middle-Lock`, 84, 117);
   const noseBox = getBoundsOrFallback(bundle, `${pfx}/Face/Nose`, 44, 36);
-  const farEyeBox = getBoundsOrFallback(bundle, `${pfx}/Face/Eyes/Open/Right/Base`, 41, 44);
-  const nearEyeBox = getBoundsOrFallback(bundle, `${pfx}/Face/Eyes/Open/Left/Base`, 54, 44);
+  const farEyeBox = getEyeBoundsOrFallback(bundle, pfx, 'Right', 41, 44);
+  const nearEyeBox = getEyeBoundsOrFallback(bundle, pfx, 'Left', 54, 44);
 
   // Cylinder radius from actual Head-Base width
   const R = Math.max(80, headBox.w * 0.5);
@@ -253,6 +283,21 @@ export function suggestHeadLayerTransform(
           note: 'Plano facial (boca y mentón) proyectado sobre la superficie frontal del cilindro.',
         };
       }
+
+      case 'mole':
+      case 'faceHair':
+      case 'sideHairRight':
+      case 'sideHairLeft':
+      case 'blush':
+      case 'foreheadShadow':
+      case 'sweatDrop':
+      case 'angerVein':
+      case 'neckShadow':
+        return {
+          ...NEUTRAL_TRANSFORM,
+          pivot9: 'middle-center',
+          note: 'Hereda el movimiento de su padre en la jerarquía; ajusta ΔX/ΔY si deseas paralaje extra.',
+        };
 
       case 'nose': {
         // Nose protrudes furthest in Z: slightly larger displacement than faceGroup
@@ -472,6 +517,12 @@ export function suggestHeadLayerTransform(
         midRatio: 0.5,
         note: 'Compresión o estiramiento sutil del cuello.',
       };
+    default:
+      return {
+        ...NEUTRAL_TRANSFORM,
+        pivot9: 'middle-center',
+        note: 'Hereda la inclinación de su padre en la jerarquía; añade ΔY si requieres ajuste fino.',
+      };
   }
 }
 
@@ -594,6 +645,30 @@ export function suggestBodyLayerTransform(
         midRatio: 0.5,
         note: 'Cuello de camisa sigue la rotación superior del torso.',
       };
+    case 'shirtBack':
+      return {
+        dx: round2(sign * 2),
+        dy: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotation: 0,
+        pivot9: 'bottom-center',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Borde trasero de camisa acompaña al torso con desplazamiento amortiguado.',
+      };
+    case 'cloak':
+      return {
+        dx: round2(-sign * 6),
+        dy: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotation: round2(-sign * 1.5),
+        pivot9: 'top-center',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Capa/chaqueta trasera reacciona en leve contramovimiento al giro del torso.',
+      };
   }
 }
 
@@ -634,12 +709,21 @@ export function suggestFullHeadPose(
     'middleLock',
     'nearEar',
     'faceGroup',
+    'mole',
+    'faceHair',
     'nose',
     'farEye',
     'nearEye',
     'farBrow',
     'nearBrow',
+    'sideHairRight',
+    'sideHairLeft',
+    'blush',
+    'foreheadShadow',
+    'sweatDrop',
+    'angerVein',
     'neck',
+    'neckShadow',
   ];
   const result = {} as HeadKeyMap;
   for (const s of slots) {
@@ -660,6 +744,8 @@ export function suggestFullBodyPose(
     'armLeft',
     'legs',
     'neckBody',
+    'shirtBack',
+    'cloak',
   ];
   const result = {} as BodyKeyMap;
   for (const s of slots) {

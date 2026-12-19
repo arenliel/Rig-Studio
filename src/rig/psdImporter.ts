@@ -73,10 +73,19 @@ export interface ViewReadinessInfo {
   missingItems: string[];
 }
 
+export interface MissingRigPartInfo {
+  id: string;
+  category: 'essential' | 'recommended';
+  group: 'Base' | 'Ojos' | 'Cejas' | 'Bocas' | 'Brazos';
+  label: string;
+  detail: string;
+}
+
 export interface CharacterReadinessReport {
   mvpReady: boolean;
   mvpChecks: Array<{ id: string; label: string; ok: boolean }>;
   optionalHighlights: Array<{ id: string; label: string; ok: boolean }>;
+  missingParts: MissingRigPartInfo[];
   views: ViewReadinessInfo[];
 }
 
@@ -281,6 +290,12 @@ export function autoMatchPsdLayers(
     leafLookup.set(leaf, [...(leafLookup.get(leaf) || []), rawPath]);
   }
 
+  const presentViews = new Set<HeadAngle>();
+  for (const rawPath of allRawPaths) {
+    const v = parseLayerNomenclature(rawPath).view;
+    if (v !== 'shared') presentViews.add(v);
+  }
+
   const slotMap: Record<string, string> = {};
   const matchedSlotPaths: string[] = [];
   const unmatchedSlotPaths: string[] = [];
@@ -297,9 +312,31 @@ export function autoMatchPsdLayers(
     // 1. Exact path
     if (rawLayers[defaultRawPath]) return defaultRawPath;
 
+    const targetPrefix = internalPath.split('/')[0];
+    const targetView =
+      targetPrefix === 'Frt'
+        ? 'fr'
+        : targetPrefix === 'Aren'
+          ? 'q3'
+          : targetPrefix === 'Prof'
+            ? 'profile'
+            : targetPrefix === 'Back34'
+              ? 'back34'
+              : targetPrefix === 'Back0'
+                ? 'back0'
+                : 'shared';
+
+    // Never auto-map Shared/ layers into a view that has no layers in the PSD
+    if (targetView !== 'shared' && !presentViews.has(targetView)) {
+      return null;
+    }
+
     // 2. Standardized Nomenclature Alias Table lookup
     const aliases = SLOT_NOMENCLATURE_ALIASES[internalPath] || [];
     for (const alias of aliases) {
+      if (targetView !== 'shared' && alias.startsWith('shared/') && !presentViews.has(targetView)) {
+        continue;
+      }
       if (normalizedLookup.has(alias)) {
         return normalizedLookup.get(alias)!;
       }
@@ -366,19 +403,6 @@ export function autoMatchPsdLayers(
     }
 
     // 5. Semantic token-based match (Role + Side + Depth + View anywhere in PSD tree)
-    const targetPrefix = internalPath.split('/')[0];
-    const targetView =
-      targetPrefix === 'Frt'
-        ? 'fr'
-        : targetPrefix === 'Aren'
-          ? 'q3'
-          : targetPrefix === 'Prof'
-            ? 'profile'
-            : targetPrefix === 'Back34'
-              ? 'back34'
-              : targetPrefix === 'Back0'
-                ? 'back0'
-                : 'shared';
     const wantToken = parseLayerNomenclature(defaultRawPath);
     if (wantToken.confidence !== 'unclassified') {
       const tokenMatches = allRawPaths.filter((rp) => {
@@ -393,7 +417,16 @@ export function autoMatchPsdLayers(
           if (!(wantToken.role === 'neck' && wantToken.depth === 'base' && pt.depth === 'base')) return false;
         }
         if (wantToken.subRole && pt.subRole !== wantToken.subRole) return false;
-        return pt.view === targetView || (targetView !== 'shared' && pt.view === 'shared' && ['neck', 'shirt', 'nose', 'torso', 'legs', 'reaction', 'secondary'].includes(wantToken.role));
+        if (pt.view === targetView) return true;
+        if (
+          targetView !== 'shared' &&
+          pt.view === 'shared' &&
+          ['neck', 'shirt', 'nose', 'torso', 'legs', 'reaction', 'secondary'].includes(wantToken.role)
+        ) {
+          // Only inherit Shared/ layers into views that actually exist in the PSD
+          return presentViews.has(targetView);
+        }
+        return false;
       });
       if (tokenMatches.length > 0) {
         // Prefer exact view match over shared inheritance
@@ -669,7 +702,7 @@ export function evaluateCharacterReadiness(bundle: RigAssetBundle): CharacterRea
     { id: 'brows', label: 'Cejas separadas (Brow-Left / Right)', ok: caps.hasBrows },
     { id: 'ears', label: 'Orejas (Ear-Left / Right)', ok: caps.hasEars },
     { id: 'nose', label: 'Nariz (Nose)', ok: caps.hasNose },
-    { id: 'split_arms', label: 'Brazos / Manos (Over / Under / Split)', ok: caps.armPosesLeft.length > 0 || caps.armPosesRight.length > 0 || caps.hasSplitArmsLeft || caps.hasSplitArmsRight },
+    { id: 'split_arms', label: 'Brazos / Manos (Over / Under · Completo o Articulado)', ok: caps.armPosesLeft.length > 0 || caps.armPosesRight.length > 0 || caps.hasSplitArmsLeft || caps.hasSplitArmsRight },
     { id: 'reactions', label: 'Reacciones anime (Rubor/Sombra/Vena)', ok: caps.reactions.length > 0 },
     { id: 'custom', label: `Custom Rig Slots (${caps.customSlots.length})`, ok: caps.customSlots.length > 0 },
   ];
@@ -703,11 +736,12 @@ export function evaluateCharacterReadiness(bundle: RigAssetBundle): CharacterRea
         ['Boca lateral (Mouth-Side)', Boolean(n['Prof/Face/Mouth'] || caps.restingMouths.length > 0)]
       );
     }
+    const torsoNode = n[`${pfx}/Body/Torso/Base`];
     const coreViewExists = Boolean(
       n[`${pfx}/Head-Base`] ||
         n[`${pfx}/Back-Hair`] ||
         n[`${pfx}/Front-Hair`] ||
-        n[`${pfx}/Body/Torso/Base`]
+        (torsoNode && torsoNode.provenance !== 'shared')
     );
     const presentCount = checks.filter((c) => c[1]).length;
     const missingItems = checks.filter((c) => !c[1]).map((c) => c[0]);
@@ -735,10 +769,159 @@ export function evaluateCharacterReadiness(bundle: RigAssetBundle): CharacterRea
     evaluateView('back0', 'Vista Espalda 0 (Sin rostro)', 'Back0', 'back'),
   ];
 
+  // Detailed checklist of missing essential & recommended canonical parts
+  const missingParts: MissingRigPartInfo[] = [];
+  if (!hasAnyHeadBase) {
+    missingParts.push({
+      id: 'core-head',
+      category: 'essential',
+      group: 'Base',
+      label: 'Head-Base (cráneo)',
+      detail: 'Necesario en al menos una vista (View-Front o View-3Q).',
+    });
+  }
+  if (!hasOpenEye) {
+    missingParts.push({
+      id: 'core-eye-open',
+      category: 'essential',
+      group: 'Ojos',
+      label: 'Ojo abierto',
+      detail: 'Agrega al menos un estado de ojo abierto (ej. Open o Neutral).',
+    });
+  }
+  if (!hasClosedEye) {
+    missingParts.push({
+      id: 'core-eye-closed',
+      category: 'essential',
+      group: 'Ojos',
+      label: 'Ojo cerrado (parpadeo)',
+      detail: 'Agrega Closed, Softly-Closed o Tight-Closed para parpadeos y expresiones.',
+    });
+  }
+  if (!hasClosedMouth) {
+    missingParts.push({
+      id: 'core-mouth-closed',
+      category: 'essential',
+      group: 'Bocas',
+      label: 'Boca de reposo / cerrada',
+      detail: 'Agrega al menos una boca en Resting/ o la forma A de un mouth-chart.',
+    });
+  }
+  if (!hasOpenMouth) {
+    missingParts.push({
+      id: 'core-mouth-open',
+      category: 'essential',
+      group: 'Bocas',
+      label: 'Boca abierta (ej. D / Open-Jaw-Drop)',
+      detail: 'Necesaria para lip-sync y expresiones de énfasis o sorpresa.',
+    });
+  }
+  if (!hasTorso) {
+    missingParts.push({
+      id: 'core-torso',
+      category: 'essential',
+      group: 'Base',
+      label: 'Torso Base',
+      detail: 'Colócalo en Shared/Torso o dentro de cada vista.',
+    });
+  }
+
+  // Recommended canonical expression variants (skipped automatically if absent)
+  const expectedEyes: Array<[string, string]> = [
+    ['Open', 'Ojo base para mirada neutra y pupilas.'],
+    ['Wide-Open', 'Usado en presets de sorpresa y énfasis.'],
+    ['Narrowed', 'Usado en expresiones de enfoque o enojo.'],
+    ['Softly-Closed', 'Parpadeo suave y expresiones tranquilas.'],
+    ['Tight-Closed', 'Usado en grito, risa fuerte o anticipación.'],
+  ];
+  const compactMatch = (list: string[], target: string): boolean => {
+    const normTarget = target.toLowerCase().replace(/[-_\s]+/g, '');
+    return list.some((item) => item.toLowerCase().replace(/[-_\s]+/g, '') === normTarget);
+  };
+
+  for (const [eyeName, detail] of expectedEyes) {
+    if (!compactMatch(caps.eyeStates, eyeName)) {
+      missingParts.push({
+        id: `rec-eye-${eyeName}`,
+        category: 'recommended',
+        group: 'Ojos',
+        label: `Ojo: ${eyeName}`,
+        detail,
+      });
+    }
+  }
+
+  if (!caps.hasBrows) {
+    missingParts.push({
+      id: 'rec-brows',
+      category: 'recommended',
+      group: 'Cejas',
+      label: 'Cejas separadas (Brow-Left / Right)',
+      detail: 'Permiten modular emoción de forma independiente a los ojos.',
+    });
+  } else {
+    const expectedBrows: Array<[string, string]> = [
+      ['Neutral', 'Base para poses neutras.'],
+      ['Raised', 'Elevada (sorpresa / duda).'],
+      ['Upward', 'Inclinada hacia arriba (tristeza / preocupación).'],
+      ['Downward', 'Inclinada hacia abajo (determinación / enojo).'],
+      ['Furrowed', 'Fruncida (sospecha / concentración).'],
+    ];
+    for (const [browName, detail] of expectedBrows) {
+      if (!caps.browStates.includes(browName)) {
+        missingParts.push({
+          id: `rec-brow-${browName}`,
+          category: 'recommended',
+          group: 'Cejas',
+          label: `Ceja: ${browName}`,
+          detail,
+        });
+      }
+    }
+  }
+
+  if (!caps.hasNose) {
+    missingParts.push({
+      id: 'rec-nose',
+      category: 'recommended',
+      group: 'Base',
+      label: 'Nariz (Nose)',
+      detail: 'Mejora la lectura de profundidad en los giros de cabeza.',
+    });
+  }
+  if (!caps.hasEars) {
+    missingParts.push({
+      id: 'rec-ears',
+      category: 'recommended',
+      group: 'Base',
+      label: 'Orejas (Ear-Left / Right)',
+      detail: 'Aportan paralaje lateral durante los giros yaw.',
+    });
+  }
+  if (caps.mouthCharts.length === 0) {
+    missingParts.push({
+      id: 'rec-mouth-charts',
+      category: 'recommended',
+      group: 'Bocas',
+      label: 'Mouth-Chart (Neutral A–H)',
+      detail: 'Habilita sincronización labial automática.',
+    });
+  }
+  if (caps.armPosesLeft.length === 0 && caps.armPosesRight.length === 0) {
+    missingParts.push({
+      id: 'rec-arms',
+      category: 'recommended',
+      group: 'Brazos',
+      label: 'Brazos (Over / Under)',
+      detail: 'Sin poses de brazo detectadas.',
+    });
+  }
+
   return {
     mvpReady: mvpChecks.every((c) => c.ok),
     mvpChecks,
     optionalHighlights,
+    missingParts,
     views,
   };
 }

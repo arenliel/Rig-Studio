@@ -1,5 +1,7 @@
 import { Check, Copy, Download, Upload } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
+import { getAvailableAnglesFromCapabilities } from '../rig/armResolver';
+import { HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
 import { buildPhotoshopPoseExport, downloadJsonFile, type ExportTargetPreset } from '../rig/photoshopExport';
 import type { ExpressionState, RigAssetBundle, RigPoseProfile } from '../types/rig';
 
@@ -32,23 +34,6 @@ type PresetChoiceId =
   | 'body-minus1'
   | 'live';
 
-const BASE_POSE_OPTIONS: Array<{ id: PresetChoiceId; label: string; group: string }> = [
-  { id: 'q3-yaw-plus1', label: 'Vista 3/4 · Yaw +1 (hacia centro/izq)', group: 'Vista 3/4' },
-  { id: 'q3-yaw-zero', label: 'Vista 3/4 · Pose 0 (neutra)', group: 'Vista 3/4' },
-  { id: 'q3-yaw-minus1', label: 'Vista 3/4 · Yaw −1 (hacia perfil/der)', group: 'Vista 3/4' },
-  { id: 'q3-pitch-plus1', label: 'Vista 3/4 · Pitch +1 (abajo)', group: 'Vista 3/4' },
-  { id: 'q3-pitch-minus1', label: 'Vista 3/4 · Pitch −1 (arriba)', group: 'Vista 3/4' },
-  { id: 'fr-yaw-plus1', label: 'Vista Frontal 0 · Yaw +1', group: 'Vista Frontal (0)' },
-  { id: 'fr-yaw-zero', label: 'Vista Frontal 0 · Pose 0 (neutra)', group: 'Vista Frontal (0)' },
-  { id: 'fr-yaw-minus1', label: 'Vista Frontal 0 · Yaw −1', group: 'Vista Frontal (0)' },
-  { id: 'fr-pitch-plus1', label: 'Vista Frontal 0 · Pitch +1 (abajo)', group: 'Vista Frontal (0)' },
-  { id: 'fr-pitch-minus1', label: 'Vista Frontal 0 · Pitch −1 (arriba)', group: 'Vista Frontal (0)' },
-  { id: 'body-plus1', label: 'Cuerpo (Vista Activa) · Giro Corporal +1', group: 'Cuerpo' },
-  { id: 'body-zero', label: 'Cuerpo (Vista Activa) · Pose 0 (neutra)', group: 'Cuerpo' },
-  { id: 'body-minus1', label: 'Cuerpo (Vista Activa) · Giro Corporal −1', group: 'Cuerpo' },
-  { id: 'live', label: 'Instantánea Interpolada Actual (Canvas)', group: 'Tiempo Real' },
-];
-
 export function PoseExportView({
   bundle,
   profile,
@@ -60,34 +45,66 @@ export function PoseExportView({
   const [importError, setImportError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
+  const availableAngles = useMemo(
+    () => getAvailableAnglesFromCapabilities(bundle.capabilities),
+    [bundle.capabilities]
+  );
+
   const poseOptions = useMemo(() => {
-    const opts = [...BASE_POSE_OPTIONS];
-    const insertAt = opts.findIndex((o) => o.id === 'body-plus1');
-    const extras: Array<{ id: PresetChoiceId; label: string; group: string }> = [];
-    if (bundle.capabilities.hasProfile) {
-      extras.push(
+    const opts: Array<{ id: PresetChoiceId; label: string; group: string }> = [];
+    if (availableAngles.includes('q3')) {
+      opts.push(
+        { id: 'q3-yaw-plus1', label: 'Vista 3/4 · Yaw +1 (hacia centro/izq)', group: 'Vista 3/4' },
+        { id: 'q3-yaw-zero', label: 'Vista 3/4 · Pose 0 (neutra)', group: 'Vista 3/4' },
+        { id: 'q3-yaw-minus1', label: 'Vista 3/4 · Yaw −1 (hacia perfil/der)', group: 'Vista 3/4' },
+        { id: 'q3-pitch-plus1', label: 'Vista 3/4 · Pitch +1 (abajo)', group: 'Vista 3/4' },
+        { id: 'q3-pitch-minus1', label: 'Vista 3/4 · Pitch −1 (arriba)', group: 'Vista 3/4' }
+      );
+    }
+    if (availableAngles.includes('fr')) {
+      opts.push(
+        { id: 'fr-yaw-plus1', label: 'Vista Frontal 0 · Yaw +1', group: 'Vista Frontal (0)' },
+        { id: 'fr-yaw-zero', label: 'Vista Frontal 0 · Pose 0 (neutra)', group: 'Vista Frontal (0)' },
+        { id: 'fr-yaw-minus1', label: 'Vista Frontal 0 · Yaw −1', group: 'Vista Frontal (0)' },
+        { id: 'fr-pitch-plus1', label: 'Vista Frontal 0 · Pitch +1 (abajo)', group: 'Vista Frontal (0)' },
+        { id: 'fr-pitch-minus1', label: 'Vista Frontal 0 · Pitch −1 (arriba)', group: 'Vista Frontal (0)' }
+      );
+    }
+    if (availableAngles.includes('profile')) {
+      opts.push(
         { id: 'profile-yaw-plus1', label: 'Vista Perfil 90° · Yaw +1', group: 'Vista Perfil 90°' },
         { id: 'profile-yaw-minus1', label: 'Vista Perfil 90° · Yaw −1', group: 'Vista Perfil 90°' }
       );
     }
-    if (bundle.capabilities.hasBack34) {
-      extras.push(
+    if (availableAngles.includes('back34')) {
+      opts.push(
         { id: 'back34-yaw-plus1', label: 'Vista Espalda 3/4 · Yaw +1', group: 'Vista Espalda 3/4' },
         { id: 'back34-yaw-minus1', label: 'Vista Espalda 3/4 · Yaw −1', group: 'Vista Espalda 3/4' }
       );
     }
-    if (bundle.capabilities.hasBack0) {
-      extras.push(
+    if (availableAngles.includes('back0')) {
+      opts.push(
         { id: 'back0-yaw-plus1', label: 'Vista Espalda 0 · Yaw +1', group: 'Vista Espalda 0' },
         { id: 'back0-yaw-minus1', label: 'Vista Espalda 0 · Yaw −1', group: 'Vista Espalda 0' }
       );
     }
-    opts.splice(insertAt, 0, ...extras);
+    const activeViewLabel = HEAD_ANGLE_LABELS[expr.ang] || 'Vista Activa';
+    opts.push(
+      { id: 'body-plus1', label: `Cuerpo (${activeViewLabel}) · Giro Corporal +1`, group: 'Cuerpo' },
+      { id: 'body-zero', label: `Cuerpo (${activeViewLabel}) · Pose 0 (neutra)`, group: 'Cuerpo' },
+      { id: 'body-minus1', label: `Cuerpo (${activeViewLabel}) · Giro Corporal −1`, group: 'Cuerpo' },
+      { id: 'live', label: 'Instantánea Interpolada Actual (Canvas)', group: 'Tiempo Real' }
+    );
     return opts;
-  }, [bundle.capabilities]);
+  }, [availableAngles, expr.ang]);
+
+  const effectiveSelectedId: PresetChoiceId = useMemo(
+    () => (poseOptions.some((o) => o.id === selectedId) ? selectedId : poseOptions[0]?.id || 'live'),
+    [poseOptions, selectedId]
+  );
 
   const exportTarget: ExportTargetPreset = useMemo(() => {
-    switch (selectedId) {
+    switch (effectiveSelectedId) {
       case 'q3-yaw-plus1':
         return { kind: 'head', ang: 'q3', axis: 'yaw', extreme: 'plus1' };
       case 'q3-yaw-zero':
@@ -136,7 +153,7 @@ export function PoseExportView({
           bodyTurn: expr.bodyTurn,
         };
     }
-  }, [selectedId, expr]);
+  }, [effectiveSelectedId, expr]);
 
   const poseExport = useMemo(
     () => buildPhotoshopPoseExport(bundle, profile, exportTarget),
@@ -156,60 +173,63 @@ export function PoseExportView({
   };
 
   const handleDownloadAllBundle = () => {
+    const specs: Record<string, ReturnType<typeof buildPhotoshopPoseExport>> = {};
+    for (const viewAng of availableAngles) {
+      const prefix =
+        viewAng === 'q3'
+          ? 'head3q'
+          : viewAng === 'fr'
+            ? 'headFront'
+            : viewAng === 'profile'
+              ? 'headProfile'
+              : viewAng === 'back34'
+                ? 'headBack34'
+                : 'headBack0';
+      specs[`${prefix}YawPlus1`] = buildPhotoshopPoseExport(bundle, profile, {
+        kind: 'head',
+        ang: viewAng,
+        axis: 'yaw',
+        extreme: 'plus1',
+      });
+      specs[`${prefix}YawMinus1`] = buildPhotoshopPoseExport(bundle, profile, {
+        kind: 'head',
+        ang: viewAng,
+        axis: 'yaw',
+        extreme: 'minus1',
+      });
+      if (viewAng === 'q3' || viewAng === 'fr') {
+        specs[`${prefix}PitchPlus1`] = buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'head',
+          ang: viewAng,
+          axis: 'pitch',
+          extreme: 'plus1',
+        });
+        specs[`${prefix}PitchMinus1`] = buildPhotoshopPoseExport(bundle, profile, {
+          kind: 'head',
+          ang: viewAng,
+          axis: 'pitch',
+          extreme: 'minus1',
+        });
+      }
+    }
+    specs.bodyPlus1 = buildPhotoshopPoseExport(bundle, profile, {
+      kind: 'body',
+      ang: expr.ang,
+      extreme: 'plus1',
+    });
+    specs.bodyMinus1 = buildPhotoshopPoseExport(bundle, profile, {
+      kind: 'body',
+      ang: expr.ang,
+      extreme: 'minus1',
+    });
+
     const allPoses = {
       schemaVersion: '1.0.0',
-      exporter: 'Aren Rig Studio',
+      exporter: bundle.rigDefinition.name || 'Rig Studio',
       exportedAt: new Date().toISOString(),
       sourceAsset: bundle.sourceName,
       rigPoseProfile: profile,
-      photoshopPoseSpecs: {
-        head3qYawPlus1: buildPhotoshopPoseExport(bundle, profile, {
-          kind: 'head',
-          ang: 'q3',
-          axis: 'yaw',
-          extreme: 'plus1',
-        }),
-        head3qYawMinus1: buildPhotoshopPoseExport(bundle, profile, {
-          kind: 'head',
-          ang: 'q3',
-          axis: 'yaw',
-          extreme: 'minus1',
-        }),
-        head3qPitchPlus1: buildPhotoshopPoseExport(bundle, profile, {
-          kind: 'head',
-          ang: 'q3',
-          axis: 'pitch',
-          extreme: 'plus1',
-        }),
-        head3qPitchMinus1: buildPhotoshopPoseExport(bundle, profile, {
-          kind: 'head',
-          ang: 'q3',
-          axis: 'pitch',
-          extreme: 'minus1',
-        }),
-        headFrontYawPlus1: buildPhotoshopPoseExport(bundle, profile, {
-          kind: 'head',
-          ang: 'fr',
-          axis: 'yaw',
-          extreme: 'plus1',
-        }),
-        headFrontYawMinus1: buildPhotoshopPoseExport(bundle, profile, {
-          kind: 'head',
-          ang: 'fr',
-          axis: 'yaw',
-          extreme: 'minus1',
-        }),
-        bodyPlus1: buildPhotoshopPoseExport(bundle, profile, {
-          kind: 'body',
-          ang: expr.ang,
-          extreme: 'plus1',
-        }),
-        bodyMinus1: buildPhotoshopPoseExport(bundle, profile, {
-          kind: 'body',
-          ang: expr.ang,
-          extreme: 'minus1',
-        }),
-      },
+      photoshopPoseSpecs: specs,
     };
     downloadJsonFile('rig-complete-poses.json', allPoses);
   };

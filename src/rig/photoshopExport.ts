@@ -1,4 +1,10 @@
 import {
+  resolveArmPoseForIntent,
+  resolveBrowForBundle,
+  resolveEyeForBundle,
+  resolveRestMouthForBundle,
+} from './armResolver';
+import {
   BODY_SLOT_META,
   getBodyPoseKeys,
   getHeadAxisKeys,
@@ -19,6 +25,13 @@ import {
   PIVOT_LABELS,
   pivotLocalFraction,
 } from './interpolation';
+import {
+  buildPivotMat2D,
+  evaluateHierarchyChain,
+  hasCustomParentOverride,
+  resolveEffectiveParentMap,
+  type HierarchicalSlotInput,
+} from './parentHierarchy';
 import type {
   BodySlotId,
   CustomRigSlotDef,
@@ -89,6 +102,74 @@ function getHeadSlotBoundsInPsd(
           : ang === 'back0'
             ? 'Back0'
             : 'Aren';
+  const caps = bundle.capabilities;
+  const openEye = resolveEyeForBundle(caps, 'Open');
+  const neutralBrow = resolveBrowForBundle(caps, 'Neutral');
+  const restMouth = resolveRestMouthForBundle(caps, 'Neutral');
+  const nodeKeys = Object.keys(bundle.nodes);
+
+  const firstMatch = (candidates: string[], fallbackPrefix?: string, mustInclude?: string): string => {
+    for (const c of candidates) {
+      if (bundle.nodes[c]) return c;
+    }
+    if (fallbackPrefix) {
+      const found = nodeKeys.find(
+        (k) =>
+          k.startsWith(fallbackPrefix) &&
+          !k.endsWith('__Shadow') &&
+          !k.endsWith('__Line') &&
+          (!mustInclude || k.includes(mustInclude))
+      );
+      if (found) return found;
+    }
+    return candidates[0];
+  };
+
+  const resolveEyePath = (side: 'Left' | 'Right'): string => {
+    if (pfx === 'Prof') return 'Prof/Face/Eye';
+    return firstMatch(
+      [
+        `${pfx}/Face/Eyes/${openEye}/${side}/Base`,
+        `${pfx}/Face/Eyes/${openEye}/${side}`,
+        `${pfx}/Face/Eyes/Open/${side}/Base`,
+        `${pfx}/Face/Eyes/Open/${side}`,
+      ],
+      `${pfx}/Face/Eyes/`,
+      `/${side}`
+    );
+  };
+
+  const resolveBrowPath = (side: 'Left' | 'Right'): string => {
+    if (pfx === 'Prof') return 'Prof/Face/Eyebrow';
+    return firstMatch(
+      [
+        `${pfx}/Face/Eyebrows/${neutralBrow}/${side}`,
+        `${pfx}/Face/Eyebrows/Neutral/${side}`,
+      ],
+      `${pfx}/Face/Eyebrows/`,
+      `/${side}`
+    );
+  };
+
+  const resolveMouthPath = (): string => {
+    if (pfx === 'Prof') return 'Prof/Face/Mouth';
+    const restKey = nodeKeys.find(
+      (k) =>
+        k.startsWith(`${pfx}/Face/Resting-Mouth/`) &&
+        !k.endsWith('/Face-Hair') &&
+        !k.endsWith('__Shadow') &&
+        !k.endsWith('__Line')
+    );
+    return firstMatch(
+      [
+        `${pfx}/Face/Resting-Mouth/${restMouth}`,
+        `${pfx}/Face/Resting-Mouth/Neutral`,
+        ...(restKey ? [restKey] : []),
+      ],
+      `${pfx}/Face/Mouth-`
+    );
+  };
+
   const pathMap: Record<HeadSlotId, string> = {
     backHair: `${pfx}/Back-Hair`,
     farEar: `${pfx}/Right-Ear`,
@@ -96,13 +177,26 @@ function getHeadSlotBoundsInPsd(
     frontHair: `${pfx}/Front-Hair`,
     middleLock: `${pfx}/Middle-Lock`,
     nearEar: `${pfx}/Left-Ear`,
-    faceGroup: `${pfx}/Face/Resting-Mouth/Neutral`,
+    faceGroup: resolveMouthPath(),
+    mole: `${pfx}/Mole`,
+    faceHair: `${pfx}/Face/Resting-Mouth/Face-Hair`,
     nose: `${pfx}/Face/Nose`,
-    farEye: `${pfx}/Face/Eyes/Open/Right/Base`,
-    nearEye: `${pfx}/Face/Eyes/Open/Left/Base`,
-    farBrow: `${pfx}/Face/Eyebrows/Neutral/Right`,
-    nearBrow: `${pfx}/Face/Eyebrows/Neutral/Left`,
-    neck: `${pfx}/Neck/Base/Color`,
+    farEye: resolveEyePath('Right'),
+    nearEye: resolveEyePath('Left'),
+    farBrow: resolveBrowPath('Right'),
+    nearBrow: resolveBrowPath('Left'),
+    sideHairRight: 'Secondary/Side-Hair-Right',
+    sideHairLeft: 'Secondary/Side-Hair-Left',
+    blush: 'Reactions/Blush',
+    foreheadShadow: 'Reactions/Forehead-Shadow',
+    sweatDrop: 'Reactions/Sweat-Drop',
+    angerVein: 'Reactions/Anger-Vein',
+    neck: firstMatch([
+      `${pfx}/Neck/Base/Color`,
+      `${pfx}/Neck/Base/Shadow`,
+      `${pfx}/Neck/Base/Line`,
+    ]),
+    neckShadow: firstMatch([`${pfx}/Neck/Base/Shadow`, 'Shared/Neck/Base/Shadow']),
   };
 
   const internalPath = pathMap[slot];
@@ -154,13 +248,65 @@ function getBodySlotBoundsInPsd(
           : ang === 'back0'
             ? 'Body/Legs-Back-0'
             : 'Body/Legs-S';
+
+  const armPoseCandidates = (side: 'Right' | 'Left', legacyFallbacks: string[]): string[] => {
+    const list =
+      side === 'Right'
+        ? bundle.capabilities.armPosesRight
+        : bundle.capabilities.armPosesLeft;
+    const preferredId = resolveArmPoseForIntent(
+      bundle.capabilities,
+      side,
+      side === 'Right' ? 'rest' : ang === 'fr' ? 'rest' : 'palm'
+    );
+    const preferred = list.find((p) => p.id === preferredId) || list[0];
+    const cands: string[] = [];
+    if (preferred) {
+      for (const lp of preferred.layerPaths) {
+        cands.push(`${pfx}/${lp}`, lp);
+      }
+    }
+    for (const pose of list) {
+      for (const lp of pose.layerPaths) {
+        cands.push(`${pfx}/${lp}`, lp);
+      }
+    }
+    return [...cands, ...legacyFallbacks];
+  };
+
   const pathMap: Record<BodySlotId, string[]> = {
-    torso: [`${pfx}/Body/Torso/Base`, 'Body/Torso/Base'],
+    torso: [`${pfx}/Body/Torso/Base`, 'Body/Torso/Base', `${pfx}/Body/Torso/Line`, 'Body/Torso/Line'],
     torsoShadow: [`${pfx}/Body/Torso/Shadow`, 'Body/Torso/Shadow'],
-    armRight: [`${pfx}/Body/Right-Arm-Behind/Resting-Down-0°`, 'Body/Right-Arm-Behind/Resting-Down-0°'],
-    armLeft: [`${pfx}/Body/Left-Arm-Front/Palm-Up-45°`, 'Body/Left-Arm-Front/Palm-Up-45°'],
-    legs: [`${pfx}/${legsSharedPath}`, legsSharedPath, 'Body/Legs-S', 'Body/Legs-F'],
-    neckBody: [`${pfx}/Neck/Shirt-Front`, 'Shared/Neck/Shirt-Front', 'Aren/Neck/Shirt-Front'],
+    armRight: armPoseCandidates('Right', [
+      `${pfx}/Body/Right-Arm-Behind/Resting-Down-0°`,
+      'Body/Right-Arm-Behind/Resting-Down-0°',
+    ]),
+    armLeft: armPoseCandidates('Left', [
+      `${pfx}/Body/Left-Arm-Front/Palm-Up-45°`,
+      'Body/Left-Arm-Front/Palm-Up-45°',
+    ]),
+    legs: [
+      `${pfx}/${legsSharedPath}`,
+      legsSharedPath,
+      'Body/Legs-S',
+      'Body/Legs-F',
+      'Body/Legs-Side',
+      'Body/Legs-Back-3Q',
+      'Body/Legs-Back-0',
+    ],
+    neckBody: [
+      `${pfx}/Neck/Shirt-Front`,
+      'Shared/Neck/Shirt-Front',
+      'Aren/Neck/Shirt-Front',
+      `${pfx}/Neck/Shirt-Back`,
+      'Shared/Neck/Shirt-Back',
+    ],
+    shirtBack: [
+      `${pfx}/Neck/Shirt-Back`,
+      'Shared/Neck/Shirt-Back',
+      'Aren/Neck/Shirt-Back',
+    ],
+    cloak: ['Secondary/Cloak'],
   };
 
   const candidates = pathMap[slot];
@@ -333,6 +479,9 @@ export function buildPhotoshopPoseExport(
 ): PhotoshopPoseExport {
   const exportedAt = new Date().toISOString();
 
+  const isFullAdditiveMode =
+    bundle.rigDefinition?.hierarchyCompensation === 'additive_from_bind';
+
   if (target.kind === 'head') {
     const viewLabel = HEAD_ANGLE_LABELS[target.ang];
     const axisKeys = getHeadAxisKeys(profile, target.ang, target.axis);
@@ -352,17 +501,52 @@ export function buildPhotoshopPoseExport(
         bundle.capabilities.availableHeadSlots.length === 0 ||
         bundle.capabilities.availableHeadSlots.includes(slot)
     );
-    const layers: PhotoshopTransformEntry[] = headOrder.map((slot, idx) => {
-      const k = keyMap[slot] || NEUTRAL_TRANSFORM;
-      const { bounds, internalPath, psdPath } = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
-      return makeTransformEntry(
-        slot,
-        HEAD_SLOT_META[slot].label,
-        internalPath,
-        psdPath,
-        idx + 1,
-        bounds,
-        {
+    const activeCustomHead = bundle.capabilities.customSlots.filter(
+      (c) => c.axisGroup === 'head' && (c.views === 'all' || c.views.includes(target.ang))
+    );
+    const bodyOrder = BODY_Z_ORDER.filter(
+      (slot) =>
+        bundle.capabilities.availableBodySlots.length === 0 ||
+        bundle.capabilities.availableBodySlots.includes(slot)
+    );
+    const activeCustomBody = bundle.capabilities.customSlots.filter(
+      (c) => c.axisGroup === 'body' && (c.views === 'all' || c.views.includes(target.ang))
+    );
+    const rules = resolveEffectiveParentMap(bundle.rigDefinition, target.ang, [
+      ...activeCustomHead,
+      ...activeCustomBody,
+    ]);
+    const inputs: Record<string, HierarchicalSlotInput> = {};
+
+    const bodyZeroKeys = getBodyPoseKeys(profile, target.ang).zero || neutralBodyMap();
+    const bodyZeroCustom = getBodyPoseKeys(profile, target.ang).custom?.zero || {};
+    bodyOrder.forEach((slot) => {
+      const k = bodyZeroKeys[slot] || NEUTRAL_TRANSFORM;
+      const metaBounds = getBodySlotBoundsInPsd(bundle, slot, target.ang);
+      const localT = {
+        dx: k.dx,
+        dy: k.dy,
+        scaleX: k.scaleX,
+        scaleY: k.scaleY,
+        rotation: k.rotation,
+        pivot9: k.pivot9,
+      };
+      inputs[slot] = {
+        slotId: slot,
+        bounds: metaBounds.bounds,
+        localTransform: localT,
+        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, localT),
+        skipParentLocalTransform:
+          !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
+      };
+    });
+    activeCustomBody.forEach((cSlot) => {
+      const k = bodyZeroCustom[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
+      const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+      inputs[cSlot.id] = {
+        slotId: cSlot.id,
+        bounds: metaBounds.bounds,
+        localTransform: {
           dx: k.dx,
           dy: k.dy,
           scaleX: k.scaleX,
@@ -370,37 +554,87 @@ export function buildPhotoshopPoseExport(
           rotation: k.rotation,
           pivot9: k.pivot9,
         },
-        k.curve,
-        k.midRatio,
-        k.note || HEAD_SLOT_META[slot].tip
-      );
+      };
     });
 
-    const activeCustomHead = bundle.capabilities.customSlots.filter(
-      (c) => c.axisGroup === 'head' && (c.views === 'all' || c.views.includes(target.ang))
-    );
-    activeCustomHead.forEach((cSlot, idx) => {
+    const headZeroKeys = axisKeys.zero || neutralHeadMap();
+    const headResolvedInfo = headOrder.map((slot) => {
+      const k = keyMap[slot] || NEUTRAL_TRANSFORM;
+      const kz = headZeroKeys[slot] || NEUTRAL_TRANSFORM;
+      const metaBounds = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
+      inputs[slot] = {
+        slotId: slot,
+        bounds: metaBounds.bounds,
+        localTransform: {
+          dx: k.dx,
+          dy: k.dy,
+          scaleX: k.scaleX,
+          scaleY: k.scaleY,
+          rotation: k.rotation,
+          pivot9: k.pivot9,
+        },
+        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, {
+          dx: kz.dx,
+          dy: kz.dy,
+          scaleX: kz.scaleX,
+          scaleY: kz.scaleY,
+          rotation: kz.rotation,
+          pivot9: kz.pivot9,
+        }),
+        skipParentLocalTransform:
+          !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
+      };
+      return { slot, k, ...metaBounds };
+    });
+
+    const customHeadInfo = activeCustomHead.map((cSlot) => {
       const k = customMap[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
-      const { bounds, internalPath, psdPath } = getCustomSlotBoundsInPsd(bundle, cSlot);
+      const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+      inputs[cSlot.id] = {
+        slotId: cSlot.id,
+        bounds: metaBounds.bounds,
+        localTransform: {
+          dx: k.dx,
+          dy: k.dy,
+          scaleX: k.scaleX,
+          scaleY: k.scaleY,
+          rotation: k.rotation,
+          pivot9: k.pivot9,
+        },
+      };
+      return { cSlot, k, ...metaBounds };
+    });
+
+    const solved = evaluateHierarchyChain(inputs, rules);
+
+    const layers: PhotoshopTransformEntry[] = headResolvedInfo.map((item, idx) =>
+      makeTransformEntry(
+        item.slot,
+        HEAD_SLOT_META[item.slot].label,
+        item.internalPath,
+        item.psdPath,
+        idx + 1,
+        item.bounds,
+        solved[item.slot]?.effectiveTransform || item.k,
+        item.k.curve,
+        item.k.midRatio,
+        item.k.note || HEAD_SLOT_META[item.slot].tip
+      )
+    );
+
+    customHeadInfo.forEach((item, idx) => {
       layers.push(
         makeTransformEntry(
-          cSlot.id,
-          `${cSlot.label} (Custom)`,
-          internalPath,
-          psdPath,
+          item.cSlot.id,
+          `${item.cSlot.label} (Custom)`,
+          item.internalPath,
+          item.psdPath,
           headOrder.length + idx + 1,
-          bounds,
-          {
-            dx: k.dx,
-            dy: k.dy,
-            scaleX: k.scaleX,
-            scaleY: k.scaleY,
-            rotation: k.rotation,
-            pivot9: k.pivot9,
-          },
-          k.curve,
-          k.midRatio,
-          k.note
+          item.bounds,
+          solved[item.cSlot.id]?.effectiveTransform || item.k,
+          item.k.curve,
+          item.k.midRatio,
+          item.k.note
         )
       );
     });
@@ -440,17 +674,52 @@ export function buildPhotoshopPoseExport(
         bundle.capabilities.availableBodySlots.length === 0 ||
         bundle.capabilities.availableBodySlots.includes(slot)
     );
-    const layers: PhotoshopTransformEntry[] = bodyOrder.map((slot, idx) => {
-      const k = keyMap[slot] || NEUTRAL_TRANSFORM;
-      const { bounds, internalPath, psdPath } = getBodySlotBoundsInPsd(bundle, slot, bodyAng);
-      return makeTransformEntry(
-        slot,
-        BODY_SLOT_META[slot].label,
-        internalPath,
-        psdPath,
-        idx + 1,
-        bounds,
-        {
+    const headOrder = getExportHeadZOrder(bundle, profile, bodyAng).filter(
+      (slot) =>
+        bundle.capabilities.availableHeadSlots.length === 0 ||
+        bundle.capabilities.availableHeadSlots.includes(slot)
+    );
+    const activeCustomHead = bundle.capabilities.customSlots.filter(
+      (c) => c.axisGroup === 'head' && (c.views === 'all' || c.views.includes(bodyAng))
+    );
+    const activeCustomBody = bundle.capabilities.customSlots.filter(
+      (c) => c.axisGroup === 'body' && (c.views === 'all' || c.views.includes(bodyAng))
+    );
+    const rules = resolveEffectiveParentMap(bundle.rigDefinition, bodyAng, [
+      ...activeCustomHead,
+      ...activeCustomBody,
+    ]);
+    const inputs: Record<string, HierarchicalSlotInput> = {};
+
+    const headZeroKeys = getHeadAxisKeys(profile, bodyAng, 'yaw').zero || neutralHeadMap();
+    const headZeroCustom = getHeadAxisKeys(profile, bodyAng, 'yaw').custom?.zero || {};
+    headOrder.forEach((slot) => {
+      const k = headZeroKeys[slot] || NEUTRAL_TRANSFORM;
+      const metaBounds = getHeadSlotBoundsInPsd(bundle, bodyAng, slot);
+      const localT = {
+        dx: k.dx,
+        dy: k.dy,
+        scaleX: k.scaleX,
+        scaleY: k.scaleY,
+        rotation: k.rotation,
+        pivot9: k.pivot9,
+      };
+      inputs[slot] = {
+        slotId: slot,
+        bounds: metaBounds.bounds,
+        localTransform: localT,
+        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, localT),
+        skipParentLocalTransform:
+          !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, bodyAng, slot),
+      };
+    });
+    activeCustomHead.forEach((cSlot) => {
+      const k = headZeroCustom[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
+      const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+      inputs[cSlot.id] = {
+        slotId: cSlot.id,
+        bounds: metaBounds.bounds,
+        localTransform: {
           dx: k.dx,
           dy: k.dy,
           scaleX: k.scaleX,
@@ -458,37 +727,87 @@ export function buildPhotoshopPoseExport(
           rotation: k.rotation,
           pivot9: k.pivot9,
         },
-        k.curve,
-        k.midRatio,
-        k.note || BODY_SLOT_META[slot].tip
-      );
+      };
     });
 
-    const activeCustomBody = bundle.capabilities.customSlots.filter(
-      (c) => c.axisGroup === 'body' && (c.views === 'all' || c.views.includes(bodyAng))
-    );
-    activeCustomBody.forEach((cSlot, idx) => {
+    const bodyZeroKeys = bodyKeys.zero || neutralBodyMap();
+    const bodyInfo = bodyOrder.map((slot) => {
+      const k = keyMap[slot] || NEUTRAL_TRANSFORM;
+      const kz = bodyZeroKeys[slot] || NEUTRAL_TRANSFORM;
+      const metaBounds = getBodySlotBoundsInPsd(bundle, slot, bodyAng);
+      inputs[slot] = {
+        slotId: slot,
+        bounds: metaBounds.bounds,
+        localTransform: {
+          dx: k.dx,
+          dy: k.dy,
+          scaleX: k.scaleX,
+          scaleY: k.scaleY,
+          rotation: k.rotation,
+          pivot9: k.pivot9,
+        },
+        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, {
+          dx: kz.dx,
+          dy: kz.dy,
+          scaleX: kz.scaleX,
+          scaleY: kz.scaleY,
+          rotation: kz.rotation,
+          pivot9: kz.pivot9,
+        }),
+        skipParentLocalTransform:
+          !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, bodyAng, slot),
+      };
+      return { slot, k, ...metaBounds };
+    });
+
+    const customBodyInfo = activeCustomBody.map((cSlot) => {
       const k = customMap[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
-      const { bounds, internalPath, psdPath } = getCustomSlotBoundsInPsd(bundle, cSlot);
+      const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+      inputs[cSlot.id] = {
+        slotId: cSlot.id,
+        bounds: metaBounds.bounds,
+        localTransform: {
+          dx: k.dx,
+          dy: k.dy,
+          scaleX: k.scaleX,
+          scaleY: k.scaleY,
+          rotation: k.rotation,
+          pivot9: k.pivot9,
+        },
+      };
+      return { cSlot, k, ...metaBounds };
+    });
+
+    const solved = evaluateHierarchyChain(inputs, rules);
+
+    const layers: PhotoshopTransformEntry[] = bodyInfo.map((item, idx) =>
+      makeTransformEntry(
+        item.slot,
+        BODY_SLOT_META[item.slot].label,
+        item.internalPath,
+        item.psdPath,
+        idx + 1,
+        item.bounds,
+        solved[item.slot]?.effectiveTransform || item.k,
+        item.k.curve,
+        item.k.midRatio,
+        item.k.note || BODY_SLOT_META[item.slot].tip
+      )
+    );
+
+    customBodyInfo.forEach((item, idx) => {
       layers.push(
         makeTransformEntry(
-          cSlot.id,
-          `${cSlot.label} (Custom)`,
-          internalPath,
-          psdPath,
+          item.cSlot.id,
+          `${item.cSlot.label} (Custom)`,
+          item.internalPath,
+          item.psdPath,
           bodyOrder.length + idx + 1,
-          bounds,
-          {
-            dx: k.dx,
-            dy: k.dy,
-            scaleX: k.scaleX,
-            scaleY: k.scaleY,
-            rotation: k.rotation,
-            pivot9: k.pivot9,
-          },
-          k.curve,
-          k.midRatio,
-          k.note
+          item.bounds,
+          solved[item.cSlot.id]?.effectiveTransform || item.k,
+          item.k.curve,
+          item.k.midRatio,
+          item.k.note
         )
       );
     });
@@ -515,7 +834,7 @@ export function buildPhotoshopPoseExport(
     };
   }
 
-  // Live interpolated snapshot (combines yaw + pitch on current head view + bodyTurn)
+  // Live interpolated snapshot (combines yaw + pitch on current head view + bodyTurn + Parent-Child hierarchy)
   const viewLabel = HEAD_ANGLE_LABELS[target.ang];
   const yawKeys = getHeadAxisKeys(profile, target.ang, 'yaw');
   const pitchKeys = getHeadAxisKeys(profile, target.ang, 'pitch');
@@ -524,27 +843,41 @@ export function buildPhotoshopPoseExport(
       bundle.capabilities.availableHeadSlots.length === 0 ||
       bundle.capabilities.availableHeadSlots.includes(slot)
   );
-
-  const headLayers: PhotoshopTransformEntry[] = headOrder.map((slot, idx) => {
-    const ev = evaluateHeadSlot(slot, target.yaw, target.pitch, yawKeys, pitchKeys);
-    const { bounds, internalPath, psdPath } = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
-    return makeTransformEntry(
-      slot,
-      HEAD_SLOT_META[slot].label,
-      internalPath,
-      psdPath,
-      idx + 1,
-      bounds,
-      ev,
-      'smoothstep',
-      0.5
-    );
-  });
-
+  const liveBodyKeys = getBodyPoseKeys(profile, target.ang);
+  const bodyOrder = BODY_Z_ORDER.filter(
+    (slot) =>
+      bundle.capabilities.availableBodySlots.length === 0 ||
+      bundle.capabilities.availableBodySlots.includes(slot)
+  );
   const activeCustomHead = bundle.capabilities.customSlots.filter(
     (c) => c.axisGroup === 'head' && (c.views === 'all' || c.views.includes(target.ang))
   );
-  activeCustomHead.forEach((cSlot, idx) => {
+  const activeCustomBody = bundle.capabilities.customSlots.filter(
+    (c) => c.axisGroup === 'body' && (c.views === 'all' || c.views.includes(target.ang))
+  );
+
+  const liveRules = resolveEffectiveParentMap(bundle.rigDefinition, target.ang, [
+    ...activeCustomHead,
+    ...activeCustomBody,
+  ]);
+  const liveInputs: Record<string, HierarchicalSlotInput> = {};
+
+  const headLiveInfo = headOrder.map((slot) => {
+    const ev = evaluateHeadSlot(slot, target.yaw, target.pitch, yawKeys, pitchKeys);
+    const evZero = evaluateHeadSlot(slot, 0, 0, yawKeys, pitchKeys);
+    const metaBounds = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
+    liveInputs[slot] = {
+      slotId: slot,
+      bounds: metaBounds.bounds,
+      localTransform: ev,
+      baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, evZero),
+      skipParentLocalTransform:
+        !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
+    };
+    return { slot, ev, ...metaBounds };
+  });
+
+  const customHeadLiveInfo = activeCustomHead.map((cSlot) => {
     const ev = evaluateCustomHeadSlot(
       cSlot.id,
       target.yaw,
@@ -553,64 +886,102 @@ export function buildPhotoshopPoseExport(
       pitchKeys.custom,
       cSlot.defaultPivot9
     );
-    const { bounds, internalPath, psdPath } = getCustomSlotBoundsInPsd(bundle, cSlot);
-    headLayers.push(
-      makeTransformEntry(
-        cSlot.id,
-        `${cSlot.label} (Custom)`,
-        internalPath,
-        psdPath,
-        headOrder.length + idx + 1,
-        bounds,
-        ev,
-        'smoothstep',
-        0.5
-      )
-    );
+    const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+    liveInputs[cSlot.id] = {
+      slotId: cSlot.id,
+      bounds: metaBounds.bounds,
+      localTransform: ev,
+    };
+    return { cSlot, ev, ...metaBounds };
   });
 
-  const liveBodyKeys = getBodyPoseKeys(profile, target.ang);
-  const bodyOrder = BODY_Z_ORDER.filter(
-    (slot) =>
-      bundle.capabilities.availableBodySlots.length === 0 ||
-      bundle.capabilities.availableBodySlots.includes(slot)
-  );
-  const bodyLayers: PhotoshopTransformEntry[] = bodyOrder.map((slot, idx) => {
+  const bodyLiveInfo = bodyOrder.map((slot) => {
     const ev = evaluateBodySlot(slot, target.bodyTurn, liveBodyKeys);
-    const { bounds, internalPath, psdPath } = getBodySlotBoundsInPsd(bundle, slot, target.ang);
-    return makeTransformEntry(
-      slot,
-      BODY_SLOT_META[slot].label,
-      internalPath,
-      psdPath,
-      headLayers.length + idx + 1,
-      bounds,
-      ev,
-      'smoothstep',
-      0.5
-    );
+    const evZero = evaluateBodySlot(slot, 0, liveBodyKeys);
+    const metaBounds = getBodySlotBoundsInPsd(bundle, slot, target.ang);
+    liveInputs[slot] = {
+      slotId: slot,
+      bounds: metaBounds.bounds,
+      localTransform: ev,
+      baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, evZero),
+      skipParentLocalTransform:
+        !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
+    };
+    return { slot, ev, ...metaBounds };
   });
 
-  const activeCustomBody = bundle.capabilities.customSlots.filter(
-    (c) => c.axisGroup === 'body' && (c.views === 'all' || c.views.includes(target.ang))
-  );
-  activeCustomBody.forEach((cSlot, idx) => {
+  const customBodyLiveInfo = activeCustomBody.map((cSlot) => {
     const ev = evaluateCustomBodySlot(
       cSlot.id,
       target.bodyTurn,
       liveBodyKeys.custom,
       cSlot.defaultPivot9
     );
-    const { bounds, internalPath, psdPath } = getCustomSlotBoundsInPsd(bundle, cSlot);
+    const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+    liveInputs[cSlot.id] = {
+      slotId: cSlot.id,
+      bounds: metaBounds.bounds,
+      localTransform: ev,
+    };
+    return { cSlot, ev, ...metaBounds };
+  });
+
+  const liveSolved = evaluateHierarchyChain(liveInputs, liveRules);
+
+  const headLayers: PhotoshopTransformEntry[] = headLiveInfo.map((item, idx) =>
+    makeTransformEntry(
+      item.slot,
+      HEAD_SLOT_META[item.slot].label,
+      item.internalPath,
+      item.psdPath,
+      idx + 1,
+      item.bounds,
+      liveSolved[item.slot]?.effectiveTransform || item.ev,
+      'smoothstep',
+      0.5
+    )
+  );
+
+  customHeadLiveInfo.forEach((item, idx) => {
+    headLayers.push(
+      makeTransformEntry(
+        item.cSlot.id,
+        `${item.cSlot.label} (Custom)`,
+        item.internalPath,
+        item.psdPath,
+        headOrder.length + idx + 1,
+        item.bounds,
+        liveSolved[item.cSlot.id]?.effectiveTransform || item.ev,
+        'smoothstep',
+        0.5
+      )
+    );
+  });
+
+  const bodyLayers: PhotoshopTransformEntry[] = bodyLiveInfo.map((item, idx) =>
+    makeTransformEntry(
+      item.slot,
+      BODY_SLOT_META[item.slot].label,
+      item.internalPath,
+      item.psdPath,
+      headLayers.length + idx + 1,
+      item.bounds,
+      liveSolved[item.slot]?.effectiveTransform || item.ev,
+      'smoothstep',
+      0.5
+    )
+  );
+
+  customBodyLiveInfo.forEach((item, idx) => {
     bodyLayers.push(
       makeTransformEntry(
-        cSlot.id,
-        `${cSlot.label} (Custom)`,
-        internalPath,
-        psdPath,
+        item.cSlot.id,
+        `${item.cSlot.label} (Custom)`,
+        item.internalPath,
+        item.psdPath,
         headLayers.length + bodyOrder.length + idx + 1,
-        bounds,
-        ev,
+        item.bounds,
+        liveSolved[item.cSlot.id]?.effectiveTransform || item.ev,
         'smoothstep',
         0.5
       )

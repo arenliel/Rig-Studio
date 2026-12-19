@@ -4,6 +4,7 @@ import {
   BookmarkPlus,
   Check,
   ChevronDown,
+  ChevronRight,
   Crosshair,
   Eye,
   EyeOff,
@@ -17,6 +18,7 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  Sparkles,
   Trash2,
   Undo2,
   Users,
@@ -24,19 +26,48 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimationSimView } from './components/AnimationSimView';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExpressionControls } from './components/ExpressionControls';
-import { ExpressionMatrixView } from './components/ExpressionMatrixView';
-import { MouthActionView } from './components/MouthActionView';
-import { PoseExportView } from './components/PoseExportView';
 import { mirrorPivotX, PoseInspector } from './components/PoseInspector';
-import { PsdImporterView } from './components/PsdImporterView';
-import {
-  SceneDirectorView,
-  type SceneGestureCommitSignal,
-  type SceneGestureEditRequest,
+import { StudioAiAssistant } from './components/StudioAiAssistant';
+import type {
+  SceneGestureCommitSignal,
+  SceneGestureEditRequest,
 } from './components/SceneDirectorView';
+
+const AnimationSimView = lazy(() =>
+  import('./components/AnimationSimView').then((m) => ({ default: m.AnimationSimView }))
+);
+const ExpressionMatrixView = lazy(() =>
+  import('./components/ExpressionMatrixView').then((m) => ({ default: m.ExpressionMatrixView }))
+);
+const MouthActionView = lazy(() =>
+  import('./components/MouthActionView').then((m) => ({ default: m.MouthActionView }))
+);
+const PoseExportView = lazy(() =>
+  import('./components/PoseExportView').then((m) => ({ default: m.PoseExportView }))
+);
+const PsdImporterView = lazy(() =>
+  import('./components/PsdImporterView').then((m) => ({ default: m.PsdImporterView }))
+);
+const SceneDirectorView = lazy(() =>
+  import('./components/SceneDirectorView').then((m) => ({ default: m.SceneDirectorView }))
+);
+import {
+  bodyPoseToExpressionPatch,
+  extractForearmRuleKey,
+  filterArmPosesForView,
+  formatArmPoseLabelClean,
+  getArmPerspectiveRole,
+  getAvailableAnglesFromCapabilities,
+  resolveArmPoseForIntent,
+  resolveArmPoseId,
+  resolveBodyPosesForRig,
+  resolveBrowForBundle,
+  resolveEyeForBundle,
+  resolveForearmLinkRule,
+  resolveRestMouthForBundle,
+} from './rig/armResolver';
 import {
   deleteCustomCharacter,
   getActiveCharacterId,
@@ -68,6 +99,13 @@ import {
   NEUTRAL_TRANSFORM,
 } from './rig/interpolation';
 import { parseLayerNomenclature } from './rig/nomenclature';
+import {
+  getHierarchyDepth,
+  getParentShortLabel,
+  hasCustomParentOverride,
+  hasViewParentOverride,
+  resolveEffectiveParentMap,
+} from './rig/parentHierarchy';
 import { rebuildBundleWithDefinition, type PsdImportResult } from './rig/psdImporter';
 import {
   findSlotAtCssPoint,
@@ -95,19 +133,26 @@ import {
   type GestureEntryDynamic,
 } from './rig/sceneDirector';
 import type {
+  ArmPoseCode,
+  ArmRigConfig,
+  BodyPosePreset,
   BodySlotId,
   CameraViewId,
   CharacterLibraryEntry,
+  CustomSlotParent,
   ExpressionState,
   HeadAngle,
   HeadSlotId,
+  HierarchyCompensationMode,
   KeyExtreme,
   LayerKeyTransform,
   MouthChartId,
   PoseAxis,
   RigAssetBundle,
+  RigDefinition,
   RigPoseProfile,
   RigSlotId,
+  SlotParentRule,
 } from './types/rig';
 
 interface SceneGestureSession {
@@ -119,10 +164,12 @@ interface SceneGestureSession {
 }
 
 type TopSection = 'studio' | 'matrix' | 'mouth' | 'sims' | 'scene' | 'psd' | 'export';
-type InspectorTab = 'poses' | 'expressions' | 'bodyPhysics';
+type InspectorTab = 'poses' | 'expressions' | 'bodyPhysics' | 'ai';
 
 const FACE_SUB_SLOTS: HeadSlotId[] = [
   'faceGroup',
+  'mole',
+  'faceHair',
   'nose',
   'farEye',
   'nearEye',
@@ -137,7 +184,27 @@ const BODY_OUTLINER_SLOTS: BodySlotId[] = [
   'armLeft',
   'legs',
   'neckBody',
+  'shirtBack',
 ];
+
+const SECONDARY_OUTLINER_SLOTS: Array<HeadSlotId | BodySlotId> = [
+  'sideHairRight',
+  'sideHairLeft',
+  'neckShadow',
+  'cloak',
+  'blush',
+  'foreheadShadow',
+  'sweatDrop',
+  'angerVein',
+];
+
+const SEPARATED_SHADOW_MAP: Partial<
+  Record<RigSlotId, Array<{ slot: HeadSlotId | BodySlotId; label: string }>>
+> = {
+  headBase: [{ slot: 'foreheadShadow', label: 'Sombra de Frente' }],
+  torso: [{ slot: 'torsoShadow', label: 'Sombra del Torso' }],
+  neckBody: [{ slot: 'neckShadow', label: 'Sombra del Cuello' }],
+};
 
 function anglePrefixForHead(ang: HeadAngle): 'Frt' | 'Aren' | 'Prof' | 'Back34' | 'Back0' {
   if (ang === 'fr') return 'Frt';
@@ -185,24 +252,64 @@ function resolveOutlinerSlotMapping(
       if (pfx === 'Prof') return { overrideKey: 'Prof/Face/Eye', activeNodeKey: 'Prof/Face/Eye' };
       const flat = `${pfx}/Face/Eyes/${expr.eyeL}/Left`;
       const base = `${flat}/Base`;
-      const chosen = bundle.nodes[flat] ? flat : bundle.nodes[base] ? base : flat;
+      const fallback = Object.keys(bundle.nodes).find(
+        (k) =>
+          k.startsWith(`${pfx}/Face/Eyes/`) &&
+          (k.endsWith('/Left') || k.endsWith('/Left/Base')) &&
+          !k.endsWith('__Shadow') &&
+          !k.endsWith('__Line')
+      );
+      const chosen = bundle.nodes[flat]
+        ? flat
+        : bundle.nodes[base]
+          ? base
+          : fallback || flat;
       return { overrideKey: chosen, activeNodeKey: chosen };
     }
     case 'farEye': {
       const flat = `${pfx}/Face/Eyes/${expr.eyeR}/Right`;
       const base = `${flat}/Base`;
-      const chosen = bundle.nodes[flat] ? flat : bundle.nodes[base] ? base : flat;
+      const fallback = Object.keys(bundle.nodes).find(
+        (k) =>
+          k.startsWith(`${pfx}/Face/Eyes/`) &&
+          (k.endsWith('/Right') || k.endsWith('/Right/Base')) &&
+          !k.endsWith('__Shadow') &&
+          !k.endsWith('__Line')
+      );
+      const chosen = bundle.nodes[flat]
+        ? flat
+        : bundle.nodes[base]
+          ? base
+          : fallback || flat;
       return { overrideKey: chosen, activeNodeKey: chosen };
     }
     case 'nearBrow': {
       if (pfx === 'Prof')
         return { overrideKey: 'Prof/Face/Eyebrow', activeNodeKey: 'Prof/Face/Eyebrow' };
       const bKey = `${pfx}/Face/Eyebrows/${expr.browL}/Left`;
-      return { overrideKey: bKey, activeNodeKey: bKey };
+      const chosen = bundle.nodes[bKey]
+        ? bKey
+        : Object.keys(bundle.nodes).find(
+            (k) =>
+              k.startsWith(`${pfx}/Face/Eyebrows/`) &&
+              k.endsWith('/Left') &&
+              !k.endsWith('__Shadow') &&
+              !k.endsWith('__Line')
+          ) || bKey;
+      return { overrideKey: chosen, activeNodeKey: chosen };
     }
     case 'farBrow': {
       const bKey = `${pfx}/Face/Eyebrows/${expr.browR}/Right`;
-      return { overrideKey: bKey, activeNodeKey: bKey };
+      const chosen = bundle.nodes[bKey]
+        ? bKey
+        : Object.keys(bundle.nodes).find(
+            (k) =>
+              k.startsWith(`${pfx}/Face/Eyebrows/`) &&
+              k.endsWith('/Right') &&
+              !k.endsWith('__Shadow') &&
+              !k.endsWith('__Line')
+          ) || bKey;
+      return { overrideKey: chosen, activeNodeKey: chosen };
     }
     case 'faceGroup': {
       if (pfx === 'Prof') return { overrideKey: 'Prof/Face/Mouth', activeNodeKey: 'Prof/Face/Mouth' };
@@ -210,7 +317,16 @@ function resolveOutlinerSlotMapping(
         expr.mouthMode === 'rest'
           ? `${pfx}/Face/Resting-Mouth/${expr.rest}`
           : `${pfx}/Face/Mouth-${expr.mouthMode}/${expr.letter}`;
-      return { overrideKey: mKey, activeNodeKey: mKey };
+      const chosen = bundle.nodes[mKey]
+        ? mKey
+        : Object.keys(bundle.nodes).find(
+            (k) =>
+              (k.startsWith(`${pfx}/Face/Resting-Mouth/`) || k.startsWith(`${pfx}/Face/Mouth-`)) &&
+              !k.endsWith('/Face-Hair') &&
+              !k.endsWith('__Shadow') &&
+              !k.endsWith('__Line')
+          ) || mKey;
+      return { overrideKey: chosen, activeNodeKey: chosen };
     }
     case 'torso': {
       const ovKey = 'Body/Torso/Base';
@@ -247,11 +363,46 @@ function resolveOutlinerSlotMapping(
       const activeNodeKey = bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[legsPath] ? legsPath : pfxKey;
       return { overrideKey: legsPath, activeNodeKey };
     }
+    case 'mole':
+      return { overrideKey: `${pfx}/Mole`, activeNodeKey: `${pfx}/Mole` };
+    case 'faceHair':
+      return {
+        overrideKey: `${pfx}/Face/Resting-Mouth/Face-Hair`,
+        activeNodeKey: `${pfx}/Face/Resting-Mouth/Face-Hair`,
+      };
+    case 'neckShadow': {
+      const pfxKey = `${pfx}/Neck/Base/Shadow`;
+      const sharedKey = 'Shared/Neck/Base/Shadow';
+      return {
+        overrideKey: pfxKey,
+        activeNodeKey: bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[sharedKey] ? sharedKey : pfxKey,
+      };
+    }
+    case 'sideHairRight':
+      return { overrideKey: 'Secondary/Side-Hair-Right', activeNodeKey: 'Secondary/Side-Hair-Right' };
+    case 'sideHairLeft':
+      return { overrideKey: 'Secondary/Side-Hair-Left', activeNodeKey: 'Secondary/Side-Hair-Left' };
+    case 'cloak':
+      return { overrideKey: 'Secondary/Cloak', activeNodeKey: 'Secondary/Cloak' };
+    case 'blush':
+      return { overrideKey: 'Reactions/Blush', activeNodeKey: 'Reactions/Blush' };
+    case 'foreheadShadow':
+      return { overrideKey: 'Reactions/Forehead-Shadow', activeNodeKey: 'Reactions/Forehead-Shadow' };
+    case 'sweatDrop':
+      return { overrideKey: 'Reactions/Sweat-Drop', activeNodeKey: 'Reactions/Sweat-Drop' };
+    case 'angerVein':
+      return { overrideKey: 'Reactions/Anger-Vein', activeNodeKey: 'Reactions/Anger-Vein' };
     case 'neckBody': {
       const pfxKey = `${pfx}/Neck/Shirt-Front`;
       const sharedKey = 'Shared/Neck/Shirt-Front';
       const activeNodeKey = bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[sharedKey] ? sharedKey : pfxKey;
       return { overrideKey: `${pfx}/Neck/Shirt-Front`, activeNodeKey };
+    }
+    case 'shirtBack': {
+      const pfxKey = `${pfx}/Neck/Shirt-Back`;
+      const sharedKey = 'Shared/Neck/Shirt-Back';
+      const activeNodeKey = bundle.nodes[pfxKey] ? pfxKey : bundle.nodes[sharedKey] ? sharedKey : pfxKey;
+      return { overrideKey: `${pfx}/Neck/Shirt-Back`, activeNodeKey };
     }
     case 'armRight':
     case 'armLeft': {
@@ -316,44 +467,16 @@ function hasSlotStudioEdits(
 
 function clampExpressionForBundle(prev: ExpressionState, nextBundle: RigAssetBundle): ExpressionState {
   const caps = nextBundle.capabilities;
-  const angOk =
-    (prev.ang === 'q3' && caps.hasQ3) ||
-    (prev.ang === 'fr' && caps.hasFront) ||
-    (prev.ang === 'profile' && caps.hasProfile) ||
-    (prev.ang === 'back34' && caps.hasBack34) ||
-    (prev.ang === 'back0' && caps.hasBack0);
-  const nextAng: HeadAngle = angOk
-    ? prev.ang
-    : caps.hasQ3
-      ? 'q3'
-      : caps.hasFront
-        ? 'fr'
-        : caps.hasProfile
-          ? 'profile'
-          : 'q3';
+  const availableAngles = getAvailableAnglesFromCapabilities(caps);
+  const nextAng: HeadAngle = availableAngles.includes(prev.ang) ? prev.ang : availableAngles[0];
 
-  const nextEyeR =
-    caps.eyeStates.length === 0 || caps.eyeStates.includes(prev.eyeR)
-      ? prev.eyeR
-      : caps.eyeStates[0];
-  const nextEyeL =
-    caps.eyeStates.length === 0 || caps.eyeStates.includes(prev.eyeL)
-      ? prev.eyeL
-      : caps.eyeStates[0];
+  const nextEyeR = resolveEyeForBundle(caps, prev.eyeR);
+  const nextEyeL = resolveEyeForBundle(caps, prev.eyeL);
 
-  const nextBrowR =
-    caps.browStates.length === 0 || caps.browStates.includes(prev.browR)
-      ? prev.browR
-      : caps.browStates[0];
-  const nextBrowL =
-    caps.browStates.length === 0 || caps.browStates.includes(prev.browL)
-      ? prev.browL
-      : caps.browStates[0];
+  const nextBrowR = resolveBrowForBundle(caps, prev.browR);
+  const nextBrowL = resolveBrowForBundle(caps, prev.browL);
 
-  const nextRest =
-    caps.restingMouths.length === 0 || caps.restingMouths.includes(prev.rest)
-      ? prev.rest
-      : caps.restingMouths[0];
+  const nextRest = resolveRestMouthForBundle(caps, prev.rest);
 
   let nextMouthMode = prev.mouthMode;
   if (nextMouthMode === 'rest') {
@@ -383,8 +506,33 @@ function clampExpressionForBundle(prev: ExpressionState, nextBundle: RigAssetBun
     rest: nextRest,
     mouthMode: nextMouthMode,
     letter: nextLetter,
-    armR: armROk ? prev.armR : caps.armPosesRight[0]?.id || 'B.rest',
-    armL: armLOk ? prev.armL : caps.armPosesLeft[0]?.id || 'F.rest',
+    armR: armROk ? prev.armR : resolveArmPoseForIntent(caps, 'Right', 'rest'),
+    armL: armLOk ? prev.armL : resolveArmPoseForIntent(caps, 'Left', 'rest'),
+  };
+}
+
+function applyNeutralPoseForView(
+  prev: ExpressionState,
+  targetBundle: RigAssetBundle,
+  targetAng?: HeadAngle
+): ExpressionState {
+  const clamped = clampExpressionForBundle(
+    targetAng ? { ...prev, ang: targetAng } : prev,
+    targetBundle
+  );
+  const poses = resolveBodyPosesForRig(targetBundle.rigDefinition, targetBundle.capabilities);
+  const neutralPose = poses.find((p) => p.id === 'pose_idle_neutral') || poses[0];
+  if (!neutralPose) return clamped;
+  const patch = bodyPoseToExpressionPatch(
+    neutralPose,
+    targetBundle.capabilities,
+    targetBundle.rigDefinition,
+    clamped.ang
+  );
+  return {
+    ...clamped,
+    ...patch,
+    ang: clamped.ang,
   };
 }
 
@@ -433,6 +581,16 @@ export default function App() {
   const [editAxis, setEditAxis] = useState<PoseAxis>('yaw');
   const [editExtreme, setEditExtreme] = useState<KeyExtreme>('plus1');
   const [selectedSlot, setSelectedSlot] = useState<RigSlotId>('frontHair');
+  const [collapsedGroups, setCollapsedGroups] = useState<{
+    face?: boolean;
+    body?: boolean;
+    secondary?: boolean;
+    custom?: boolean;
+  }>({ secondary: true });
+  const [expandedShadows, setExpandedShadows] = useState<Record<string, boolean>>({});
+  const [expandedArms, setExpandedArms] = useState<Record<string, boolean>>({});
+  const [expandedUpperAngles, setExpandedUpperAngles] = useState<Record<string, boolean>>({});
+  const [armEditTarget, setArmEditTarget] = useState<'upper' | 'forearm'>('upper');
 
   // Stage visual aids
   const [onionSkinZero, setOnionSkinZero] = useState(true);
@@ -479,7 +637,7 @@ export default function App() {
             );
             setBundle(restoredBundle);
             setProfile(customData.profile);
-            setExpr((prev) => clampExpressionForBundle(prev, restoredBundle));
+            setExpr((prev) => applyNeutralPoseForView(prev, restoredBundle));
             setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, restoredBundle));
             setActiveCharIdState(customData.id);
             setSection('studio');
@@ -553,7 +711,7 @@ export default function App() {
       setHistoryPast([]);
       setHistoryFuture([]);
       setLastPsdImport(null);
-      setExpr((prev) => clampExpressionForBundle(prev, rebuilt));
+      setExpr((prev) => applyNeutralPoseForView(prev, rebuilt));
       setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
       setSection((cur) => (cur === 'psd' ? 'studio' : cur));
     } catch {
@@ -1282,14 +1440,19 @@ export default function App() {
     const rests = caps?.restingMouths || [];
     const letters = caps?.mouthLetters.length ? caps.mouthLetters : RIG_CONSTANTS.letters;
     const charts = caps?.mouthCharts || [];
+    const isLegacy = bundle?.rigDefinition.rigMode === 'aren_legacy';
     const armsR =
       caps && caps.armPosesRight.length > 0
         ? caps.armPosesRight.map((a) => a.id)
-        : ['B.rest', 'B.palm', 'B.point', 'F.rest', 'F.palm', 'F.waist'];
+        : isLegacy
+          ? ['B.rest', 'B.palm', 'B.point', 'F.rest', 'F.palm', 'F.waist']
+          : [];
     const armsL =
       caps && caps.armPosesLeft.length > 0
         ? caps.armPosesLeft.map((a) => a.id)
-        : ['B.rest', 'B.palm', 'B.point', 'F.rest', 'F.palm', 'F.waist'];
+        : isLegacy
+          ? ['B.rest', 'B.palm', 'B.point', 'F.rest', 'F.palm', 'F.waist']
+          : [];
     const useRest = rests.length > 0 && (charts.length === 0 || Math.random() < 0.5);
     updateExpr({
       eyeR: pick(eyes),
@@ -1302,8 +1465,8 @@ export default function App() {
       gx: Math.round(Math.random() * 10 - 5),
       gy: Math.round(Math.random() * 6 - 3),
       tears: pick(['none', 'none', 'none', 'small', 'big']),
-      armR: pick(armsR),
-      armL: pick(armsL),
+      ...(armsR.length > 0 ? { armR: pick(armsR) } : {}),
+      ...(armsL.length > 0 ? { armL: pick(armsL) } : {}),
       mouthMode: useRest ? 'rest' : charts.length > 0 ? pick(charts) : 'rest',
       ...(rests.length > 0 ? { rest: pick(rests) } : {}),
       letter: pick(letters),
@@ -1316,10 +1479,11 @@ export default function App() {
     if (customDef) {
       const meta = getSlotMeta(selectedSlot, bundle?.capabilities.customSlots, expr.ang);
       if (customDef.axisGroup === 'body') {
+        const bodyKeys = getBodyPoseKeys(profile, expr.ang);
         const ev = evaluateCustomBodySlot(
           selectedSlot,
           expr.bodyTurn,
-          profile.bodyPose.custom,
+          bodyKeys.custom,
           customDef.defaultPivot9
         );
         return { label: meta.label, ...ev };
@@ -1338,10 +1502,11 @@ export default function App() {
     }
 
     if (selectedSlot in BODY_SLOT_META) {
+      const bodyKeys = getBodyPoseKeys(profile, expr.ang);
       const ev = evaluateBodySlot(
         selectedSlot as BodySlotId,
         expr.bodyTurn,
-        profile.bodyPose
+        bodyKeys
       );
       return {
         label: BODY_SLOT_META[selectedSlot as BodySlotId].label,
@@ -1388,6 +1553,143 @@ export default function App() {
       }
     },
     [activeCharacterId, profile]
+  );
+
+  const handleUpdateParentRule = useCallback(
+    (
+      slotId: RigSlotId,
+      rule: SlotParentRule | null,
+      scope: 'global' | 'view' = 'global'
+    ) => {
+      if (!bundle) return;
+      const nextDef: RigDefinition = { ...bundle.rigDefinition };
+
+      if (scope === 'view') {
+        const nextByView = { ...(nextDef.parentHierarchyByView || {}) };
+        const viewMap = { ...(nextByView[expr.ang] || {}) };
+        if (rule === null) {
+          delete viewMap[slotId];
+        } else {
+          viewMap[slotId] = rule;
+        }
+        if (Object.keys(viewMap).length === 0) {
+          delete nextByView[expr.ang];
+        } else {
+          nextByView[expr.ang] = viewMap;
+        }
+        nextDef.parentHierarchyByView = nextByView;
+      } else {
+        const nextHierarchy = { ...(nextDef.parentHierarchy || {}) };
+        if (rule === null) {
+          delete nextHierarchy[slotId];
+        } else {
+          nextHierarchy[slotId] = rule;
+        }
+        nextDef.parentHierarchy = nextHierarchy;
+
+        if (nextDef.customSlots.some((cs) => cs.id === slotId)) {
+          nextDef.customSlots = nextDef.customSlots.map((cs) => {
+            if (cs.id !== slotId) return cs;
+            const syncedParent = rule
+              ? (rule.parentSlotId as CustomSlotParent)
+              : cs.parentSlotId;
+            return {
+              ...cs,
+              parentSlotId: syncedParent,
+            };
+          });
+        }
+      }
+
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: nextDef,
+        capabilities: {
+          ...bundle.capabilities,
+          customSlots: nextDef.customSlots,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, expr.ang, applyViewOverrideAndRebuild]
+  );
+
+  const handleUpdateHierarchyMode = useCallback(
+    (mode: HierarchyCompensationMode) => {
+      if (!bundle) return;
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          hierarchyCompensation: mode,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleUpdateArmConfig = useCallback(
+    (armRigConfig: ArmRigConfig) => {
+      if (!bundle) return;
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          armRigConfig,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleSaveBodyPose = useCallback(
+    (pose: BodyPosePreset) => {
+      if (!bundle) return;
+      const existing = bundle.rigDefinition.bodyPoses || [];
+      const nextPoses = existing.some((p) => p.id === pose.id)
+        ? existing.map((p) => (p.id === pose.id ? pose : p))
+        : [...existing, pose];
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          bodyPoses: nextPoses,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleDeleteBodyPose = useCallback(
+    (poseId: string) => {
+      if (!bundle) return;
+      const existing = bundle.rigDefinition.bodyPoses || [];
+      const nextPoses = existing.filter((p) => p.id !== poseId);
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          bodyPoses: nextPoses,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const effectiveParentRules = useMemo(
+    () =>
+      bundle
+        ? resolveEffectiveParentMap(
+            bundle.rigDefinition,
+            expr.ang,
+            bundle.capabilities.customSlots
+          )
+        : {},
+    [bundle, expr.ang]
   );
 
   const selectedOutlinerMapping = useMemo(() => {
@@ -1681,7 +1983,7 @@ export default function App() {
           {(
             [
               ['studio', 'Estudio'],
-              ['matrix', 'Expresiones'],
+              ['matrix', 'Guía de Personaje'],
               ['mouth', 'Boca en Acción'],
               ['sims', 'Simulaciones'],
               ['scene', 'Escenas'],
@@ -1716,14 +2018,22 @@ export default function App() {
 
       {bundle && (
         <main className={section === 'scene' ? 'flex-1 overflow-y-auto studio-scroll' : 'hidden'}>
-          <SceneDirectorView
-            bundle={bundle}
-            profile={profile}
-            studioExpr={expr}
-            library={expressionLibrary}
-            onEditGestureInStudio={handleStartSceneGestureEdit}
-            pendingGestureCommit={sceneCommitSignal}
-          />
+          <Suspense
+            fallback={
+              <div className="p-8 text-center text-xs text-slate-400">
+                Cargando Director de Escenas…
+              </div>
+            }
+          >
+            <SceneDirectorView
+              bundle={bundle}
+              profile={profile}
+              studioExpr={expr}
+              library={expressionLibrary}
+              onEditGestureInStudio={handleStartSceneGestureEdit}
+              pendingGestureCommit={sceneCommitSignal}
+            />
+          </Suspense>
         </main>
       )}
 
@@ -1735,7 +2045,14 @@ export default function App() {
         </div>
       ) : section === 'psd' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
-          <PsdImporterView
+          <Suspense
+            fallback={
+              <div className="p-8 text-center text-xs text-slate-400">
+                Cargando Importador .PSD…
+              </div>
+            }
+          >
+            <PsdImporterView
             bundle={bundle}
             activeCharacterId={activeCharacterId}
             profile={profile}
@@ -1750,12 +2067,12 @@ export default function App() {
                 setHistoryFuture([]);
                 setActiveCharIdState(res.bundle.rigDefinition.id);
               }
-              setExpr((prev) => clampExpressionForBundle(prev, res.bundle));
+              setExpr((prev) => applyNeutralPoseForView(prev, res.bundle));
               setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, res.bundle));
             }}
             onUpdateBundleAndDef={(rebuilt) => {
               setBundle(rebuilt);
-              setExpr((prev) => clampExpressionForBundle(prev, rebuilt));
+              setExpr((prev) => applyNeutralPoseForView(prev, rebuilt));
               setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
             }}
             onSaveCharacter={async (name, mode, bundleToSave) => {
@@ -1781,7 +2098,8 @@ export default function App() {
               setProfile(finalProfile);
             }}
             onReturnToStudio={() => setSection('studio')}
-          />
+            />
+          </Suspense>
         </main>
       ) : !bundle ? (
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
@@ -1799,7 +2117,7 @@ export default function App() {
                   </h2>
                   <p className="text-xs text-slate-400 leading-relaxed">
                     El estudio comienza vacío para trabajar con el esquema de capas estandarizado.
-                    Importa un archivo .PSD para activar el Estudio, Expresiones y Escenas.
+                    Importa un archivo .PSD para activar el Estudio, Guía de Personaje y Escenas.
                   </p>
                 </div>
                 <button
@@ -1816,50 +2134,60 @@ export default function App() {
         </div>
       ) : section === 'scene' ? null : section === 'matrix' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
-          <ExpressionMatrixView
-            bundle={bundle}
-            profile={profile}
-            currentExpr={expr}
-            expressionLibrary={expressionLibrary}
-            onSelectPatch={(patch) => {
-              updateExpr(patch);
-              setSection('studio');
-            }}
-            onOpenLibraryItemInStudio={(item) => {
-              updateExpr(gestureToExpressionPatch(item, bundle.capabilities));
-              setSection('studio');
-              setInspectorTab('expressions');
-            }}
-            onUpsertLibraryItem={handleUpsertLibraryItem}
-            onDuplicateLibraryItem={handleDuplicateLibraryItem}
-            onDeleteLibraryItem={handleDeleteLibraryItem}
-            onResetDefaultLibrary={handleResetDefaultLibrary}
-          />
+          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Guía de Personaje…</div>}>
+            <ExpressionMatrixView
+              bundle={bundle}
+              profile={profile}
+              currentExpr={expr}
+              expressionLibrary={expressionLibrary}
+              onSelectPatch={(patch) => {
+                updateExpr(patch);
+                setSection('studio');
+              }}
+              onOpenLibraryItemInStudio={(item) => {
+                updateExpr(gestureToExpressionPatch(item, bundle.capabilities));
+                setSection('studio');
+                setInspectorTab('expressions');
+              }}
+              onUpsertLibraryItem={handleUpsertLibraryItem}
+              onDuplicateLibraryItem={handleDuplicateLibraryItem}
+              onDeleteLibraryItem={handleDeleteLibraryItem}
+              onResetDefaultLibrary={handleResetDefaultLibrary}
+              onSaveBodyPose={handleSaveBodyPose}
+              onDeleteBodyPose={handleDeleteBodyPose}
+            />
+          </Suspense>
         </main>
       ) : section === 'mouth' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
-          <MouthActionView
-            bundle={bundle}
-            profile={profile}
-            ang={expr.ang}
-            onChangeAngle={(ang) => updateExpr({ ang })}
-          />
+          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Bocas…</div>}>
+            <MouthActionView
+              bundle={bundle}
+              profile={profile}
+              ang={expr.ang}
+              onChangeAngle={(ang) => updateExpr({ ang })}
+            />
+          </Suspense>
         </main>
       ) : section === 'sims' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
-          <AnimationSimView bundle={bundle} profile={profile} baseExpr={expr} />
+          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Simulaciones…</div>}>
+            <AnimationSimView bundle={bundle} profile={profile} baseExpr={expr} />
+          </Suspense>
         </main>
       ) : section === 'export' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
-          <PoseExportView
-            bundle={bundle}
-            profile={profile}
-            expr={expr}
-            onImportProfileJson={(imported) => {
-              commitProfileChange(() => imported);
-              setSection('studio');
-            }}
-          />
+          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Exportación…</div>}>
+            <PoseExportView
+              bundle={bundle}
+              profile={profile}
+              expr={expr}
+              onImportProfileJson={(imported) => {
+                commitProfileChange(() => imported);
+                setSection('studio');
+              }}
+            />
+          </Suspense>
         </main>
       ) : (
         /* 3-Column Rig Studio Workspace */
@@ -2039,7 +2367,7 @@ export default function App() {
               <>
                 <div className="p-3 border-b border-slate-800/80 space-y-2.5">
                   <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span>Vista de Cabeza</span>
+                    <span>Vista del Personaje</span>
                     <span className="font-mono tabular-nums text-[11px] text-slate-500 truncate max-w-[110px]">
                       {bundle.rigDefinition.rigMode === 'flexible_standard'
                         ? 'Flexible'
@@ -2058,15 +2386,9 @@ export default function App() {
                         key={angOption}
                         type="button"
                         onClick={() =>
-                          updateExpr({
-                            ang: angOption,
-                            yaw: 0,
-                            tsh: null,
-                            ...(angOption === 'fr'
-                              ? { armR: 'B.rest', armL: 'B.rest' }
-                              : angOption === 'q3'
-                                ? { armR: 'B.point', armL: 'F.palm' }
-                                : {}),
+                          setExpr((prev) => {
+                            const next = applyNeutralPoseForView(prev, bundle, angOption);
+                            return { ...next, yaw: 0, tsh: null };
                           })
                         }
                         className={`py-1.5 px-1 text-[11px] font-medium rounded transition-colors cursor-pointer truncate ${
@@ -2084,7 +2406,7 @@ export default function App() {
                 <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-4">
                   <div className="space-y-1">
                     <div className="px-2 flex items-center justify-between text-[11px] font-medium text-slate-400">
-                      <span>Jerarquía Z · Cabeza</span>
+                      <span>Jerarquía Z · Vista</span>
                       {hasZOverridesForAng ? (
                         <button
                           type="button"
@@ -2113,12 +2435,29 @@ export default function App() {
                       return true;
                     });
                     if (visibleFaceSubs.length === 0) return null;
+                    const faceCollapsed = Boolean(collapsedGroups.face);
                     return (
                       <div key="faceBlock" className="pt-1 pb-1 space-y-0.5">
-                        <div className="px-2 py-0.5 text-[10px] font-medium text-slate-500">
-                          {expr.ang === 'profile' ? 'Rasgos de Perfil (1 lado)' : 'Rasgos Faciales'}
-                        </div>
-                        {visibleFaceSubs.map((slot) => {
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedGroups((prev) => ({ ...prev, face: !prev.face }))
+                          }
+                          className="w-full px-2 py-1 flex items-center justify-between text-[10px] font-medium text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800/50 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-1">
+                            {faceCollapsed ? (
+                              <ChevronRight className="w-3 h-3 text-slate-500" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3 text-slate-500" />
+                            )}
+                            {expr.ang === 'profile' ? 'Rasgos de Perfil (1 lado)' : 'Rasgos Faciales'}
+                          </span>
+                          <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                            {visibleFaceSubs.length}
+                          </span>
+                        </button>
+                        {!faceCollapsed && visibleFaceSubs.map((slot) => {
                           const isSel = selectedSlot === slot;
                           const ev = evaluateHeadSlot(
                             slot,
@@ -2143,6 +2482,34 @@ export default function App() {
                           const provTitle = node
                             ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
                             : 'Sin capa asignada en esta vista';
+                          const slotDepth = Math.min(
+                            getHierarchyDepth(slot, effectiveParentRules),
+                            3
+                          );
+                          const faceDepthPad =
+                            slotDepth >= 3
+                              ? 'pl-6'
+                              : slotDepth === 2
+                                ? 'pl-4'
+                                : slotDepth === 1
+                                  ? 'pl-3'
+                                  : 'pl-2';
+                          const hasCustomParent = hasCustomParentOverride(
+                            bundle.rigDefinition,
+                            expr.ang,
+                            slot
+                          );
+                          const hasViewOverride = hasViewParentOverride(
+                            bundle.rigDefinition,
+                            expr.ang,
+                            slot
+                          );
+                          const customParentName = hasCustomParent
+                            ? getParentShortLabel(
+                                effectiveParentRules[slot]?.parentSlotId || 'root',
+                                bundle.capabilities.customSlots
+                              )
+                            : null;
 
                           return (
                             <button
@@ -2153,7 +2520,7 @@ export default function App() {
                                 setInspectorTab('poses');
                               }}
                               title={provTitle}
-                              className={`w-full flex items-center justify-between gap-2 pl-3 pr-2 py-1 rounded text-xs transition-colors cursor-pointer ${
+                              className={`w-full flex items-center justify-between gap-2 ${faceDepthPad} pr-2 py-1 rounded text-xs transition-colors cursor-pointer ${
                                 isSel
                                   ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
                                   : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
@@ -2163,17 +2530,45 @@ export default function App() {
                                 <span className="truncate">
                                   {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
                                 </span>
+                                {customParentName && (
+                                  <span
+                                    title={
+                                      hasViewOverride
+                                        ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
+                                        : `Padre personalizado: ${customParentName}`
+                                    }
+                                    className="text-[9px] text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
+                                  >
+                                    ↳{customParentName}
+                                    {hasViewOverride ? '*' : ''}
+                                  </span>
+                                )}
                                 {node?.provenance === 'png_custom' ? (
                                   <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
                                 ) : node?.provenance === 'mirrored' ? (
                                   <FlipHorizontal2 className="w-3 h-3 text-cyan-400 shrink-0" />
                                 ) : node?.provenance === 'shared' ? (
-                                  <Link2
-                                    className={`w-3 h-3 shrink-0 ${
-                                      editedInView ? 'text-amber-400' : 'text-slate-500'
-                                    }`}
-                                  />
+                                  <span
+                                    title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
+                                    className="inline-flex shrink-0"
+                                  >
+                                    <Link2
+                                      className={`w-3 h-3 ${
+                                        editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                      }`}
+                                    />
+                                  </span>
                                 ) : null}
+                                {node &&
+                                  (bundle.nodes[`${mapping.activeNodeKey}__Shadow`] ||
+                                    bundle.nodes[`${mapping.activeNodeKey}__Line`]) && (
+                                    <span
+                                      title="Capa con triplete Color / Sombra / Línea"
+                                      className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                    >
+                                      C/S/L
+                                    </span>
+                                  )}
                               </span>
                               {changed && (
                                 <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
@@ -2208,156 +2603,832 @@ export default function App() {
                   const provTitle = node
                     ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
                     : 'Sin capa asignada en esta vista (puedes vincular o subir PNG)';
+                  const slotDepth = Math.min(getHierarchyDepth(slot, effectiveParentRules), 3);
+                  const hasCustomParent = hasCustomParentOverride(
+                    bundle.rigDefinition,
+                    expr.ang,
+                    slot
+                  );
+                  const hasViewOverride = hasViewParentOverride(
+                    bundle.rigDefinition,
+                    expr.ang,
+                    slot
+                  );
+                  const customParentName = hasCustomParent
+                    ? getParentShortLabel(
+                        effectiveParentRules[slot]?.parentSlotId || 'root',
+                        bundle.capabilities.customSlots
+                      )
+                    : null;
+
+                  const slotDepthPad =
+                    slotDepth >= 3
+                      ? 'pl-6'
+                      : slotDepth === 2
+                        ? 'pl-4'
+                        : slotDepth === 1
+                          ? 'pl-3'
+                          : 'pl-2';
+
+                  const nestedShadows = (SEPARATED_SHADOW_MAP[slot] || []).filter((sh) =>
+                    sh.slot in BODY_SLOT_META
+                      ? bundle.capabilities.availableBodySlots.includes(sh.slot as BodySlotId)
+                      : bundle.capabilities.availableHeadSlots.includes(sh.slot as HeadSlotId)
+                  );
+                  const isShadowOpen =
+                    Boolean(expandedShadows[slot]) ||
+                    nestedShadows.some((sh) => sh.slot === selectedSlot);
 
                   return (
-                    <div
-                      key={slot}
-                      title={provTitle}
-                      className={`group flex items-center justify-between gap-1 px-2 py-1.5 rounded text-xs transition-colors ${
-                        isSel
-                          ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
-                          : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleSelectSlot(slot);
-                          setInspectorTab('poses');
-                        }}
-                        className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
+                    <div key={slot} className="space-y-0.5">
+                      <div
+                        title={provTitle}
+                        className={`group flex items-center justify-between gap-1 ${slotDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
+                          isSel
+                            ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                            : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                        }`}
                       >
-                        <span className="flex items-center gap-1.5 min-w-0">
-                          <span className={`truncate ${!node ? 'text-slate-500' : ''}`}>
-                            {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
-                          </span>
-                          {node?.provenance === 'png_custom' ? (
-                            <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
-                          ) : node?.provenance === 'mirrored' ? (
-                            <FlipHorizontal2 className="w-3 h-3 text-cyan-400 shrink-0" />
-                          ) : node?.provenance === 'shared' ? (
-                            <Link2
-                              className={`w-3 h-3 shrink-0 ${
-                                editedInView ? 'text-amber-400' : 'text-slate-500'
-                              }`}
-                            />
-                          ) : null}
-                        </span>
-                        <span className="flex items-center gap-1 shrink-0">
-                          {zOffset !== 0 && (
-                            <span className="text-[10px] font-mono tabular-nums text-amber-400">
-                              Z{zOffset > 0 ? `+${zOffset}` : zOffset}
-                            </span>
+                        <div className="flex-1 min-w-0 flex items-center gap-1">
+                          {nestedShadows.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedShadows((prev) => ({
+                                  ...prev,
+                                  [slot]: !isShadowOpen,
+                                }))
+                              }
+                              title="Mostrar/ocultar sombra separada"
+                              aria-label="Desplegar sombra"
+                              className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                            >
+                              {isShadowOpen ? (
+                                <ChevronDown className="w-3 h-3" />
+                              ) : (
+                                <ChevronRight className="w-3 h-3" />
+                              )}
+                            </button>
                           )}
-                          {changed && (
-                            <span className="text-[10px] font-mono tabular-nums text-slate-400">
-                              {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
-                              {Math.abs(ev.scaleX - 1) > 0.004
-                                ? ` · ${Math.round(ev.scaleX * 100)}%`
-                                : ''}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleSelectSlot(slot);
+                              setInspectorTab('poses');
+                            }}
+                            className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <span className={`truncate ${!node ? 'text-slate-500' : ''}`}>
+                                {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
+                              </span>
+                              {customParentName && (
+                                <span
+                                  title={
+                                    hasViewOverride
+                                      ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
+                                      : `Padre personalizado: ${customParentName}`
+                                  }
+                                  className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
+                                >
+                                  ↳{customParentName}
+                                  {hasViewOverride ? '*' : ''}
+                                </span>
+                              )}
+                              {node?.provenance === 'png_custom' ? (
+                                <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                              ) : node?.provenance === 'mirrored' ? (
+                                <FlipHorizontal2 className="w-3 h-3 text-cyan-400 shrink-0" />
+                              ) : node?.provenance === 'shared' ? (
+                                <span
+                                  title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
+                                  className="inline-flex shrink-0"
+                                >
+                                  <Link2
+                                    className={`w-3 h-3 ${
+                                      editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                    }`}
+                                  />
+                                </span>
+                              ) : null}
+                              {nestedShadows.length > 0 && (
+                                <span className="px-1 py-px rounded border border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-300 shrink-0">
+                                  Sombra
+                                </span>
+                              )}
+                              {node &&
+                                (bundle.nodes[`${mapping.activeNodeKey}__Shadow`] ||
+                                  bundle.nodes[`${mapping.activeNodeKey}__Line`]) && (
+                                  <span
+                                    title="Capa con triplete Color / Sombra / Línea"
+                                    className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                  >
+                                    C/S/L
+                                  </span>
+                                )}
                             </span>
-                          )}
-                        </span>
-                      </button>
-                      <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleNudgeLayerZ(slot, 1)}
-                          title="Subir capa en Z (más al frente)"
-                          aria-label={`Subir Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
-                          className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                        >
-                          <ArrowUp className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleNudgeLayerZ(slot, -1)}
-                          title="Bajar capa en Z (más atrás)"
-                          aria-label={`Bajar Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
-                          className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                        >
-                          <ArrowDown className="w-3 h-3" />
-                        </button>
+                            <span className="flex items-center gap-1 shrink-0">
+                              {zOffset !== 0 && (
+                                <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                  Z{zOffset > 0 ? `+${zOffset}` : zOffset}
+                                </span>
+                              )}
+                              {changed && (
+                                <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                  {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                                  {Math.abs(ev.scaleX - 1) > 0.004
+                                    ? ` · ${Math.round(ev.scaleX * 100)}%`
+                                    : ''}
+                                </span>
+                              )}
+                            </span>
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleNudgeLayerZ(slot, 1)}
+                            title="Subir capa en Z (más al frente)"
+                            aria-label={`Subir Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
+                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleNudgeLayerZ(slot, -1)}
+                            title="Bajar capa en Z (más atrás)"
+                            aria-label={`Bajar Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
+                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
+                      {isShadowOpen &&
+                        nestedShadows.map((sh) => {
+                          const shSel = selectedSlot === sh.slot;
+                          return (
+                            <button
+                              key={sh.slot}
+                              type="button"
+                              onClick={() => {
+                                handleSelectSlot(sh.slot);
+                                setInspectorTab('poses');
+                              }}
+                              className={`w-full flex items-center justify-between gap-1.5 pl-7 pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
+                                shSel
+                                  ? 'bg-indigo-600/25 text-indigo-200 border border-indigo-500/45'
+                                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                              }`}
+                            >
+                              <span className="truncate">↳ {sh.label}</span>
+                              <span className="text-[9px] font-mono text-indigo-300/80 shrink-0">
+                                Sombra
+                              </span>
+                            </button>
+                          );
+                        })}
                     </div>
                   );
                 })}
               </div>
 
               <div className="space-y-1 pt-2 border-t border-slate-800/80">
-                <div className="px-2 text-[11px] font-medium text-slate-400">Cuerpo</div>
-                {BODY_OUTLINER_SLOTS.filter((slot) =>
-                  bundle.capabilities.availableBodySlots.includes(slot)
-                ).map((slot) => {
+                {(() => {
+                  const visibleBodySlots = BODY_OUTLINER_SLOTS.filter((slot) => {
+                    if (!bundle.capabilities.availableBodySlots.includes(slot)) return false;
+                    // Ocultar torsoShadow del listado plano cuando su padre torso está visible (se muestra anidado)
+                    if (
+                      slot === 'torsoShadow' &&
+                      bundle.capabilities.availableBodySlots.includes('torso')
+                    ) {
+                      return false;
+                    }
+                    return true;
+                  });
+                  const bodyCollapsed = Boolean(collapsedGroups.body);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setCollapsedGroups((prev) => ({ ...prev, body: !prev.body }))
+                        }
+                        className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800/50 cursor-pointer"
+                      >
+                        <span className="flex items-center gap-1">
+                          {bodyCollapsed ? (
+                            <ChevronRight className="w-3 h-3 text-slate-500" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 text-slate-500" />
+                          )}
+                          Cuerpo
+                        </span>
+                        <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                          {visibleBodySlots.length}
+                        </span>
+                      </button>
+                      {!bodyCollapsed && visibleBodySlots.map((slot) => {
                   const isSel = selectedSlot === slot;
-                  const ev = evaluateBodySlot(slot, expr.bodyTurn, profile.bodyPose);
+                  const ev = evaluateBodySlot(
+                    slot,
+                    expr.bodyTurn,
+                    getBodyPoseKeys(profile, expr.ang)
+                  );
                   const changed =
                     Math.abs(ev.dx) > 0.2 ||
                     Math.abs(ev.dy) > 0.2 ||
                     Math.abs(ev.scaleX - 1) > 0.004;
                   const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
                   const node = bundle.nodes[mapping.activeNodeKey];
+                  const hasTriplet = Boolean(
+                    node &&
+                      (bundle.nodes[`${mapping.activeNodeKey}__Shadow`] ||
+                        bundle.nodes[`${mapping.activeNodeKey}__Line`] ||
+                        (slot === 'torso' &&
+                          bundle.nodes[mapping.activeNodeKey.replace('/Base', '/Shadow')]))
+                  );
                   const editedInView = hasSlotStudioEdits(slot, expr.ang, profile, true, false);
+                  const bodyDepth = Math.min(getHierarchyDepth(slot, effectiveParentRules), 3);
+                  const hasCustomParent = hasCustomParentOverride(
+                    bundle.rigDefinition,
+                    expr.ang,
+                    slot
+                  );
+                  const hasViewOverride = hasViewParentOverride(
+                    bundle.rigDefinition,
+                    expr.ang,
+                    slot
+                  );
+                  const customParentName = hasCustomParent
+                    ? getParentShortLabel(
+                        effectiveParentRules[slot]?.parentSlotId || 'root',
+                        bundle.capabilities.customSlots
+                      )
+                    : null;
+                  const bodyDepthPad =
+                    bodyDepth >= 3
+                      ? 'pl-6'
+                      : bodyDepth === 2
+                        ? 'pl-4'
+                        : bodyDepth === 1
+                          ? 'pl-3'
+                          : 'pl-2';
+                  const nestedShadows = (SEPARATED_SHADOW_MAP[slot] || []).filter((sh) =>
+                    sh.slot in BODY_SLOT_META
+                      ? bundle.capabilities.availableBodySlots.includes(sh.slot as BodySlotId)
+                      : bundle.capabilities.availableHeadSlots.includes(sh.slot as HeadSlotId)
+                  );
+                  const isShadowOpen =
+                    Boolean(expandedShadows[slot]) ||
+                    nestedShadows.some((sh) => sh.slot === selectedSlot);
+
+                  const isArmNode = slot === 'armRight' || slot === 'armLeft';
+                  const armSide: 'Right' | 'Left' = slot === 'armLeft' ? 'Left' : 'Right';
+                  const armPosesForSide = isArmNode
+                    ? filterArmPosesForView(bundle.capabilities, armSide, expr.ang)
+                    : [];
+                  const activeArmPoseId = isArmNode
+                    ? armSide === 'Right'
+                      ? expr.armR
+                      : expr.armL
+                    : '';
+                  const isArmExpanded = isArmNode && Boolean(expandedArms[slot]);
+                  const armRoleInfo = isArmNode ? getArmPerspectiveRole(expr.ang, armSide) : null;
+                  const armLabel = isArmNode
+                    ? armRoleInfo && armRoleInfo.role !== 'neutral'
+                      ? `${armRoleInfo.label}`
+                      : BODY_SLOT_META[slot].label.split(' (')[0]
+                    : BODY_SLOT_META[slot].label.split(' (')[0];
+
+                  const armAngleGroups = isArmNode
+                    ? (() => {
+                        const upperPool =
+                          (armSide === 'Right'
+                            ? bundle.capabilities.availableUpperArmsRight
+                            : bundle.capabilities.availableUpperArmsLeft) || [];
+                        const byUpperKey = new Map<
+                          string,
+                          {
+                            groupKey: string;
+                            label: string;
+                            pass: 'Front' | 'Behind';
+                            poses: typeof armPosesForSide;
+                          }
+                        >();
+                        for (const p of armPosesForSide) {
+                          const foreKey = extractForearmRuleKey(p.forearmPath, p.id) || p.id;
+                          const link = resolveForearmLinkRule(
+                            bundle.rigDefinition,
+                            expr.ang,
+                            foreKey,
+                            p.upperArmPath
+                          );
+                          const matchedUpper = link.upperArmPath
+                            ? upperPool.find((u) => u.path === link.upperArmPath)
+                            : undefined;
+                          const groupKey = p.isSplit
+                            ? matchedUpper?.path || link.upperArmPath || `split_none_${p.pass}`
+                            : `full_${p.pass}`;
+                          const groupLabel = p.isSplit
+                            ? matchedUpper
+                              ? `${matchedUpper.key} (${matchedUpper.pass === 'Behind' ? 'Under' : 'Over'})`
+                              : link.upperArmPath && link.upperArmPath !== 'none'
+                                ? `${link.upperArmPath.split('/').pop()} (${p.pass === 'Behind' ? 'Under' : 'Over'})`
+                                : `Sin Upper-Arm (${p.pass === 'Behind' ? 'Under' : 'Over'})`
+                            : `Pieza completa (${p.pass === 'Behind' ? 'Under' : 'Over'})`;
+                          const existing = byUpperKey.get(groupKey);
+                          if (existing) {
+                            existing.poses.push(p);
+                          } else {
+                            byUpperKey.set(groupKey, {
+                              groupKey,
+                              label: groupLabel,
+                              pass: p.pass,
+                              poses: [p],
+                            });
+                          }
+                        }
+                        return Array.from(byUpperKey.values());
+                      })()
+                    : [];
+
                   return (
-                    <button
-                      key={slot}
-                      type="button"
-                      onClick={() => {
-                        handleSelectSlot(slot);
-                        setInspectorTab('poses');
-                      }}
-                      title={
-                        node
-                          ? `${node.provenanceDetail || 'Base Compartida'}${editedInView ? ' · Editada en Estudio' : ''}`
-                          : 'Capa compartida de cuerpo'
-                      }
-                      className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
-                        isSel
-                          ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
-                          : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
-                      }`}
-                    >
-                      <span className="flex items-center gap-1.5 min-w-0">
-                        <span className="truncate">
-                          {BODY_SLOT_META[slot].label.split(' (')[0]}
-                        </span>
-                        {node?.provenance === 'png_custom' ? (
-                          <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
-                        ) : node?.provenance === 'shared' ? (
-                          <Link2
-                            className={`w-3 h-3 shrink-0 ${
-                              editedInView ? 'text-amber-400' : 'text-slate-500'
-                            }`}
-                          />
-                        ) : null}
-                      </span>
-                      {changed && (
-                        <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
-                          {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
-                        </span>
+                    <div key={slot} className="space-y-0.5">
+                      <div
+                        className={`flex items-center gap-0.5 ${bodyDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
+                          isSel
+                            ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                            : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                        }`}
+                      >
+                        {(nestedShadows.length > 0 || (isArmNode && armPosesForSide.length > 0)) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isArmNode) {
+                                setExpandedArms((prev) => ({
+                                  ...prev,
+                                  [slot]: !isArmExpanded,
+                                }));
+                              } else {
+                                setExpandedShadows((prev) => ({
+                                  ...prev,
+                                  [slot]: !isShadowOpen,
+                                }));
+                              }
+                            }}
+                            title={
+                              isArmNode
+                                ? 'Desplegar ángulos Upper-Arm y poses Forearm'
+                                : 'Mostrar/ocultar sombra separada'
+                            }
+                            aria-label={isArmNode ? 'Desplegar brazo' : 'Desplegar sombra'}
+                            className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                          >
+                            {(isArmNode ? isArmExpanded : isShadowOpen) ? (
+                              <ChevronDown className="w-3 h-3" />
+                            ) : (
+                              <ChevronRight className="w-3 h-3" />
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleSelectSlot(slot);
+                            if (isArmNode) setArmEditTarget('upper');
+                            setInspectorTab('poses');
+                          }}
+                          title={
+                            node
+                              ? `${node.provenanceDetail || 'Base Compartida'}${editedInView ? ' · Editada en Estudio' : ''}`
+                              : 'Capa compartida de cuerpo'
+                          }
+                          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">{armLabel}</span>
+                            {isArmNode && armPosesForSide.length > 0 && (
+                              <span className="text-[9px] font-mono text-slate-500 shrink-0">
+                                {armPosesForSide.length}
+                              </span>
+                            )}
+                            {customParentName && (
+                              <span
+                                title={
+                                  hasViewOverride
+                                    ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
+                                    : `Padre personalizado: ${customParentName}`
+                                }
+                                className="text-[9px] text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
+                              >
+                                ↳{customParentName}
+                                {hasViewOverride ? '*' : ''}
+                              </span>
+                            )}
+                            {node?.provenance === 'png_custom' ? (
+                              <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                            ) : node?.provenance === 'shared' ? (
+                              <span
+                                title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
+                                className="inline-flex shrink-0"
+                              >
+                                <Link2
+                                  className={`w-3 h-3 ${
+                                    editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                  }`}
+                                />
+                              </span>
+                            ) : null}
+                            {nestedShadows.length > 0 && (
+                              <span className="px-1 py-px rounded border border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-300 shrink-0">
+                                Sombra
+                              </span>
+                            )}
+                            {hasTriplet && (
+                              <span
+                                title="Capa con triplete Color / Sombra / Línea"
+                                className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                              >
+                                C/S/L
+                              </span>
+                            )}
+                          </span>
+                          {changed && (
+                            <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
+                              {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+
+                      {/* Hierarchical Arm Tree: Upper-Arm angles -> Forearm poses + inline F>U / U>F toggle */}
+                      {isArmExpanded && armAngleGroups.length > 0 && (
+                        <div className="pl-3 space-y-1 pt-0.5 pb-1 border-l border-slate-800/90 ml-2.5">
+                          {armAngleGroups.map((grp) => {
+                            const angleStateKey = `${slot}:${grp.groupKey}`;
+                            const isAngleOpen =
+                              expandedUpperAngles[angleStateKey] ??
+                              (grp.poses.some((p) => p.id === activeArmPoseId) ||
+                                armAngleGroups.length <= 2);
+                            return (
+                              <div key={grp.groupKey} className="space-y-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedUpperAngles((prev) => ({
+                                      ...prev,
+                                      [angleStateKey]: !isAngleOpen,
+                                    }))
+                                  }
+                                  className="w-full flex items-center justify-between gap-1 px-1.5 py-1 rounded text-[10px] font-medium text-slate-300 hover:bg-slate-800/70 cursor-pointer"
+                                >
+                                  <span className="flex items-center gap-1 min-w-0">
+                                    {isAngleOpen ? (
+                                      <ChevronDown className="w-2.5 h-2.5 text-slate-500 shrink-0" />
+                                    ) : (
+                                      <ChevronRight className="w-2.5 h-2.5 text-slate-500 shrink-0" />
+                                    )}
+                                    <span className="truncate">{grp.label}</span>
+                                  </span>
+                                  <span className="text-[9px] font-mono text-slate-500 shrink-0">
+                                    {grp.poses.length}
+                                  </span>
+                                </button>
+                                {isAngleOpen && (
+                                  <div className="pl-3 space-y-0.5">
+                                    {grp.poses.map((pose) => {
+                                      const isActivePose = pose.id === activeArmPoseId;
+                                      const foreKey =
+                                        extractForearmRuleKey(pose.forearmPath, pose.id) || pose.id;
+                                      const linkRule = pose.isSplit
+                                        ? resolveForearmLinkRule(
+                                            bundle.rigDefinition,
+                                            expr.ang,
+                                            foreKey,
+                                            pose.upperArmPath
+                                          )
+                                        : null;
+                                      const isForearmOver =
+                                        linkRule?.elbowOrder === 'forearm_over_upper';
+                                      return (
+                                        <div
+                                          key={pose.id}
+                                          className={`flex items-center justify-between gap-1 pl-1.5 pr-1 py-1 rounded text-[10px] transition-colors ${
+                                            isActivePose
+                                              ? 'bg-cyan-600/20 text-cyan-200 border border-cyan-500/40'
+                                              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                          }`}
+                                        >
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              handleSelectSlot(slot);
+                                              updateExpr(
+                                                armSide === 'Right'
+                                                  ? { armR: pose.id as ArmPoseCode }
+                                                  : { armL: pose.id as ArmPoseCode }
+                                              );
+                                              setArmEditTarget(pose.isSplit ? 'forearm' : 'upper');
+                                              setInspectorTab('poses');
+                                            }}
+                                            title={
+                                              pose.isSplit
+                                                ? 'Activar y editar posición exacta de este Forearm (Hijo)'
+                                                : 'Activar esta pose de 1 pieza'
+                                            }
+                                            className="flex-1 min-w-0 text-left truncate cursor-pointer"
+                                          >
+                                            ↳ {formatArmPoseLabelClean(pose)}
+                                          </button>
+                                          {pose.isSplit && linkRule && (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                const cfg = bundle.rigDefinition.armRigConfig || {};
+                                                const nextByView = {
+                                                  ...(cfg.forearmLinksByView || {}),
+                                                };
+                                                const viewMap = { ...(nextByView[expr.ang] || {}) };
+                                                const existing = viewMap[foreKey] || {
+                                                  upperArmPath: linkRule.upperArmPath,
+                                                  elbowOrder: linkRule.elbowOrder,
+                                                };
+                                                viewMap[foreKey] = {
+                                                  ...existing,
+                                                  elbowOrder: isForearmOver
+                                                    ? 'upper_over_forearm'
+                                                    : 'forearm_over_upper',
+                                                };
+                                                nextByView[expr.ang] = viewMap;
+                                                handleUpdateArmConfig({
+                                                  ...cfg,
+                                                  forearmLinksByView: nextByView,
+                                                });
+                                              }}
+                                              title={
+                                                isForearmOver
+                                                  ? 'Antebrazo encima del brazo superior (clic para invertir)'
+                                                  : 'Brazo superior encima del antebrazo (clic para invertir)'
+                                              }
+                                              className={`px-1 py-px rounded font-mono text-[9px] leading-none border cursor-pointer shrink-0 transition-colors ${
+                                                isForearmOver
+                                                  ? 'bg-blue-600/25 border-blue-500/45 text-blue-200 hover:bg-blue-600/40'
+                                                  : 'bg-amber-600/25 border-amber-500/45 text-amber-200 hover:bg-amber-600/40'
+                                              }`}
+                                            >
+                                              {isForearmOver ? 'F>U' : 'U>F'}
+                                            </button>
+                                          )}
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
                       )}
-                    </button>
+
+                      {isShadowOpen &&
+                        nestedShadows.map((sh) => {
+                          const shSel = selectedSlot === sh.slot;
+                          return (
+                            <button
+                              key={sh.slot}
+                              type="button"
+                              onClick={() => {
+                                handleSelectSlot(sh.slot);
+                                setInspectorTab('poses');
+                              }}
+                              className={`w-full flex items-center justify-between gap-1.5 pl-7 pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
+                                shSel
+                                  ? 'bg-indigo-600/25 text-indigo-200 border border-indigo-500/45'
+                                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                              }`}
+                            >
+                              <span className="truncate">↳ {sh.label}</span>
+                              <span className="text-[9px] font-mono text-indigo-300/80 shrink-0">
+                                Sombra
+                              </span>
+                            </button>
+                          );
+                        })}
+                    </div>
                   );
                 })}
+                    </>
+                  );
+                })()}
               </div>
+
+              {(() => {
+                const visibleSecondary = SECONDARY_OUTLINER_SLOTS.filter((slot) => {
+                  const isBodySlot = slot in BODY_SLOT_META;
+                  const present = isBodySlot
+                    ? bundle.capabilities.availableBodySlots.includes(slot as BodySlotId)
+                    : bundle.capabilities.availableHeadSlots.includes(slot as HeadSlotId);
+                  if (!present) return false;
+                  // Ocultar sombras ya mostradas como desplegable debajo de su componente dueño
+                  if (
+                    slot === 'neckShadow' &&
+                    bundle.capabilities.availableBodySlots.includes('neckBody')
+                  ) {
+                    return false;
+                  }
+                  if (
+                    slot === 'foreheadShadow' &&
+                    bundle.capabilities.availableHeadSlots.includes('headBase')
+                  ) {
+                    return false;
+                  }
+                  return true;
+                });
+                if (visibleSecondary.length === 0) return null;
+                const secondaryCollapsed = Boolean(collapsedGroups.secondary);
+                const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
+                const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
+                return (
+                  <div className="space-y-1 pt-2 border-t border-slate-800/80">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCollapsedGroups((prev) => ({ ...prev, secondary: !prev.secondary }))
+                      }
+                      className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800/50 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-1">
+                        {secondaryCollapsed ? (
+                          <ChevronRight className="w-3 h-3 text-slate-500" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3 text-slate-500" />
+                        )}
+                        Secundarios y Reacciones
+                      </span>
+                      <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                        {visibleSecondary.length}
+                      </span>
+                    </button>
+                    {!secondaryCollapsed &&
+                      visibleSecondary.map((slot) => {
+                        const isSel = selectedSlot === slot;
+                        const isBodySlot = slot in BODY_SLOT_META;
+                        const ev = isBodySlot
+                          ? evaluateBodySlot(
+                              slot as BodySlotId,
+                              expr.bodyTurn,
+                              getBodyPoseKeys(profile, expr.ang)
+                            )
+                          : evaluateHeadSlot(
+                              slot as HeadSlotId,
+                              expr.yaw,
+                              expr.pitch,
+                              yawKeys,
+                              pitchKeys
+                            );
+                        const changed =
+                          Math.abs(ev.dx) > 0.2 ||
+                          Math.abs(ev.dy) > 0.2 ||
+                          Math.abs(ev.scaleX - 1) > 0.004;
+                        const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
+                        const node = bundle.nodes[mapping.activeNodeKey];
+                        const editedInView = hasSlotStudioEdits(
+                          slot,
+                          expr.ang,
+                          profile,
+                          isBodySlot,
+                          false
+                        );
+                        const secDepth = Math.min(getHierarchyDepth(slot, effectiveParentRules), 3);
+                        const secDepthPad =
+                          secDepth >= 3
+                            ? 'pl-6'
+                            : secDepth === 2
+                              ? 'pl-4'
+                              : secDepth === 1
+                                ? 'pl-3'
+                                : 'pl-2';
+                        const hasCustomParent = hasCustomParentOverride(
+                          bundle.rigDefinition,
+                          expr.ang,
+                          slot
+                        );
+                        const hasViewOverride = hasViewParentOverride(
+                          bundle.rigDefinition,
+                          expr.ang,
+                          slot
+                        );
+                        const customParentName = hasCustomParent
+                          ? getParentShortLabel(
+                              effectiveParentRules[slot]?.parentSlotId || 'root',
+                              bundle.capabilities.customSlots
+                            )
+                          : null;
+                        return (
+                          <button
+                            key={slot}
+                            type="button"
+                            onClick={() => {
+                              handleSelectSlot(slot);
+                              setInspectorTab('poses');
+                            }}
+                            title={
+                              node
+                                ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
+                                : 'Capa opcional / reacción'
+                            }
+                            className={`w-full flex items-center justify-between gap-2 ${secDepthPad} pr-2 py-1 rounded text-xs transition-colors cursor-pointer ${
+                              isSel
+                                ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <span className="truncate">
+                                {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
+                              </span>
+                              {customParentName && (
+                                <span
+                                  title={
+                                    hasViewOverride
+                                      ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
+                                      : `Padre personalizado: ${customParentName}`
+                                  }
+                                  className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
+                                >
+                                  ↳{customParentName}
+                                  {hasViewOverride ? '*' : ''}
+                                </span>
+                              )}
+                              {node?.provenance === 'png_custom' ? (
+                                <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                              ) : node?.provenance === 'shared' ? (
+                                <span
+                                  title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
+                                  className="inline-flex shrink-0"
+                                >
+                                  <Link2
+                                    className={`w-3 h-3 ${
+                                      editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                    }`}
+                                  />
+                                </span>
+                              ) : null}
+                            </span>
+                            {changed && (
+                              <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
+                                {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                  </div>
+                );
+              })()}
 
               {bundle.capabilities.customSlots.some(
                 (cs) => cs.views === 'all' || cs.views.includes(expr.ang)
               ) && (
                 <div className="space-y-1 pt-2 border-t border-slate-800/80">
-                  <div className="px-2 text-[11px] font-medium text-amber-300/90">
-                    Slots Personalizados
-                  </div>
-                  {bundle.capabilities.customSlots
-                    .filter((cs) => cs.views === 'all' || cs.views.includes(expr.ang))
-                    .map((cs) => {
+                  {(() => {
+                    const visibleCustomSlots = bundle.capabilities.customSlots.filter(
+                      (cs) => cs.views === 'all' || cs.views.includes(expr.ang)
+                    );
+                    const customCollapsed = Boolean(collapsedGroups.custom);
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedGroups((prev) => ({ ...prev, custom: !prev.custom }))
+                          }
+                          className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-medium text-amber-300/90 hover:text-amber-200 rounded hover:bg-slate-800/50 cursor-pointer"
+                        >
+                          <span className="flex items-center gap-1">
+                            {customCollapsed ? (
+                              <ChevronRight className="w-3 h-3 text-amber-400/70" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3 text-amber-400/70" />
+                            )}
+                            Slots Personalizados
+                          </span>
+                          <span className="text-[10px] font-mono tabular-nums text-amber-400/70">
+                            {visibleCustomSlots.length}
+                          </span>
+                        </button>
+                        {!customCollapsed && visibleCustomSlots.map((cs) => {
                       const isSel = selectedSlot === cs.id;
                       const ev =
                         cs.axisGroup === 'body'
                           ? evaluateCustomBodySlot(
                               cs.id,
                               expr.bodyTurn,
-                              profile.bodyPose.custom,
+                              getBodyPoseKeys(profile, expr.ang).custom,
                               cs.defaultPivot9
                             )
                           : evaluateCustomHeadSlot(
@@ -2381,6 +3452,27 @@ export default function App() {
                         cs.axisGroup === 'body',
                         true
                       );
+                      const customDepth = Math.min(
+                        getHierarchyDepth(cs.id, effectiveParentRules),
+                        3
+                      );
+                      const customDepthPad =
+                        customDepth >= 3
+                          ? 'pl-6'
+                          : customDepth === 2
+                            ? 'pl-4'
+                            : customDepth === 1
+                              ? 'pl-3'
+                              : 'pl-2';
+                      const hasViewOverride = hasViewParentOverride(
+                        bundle.rigDefinition,
+                        expr.ang,
+                        cs.id
+                      );
+                      const customParentName = getParentShortLabel(
+                        effectiveParentRules[cs.id]?.parentSlotId || cs.parentSlotId || 'root',
+                        bundle.capabilities.customSlots
+                      );
                       return (
                         <button
                           key={cs.id}
@@ -2389,7 +3481,7 @@ export default function App() {
                             handleSelectSlot(cs.id);
                             setInspectorTab('poses');
                           }}
-                          className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                          className={`w-full flex items-center justify-between gap-2 ${customDepthPad} pr-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
                             isSel
                               ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
                               : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
@@ -2397,11 +3489,43 @@ export default function App() {
                         >
                           <span className="flex items-center gap-1.5 min-w-0">
                             <span className="truncate">{cs.label}</span>
+                            <span
+                              title={
+                                hasViewOverride
+                                  ? `Adjunto en ${HEAD_ANGLE_LABELS[expr.ang]} a: ${customParentName}`
+                                  : `Adjunto a: ${customParentName}`
+                              }
+                              className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
+                            >
+                              ↳{customParentName}
+                              {hasViewOverride ? '*' : ''}
+                            </span>
                             {node?.provenance === 'png_custom' ? (
                               <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                            ) : node?.provenance === 'shared' ? (
+                              <span
+                                title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
+                                className="inline-flex shrink-0"
+                              >
+                                <Link2
+                                  className={`w-3 h-3 ${
+                                    editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                  }`}
+                                />
+                              </span>
                             ) : editedInView ? (
                               <Link2 className="w-3 h-3 text-amber-400 shrink-0" />
                             ) : null}
+                            {node &&
+                              (bundle.nodes[`${mapping.activeNodeKey}__Shadow`] ||
+                                bundle.nodes[`${mapping.activeNodeKey}__Line`]) && (
+                                <span
+                                  title="Capa con triplete Color / Sombra / Línea"
+                                  className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                >
+                                  C/S/L
+                                </span>
+                              )}
                           </span>
                           {changed && (
                             <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
@@ -2411,6 +3535,9 @@ export default function App() {
                         </button>
                       );
                     })}
+                      </>
+                    );
+                  })()}
                 </div>
               )}
                 </div>
@@ -2970,7 +4097,7 @@ export default function App() {
             <div className="p-2.5 border-b border-slate-800/80">
               <div
                 className={`grid gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md ${
-                  sceneGestureSession ? 'grid-cols-2' : 'grid-cols-3'
+                  sceneGestureSession ? 'grid-cols-2' : 'grid-cols-4'
                 }`}
               >
                 {(
@@ -2983,26 +4110,44 @@ export default function App() {
                         ['poses', 'Poses Clave'],
                         ['expressions', 'Expresiones'],
                         ['bodyPhysics', 'Brazos / Física'],
+                        ['ai', 'IA Estudio'],
                       ]) as readonly [InspectorTab, string][]
                 ).map(([id, lbl]) => (
                   <button
                     key={id}
                     type="button"
                     onClick={() => setInspectorTab(id)}
-                    className={`py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`py-1.5 px-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
                       inspectorTab === id
-                        ? 'bg-slate-800 text-white'
+                        ? id === 'ai'
+                          ? 'bg-blue-600 text-white'
+                          : 'bg-slate-800 text-white'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {lbl}
+                    {id === 'ai' ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Sparkles className="w-3 h-3 shrink-0" />
+                        <span>IA</span>
+                      </span>
+                    ) : (
+                      lbl
+                    )}
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="flex-1 overflow-y-auto studio-scroll p-4">
-              {inspectorTab === 'poses' && !sceneGestureSession ? (
+              {inspectorTab === 'ai' && !sceneGestureSession ? (
+                <StudioAiAssistant
+                  bundle={bundle}
+                  expr={expr}
+                  onUpdateArmConfig={handleUpdateArmConfig}
+                  onPreviewExpression={(patch) => setExpr((prev) => ({ ...prev, ...patch }))}
+                  onSaveToLibrary={handleUpsertLibraryItem}
+                />
+              ) : inspectorTab === 'poses' && !sceneGestureSession ? (
                 <PoseInspector
                   ang={expr.ang}
                   axis={editAxis}
@@ -3010,10 +4155,26 @@ export default function App() {
                   selectedSlot={selectedSlot}
                   profile={profile}
                   capabilities={bundle.capabilities}
+                  rigDefinition={bundle.rigDefinition}
+                  bundle={bundle}
+                  expr={expr}
+                  activeNodeKey={selectedOutlinerMapping?.activeNodeKey || ''}
                   onAxisChange={handleAxisChange}
                   onExtremeChange={(ext) => snapToKeyExtreme(editAxis, ext)}
                   onSelectSlot={handleSelectSlot}
                   onUpdateTransform={handleUpdateTransform}
+                  onUpdateParentRule={handleUpdateParentRule}
+                  onUpdateHierarchyMode={handleUpdateHierarchyMode}
+                  onUpdateArmConfig={handleUpdateArmConfig}
+                  armEditTarget={armEditTarget}
+                  onArmEditTargetChange={setArmEditTarget}
+                  onChangeArmPose={(side, poseId) =>
+                    updateExpr(
+                      side === 'Right'
+                        ? { armR: poseId as ArmPoseCode }
+                        : { armL: poseId as ArmPoseCode }
+                    )
+                  }
                   onMirrorToOpposite={handleMirrorToOpposite}
                   onSuggestLayer={handleSuggestLayer}
                   onSuggestFullPose={handleSuggestFullPose}
@@ -3028,25 +4189,35 @@ export default function App() {
                 <ExpressionControls
                   bundle={bundle}
                   expr={expr}
-                  mode={inspectorTab === 'poses' ? 'expressions' : inspectorTab}
+                  mode={
+                    inspectorTab === 'poses' || inspectorTab === 'ai'
+                      ? 'expressions'
+                      : inspectorTab
+                  }
                   expressionLibrary={expressionLibrary}
                   onChange={updateExpr}
                   onApplyPreset={(patch) => setExpr((prev) => ({ ...prev, ...patch }))}
                   onSaveToLibrary={handleUpsertLibraryItem}
+                  onSaveBodyPose={handleSaveBodyPose}
                   onOpenShowcase={() => navigateSection('matrix')}
                   onRandomize={handleRandomizeExpr}
                   onResetExpression={() =>
-                    setExpr((prev) => ({
-                      ...DEFAULT_EXPRESSION,
-                      ...(sceneGestureSession
-                        ? {
-                            ang: prev.ang,
-                            view: prev.view,
-                            flipX: prev.flipX,
-                            preserveMoleSide: prev.preserveMoleSide,
-                          }
-                        : {}),
-                    }))
+                    setExpr((prev) => {
+                      const nextBase: ExpressionState = {
+                        ...DEFAULT_EXPRESSION,
+                        armR: resolveArmPoseId(bundle.capabilities, 'Right', DEFAULT_EXPRESSION.armR),
+                        armL: resolveArmPoseId(bundle.capabilities, 'Left', DEFAULT_EXPRESSION.armL),
+                        ...(sceneGestureSession
+                          ? {
+                              ang: prev.ang,
+                              view: prev.view,
+                              flipX: prev.flipX,
+                              preserveMoleSide: prev.preserveMoleSide,
+                            }
+                          : {}),
+                      };
+                      return clampExpressionForBundle(nextBase, bundle);
+                    })
                   }
                   hideLibrarySaver={Boolean(sceneGestureSession)}
                 />

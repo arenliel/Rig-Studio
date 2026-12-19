@@ -1,3 +1,14 @@
+import {
+  bodyPoseToExpressionPatch,
+  clampForearmRotation,
+  getAvailableAnglesFromCapabilities,
+  resolveArmEffectiveRule,
+  resolveArmPoseId,
+  resolveBodyPosesForRig,
+  resolveBrowForBundle,
+  resolveEyeForBundle,
+  resolveRestMouthForBundle,
+} from './armResolver';
 import { DEFAULT_EXPRESSION } from './defaultProfiles';
 import type { ParsedTranscript, ParsedWord, TimedPhoneme } from './elevenLabsParser';
 import type {
@@ -11,6 +22,7 @@ import type {
   PupilChoice,
   ReactionFlag,
   RigCapabilities,
+  RigDefinition,
   TearLevel,
 } from '../types/rig';
 
@@ -127,6 +139,7 @@ export interface GestureBeat {
   startSec: number;
   endSec: number;
   gestureId: string;
+  bodyPoseId?: string;
   entryDynamic?: GestureEntryDynamic;
   overrides?: Partial<GestureRigPatch>;
   note?: string;
@@ -137,6 +150,188 @@ export interface SceneAccentMarker {
   timeSec: number;
   kind: 'blink' | 'head_bob' | 'squash_pop' | 'impact_bw';
   durationSec: number;
+}
+
+export type SceneOutputPresetId = '16:9' | '9:16' | '1:1' | '4:5' | 'custom';
+
+export interface SceneOutputPreset {
+  id: SceneOutputPresetId;
+  label: string;
+  shortLabel: string;
+  width: number;
+  height: number;
+  hint: string;
+}
+
+export const SCENE_OUTPUT_PRESETS: SceneOutputPreset[] = [
+  {
+    id: '16:9',
+    label: 'Horizontal 16:9',
+    shortLabel: '16:9',
+    width: 1920,
+    height: 1080,
+    hint: 'YouTube · Escritorio',
+  },
+  {
+    id: '9:16',
+    label: 'Vertical 9:16',
+    shortLabel: '9:16',
+    width: 1080,
+    height: 1920,
+    hint: 'TikTok · Reels · Shorts',
+  },
+  {
+    id: '1:1',
+    label: 'Cuadrado 1:1',
+    shortLabel: '1:1',
+    width: 1080,
+    height: 1080,
+    hint: 'Instagram · Post',
+  },
+  {
+    id: '4:5',
+    label: 'Vertical 4:5',
+    shortLabel: '4:5',
+    width: 1080,
+    height: 1350,
+    hint: 'Feed Instagram',
+  },
+  {
+    id: 'custom',
+    label: 'Personalizado',
+    shortLabel: 'Libre',
+    width: 1920,
+    height: 1080,
+    hint: 'Ancho × Alto libre',
+  },
+];
+
+export interface SceneOutputConfig {
+  preset: SceneOutputPresetId;
+  width: number;
+  height: number;
+  /** Preview-only Action/Title safe guides (and social UI overlay on 9:16). */
+  showSafeGuides: boolean;
+  /** Character zoom multiplier inside the output composition frame (1 = fit framing). */
+  charScale: number;
+  /** Horizontal offset as fraction of output width (-1..1). */
+  charOffsetX: number;
+  /** Vertical offset as fraction of output height (-1..1). */
+  charOffsetY: number;
+  /** Background color used when exporting MP4 (H.264 has no alpha) while background.mode is transparent. */
+  mp4FallbackColor: string;
+}
+
+export type SceneBackgroundMode = 'transparent' | 'color' | 'image';
+
+export interface SceneBackgroundConfig {
+  mode: SceneBackgroundMode;
+  color: string;
+  imageName: string | null;
+  imageFit: 'cover' | 'contain';
+  imageOpacity: number;
+  imageBlurPx: number;
+  imageScale: number;
+  imageOffsetX: number;
+  imageOffsetY: number;
+}
+
+export const DEFAULT_SCENE_OUTPUT: SceneOutputConfig = {
+  preset: '16:9',
+  width: 1920,
+  height: 1080,
+  showSafeGuides: true,
+  charScale: 1,
+  charOffsetX: 0,
+  charOffsetY: 0,
+  mp4FallbackColor: '#0F172A',
+};
+
+export const DEFAULT_SCENE_BACKGROUND: SceneBackgroundConfig = {
+  mode: 'transparent',
+  color: '#0F172A',
+  imageName: null,
+  imageFit: 'cover',
+  imageOpacity: 1,
+  imageBlurPx: 0,
+  imageScale: 1,
+  imageOffsetX: 0,
+  imageOffsetY: 0,
+};
+
+export function clampEvenDimension(value: number, fallback: number): number {
+  const n = Number.isFinite(value) ? Math.round(value) : fallback;
+  const clamped = Math.max(256, Math.min(3840, n));
+  return clamped % 2 === 0 ? clamped : clamped - 1;
+}
+
+export function resolveSceneOutput(scene: Pick<SceneProject, 'output'>): SceneOutputConfig {
+  const raw = scene.output;
+  if (!raw) return { ...DEFAULT_SCENE_OUTPUT };
+  return {
+    preset: raw.preset ?? DEFAULT_SCENE_OUTPUT.preset,
+    width: clampEvenDimension(raw.width, DEFAULT_SCENE_OUTPUT.width),
+    height: clampEvenDimension(raw.height, DEFAULT_SCENE_OUTPUT.height),
+    showSafeGuides:
+      typeof raw.showSafeGuides === 'boolean'
+        ? raw.showSafeGuides
+        : DEFAULT_SCENE_OUTPUT.showSafeGuides,
+    charScale:
+      typeof raw.charScale === 'number' && Number.isFinite(raw.charScale)
+        ? Math.max(0.35, Math.min(2.6, raw.charScale))
+        : 1,
+    charOffsetX:
+      typeof raw.charOffsetX === 'number' && Number.isFinite(raw.charOffsetX)
+        ? Math.max(-1, Math.min(1, raw.charOffsetX))
+        : 0,
+    charOffsetY:
+      typeof raw.charOffsetY === 'number' && Number.isFinite(raw.charOffsetY)
+        ? Math.max(-1, Math.min(1, raw.charOffsetY))
+        : 0,
+    mp4FallbackColor:
+      typeof raw.mp4FallbackColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.mp4FallbackColor)
+        ? raw.mp4FallbackColor
+        : DEFAULT_SCENE_OUTPUT.mp4FallbackColor,
+  };
+}
+
+export function resolveSceneBackground(
+  scene: Pick<SceneProject, 'background'>
+): SceneBackgroundConfig {
+  const raw = scene.background;
+  if (!raw) return { ...DEFAULT_SCENE_BACKGROUND };
+  return {
+    mode:
+      raw.mode === 'color' || raw.mode === 'image' || raw.mode === 'transparent'
+        ? raw.mode
+        : 'transparent',
+    color:
+      typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color)
+        ? raw.color
+        : DEFAULT_SCENE_BACKGROUND.color,
+    imageName: typeof raw.imageName === 'string' ? raw.imageName : null,
+    imageFit: raw.imageFit === 'contain' ? 'contain' : 'cover',
+    imageOpacity:
+      typeof raw.imageOpacity === 'number' && Number.isFinite(raw.imageOpacity)
+        ? Math.max(0.05, Math.min(1, raw.imageOpacity))
+        : 1,
+    imageBlurPx:
+      typeof raw.imageBlurPx === 'number' && Number.isFinite(raw.imageBlurPx)
+        ? Math.max(0, Math.min(28, raw.imageBlurPx))
+        : 0,
+    imageScale:
+      typeof raw.imageScale === 'number' && Number.isFinite(raw.imageScale)
+        ? Math.max(0.5, Math.min(2.5, raw.imageScale))
+        : 1,
+    imageOffsetX:
+      typeof raw.imageOffsetX === 'number' && Number.isFinite(raw.imageOffsetX)
+        ? Math.max(-1, Math.min(1, raw.imageOffsetX))
+        : 0,
+    imageOffsetY:
+      typeof raw.imageOffsetY === 'number' && Number.isFinite(raw.imageOffsetY)
+        ? Math.max(-1, Math.min(1, raw.imageOffsetY))
+        : 0,
+  };
 }
 
 export interface SceneProject {
@@ -154,6 +349,8 @@ export interface SceneProject {
   sceneGestures?: GestureAction[];
   /** Master Library expression IDs explicitly added to this scene's active cast. */
   pinnedCastIds?: string[];
+  output?: SceneOutputConfig;
+  background?: SceneBackgroundConfig;
   enableAutoBlink: boolean;
   enableHeadBob: boolean;
   enableHairLag: boolean;
@@ -2091,26 +2288,38 @@ export function saveGestureLibrary(list: GestureAction[]): void {
   }
 }
 
+function resolveAvailableEye(requested: string | undefined, caps?: RigCapabilities): string | undefined {
+  return requested ? resolveEyeForBundle(caps, requested) : requested;
+}
+
+function resolveAvailableBrow(requested: string | undefined, caps?: RigCapabilities): string | undefined {
+  return requested ? resolveBrowForBundle(caps, requested) : requested;
+}
+
+function resolveAvailableRestMouth(requested: string | undefined, caps?: RigCapabilities): string | undefined {
+  return requested ? resolveRestMouthForBundle(caps, requested) : requested;
+}
+
 export function gestureToExpressionPatch(
   gesture: GestureAction,
   caps?: RigCapabilities
 ): Partial<ExpressionState> {
   const p = gesture.patch;
   return {
-    eyeR: p.eyeR,
-    eyeL: p.eyeL,
+    eyeR: resolveAvailableEye(p.eyeR, caps),
+    eyeL: resolveAvailableEye(p.eyeL, caps),
     pupR: p.pupR,
     pupL: p.pupL,
     gx: p.gx,
     gy: p.gy,
-    browR: p.browR,
-    browL: p.browL,
+    browR: resolveAvailableBrow(p.browR, caps),
+    browL: resolveAvailableBrow(p.browL, caps),
     browRy: p.browRy,
     browLy: p.browLy,
     browRr: p.browRr,
     browLr: p.browLr,
     mouthMode: 'rest',
-    rest: p.restMouth,
+    rest: resolveAvailableRestMouth(p.restMouth, caps),
     tears: p.tears,
     armR: resolveAvailableArm(p.armR, caps, 'Right'),
     armL: resolveAvailableArm(p.armL, caps, 'Left'),
@@ -2257,10 +2466,7 @@ function resolveAvailableArm(
   caps: RigCapabilities | undefined,
   side: 'Right' | 'Left'
 ): string {
-  if (!caps) return preferred;
-  const list = side === 'Right' ? caps.armPosesRight : caps.armPosesLeft;
-  if (list.some((a) => a.id === preferred)) return preferred;
-  return list[0]?.id ?? preferred;
+  return resolveArmPoseId(caps, side, preferred);
 }
 
 export function resolveAvailableMouthChart(
@@ -2505,10 +2711,13 @@ export function autoDirectSceneFromTranscript(
   });
 
   // Validate view angles against capabilities
+  const allowedViews = getAvailableAnglesFromCapabilities(capabilities);
   viewBeats.forEach((vb) => {
-    if (vb.ang === 'profile' && capabilities && !capabilities.hasProfile) vb.ang = 'q3';
-    if (vb.ang === 'back34' && capabilities && !capabilities.hasBack34) vb.ang = 'q3';
-    if (vb.ang === 'back0' && capabilities && !capabilities.hasBack0) vb.ang = 'fr';
+    if (!allowedViews.includes(vb.ang)) {
+      if (vb.ang === 'back0' && allowedViews.includes('fr')) vb.ang = 'fr';
+      else if (allowedViews.includes('q3')) vb.ang = 'q3';
+      else vb.ang = allowedViews[0];
+    }
   });
 
   return { viewBeats, gestureBeats, accents };
@@ -2734,10 +2943,13 @@ export function directOyeAndreaFuriousScene(
   ];
 
   // Ensure views match current rig capabilities
+  const allowedViews = getAvailableAnglesFromCapabilities(capabilities);
   viewBeats.forEach((vb) => {
-    if (vb.ang === 'profile' && capabilities && !capabilities.hasProfile) vb.ang = 'q3';
-    if (vb.ang === 'back34' && capabilities && !capabilities.hasBack34) vb.ang = 'q3';
-    if (vb.ang === 'back0' && capabilities && !capabilities.hasBack0) vb.ang = 'fr';
+    if (!allowedViews.includes(vb.ang)) {
+      if (vb.ang === 'back0' && allowedViews.includes('fr')) vb.ang = 'fr';
+      else if (allowedViews.includes('q3')) vb.ang = 'q3';
+      else vb.ang = allowedViews[0];
+    }
   });
 
   return { viewBeats, gestureBeats, accents };
@@ -2770,7 +2982,8 @@ export function evaluateSceneFrame(
   scene: SceneProject,
   rawTimeSec: number,
   gestures: GestureAction[],
-  capabilities: RigCapabilities | undefined
+  capabilities: RigCapabilities | undefined,
+  rigDefinition?: RigDefinition
 ): EvaluatedSceneFrame {
   const fps = scene.fps || 24;
   const hold = fps === 12 ? 2 : 1;
@@ -2797,14 +3010,37 @@ export function evaluateSceneFrame(
 
   const activeGesture = findGesture(activeGestureBeat?.gestureId);
   const prevGesture = prevGestureBeat ? findGesture(prevGestureBeat.gestureId) : activeGesture;
+  const bodyPoses = resolveBodyPosesForRig(rigDefinition, capabilities);
 
-  const mergePatch = (g: GestureAction, ov?: Partial<GestureRigPatch>): GestureRigPatch => ({
-    ...g.patch,
-    ...(ov || {}),
-  });
+  const mergePatch = (
+    g: GestureAction,
+    beat?: GestureBeat | null
+  ): GestureRigPatch => {
+    const bp = beat?.bodyPoseId
+      ? bodyPoses.find((p) => p.id === beat.bodyPoseId)
+      : undefined;
+    const bpPatch = bp
+      ? bodyPoseToExpressionPatch(bp, capabilities, rigDefinition, activeViewBeat?.ang ?? 'q3')
+      : undefined;
+    return {
+      ...g.patch,
+      ...(bpPatch
+        ? {
+            armR: bpPatch.armR ?? g.patch.armR,
+            armL: bpPatch.armL ?? g.patch.armL,
+            ...(bpPatch.handR !== undefined ? { handR: bpPatch.handR } : {}),
+            ...(bpPatch.handL !== undefined ? { handL: bpPatch.handL } : {}),
+            ...(bpPatch.forearmRotR !== undefined ? { forearmRotR: bpPatch.forearmRotR } : {}),
+            ...(bpPatch.forearmRotL !== undefined ? { forearmRotL: bpPatch.forearmRotL } : {}),
+            ...(typeof bpPatch.bodyTurn === 'number' ? { bodyTurn: bpPatch.bodyTurn } : {}),
+          }
+        : {}),
+      ...(beat?.overrides || {}),
+    };
+  };
 
-  const curPatch = mergePatch(activeGesture, activeGestureBeat?.overrides);
-  const oldPatch = mergePatch(prevGesture, prevGestureBeat?.overrides);
+  const curPatch = mergePatch(activeGesture, activeGestureBeat);
+  const oldPatch = mergePatch(prevGesture, prevGestureBeat);
 
   // Gesture blend progress
   const gElapsed = activeGestureBeat ? Math.max(0, t - activeGestureBeat.startSec) : 1;
@@ -2958,7 +3194,10 @@ export function evaluateSceneFrame(
     if (dt < 0 || dt > ac.durationSec) continue;
     const u = dt / Math.max(0.02, ac.durationSec);
     if (ac.kind === 'blink' && scene.enableAutoBlink) {
-      const st: EyeState = u < 0.3 || u > 0.7 ? 'Upper-Closed' : 'Closed';
+      const st: EyeState = resolveEyeForBundle(
+        capabilities,
+        u < 0.3 || u > 0.7 ? 'Upper-Closed' : 'Closed'
+      );
       eyeR = st;
       eyeL = st;
     } else if (ac.kind === 'head_bob' && scene.enableHeadBob) {
@@ -2975,9 +3214,31 @@ export function evaluateSceneFrame(
     }
   }
 
+  const allowedFrameViews = getAvailableAnglesFromCapabilities(capabilities);
+  const safeAng: HeadAngle = allowedFrameViews.includes(ang) ? ang : allowedFrameViews[0];
+
+  const resolvedArmR = resolveAvailableArm(curPatch.armR, capabilities, 'Right');
+  const resolvedArmL = resolveAvailableArm(curPatch.armL, capabilities, 'Left');
+  const armInfoR = capabilities?.armPosesRight.find((a) => a.id === resolvedArmR);
+  const armInfoL = capabilities?.armPosesLeft.find((a) => a.id === resolvedArmL);
+  const safeRuleR = resolveArmEffectiveRule(
+    rigDefinition,
+    safeAng,
+    resolvedArmR,
+    armInfoR?.forearmPath,
+    armInfoR?.pass || 'Front'
+  );
+  const safeRuleL = resolveArmEffectiveRule(
+    rigDefinition,
+    safeAng,
+    resolvedArmL,
+    armInfoL?.forearmPath,
+    armInfoL?.pass || 'Front'
+  );
+
   const expr: ExpressionState = {
     ...DEFAULT_EXPRESSION,
-    ang,
+    ang: safeAng,
     view: framing,
     flipX,
     preserveMoleSide: true,
@@ -2990,28 +3251,34 @@ export function evaluateSceneFrame(
     headDx,
     headDy,
     bodyDy,
-    eyeR,
-    eyeL,
+    eyeR: resolveEyeForBundle(capabilities, eyeR),
+    eyeL: resolveEyeForBundle(capabilities, eyeL),
     pupR: curPatch.pupR,
     pupL: curPatch.pupL,
     gx: curPatch.gx,
     gy: curPatch.gy,
-    browR: curPatch.browR,
-    browL: curPatch.browL,
+    browR: resolveBrowForBundle(capabilities, curPatch.browR),
+    browL: resolveBrowForBundle(capabilities, curPatch.browL),
     browRy,
     browLy,
     browRr,
     browLr,
     mouthMode: chosenLetter === 'X' ? 'rest' : mouthChart,
-    rest: curPatch.restMouth,
+    rest: resolveRestMouthForBundle(capabilities, curPatch.restMouth),
     letter: chosenLetter === 'X' ? 'A' : chosenLetter,
     tears: curPatch.tears,
-    armR: resolveAvailableArm(curPatch.armR, capabilities, 'Right'),
-    armL: resolveAvailableArm(curPatch.armL, capabilities, 'Left'),
+    armR: resolvedArmR,
+    armL: resolvedArmL,
     handR: curPatch.handR,
     handL: curPatch.handL,
-    forearmRotR: curPatch.forearmRotR,
-    forearmRotL: curPatch.forearmRotL,
+    forearmRotR:
+      curPatch.forearmRotR !== undefined
+        ? clampForearmRotation(curPatch.forearmRotR, safeRuleR)
+        : undefined,
+    forearmRotL:
+      curPatch.forearmRotL !== undefined
+        ? clampForearmRotation(curPatch.forearmRotL, safeRuleL)
+        : undefined,
     reactions: curPatch.reactions,
     headSquashX,
     headSquashY,

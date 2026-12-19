@@ -20,7 +20,7 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
     id: 'essential',
     title: '1. Base Compartida (Shared/) · Herencia universal para todo el cuerpo',
     summary:
-      'Las piezas reutilizables (torso, cuello, piernas, ojos, cejas, bocas y brazos) viven en Shared/. Si cualquier carpeta de Vista (View-*) omite una pieza, se hereda automáticamente desde Shared/; si la incluye, la reemplaza solo en esa vista.',
+      'En Shared/ van SOLO las piezas que pueden reutilizarse en distintas vistas sin verse mal (torso, cuello, ojos, cejas, bocas, brazos, rasgos faciales). Las piezas exclusivas de un ángulo (como las piernas) van dentro de su View-*.',
     items: [
       {
         path: 'Shared/Torso/[Color, Shadow, Line]',
@@ -37,11 +37,11 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         matchPrefixes: ['Shared/Neck/Color', 'Shared/Neck/Base', 'Front-View/3-4-Head/Neck/Base/Color'],
       },
       {
-        path: 'Shared/[Legs-Front, Legs-3Q, Legs-Side] (cada una admite [Color, Shadow, Line])',
-        tag: 'Piernas Separadas',
-        purpose: 'Piernas explícitas para Frontal 0, 3/4 y Perfil 90° (1 pierna visible).',
-        economyTip: 'Cualquier carpeta de piernas o extremidad admite subcapas [Color, Shadow, Line] para sombreado vivo.',
-        matchPrefixes: ['Shared/Legs-Front', 'Shared/Legs-3Q', 'Shared/Legs-Side', 'Front-View/Legs-Front'],
+        path: 'View-Front/Legs-Front · View-3Q/Legs-3Q · View-Side/Legs-Side (o Shared/Legs simple)',
+        tag: 'Piernas por Vista / Simple',
+        purpose: 'Las piernas obedecen al ángulo de cada vista (por eso viven dentro de su View-*).',
+        economyTip: 'Si tu personaje usa piernas simples para todo, basta poner Shared/Legs (plana o [Color, Shadow, Line]) y ninguna vista se rompe.',
+        matchPrefixes: ['View-Front/Legs-Front', 'View-Front/Legs', 'View-3Q/Legs-3Q', 'View-3Q/Legs', 'View-Side/Legs-Side', 'View-Side/Legs', 'Shared/Legs', 'Shared/Legs-Front', 'Shared/Legs-3Q', 'Shared/Legs-Side'],
       },
       {
         path: 'Shared/Eye-Left/<Estado>/[Sclera, Lids, Pupil] (+ Eye-Right opcional)',
@@ -58,10 +58,10 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         matchPrefixes: ['Shared/Brow-Left', 'Shared/Brows-Left', 'Front-View/Left-Side/Eyebrow'],
       },
       {
-        path: 'Shared/Mouth/[Resting/<Moods>, Neutral/<A-H>, Angry/<A-H>...]',
+        path: 'Shared/Mouth/[Resting/<Formas>, Neutral/<A-H>, Teeth/<A-H>, Wide-Open/<A-H>, Downward/<A-H>...]',
         tag: 'Bocas y Lip-Sync',
-        purpose: 'Subcarpetas de expresión al hablar (A–H) y estados en reposo.',
-        economyTip: 'Con Resting + Neutral A–E ya funciona el lip-sync automático en Escenas.',
+        purpose: 'Subcarpetas de mouth-charts (A–H) y estados en reposo. Admite cualquier nombre adicional.',
+        economyTip: 'Con Resting + Neutral A–E ya funciona el lip-sync automático en Escenas; cualquier chart extra se detecta solo.',
         matchPrefixes: ['Shared/Mouth', 'Front-View/Mouth'],
       },
     ],
@@ -80,10 +80,10 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         matchPrefixes: ['View-Front/Head-Base', 'Head-Front/Head-Base', 'Front-View/0-Head/Head-Front/Head-Base'],
       },
       {
-        path: 'View-3Q/[Head-Base, Hair-Over, Middle-Lock, Hair-Under, Ear-Left, Ear-Right, Nose, Eye-Right?, Torso?, Neck?, Legs?]',
+        path: 'View-3Q/[Head-Base, Hair-Over, Middle-Lock, Hair-Under, Ear-Near, Ear-Far, Nose, Eye-Near?, Eye-Far?, Brow-Near?, Brow-Far?, Torso?, Neck?, Legs?]',
         tag: 'View-3Q (Vista 3/4)',
-        purpose: 'Vista 3/4 donde Left = Cercano (Near) y Right = Lejano (Far).',
-        economyTip: 'Al usar Espejo Horizontal en Estudio, Near y Far se invierten dinámicamente. También acepta Head-3Q/.',
+        purpose: 'Perspectiva relativa a cámara: Near (cercano) y Far (lejano), sin mezclar con Left/Right.',
+        economyTip: 'Al usar Espejo Horizontal en Estudio, Near y Far se invierten dinámicamente. También acepta Head-3Q/ y alias Left/Right.',
         matchPrefixes: ['View-3Q/Head-Base', 'Head-3Q/Head-Base', 'Front-View/3-4-Head/Front-Head/Head-Base'],
       },
       {
@@ -94,10 +94,10 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         matchPrefixes: ['View-Side/Head-Base', 'Head-Side/Head-Base', 'Front-View/Profile-Head/Front-Head/Head-Base'],
       },
       {
-        path: 'View-Back-3Q/[Head-Base, Hair-Over, Hair-Under, Ear-Left, Torso?, Neck?, Legs?]',
+        path: 'View-Back-3Q/[Head-Base, Hair-Over, Hair-Under, Ear-Near, Ear-Far?, Torso?, Neck?, Legs?]',
         tag: 'View-Back-3Q (Espalda 3/4)',
-        purpose: 'Sin ojos, sin cejas, sin nariz y sin boca; 1 oreja visible y nuca sobre el cuello.',
-        economyTip: 'Los rasgos faciales se ocultan y el orden Z coloca la nuca y el cabello por encima del cuello.',
+        purpose: 'Vista trasera: 0 ojos, 0 cejas, 0 nariz, 0 boca; solo orejas relativas (Near/Far) y nuca sobre el cuello.',
+        economyTip: 'Los rasgos faciales se omiten siempre en vistas traseras y el orden Z coloca la nuca y el cabello por encima del cuello.',
         matchPrefixes: ['View-Back-3Q/Head-Base', 'Head-Back-3Q/Head-Base', 'Front-View/3-4-Back-Head/Head-Back/Head-Base'],
       },
       {
@@ -116,25 +116,32 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
       'Convención Rol + Lado + Profundidad (Over/Under). Cualquier carpeta de componente en Shared/ o View-* puede dividirse en subcapas Color, Shadow y Line.',
     items: [
       {
-        path: 'Shared/Arm-Left-Over & Arm-Left-Under (+ Arm-Right-Over / Arm-Right-Under)',
-        tag: 'Brazos Over / Under',
-        purpose: 'Poses intercambiables delante (Over) y detrás (Under) del torso.',
-        economyTip: 'Cada pose puede ser una capa plana o una subcarpeta con [Color, Shadow, Line].',
-        matchPrefixes: ['Shared/Arm-Left-Over', 'Shared/Arm-Right-Over', 'Front-View/Left-Arm-Front'],
+        path: 'Shared/Arm-{Left|Right}-{Over|Under}/[Full/*, Upper-Arm/*, Forearm/*, Hands/*]',
+        tag: 'Brazos Over / Under Unificados',
+        purpose: 'Full/ (o capas sueltas) = brazo completo de 1 pieza. Upper-Arm/ + Forearm/ (+ Hands/ opcional) = articulado automático.',
+        economyTip: 'No necesitas una carpeta Arm-*-Split aparte. Los grados (ej. 75° + On-Waist-75°) se emparejan solos; cada pieza admite [Color, Shadow, Line].',
+        matchPrefixes: ['Shared/Arm-Left-Over', 'Shared/Arm-Right-Over', 'Shared/Arm-Left-Under', 'Shared/Arm-Right-Under', 'Front-View/Left-Arm-Front'],
       },
       {
-        path: 'Shared/Arm-Left-Split/[Upper-Arm, Forearm, Hands/*] (+ Arm-Right-Split)',
-        tag: 'Brazo Articulado + Manos',
-        purpose: 'Brazos divididos con rotación de antebrazo y manos separadas (opcional).',
-        economyTip: 'Si no necesitas manos intercambiables, omite Hands/.',
-        matchPrefixes: ['Shared/Arm-Left-Split/Upper-Arm', 'Front-View/Left-Arm-Split/Upper-Arm'],
+        path: 'Shared/Facial-Features/[Mole, Face-Hair, Scars...]',
+        tag: 'Rasgos Faciales',
+        purpose: 'Carpeta dedicada para lunar, vello facial, cicatrices y marcas (fuera de Mouth y Hair).',
+        economyTip: 'También puedes poner Facial-Features/ dentro de View-Front o View-3Q como override por vista.',
+        matchPrefixes: ['Shared/Facial-Features', 'Shared/Mole', 'Shared/Face-Hair', 'View-3Q/Facial-Features', 'View-Front/Facial-Features'],
       },
       {
         path: 'Cualquier carpeta/[Color, Shadow, Line]',
         tag: 'Triplete Dinámico C/S/L',
-        purpose: 'Aplica sombra recortada (destination-in) con desplazamiento 2.5D y línea nítida encima.',
+        purpose: 'Orden en Photoshop: Color (abajo) → Shadow (medio) → Line (arriba). Sombra recortada con desplazamiento 2.5D.',
         economyTip: 'Funciona en Torso, Cuello, Piernas, Cráneo, Cabello, Brazos, Capa y Custom Slots.',
-        matchPrefixes: ['Shared/Legs-Front/Color', 'Shared/Legs-3Q/Color', 'View-3Q/Head-Base/Color'],
+        matchPrefixes: [
+          'View-Front/Legs-Front/Color',
+          'View-3Q/Legs-3Q/Color',
+          'Shared/Torso/Color',
+          'Shared/Neck/Color',
+          'View-3Q/Head-Base/Color',
+          'View-Front/Head-Base/Color',
+        ],
       },
       {
         path: 'Shared/Reactions & Shared/Secondary',
@@ -163,55 +170,67 @@ export function isBlueprintItemDetected(
 export function buildPsdFolderChecklistText(): string {
   return `GUÍA OFICIAL DE ESTRUCTURA .PSD — PERSONAJE COMPLETO (View-* + Shared/)
 ═══════════════════════════════════════════════════════════════════════════════
+Refrescamiento clave — Over/Under vs Near/Far (no mezclar conceptos):
+• Over/Under dice si la capa va SOBRE o BAJO otra dentro del mismo rig, y NO cambia nunca con la vista ni al voltear (ej. Shirt-Over / Shirt-Under respecto al cuello; Arm-Over / Arm-Under respecto al torso).
+• Near/Far dice qué tan CERCA está de la cámara en vistas 3/4, y SÍ cambia si el personaje gira o se voltea (ej. Eye-Near / Eye-Far, Brow-Near / Brow-Far, Ear-Near / Ear-Far).
+• No uses Over/Under y Near/Far como sinónimos entre piezas distintas.
+
 Reglas clave del estándar de Rigging:
 • Las vistas son de CUERPO COMPLETO: View-Front, View-3Q, View-Side, View-Back-3Q, View-Back-0 (también acepta alias Head-*).
 • Herencia Universal: todo lo que falte en una View-* se hereda automáticamente de Shared/. Si pones Torso/, Neck/ o Legs/ dentro de una View-*, sobreescribe a Shared/ solo en esa vista.
-• Triplete [Color, Shadow, Line]: CUALQUIER carpeta (Torso, Neck, Legs, Head-Base, Hair-Over, Arms, Cloak, etc.) puede contener subcapas Color (o Base), Shadow y Line; la sombra se recorta dentro de Color con movimiento 2.5D.
-• Cejas (Brow-Left / Brow-Right): SIEMPRE van como carpetas hermanas FUERA de Eye-Left / Eye-Right.
+• Triplete [Color, Shadow, Line]: en Photoshop apila siempre Color abajo, Shadow en medio y Line arriba. CUALQUIER carpeta (Torso, Neck, Legs, Head-Base, Hair-Over, Arms, Cloak, etc.) lo soporta.
+• Nombres por forma/ángulo (sin emociones) + Variantes libres: los nombres canónicos son Open/Neutral/Lower-Lifted/Narrowed/Wide-Open/Softly-Closed/Closed (ojos), Neutral/Raised/Upward/Downward/Furrowed/Furrowed-Frown (cejas) y cualquier nombre adicional de ojo, ceja, boca en reposo o mouth-chart (ej. Teeth, Wide-Open, Downward) se importa y expone automáticamente.
+• Cejas (Brow-Left / Brow-Right en Frontal, Brow-Near / Brow-Far en 3/4): SIEMPRE van como carpetas hermanas FUERA de Eyes.
 • Dentro de cada ojo: Sclera (o Base), Lids (o Eyelids), Pupil (o Pupils).
+• Facial-Features/ (Mole, Face-Hair, Scars): carpeta independiente para rasgos faciales (fuera de Mouth y Hair).
+• Brazos unificados (Over / Under, sin carpeta Arm-*-Split aparte): dentro de Arm-{Left|Right}-{Over|Under}/ usa Full/ (o capas sueltas) para brazo completo de 1 pieza, y Upper-Arm/ (ángulos) + Forearm/ (poses con ángulo) + Hands/ (opcional) para brazo articulado.
 • View-Front (0): Simétrica Left/Right; si falta Eye-Right, Brow-Right o Ear-Right se espeja automáticamente desde Left.
-• View-3Q (3/4): Left = Cercano (Near) y Right = Lejano (Far). Al voltear el rig se invierten dinámicamente.
+• View-3Q (3/4): Perspectiva relativa a cámara — Eye-Near / Eye-Far, Brow-Near / Brow-Far, Ear-Near / Ear-Far. Si reutilizas ojos/boca de Shared/, ajusta su offset por vista en Studio.
 • View-Side (90°): 1 único ojo, 1 ceja, 1 oreja, 1 nariz, 1 boca y Legs-Side.
-• View-Back-3Q / View-Back-0: Sin rostro; las piernas y torso pueden heredarse o sobreescribirse dentro de cada vista trasera.
+• View-Back-3Q / View-Back-0: Vistas de espalda — 0 ojos, 0 cejas, 0 nariz, 0 boca. En View-Back-3Q usa Ear-Near / Ear-Far; en View-Back-0 usa Ear-Left / Ear-Right.
+• Orden Z: el orden de carpetas raíz Shared/ vs View-* en el .psd es solo organización; el orden Z real de dibujo se controla y guarda por vista en Studio.
+• Anclas de posición Ref- (opcional): si una vista (ej. View-3Q/) reutiliza ojos, cejas, boca o nariz de Shared/ en otra posición, añade una capa plana llamada Ref-Shared-Eye-Left, Ref-Shared-Eye-Right, Ref-Eye-Near o Ref-Mouth en el sitio exacto. Sus píxeles nunca se dibujan: solo se usa su centro para desplazar automáticamente la pieza heredada en esa vista.
+• Piernas simples opcionales: si tu personaje no requiere piernas distintas por vista, una sola capa o triplete Shared/Legs sirve como respaldo automático en todas las vistas.
 
 Personaje.psd
-├── Shared/                         (Base compartida heredada en TODAS las vistas)
+├── Shared/                         (Solo piezas reutilizables entre vistas)
 │   ├── Torso/ (Color, Shadow, Line)
 │   ├── Neck/ (Shirt-Under, Color, Shadow, Line, Shirt-Over)
-│   ├── Legs-Front/ (Color, Shadow, Line)  · o capa plana Legs-Front
-│   ├── Legs-3Q/ (Color, Shadow, Line)     · o capa plana Legs-3Q
-│   ├── Legs-Side/ (Color, Shadow, Line)   · piernas de perfil 90° (1 pierna)
 │   ├── Eye-Left/<Estado>/ (Sclera, Lids, Pupil)
 │   ├── [OPCIONAL] Eye-Right/<Estado>/ (si falta en View-Front, se espeja Eye-Left)
-│   ├── Brow-Left/<Estado>          (FUERA de Eye-Left)
-│   ├── [OPCIONAL] Brow-Right/<Estado>
-│   ├── Mouth/ (Resting/..., Neutral/[A..H], Smirk/[A..H], Angry/[A..H])
-│   ├── Arm-Left-Under/ & Arm-Left-Over/
-│   ├── Arm-Right-Under/ & Arm-Right-Over/
-│   ├── [OPCIONAL] Arm-Left-Split/ (Upper-Arm, Forearm, Hands/...)
+│   ├── Brow-Left/<Forma>           (FUERA de Eye-Left)
+│   ├── [OPCIONAL] Brow-Right/<Forma>
+│   ├── Mouth/ (Resting/..., Neutral/[A..H], Smirk/[A..D], Teeth/[A..D], Wide-Open/[A..D], Downward/[A..D]...)
+│   ├── [OPCIONAL] Facial-Features/ (Mole, Face-Hair, Scars)
+│   ├── Arm-Left-Under/ & Arm-Left-Over/ (Full/, Upper-Arm/, Forearm/, Hands/)
+│   ├── Arm-Right-Under/ & Arm-Right-Over/ (Full/, Upper-Arm/, Forearm/, Hands/)
 │   ├── [OPCIONAL] Reactions/ (Blush, Forehead-Shadow, Sweat-Drop, Anger-Vein)
 │   └── [OPCIONAL] Secondary/ (Side-Hair-Left, Side-Hair-Right, Cloak)
 │
 ├── View-Front/                     (Vista Frontal 0 · Simetría Left/Right)
+│   ├── Legs-Front/ (Color, Shadow, Line)
 │   ├── Hair-Under · Head-Base · Hair-Over · Middle-Lock
 │   ├── Ear-Left · [OPCIONAL] Ear-Right · Nose
-│   └── [OPCIONAL Overrides] Torso/ · Neck/ · Legs/ · Eye-Right/ · Brow-Right/ · Mouth/
+│   └── [OPCIONAL Overrides] Torso/ · Neck/ · Eye-Right/ · Brow-Right/ · Mouth/ · Facial-Features/
 │
-├── View-3Q/                        (Vista 3/4 · Left=Near, Right=Far)
+├── View-3Q/                        (Vista 3/4 · Perspectiva relativa Near / Far)
+│   ├── Legs-3Q/ (Color, Shadow, Line)
 │   ├── Hair-Under · Head-Base · Hair-Over · Middle-Lock
-│   ├── Ear-Left · Ear-Right · Nose
-│   └── [OPCIONAL Overrides] Torso/ · Neck/ · Legs/ · Eye-Right/ · Brow-Right/
+│   ├── Ear-Near · Ear-Far · Nose
+│   ├── Eye-Near/ · Eye-Far/ · Brow-Near/ · Brow-Far/
+│   └── [OPCIONAL Overrides] Torso/ · Neck/ · Mouth/ · Facial-Features/
 │
 ├── [OPCIONAL] View-Side/           (Vista Perfil 90° · 1 ojo, 1 ceja, 1 oreja, 1 nariz, 1 boca)
+│   ├── Legs-Side/ (Color, Shadow, Line)
 │   ├── Hair-Under · Head-Base · Hair-Over · Middle-Lock
 │   ├── Ear-Side · Eye-Side · Brow-Side · Nose-Side · Mouth-Side
-│   └── [OPCIONAL Overrides] Torso/ · Neck/ · Legs/
+│   └── [OPCIONAL Overrides] Torso/ · Neck/
 │
-├── [OPCIONAL] View-Back-3Q/        (Vista Espalda 3/4 · Sin rostro)
-│   ├── Hair-Under · Head-Base · Hair-Over · Ear-Left
-│   └── [OPCIONAL Overrides] Torso/ · Neck/ · Legs/
+├── [OPCIONAL] View-Back-3Q/        (Vista Espalda 3/4 · Sin ojos, cejas, nariz ni boca)
+│   ├── Hair-Under · Head-Base · Hair-Over · Ear-Near · [OPCIONAL] Ear-Far
+│   └── [OPCIONAL Overrides] Torso/ · Neck/ · Legs-Back-3Q/
 │
-└── [OPCIONAL] View-Back-0/         (Vista Espalda 0 · Sin rostro · 2 orejas)
+└── [OPCIONAL] View-Back-0/         (Vista Espalda 0 · Sin ojos, cejas, nariz ni boca)
     ├── Hair-Under · Head-Base · Hair-Over · Ear-Left · Ear-Right
-    └── [OPCIONAL Overrides] Torso/ · Neck/ · Legs/`;
+    └── [OPCIONAL Overrides] Torso/ · Neck/ · Legs-Back-0/`;
 }

@@ -1,0 +1,913 @@
+import {
+  describeArmRuleShort,
+  getAvailableAnglesFromCapabilities,
+  resolveArmEffectiveRule,
+  resolveBodyPosesForRig,
+} from './armResolver';
+import { HEAD_ANGLE_LABELS } from './defaultProfiles';
+import type {
+  GestureAction,
+  GestureBeat,
+  GestureEntryDynamic,
+  SceneAccentMarker,
+  SceneProject,
+  ViewBeat,
+  ViewTransitionDynamic,
+} from './sceneDirector';
+import type {
+  CameraViewId,
+  HeadAngle,
+  MouthChartId,
+  ReactionFlag,
+  RigAssetBundle,
+  RigCapabilities,
+  RigDefinition,
+} from '../types/rig';
+
+export const SCENE_SCHEMA_VERSION = '2.0.0';
+
+export const VALID_VIEW_TRANSITIONS: ViewTransitionDynamic[] = [
+  'cut',
+  'anticipate_squash',
+  'smear_turn',
+  'soft_ease',
+];
+
+export const VALID_GESTURE_DYNAMICS: GestureEntryDynamic[] = [
+  'smooth',
+  'snap_squash',
+  'nod_accent',
+  'tilt_curious',
+  'impact_shake',
+];
+
+export const VALID_CAM_FRAMINGS: CameraViewId[] = ['full', 'bust', 'face', 'head'];
+
+export const VALID_ACCENT_KINDS: SceneAccentMarker['kind'][] = [
+  'blink',
+  'head_bob',
+  'squash_pop',
+  'impact_bw',
+];
+
+export interface AiRigSuggestion {
+  kind: 'view' | 'gesture' | 'mouthChart' | 'arm' | 'hand' | 'reaction' | 'other';
+  title: string;
+  reason: string;
+  timeSec?: number;
+}
+
+export interface AiSceneDirectionResult {
+  schemaVersion: string;
+  summary: string;
+  viewBeats: ViewBeat[];
+  gestureBeats: GestureBeat[];
+  accents: SceneAccentMarker[];
+  suggestions: AiRigSuggestion[];
+}
+
+export interface SceneValidationIssue {
+  severity: 'error' | 'warning';
+  code: string;
+  path: string;
+  message: string;
+  suggestion?: string;
+}
+
+export interface SceneValidationReport {
+  valid: boolean;
+  errors: SceneValidationIssue[];
+  warnings: SceneValidationIssue[];
+}
+
+export function getAvailableViewsFromCapabilities(caps: RigCapabilities): HeadAngle[] {
+  return getAvailableAnglesFromCapabilities(caps);
+}
+
+/**
+ * Single source-of-truth JSON Schema used by:
+ * 1. Gemini Structured Outputs (`response_format.schema`) on the server
+ * 2. The unified AI Context Package exported/copied for external AIs
+ */
+export function buildAiDirectionJsonSchema(
+  caps: RigCapabilities,
+  gestureIds: string[],
+  rigDefinition?: RigDefinition
+): Record<string, unknown> {
+  const availableViews = getAvailableViewsFromCapabilities(caps);
+  const mouthCharts = caps.mouthCharts.length > 0 ? caps.mouthCharts : ['Neutral'];
+  const armRIds = caps.armPosesRight.map((a) => a.id);
+  const armLIds = caps.armPosesLeft.map((a) => a.id);
+  const safeGestureIds = gestureIds.length > 0 ? gestureIds : ['escucha_neutro'];
+  const bodyPoseIds = resolveBodyPosesForRig(rigDefinition, caps).map((p) => p.id);
+
+  const overridesProps: Record<string, unknown> = {
+    mouthChart: { type: 'string', enum: mouthCharts },
+  };
+  if (armRIds.length > 0) overridesProps.armR = { type: 'string', enum: armRIds };
+  if (armLIds.length > 0) overridesProps.armL = { type: 'string', enum: armLIds };
+  if (caps.handsRight.length > 0) overridesProps.handR = { type: 'string', enum: caps.handsRight };
+  if (caps.handsLeft.length > 0) overridesProps.handL = { type: 'string', enum: caps.handsLeft };
+
+  return {
+    type: 'object',
+    properties: {
+      schemaVersion: {
+        type: 'string',
+        description: `Always "${SCENE_SCHEMA_VERSION}".`,
+      },
+      summary: {
+        type: 'string',
+        description: 'Brief Spanish explanation of the acting and camera plan.',
+      },
+      viewBeats: {
+        type: 'array',
+        description: 'Contiguous non-overlapping view blocks covering 0..durationSec.',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            startSec: { type: 'number' },
+            endSec: { type: 'number' },
+            ang: { type: 'string', enum: availableViews },
+            flipX: { type: 'boolean' },
+            framing: { type: 'string', enum: VALID_CAM_FRAMINGS },
+            transition: { type: 'string', enum: VALID_VIEW_TRANSITIONS },
+            transitionFrames: { type: 'integer' },
+          },
+          required: [
+            'id',
+            'startSec',
+            'endSec',
+            'ang',
+            'flipX',
+            'framing',
+            'transition',
+            'transitionFrames',
+          ],
+        },
+      },
+      gestureBeats: {
+        type: 'array',
+        description:
+          'Contiguous view-agnostic acting blocks covering 0..durationSec. Only use gestureId from catalog (and optional bodyPoseId from bodyPosesCatalog).',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            startSec: { type: 'number' },
+            endSec: { type: 'number' },
+            gestureId: { type: 'string', enum: safeGestureIds },
+            ...(bodyPoseIds.length > 0
+              ? {
+                  bodyPoseId: {
+                    type: 'string',
+                    enum: bodyPoseIds,
+                    description:
+                      'Optional base body stance preset (arms + posture) decoupled from facial expression.',
+                  },
+                }
+              : {}),
+            entryDynamic: { type: 'string', enum: VALID_GESTURE_DYNAMICS },
+            note: { type: 'string' },
+            overrides: {
+              type: 'object',
+              properties: overridesProps,
+            },
+          },
+          required: ['id', 'startSec', 'endSec', 'gestureId'],
+        },
+      },
+      accents: {
+        type: 'array',
+        description: 'Optional timed accent markers (blinks, head bobs, squash pops, impact B/W).',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            timeSec: { type: 'number' },
+            kind: { type: 'string', enum: VALID_ACCENT_KINDS },
+            durationSec: { type: 'number' },
+          },
+          required: ['id', 'timeSec', 'kind', 'durationSec'],
+        },
+      },
+      suggestions: {
+        type: 'array',
+        description:
+          'Capabilities or drawings missing from this rig that would elevate the scene (do NOT put unsupported IDs in viewBeats or gestureBeats).',
+        items: {
+          type: 'object',
+          properties: {
+            kind: {
+              type: 'string',
+              enum: ['view', 'gesture', 'mouthChart', 'arm', 'hand', 'reaction', 'other'],
+            },
+            title: { type: 'string' },
+            reason: { type: 'string' },
+            timeSec: { type: 'number' },
+          },
+          required: ['kind', 'title', 'reason'],
+        },
+      },
+    },
+    required: ['schemaVersion', 'summary', 'viewBeats', 'gestureBeats', 'accents', 'suggestions'],
+  };
+}
+
+export interface AiSceneContextPackage {
+  schemaVersion: string;
+  rigSource: string;
+  sceneName: string;
+  durationSec: number;
+  fps: 12 | 24;
+  rules: string[];
+  rigCapabilities: {
+    rigMode: 'aren_legacy' | 'flexible_standard';
+    availableViews: Array<{ id: HeadAngle; label: string }>;
+    detectedViews: HeadAngle[];
+    eyeStates: string[];
+    closedEyeStates: string[];
+    browStates: string[];
+    restingMouths: string[];
+    mouthCharts: MouthChartId[];
+    mouthLetters: string[];
+    armPosesRight: Array<{
+      id: string;
+      label: string;
+      pass: 'Behind' | 'Front';
+      isSplit: boolean;
+      isExtra: boolean;
+      matchAngle?: string;
+    }>;
+    armPosesLeft: Array<{
+      id: string;
+      label: string;
+      pass: 'Behind' | 'Front';
+      isSplit: boolean;
+      isExtra: boolean;
+      matchAngle?: string;
+    }>;
+    hasSplitArmsRight: boolean;
+    hasSplitArmsLeft: boolean;
+    handsRight: string[];
+    handsLeft: string[];
+    reactions: ReactionFlag[];
+    hasBrows: boolean;
+    hasNose: boolean;
+    hasEars: boolean;
+    hasSideHair: boolean;
+    hasCloak: boolean;
+    hasLegsFront: boolean;
+    hasLegsQ3: boolean;
+    hasLegsSide: boolean;
+    customSlots: Array<{ id: string; label: string; axisGroup: 'head' | 'body'; views: HeadAngle[] | 'all' }>;
+  };
+  gestureCatalog: Array<{
+    id: string;
+    name: string;
+    category: string;
+    entryDynamic: GestureEntryDynamic;
+    description: string;
+  }>;
+  bodyPosesCatalog: Array<{
+    id: string;
+    name: string;
+    category: string;
+    allowedViews: HeadAngle[];
+    aiUsageHint: string;
+  }>;
+  armDepthRulesSummary: Array<{
+    scope: string;
+    target: string;
+    rule: string;
+  }>;
+  transcript: Array<{ text: string; startSec: number; endSec: number; isAmbientTag?: boolean }>;
+  currentScene?: {
+    viewBeats: ViewBeat[];
+    gestureBeats: GestureBeat[];
+    accents: SceneAccentMarker[];
+  };
+  outputJsonSchema: Record<string, unknown>;
+}
+
+export function buildAiContextPackage(
+  scene: SceneProject,
+  bundle: RigAssetBundle,
+  gestures: GestureAction[],
+  includeCurrentScene = true
+): AiSceneContextPackage {
+  const caps = bundle.capabilities;
+  const availableViews = getAvailableViewsFromCapabilities(caps).map((id) => ({
+    id,
+    label: HEAD_ANGLE_LABELS[id],
+  }));
+  const gestureIds = gestures.map((g) => g.id);
+  const bodyPoses = resolveBodyPosesForRig(bundle.rigDefinition, caps);
+  const armCfg = bundle.rigDefinition.armRigConfig;
+  const armDepthRulesSummary: AiSceneContextPackage['armDepthRulesSummary'] = [];
+
+  if (armCfg?.defaultByView) {
+    for (const [v, r] of Object.entries(armCfg.defaultByView)) {
+      if (!r) continue;
+      armDepthRulesSummary.push({
+        scope: `vista:${v}`,
+        target: 'default',
+        rule: describeArmRuleShort(
+          resolveArmEffectiveRule(bundle.rigDefinition, v as HeadAngle, '', undefined, 'Front')
+        ),
+      });
+    }
+  }
+  if (armCfg?.forearmLinksByView) {
+    for (const [v, map] of Object.entries(armCfg.forearmLinksByView)) {
+      if (!map) continue;
+      for (const [key, link] of Object.entries(map)) {
+        if (!link) continue;
+        const upLabel =
+          link.upperArmPath === 'none'
+            ? 'sin upper-arm'
+            : link.upperArmPath
+              ? link.upperArmPath.split('/').pop() || link.upperArmPath
+              : 'auto';
+        const orderLabel =
+          link.elbowOrder === 'upper_over_forearm'
+            ? 'Upper > Forearm'
+            : 'Forearm > Upper';
+        const xform =
+          (link.offsetX || link.offsetY || link.rotDeg || (link.scaleX && link.scaleX !== 1) || (link.scaleY && link.scaleY !== 1))
+            ? ` · Δ(${link.offsetX ?? 0},${link.offsetY ?? 0}) ${link.rotDeg ?? 0}° esc(${Math.round((link.scaleX ?? 1) * 100)}%,${Math.round((link.scaleY ?? 1) * 100)}%)`
+            : '';
+        armDepthRulesSummary.push({
+          scope: `vista:${v}:link`,
+          target: key,
+          rule: `Upper=${upLabel} · ${orderLabel}${xform}`,
+        });
+      }
+    }
+  }
+  if (armCfg?.forearmLinks) {
+    for (const [key, link] of Object.entries(armCfg.forearmLinks)) {
+      if (!link) continue;
+      const upLabel =
+        link.upperArmPath === 'none'
+          ? 'sin upper-arm'
+          : link.upperArmPath
+            ? link.upperArmPath.split('/').pop() || link.upperArmPath
+            : 'auto';
+      const orderLabel =
+        link.elbowOrder === 'upper_over_forearm'
+          ? 'Upper > Forearm'
+          : 'Forearm > Upper';
+      armDepthRulesSummary.push({
+        scope: 'global:link',
+        target: key,
+        rule: `Upper=${upLabel} · ${orderLabel}`,
+      });
+    }
+  }
+  if (armCfg?.byPoseOrForearm) {
+    for (const [key] of Object.entries(armCfg.byPoseOrForearm)) {
+      armDepthRulesSummary.push({
+        scope: 'pose/forearm',
+        target: key,
+        rule: describeArmRuleShort(
+          resolveArmEffectiveRule(
+            bundle.rigDefinition,
+            availableViews[0]?.id || 'q3',
+            key,
+            key,
+            'Front'
+          )
+        ),
+      });
+    }
+  }
+
+  const sanitizeArmPose = (a: RigCapabilities['armPosesRight'][number]) => ({
+    id: a.id,
+    label: a.label,
+    pass: a.pass,
+    isSplit: Boolean(a.isSplit),
+    isExtra: Boolean(a.isExtra),
+    ...(a.matchAngle ? { matchAngle: a.matchAngle } : {}),
+    ...(a.availableViews ? { availableViews: a.availableViews } : {}),
+  });
+
+  return {
+    schemaVersion: SCENE_SCHEMA_VERSION,
+    rigSource: bundle.sourceName,
+    sceneName: scene.name,
+    durationSec: Number(scene.durationSec.toFixed(3)),
+    fps: scene.fps,
+    rules: [
+      'Responde ÚNICAMENTE con un objeto JSON válido que cumpla outputJsonSchema.',
+      'Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats controla actuación reutilizable independiente de la vista.',
+      'Usa ÚNICAMENTE los IDs exactos de rigCapabilities (availableViews, mouthCharts, armPosesRight, armPosesLeft, handsRight, handsLeft), gestureCatalog y opcionalmente bodyPoseId de bodyPosesCatalog.',
+      'Reglas deterministas de brazos: (1) Carpetas Over (Front) siempre van delante del torso y Under (Behind) siempre detrás; (2) cada Forearm se vincula 1:1 a su Upper-Arm y orden de codo según armDepthRulesSummary (el Forearm hereda siempre las transformaciones del Upper-Arm); (3) en 3/4 (q3) el brazo cercano (Left) es Over y el lejano (Right) es Under (inverso en back34); en Frontal 0 (fr) la postura neutra inicia con ambos brazos Under.',
+      'Cuando combines expresión facial (gestureId) con una postura corporal base del personaje (bodyPoseId), respeta las allowedViews indicadas en bodyPosesCatalog. El motor aplica automáticamente las reglas de profundidad de brazos y ajustes hijos Forearm configurados en Estudio.',
+      'Respeta la convención de profundidad Over/Under (pass: Front vs Behind) para brazos y Near/Far para perspectiva de cámara. Solo usa handR/handL como override cuando existan manos en handsRight/handsLeft (si están vacíos, asume manos pegadas al Forearm).',
+      'El rig hereda capas desde Shared/ y soporta tripletes dinámicos [Color, Shadow, Line] (C/S/L) y overrides por vista (View-*). No pidas duplicar capas en otras vistas si ya están en Shared/.',
+      'Nunca inventes IDs no soportados dentro de viewBeats o gestureBeats. Si una vista, gesto o recurso faltante mejoraría la escena, repórtalo dentro del array suggestions.',
+      'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
+      'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
+    ],
+    rigCapabilities: {
+      rigMode: bundle.rigDefinition.rigMode,
+      availableViews,
+      detectedViews: caps.detectedViews ?? availableViews.map((v) => v.id),
+      eyeStates: caps.eyeStates,
+      closedEyeStates: caps.closedEyeStates,
+      browStates: caps.browStates,
+      restingMouths: caps.restingMouths,
+      mouthCharts: caps.mouthCharts,
+      mouthLetters: caps.mouthLetters,
+      armPosesRight: caps.armPosesRight.map(sanitizeArmPose),
+      armPosesLeft: caps.armPosesLeft.map(sanitizeArmPose),
+      hasSplitArmsRight: caps.hasSplitArmsRight,
+      hasSplitArmsLeft: caps.hasSplitArmsLeft,
+      handsRight: caps.handsRight,
+      handsLeft: caps.handsLeft,
+      reactions: caps.reactions,
+      hasBrows: caps.hasBrows,
+      hasNose: caps.hasNose,
+      hasEars: caps.hasEars,
+      hasSideHair: caps.hasSideHair,
+      hasCloak: caps.hasCloak,
+      hasLegsFront: Boolean(caps.hasLegsFront),
+      hasLegsQ3: Boolean(caps.hasLegsQ3),
+      hasLegsSide: Boolean(caps.hasLegsSide),
+      customSlots: caps.customSlots.map((cs) => ({
+        id: cs.id,
+        label: cs.label,
+        axisGroup: cs.axisGroup,
+        views: cs.views,
+      })),
+    },
+    gestureCatalog: gestures.map((g) => ({
+      id: g.id,
+      name: g.name,
+      category: g.category,
+      entryDynamic: g.entryDynamic,
+      description: g.description,
+    })),
+    bodyPosesCatalog: bodyPoses.map((p) => ({
+      id: p.id,
+      name: p.name,
+      category: p.category,
+      allowedViews: p.allowedViews,
+      aiUsageHint: p.aiUsageHint,
+    })),
+    armDepthRulesSummary,
+    transcript: (scene.transcript?.words || []).map((w) => ({
+      text: w.text,
+      startSec: Number(w.startSec.toFixed(3)),
+      endSec: Number(w.endSec.toFixed(3)),
+      ...(w.isAmbientTag ? { isAmbientTag: true } : {}),
+    })),
+    ...(includeCurrentScene
+      ? {
+          currentScene: {
+            viewBeats: scene.viewBeats,
+            gestureBeats: scene.gestureBeats,
+            accents: scene.accents,
+          },
+        }
+      : {}),
+    outputJsonSchema: buildAiDirectionJsonSchema(caps, gestureIds, bundle.rigDefinition),
+  };
+}
+
+/**
+ * Generated dynamically from the live AiSceneContextPackage so the prompt/recipe
+ * can never drift out of sync with SceneProject or the active rig.
+ */
+export function buildDynamicAiPromptText(
+  pkg: AiSceneContextPackage,
+  userInstruction?: string
+): string {
+  const cleanInst = (userInstruction || '').trim();
+  const instructionBlock = cleanInst
+    ? `## Instrucción de dirección\n${cleanInst}\n\n`
+    : `## Instrucción de dirección\n(Escribe aquí cómo quieres dirigir o mejorar la escena.)\n\n`;
+
+  return `# Paquete de Dirección de Escena — Aren Rig Studio (schema v${pkg.schemaVersion})
+
+${instructionBlock}## Reglas obligatorias
+${pkg.rules.map((r) => `- ${r}`).join('\n')}
+
+## Contexto y esquema real (JSON)
+\`\`\`json
+${JSON.stringify(pkg, null, 2)}
+\`\`\`
+`;
+}
+
+/**
+ * Validates any scene or AI direction payload against the active rig's real capabilities.
+ */
+export function validateSceneAgainstRig(
+  candidate: {
+    durationSec?: number;
+    viewBeats?: unknown;
+    gestureBeats?: unknown;
+    accents?: unknown;
+  },
+  bundle: RigAssetBundle,
+  gestures: GestureAction[],
+  expectedDurationSec?: number
+): SceneValidationReport {
+  const errors: SceneValidationIssue[] = [];
+  const warnings: SceneValidationIssue[] = [];
+  const caps = bundle.capabilities;
+  const availableViews = new Set<string>(getAvailableViewsFromCapabilities(caps));
+  const gestureSet = new Set(gestures.map((g) => g.id));
+  const bodyPoseSet = new Set(
+    resolveBodyPosesForRig(bundle.rigDefinition, caps).map((p) => p.id)
+  );
+  const mouthSet = new Set<string>(caps.mouthCharts);
+  const armRSet = new Set(caps.armPosesRight.map((a) => a.id));
+  const armLSet = new Set(caps.armPosesLeft.map((a) => a.id));
+  const handRSet = new Set(caps.handsRight);
+  const handLSet = new Set(caps.handsLeft);
+  const dur =
+    typeof expectedDurationSec === 'number' && expectedDurationSec > 0
+      ? expectedDurationSec
+      : typeof candidate.durationSec === 'number' && candidate.durationSec > 0
+        ? candidate.durationSec
+        : 0;
+
+  if (!Array.isArray(candidate.viewBeats) || candidate.viewBeats.length === 0) {
+    errors.push({
+      severity: 'error',
+      code: 'missing_view_beats',
+      path: 'viewBeats',
+      message: 'Falta el arreglo viewBeats o está vacío.',
+    });
+  } else {
+    candidate.viewBeats.forEach((vbRaw, i) => {
+      const vb = vbRaw as Partial<ViewBeat>;
+      const path = `viewBeats[${i}]`;
+      if (typeof vb.startSec !== 'number' || typeof vb.endSec !== 'number' || vb.endSec <= vb.startSec) {
+        errors.push({
+          severity: 'error',
+          code: 'invalid_time_range',
+          path,
+          message: `Rango de tiempo inválido (${vb.startSec}–${vb.endSec}).`,
+        });
+      } else if (dur > 0 && vb.endSec > dur + 0.5) {
+        warnings.push({
+          severity: 'warning',
+          code: 'exceeds_duration',
+          path,
+          message: `Termina en ${vb.endSec.toFixed(2)}s, más allá de la duración (${dur.toFixed(2)}s).`,
+          suggestion: `Recortar a ${dur.toFixed(2)}s.`,
+        });
+      }
+
+      if (!vb.ang || !availableViews.has(vb.ang)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'unsupported_view',
+          path: `${path}.ang`,
+          message: `La vista "${vb.ang ?? ''}" no existe en el rig activo (${Array.from(availableViews).join(', ')}).`,
+          suggestion: 'Reemplazar por "q3" (3/4).',
+        });
+      }
+
+      if (vb.framing && !VALID_CAM_FRAMINGS.includes(vb.framing)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'invalid_framing',
+          path: `${path}.framing`,
+          message: `Encuadre "${vb.framing}" desconocido.`,
+          suggestion: 'Usar "bust".',
+        });
+      }
+
+      if (vb.transition && !VALID_VIEW_TRANSITIONS.includes(vb.transition)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'invalid_transition',
+          path: `${path}.transition`,
+          message: `Transición "${vb.transition}" desconocida.`,
+          suggestion: 'Usar "cut".',
+        });
+      }
+    });
+  }
+
+  if (!Array.isArray(candidate.gestureBeats) || candidate.gestureBeats.length === 0) {
+    errors.push({
+      severity: 'error',
+      code: 'missing_gesture_beats',
+      path: 'gestureBeats',
+      message: 'Falta el arreglo gestureBeats o está vacío.',
+    });
+  } else {
+    candidate.gestureBeats.forEach((gbRaw, i) => {
+      const gb = gbRaw as Partial<GestureBeat>;
+      const path = `gestureBeats[${i}]`;
+      if (typeof gb.startSec !== 'number' || typeof gb.endSec !== 'number' || gb.endSec <= gb.startSec) {
+        errors.push({
+          severity: 'error',
+          code: 'invalid_time_range',
+          path,
+          message: `Rango de tiempo inválido (${gb.startSec}–${gb.endSec}).`,
+        });
+      } else if (dur > 0 && gb.endSec > dur + 0.5) {
+        warnings.push({
+          severity: 'warning',
+          code: 'exceeds_duration',
+          path,
+          message: `Termina en ${gb.endSec.toFixed(2)}s, más allá de la duración (${dur.toFixed(2)}s).`,
+          suggestion: `Recortar a ${dur.toFixed(2)}s.`,
+        });
+      }
+
+      if (!gb.gestureId || !gestureSet.has(gb.gestureId)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'unknown_gesture',
+          path: `${path}.gestureId`,
+          message: `El gesto "${gb.gestureId ?? ''}" no existe en el catálogo actual.`,
+          suggestion: `Usar "${gestures[0]?.id ?? 'escucha_neutro'}".`,
+        });
+      }
+
+      if (gb.bodyPoseId && !bodyPoseSet.has(gb.bodyPoseId)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'unknown_body_pose',
+          path: `${path}.bodyPoseId`,
+          message: `La pose corporal "${gb.bodyPoseId}" no existe en la Guía de Personaje actual.`,
+          suggestion: 'Omitir bodyPoseId o elegir una del catálogo.',
+        });
+      }
+
+      if (gb.entryDynamic && !VALID_GESTURE_DYNAMICS.includes(gb.entryDynamic)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'invalid_dynamic',
+          path: `${path}.entryDynamic`,
+          message: `Dinámica "${gb.entryDynamic}" desconocida.`,
+          suggestion: 'Usar "smooth".',
+        });
+      }
+
+      const ov = gb.overrides;
+      if (ov) {
+        if (ov.mouthChart && mouthSet.size > 0 && !mouthSet.has(ov.mouthChart)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_mouth_chart',
+            path: `${path}.overrides.mouthChart`,
+            message: `Mouth chart "${ov.mouthChart}" no existe en este rig.`,
+            suggestion: `Usar "${caps.mouthCharts[0] ?? 'Neutral'}".`,
+          });
+        }
+        if (ov.armR && armRSet.size > 0 && !armRSet.has(ov.armR)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_arm_r',
+            path: `${path}.overrides.armR`,
+            message: `Brazo derecho "${ov.armR}" no existe en este rig.`,
+            suggestion: 'Omitir override.',
+          });
+        }
+        if (ov.armL && armLSet.size > 0 && !armLSet.has(ov.armL)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_arm_l',
+            path: `${path}.overrides.armL`,
+            message: `Brazo izquierdo "${ov.armL}" no existe en este rig.`,
+            suggestion: 'Omitir override.',
+          });
+        }
+        if (ov.handR && handRSet.size > 0 && !handRSet.has(ov.handR)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_hand_r',
+            path: `${path}.overrides.handR`,
+            message: `Mano derecha "${ov.handR}" no existe en este rig.`,
+            suggestion: 'Omitir override.',
+          });
+        }
+        if (ov.handL && handLSet.size > 0 && !handLSet.has(ov.handL)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_hand_l',
+            path: `${path}.overrides.handL`,
+            message: `Mano izquierda "${ov.handL}" no existe en este rig.`,
+            suggestion: 'Omitir override.',
+          });
+        }
+      }
+    });
+  }
+
+  if (Array.isArray(candidate.accents)) {
+    candidate.accents.forEach((acRaw, i) => {
+      const ac = acRaw as Partial<SceneAccentMarker>;
+      if (!ac.kind || !VALID_ACCENT_KINDS.includes(ac.kind)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'invalid_accent',
+          path: `accents[${i}].kind`,
+          message: `Acento "${ac.kind ?? ''}" desconocido.`,
+        });
+      }
+      if (typeof ac.timeSec !== 'number' || ac.timeSec < 0 || (dur > 0 && ac.timeSec > dur + 0.2)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'accent_out_of_bounds',
+          path: `accents[${i}].timeSec`,
+          message: `Acento fuera de rango (${ac.timeSec}s).`,
+        });
+      }
+    });
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+  };
+}
+
+/**
+ * Safely clamps/replaces unsupported fields with the active rig's valid fallbacks
+ * while leaving valid tracks untouched.
+ */
+export function normalizeDirectionForRig(
+  raw: Partial<AiSceneDirectionResult>,
+  bundle: RigAssetBundle,
+  gestures: GestureAction[],
+  durationSec: number
+): AiSceneDirectionResult {
+  const caps = bundle.capabilities;
+  const availableViewsList = getAvailableViewsFromCapabilities(caps);
+  const availableViews = new Set<HeadAngle>(availableViewsList);
+  const fallbackView: HeadAngle = availableViews.has('q3')
+    ? 'q3'
+    : (availableViewsList[0] ?? 'q3');
+  const gestureSet = new Set(gestures.map((g) => g.id));
+  const bodyPoseSet = new Set(
+    resolveBodyPosesForRig(bundle.rigDefinition, caps).map((p) => p.id)
+  );
+  const fallbackGestureId = gestures[0]?.id ?? 'escucha_neutro';
+  const mouthSet = new Set<string>(caps.mouthCharts);
+  const armRSet = new Set(caps.armPosesRight.map((a) => a.id));
+  const armLSet = new Set(caps.armPosesLeft.map((a) => a.id));
+  const handRSet = new Set(caps.handsRight);
+  const handLSet = new Set(caps.handsLeft);
+  const maxDur = Math.max(0.5, durationSec);
+
+  const safeViewBeats: ViewBeat[] = Array.isArray(raw.viewBeats)
+    ? raw.viewBeats
+        .filter((v) => v && typeof v.startSec === 'number' && typeof v.endSec === 'number')
+        .map((v, i) => {
+          const start = Math.max(0, Math.min(maxDur - 0.05, Number(v.startSec.toFixed(3))));
+          const end = Math.max(start + 0.05, Math.min(maxDur, Number(v.endSec.toFixed(3))));
+          return {
+            id: typeof v.id === 'string' && v.id ? v.id : `vb_ai_${i}`,
+            startSec: start,
+            endSec: end,
+            ang: availableViews.has(v.ang) ? v.ang : fallbackView,
+            flipX: Boolean(v.flipX),
+            framing: VALID_CAM_FRAMINGS.includes(v.framing) ? v.framing : 'bust',
+            transition: VALID_VIEW_TRANSITIONS.includes(v.transition) ? v.transition : 'cut',
+            transitionFrames: Math.max(
+              1,
+              Math.min(12, Math.round(typeof v.transitionFrames === 'number' ? v.transitionFrames : 4))
+            ),
+          };
+        })
+    : [];
+
+  if (safeViewBeats.length === 0) {
+    safeViewBeats.push({
+      id: 'vb_ai_0',
+      startSec: 0,
+      endSec: maxDur,
+      ang: fallbackView,
+      flipX: false,
+      framing: 'bust',
+      transition: 'cut',
+      transitionFrames: 4,
+    });
+  }
+
+  const safeGestureBeats: GestureBeat[] = Array.isArray(raw.gestureBeats)
+    ? raw.gestureBeats
+        .filter((g) => g && typeof g.startSec === 'number' && typeof g.endSec === 'number')
+        .map((g, i) => {
+          const start = Math.max(0, Math.min(maxDur - 0.05, Number(g.startSec.toFixed(3))));
+          const end = Math.max(start + 0.05, Math.min(maxDur, Number(g.endSec.toFixed(3))));
+          const ov = g.overrides ? { ...g.overrides } : undefined;
+          if (ov) {
+            if (ov.mouthChart && mouthSet.size > 0 && !mouthSet.has(ov.mouthChart)) {
+              delete ov.mouthChart;
+            }
+            if (ov.armR && armRSet.size > 0 && !armRSet.has(ov.armR)) {
+              delete ov.armR;
+            }
+            if (ov.armL && armLSet.size > 0 && !armLSet.has(ov.armL)) {
+              delete ov.armL;
+            }
+            if (ov.handR && handRSet.size > 0 && !handRSet.has(ov.handR)) {
+              delete ov.handR;
+            }
+            if (ov.handL && handLSet.size > 0 && !handLSet.has(ov.handL)) {
+              delete ov.handL;
+            }
+          }
+          const cleanOv = ov && Object.keys(ov).length > 0 ? ov : undefined;
+          return {
+            id: typeof g.id === 'string' && g.id ? g.id : `gb_ai_${i}`,
+            startSec: start,
+            endSec: end,
+            gestureId: gestureSet.has(g.gestureId) ? g.gestureId : fallbackGestureId,
+            ...(g.bodyPoseId && bodyPoseSet.has(g.bodyPoseId)
+              ? { bodyPoseId: g.bodyPoseId }
+              : {}),
+            ...(g.entryDynamic && VALID_GESTURE_DYNAMICS.includes(g.entryDynamic)
+              ? { entryDynamic: g.entryDynamic }
+              : {}),
+            ...(g.note ? { note: String(g.note) } : {}),
+            ...(cleanOv ? { overrides: cleanOv } : {}),
+          };
+        })
+    : [];
+
+  if (safeGestureBeats.length === 0) {
+    safeGestureBeats.push({
+      id: 'gb_ai_0',
+      startSec: 0,
+      endSec: maxDur,
+      gestureId: fallbackGestureId,
+    });
+  }
+
+  const safeAccents: SceneAccentMarker[] = Array.isArray(raw.accents)
+    ? raw.accents
+        .filter((a) => a && typeof a.timeSec === 'number' && VALID_ACCENT_KINDS.includes(a.kind))
+        .map((a, i) => ({
+          id: typeof a.id === 'string' && a.id ? a.id : `ac_ai_${i}`,
+          timeSec: Math.max(0, Math.min(maxDur, Number(a.timeSec.toFixed(3)))),
+          kind: a.kind,
+          durationSec: Math.max(
+            0.08,
+            Math.min(0.6, typeof a.durationSec === 'number' ? a.durationSec : 0.16)
+          ),
+        }))
+    : [];
+
+  const safeSuggestions: AiRigSuggestion[] = Array.isArray(raw.suggestions)
+    ? raw.suggestions
+        .filter((s) => s && typeof s.title === 'string' && typeof s.reason === 'string')
+        .map((s) => ({
+          kind: s.kind || 'other',
+          title: s.title,
+          reason: s.reason,
+          ...(typeof s.timeSec === 'number' ? { timeSec: Number(s.timeSec.toFixed(2)) } : {}),
+        }))
+    : [];
+
+  return {
+    schemaVersion: SCENE_SCHEMA_VERSION,
+    summary:
+      typeof raw.summary === 'string' && raw.summary.trim()
+        ? raw.summary.trim()
+        : 'Propuesta de dirección validada contra el rig.',
+    viewBeats: safeViewBeats,
+    gestureBeats: safeGestureBeats,
+    accents: safeAccents,
+    suggestions: safeSuggestions,
+  };
+}
+
+/**
+ * Extracts an AI direction payload from raw pasted text (strips optional markdown fences)
+ * and accepts either a direct AiSceneDirectionResult OR a full exported scene.json.
+ */
+export function parseExternalAiDirectionJson(rawText: string): Partial<AiSceneDirectionResult> {
+  const cleaned = rawText
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+  if (parsed.scene && typeof parsed.scene === 'object') {
+    const sc = parsed.scene as Record<string, unknown>;
+    return {
+      schemaVersion: String(parsed.schemaVersion || SCENE_SCHEMA_VERSION),
+      summary: String(parsed.summary || `Escena importada: ${String(sc.name || 'Sin nombre')}`),
+      viewBeats: sc.viewBeats as ViewBeat[],
+      gestureBeats: sc.gestureBeats as GestureBeat[],
+      accents: sc.accents as SceneAccentMarker[],
+      suggestions: (parsed.suggestions as AiRigSuggestion[]) || [],
+    };
+  }
+  return parsed as Partial<AiSceneDirectionResult>;
+}

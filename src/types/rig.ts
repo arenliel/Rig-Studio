@@ -28,12 +28,21 @@ export type HeadSlotId =
   | 'middleLock'
   | 'nearEar'
   | 'faceGroup'
+  | 'mole'
+  | 'faceHair'
   | 'nose'
   | 'farEye'
   | 'nearEye'
   | 'farBrow'
   | 'nearBrow'
-  | 'neck';
+  | 'sideHairRight'
+  | 'sideHairLeft'
+  | 'blush'
+  | 'foreheadShadow'
+  | 'sweatDrop'
+  | 'angerVein'
+  | 'neck'
+  | 'neckShadow';
 
 export type BodySlotId =
   | 'torso'
@@ -41,7 +50,9 @@ export type BodySlotId =
   | 'armRight'
   | 'armLeft'
   | 'legs'
-  | 'neckBody';
+  | 'neckBody'
+  | 'shirtBack'
+  | 'cloak';
 
 export type BuiltInSlotId = HeadSlotId | BodySlotId;
 
@@ -136,7 +147,13 @@ export type PupilChoice = 'auto' | 'Pupils' | 'Thin-Pupils-2' | 'Thin-Pupils' | 
 
 export type MouthLetter = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H';
 
-export type MouthChartId = 'Neutral' | 'Smirk' | 'Angry' | 'Disgust' | 'Clenched';
+export type MouthChartId =
+  | 'Neutral'
+  | 'Smirk'
+  | 'Angry'
+  | 'Disgust'
+  | 'Clenched'
+  | (string & {});
 
 export type MouthMode = 'rest' | MouthChartId;
 
@@ -239,6 +256,8 @@ export type RigRole =
   | 'brow'
   | 'nose'
   | 'mouth'
+  | 'mole'
+  | 'faceHair'
   | 'neck'
   | 'shirt'
   | 'torso'
@@ -251,9 +270,9 @@ export type RigRole =
   | 'secondary'
   | 'custom';
 
-export type RigSide = 'left' | 'right' | 'center' | 'side';
+export type RigSide = 'left' | 'right' | 'center' | 'side' | 'near' | 'far';
 
-export type RigDepth = 'over' | 'under' | 'near' | 'far' | 'base' | 'shadow' | 'line';
+export type RigDepth = 'over' | 'under' | 'base' | 'shadow' | 'line';
 
 export type RigLayerViewScope = 'shared' | HeadAngle;
 
@@ -302,6 +321,12 @@ export interface DiscoveredArmPose {
   label: string;
   layerPaths: string[];
   isExtra: boolean;
+  isSplit?: boolean;
+  upperArmPath?: string;
+  forearmPath?: string;
+  matchAngle?: string;
+  /** Views where this exact arm pose actually exists (undefined = shared across all views). */
+  availableViews?: CharacterView[];
 }
 
 export type CustomSlotParent =
@@ -316,6 +341,31 @@ export type CustomSlotParent =
   | 'root';
 
 export type CustomSlotDepth = 'backMost' | 'behindParent' | 'aboveParent' | 'frontMost';
+
+/** Opciones granulares de qué componentes hereda un hijo de su capa padre */
+export interface ParentInheritanceFlags {
+  inheritPosition: boolean;
+  inheritRotation: boolean;
+  inheritScale: boolean;
+}
+
+/** Anclaje de unión (socket) en espacio normalizado del slot padre o automático */
+export interface SocketAnchorConfig {
+  mode: 'auto' | 'manual';
+  /** Coordenadas normalizadas [0..1] relativas al bounding box del PADRE en Bind Pose */
+  parentAnchorNorm?: { x: number; y: number };
+}
+
+/** Regla de emparentamiento configurable por slot */
+export interface SlotParentRule {
+  /** ID del slot padre o 'root' si es capa raíz independiente */
+  parentSlotId: RigSlotId | 'root';
+  inheritance: ParentInheritanceFlags;
+  socket?: SocketAnchorConfig;
+}
+
+/** Modo de integración para evitar doble desplazamiento en rigs pre-calibrados */
+export type HierarchyCompensationMode = 'additive_from_bind' | 'socket_deltas_only';
 
 export interface CustomRigSlotDef {
   id: string; // e.g. "custom_tail"
@@ -350,6 +400,109 @@ export interface RigViewAnchors {
   q3FarEarOffsetX: number;
 }
 
+export type ArmSegmentPass = 'Behind' | 'Front' | 'auto_view';
+
+export type ArmElbowOrder =
+  | 'upper_over_forearm'
+  | 'forearm_over_upper'
+  | 'auto';
+
+export interface ArmPoseSegmentRule {
+  /** Qué dibujo va delante en la unión del codo cuando ambos segmentos comparten paso */
+  elbowOrder: ArmElbowOrder;
+  /** Paso respecto al torso (permite separar Upper-Arm detrás y Forearm delante) */
+  upperPass?: ArmSegmentPass;
+  forearmPass?: ArmSegmentPass;
+  /** Límites físicos seguros del codo en grados */
+  forearmRotMinDeg?: number;
+  forearmRotMaxDeg?: number;
+  /** Pivotes normalizados [0..1] sobre el sprite del segmento */
+  shoulderPivotNorm?: { x: number; y: number };
+  elbowPivotNorm?: { x: number; y: number };
+  /** Bloquear inversión del antebrazo si su silueta es asimétrica */
+  lockForearmFlip?: boolean;
+}
+
+export interface ArmForearmLinkRule {
+  /** Ruta del Upper-Arm vinculado 1:1 con este Forearm, o 'none' si el antebrazo va solo */
+  upperArmPath?: string;
+  /** Qué segmento se dibuja encima en la unión del codo */
+  elbowOrder?: Exclude<ArmElbowOrder, 'auto'>;
+  /** Límites físicos seguros del codo en grados */
+  forearmRotMinDeg?: number;
+  forearmRotMaxDeg?: number;
+  /** Pivotes normalizados [0..1] */
+  shoulderPivotNorm?: { x: number; y: number };
+  elbowPivotNorm?: { x: number; y: number };
+  /** Transformación precisa del Forearm como HIJO del Upper-Arm (en píxeles / grados / escala) */
+  offsetX?: number;
+  offsetY?: number;
+  rotDeg?: number;
+  scaleX?: number;
+  scaleY?: number;
+}
+
+export interface ArmRigConfig {
+  /** Regla por defecto por vista (ej. back34 / back0) */
+  defaultByView?: Partial<Record<CharacterView, ArmPoseSegmentRule>>;
+  /** Regla disparada por clave de Forearm (ej. "Forearm-PalmUp") o ID de pose de brazo */
+  byPoseOrForearm?: Record<string, ArmPoseSegmentRule>;
+  /** Overrides específicos cuando una pose/forearm cambia de regla según la vista */
+  byViewAndPose?: Partial<Record<CharacterView, Record<string, ArmPoseSegmentRule>>>;
+  /** Vinculación fija 1:1 por Forearm (qué Upper-Arm usa y orden del codo) */
+  forearmLinks?: Record<string, ArmForearmLinkRule>;
+  /** Overrides estrictamente por vista de la vinculación 1:1 */
+  forearmLinksByView?: Partial<Record<CharacterView, Record<string, ArmForearmLinkRule>>>;
+}
+
+export type BodyPoseCategory =
+  | 'neutral'
+  | 'open'
+  | 'assertive'
+  | 'defensive'
+  | 'confident'
+  | 'closed';
+
+export interface BodyPoseViewOverride {
+  armR?: ArmPoseCode;
+  armL?: ArmPoseCode;
+  forearmRotR?: number;
+  forearmRotL?: number;
+  handR?: string;
+  handL?: string;
+  bodyTurn?: number;
+  bodyDy?: number;
+  bodySquashX?: number;
+  bodySquashY?: number;
+  legsMode?: ExpressionState['legsMode'];
+}
+
+export interface BodyPosePreset {
+  id: string;
+  name: string;
+  category: BodyPoseCategory;
+  isBuiltIn?: boolean;
+  armR: ArmPoseCode;
+  armL: ArmPoseCode;
+  forearmRotR?: number;
+  forearmRotL?: number;
+  handR?: string;
+  handL?: string;
+  bodyTurn?: number;
+  bodyDy?: number;
+  bodySquashX?: number;
+  bodySquashY?: number;
+  legsMode?: ExpressionState['legsMode'];
+  /** Configuración independiente por vista (Frontal 0, 3/4, etc.) */
+  byView?: Partial<Record<CharacterView, BodyPoseViewOverride>>;
+  /** Vistas donde esta pose funciona anatómicamente sin romperse */
+  allowedViews: CharacterView[];
+  /** Descripción breve para que el Director IA entienda cuándo usarla */
+  aiUsageHint: string;
+}
+
+export type CharacterGuideTab = 'turnaround' | 'body_poses' | 'expressions';
+
 export interface RigDefinition {
   id: string;
   name: string;
@@ -366,6 +519,23 @@ export interface RigDefinition {
   detectedViews?: CharacterView[];
   /** Per-view layer overrides (PNG swap, share from another view/layer, or hide) keyed by slot internal key */
   viewOverrides?: Partial<Record<CharacterView, Record<string, ViewSlotOverride>>>;
+  /** Jerarquía Padre-Hijo configurable por el rigger en Estudio */
+  parentHierarchy?: Partial<Record<RigSlotId, SlotParentRule>>;
+  /** Overrides opcionales de padre por vista (ej. perfil vs 3/4) */
+  parentHierarchyByView?: Partial<Record<HeadAngle, Partial<Record<RigSlotId, SlotParentRule>>>>;
+  /** Modo de compensación para rigs legacy vs nuevos rigs jerárquicos */
+  hierarchyCompensation?: HierarchyCompensationMode;
+  /** Reglas de profundidad/codo por Forearm, Pose de Brazo y Vista */
+  armRigConfig?: ArmRigConfig;
+  /** Elenco de poses corporales base configurado en Estudio */
+  bodyPoses?: BodyPosePreset[];
+}
+
+export interface DiscoveredUpperArm {
+  key: string;
+  path: string;
+  pass: 'Behind' | 'Front';
+  angle?: string;
 }
 
 export interface RigCapabilities {
@@ -379,6 +549,8 @@ export interface RigCapabilities {
   hasSplitArmsLeft: boolean;
   handsRight: string[];
   handsLeft: string[];
+  availableUpperArmsRight?: DiscoveredUpperArm[];
+  availableUpperArmsLeft?: DiscoveredUpperArm[];
   reactions: ReactionFlag[];
   hasSideHair: boolean;
   hasCloak: boolean;
@@ -400,6 +572,7 @@ export interface RigCapabilities {
   availableHeadSlots: HeadSlotId[];
   availableBodySlots: BodySlotId[];
   customSlots: CustomRigSlotDef[];
+  refAnchors?: Array<{ view: HeadAngle; target: string; rawPath: string; dx: number; dy: number }>;
 }
 
 export interface RigAssetBundle {

@@ -4,10 +4,14 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ClipboardCopy,
   Download,
   FileAudio,
   FileJson,
   Film,
+  Grid,
+  Image as ImageIcon,
+  Move,
   Pause,
   Pencil,
   Play,
@@ -16,11 +20,13 @@ import {
   Scissors,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
   Wand2,
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { resolveBodyPosesForRig } from '../rig/armResolver';
 import { formatMouthLabel, HEAD_ANGLE_LABELS, RIG_CONSTANTS } from '../rig/defaultProfiles';
 import {
   buildSpeechEnvelopeBars,
@@ -28,11 +34,18 @@ import {
   parseElevenLabsJson,
   type ParsedTranscript,
 } from '../rig/elevenLabsParser';
-import { getCameraViewsForBundle, paintRigStage, paintRigThumbnail } from '../rig/renderer';
+import {
+  getCameraViewsForBundle,
+  paintRigCompositionFrame,
+  paintRigThumbnail,
+} from '../rig/renderer';
 import {
   autoDirectSceneFromTranscript,
   captureExpressionAsGesture,
+  clampEvenDimension,
   DEFAULT_GESTURES,
+  DEFAULT_SCENE_BACKGROUND,
+  DEFAULT_SCENE_OUTPUT,
   directOyeAndreaFuriousScene,
   evaluateSceneFrame,
   GESTURE_CATEGORIES,
@@ -40,21 +53,42 @@ import {
   GESTURE_DYNAMIC_LABELS,
   getSceneCastEntries,
   resolveEffectiveSceneGestures,
+  resolveSceneBackground,
+  resolveSceneOutput,
+  SCENE_OUTPUT_PRESETS,
   VIEW_TRANSITION_LABELS,
   type GestureAction,
   type GestureBeat,
   type GestureCategory,
   type GestureEntryDynamic,
+  type SceneBackgroundConfig,
+  type SceneBackgroundMode,
+  type SceneOutputConfig,
+  type SceneOutputPresetId,
   type SceneProject,
   type ViewBeat,
   type ViewTransitionDynamic,
 } from '../rig/sceneDirector';
 import {
   buildAiSceneRecipeMarkdown,
+  buildBakedSceneExportJson,
   buildSceneExportJson,
   exportLosslessPngZip,
+  exportMp4WithAudio,
   exportWebmAlphaVideo,
+  fetchMp4Capabilities,
+  type ExportFramingMode,
+  type Mp4Capabilities,
 } from '../rig/sceneExport';
+import {
+  buildAiContextPackage,
+  buildDynamicAiPromptText,
+  normalizeDirectionForRig,
+  parseExternalAiDirectionJson,
+  validateSceneAgainstRig,
+  type AiSceneDirectionResult,
+  type SceneValidationReport,
+} from '../rig/sceneSchema';
 import type {
   BrowState,
   CameraViewId,
@@ -159,8 +193,19 @@ function createInitialScene(): SceneProject {
     enableHeadBob: true,
     enableHairLag: true,
     enableSquashStretch: true,
+    output: { ...DEFAULT_SCENE_OUTPUT },
+    background: { ...DEFAULT_SCENE_BACKGROUND },
   };
 }
+
+const BG_COLOR_SWATCHES = [
+  { hex: '#0F172A', label: 'Pizarra Estudio' },
+  { hex: '#000000', label: 'Negro' },
+  { hex: '#FFFFFF', label: 'Blanco' },
+  { hex: '#1E293B', label: 'Gris Azulado' },
+  { hex: '#00B140', label: 'Croma Verde' },
+  { hex: '#0047BB', label: 'Croma Azul' },
+];
 
 interface GestureThumbCardProps {
   bundle: RigAssetBundle;
@@ -286,7 +331,7 @@ export function SceneDirectorView({
   pendingGestureCommit,
 }: SceneDirectorViewProps) {
   const [scene, setScene] = useState<SceneProject>(createInitialScene);
-  const [inspectorTab, setInspectorTab] = useState<'gestures' | 'view' | 'beat'>('gestures');
+  const [inspectorTab, setInspectorTab] = useState<'gestures' | 'view' | 'scene' | 'beat'>('gestures');
   const [showLibraryPicker, setShowLibraryPicker] = useState(false);
   const [pickerCategory, setPickerCategory] = useState<'all' | GestureCategory>('all');
 
@@ -302,6 +347,29 @@ export function SceneDirectorView({
   const [timeSec, setTimeSec] = useState(0);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
+  const [bgImageUrl, setBgImageUrl] = useState<string | null>(null);
+  const [bgImageEl, setBgImageEl] = useState<HTMLImageElement | null>(null);
+  const [dragMode, setDragMode] = useState<'off' | 'char' | 'bg'>('off');
+  const [mp4Caps, setMp4Caps] = useState<Mp4Capabilities | null>(null);
+  const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
+  const [showAiPanel, setShowAiPanel] = useState(false);
+  const [aiMode, setAiMode] = useState<'new' | 'refine'>('new');
+  const [aiInstruction, setAiInstruction] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [showPasteModal, setShowPasteModal] = useState(false);
+  const [pasteJsonText, setPasteJsonText] = useState('');
+  const [aiProposal, setAiProposal] = useState<{
+    result: AiSceneDirectionResult;
+    report: SceneValidationReport;
+    sourceLabel: string;
+  } | null>(null);
+  const [sceneUndoSnapshot, setSceneUndoSnapshot] = useState<{
+    viewBeats: ViewBeat[];
+    gestureBeats: GestureBeat[];
+    accents: SceneProject['accents'];
+  } | null>(null);
+  const [importValidation, setImportValidation] = useState<SceneValidationReport | null>(null);
   const [waveformBars, setWaveformBars] = useState<number[]>(() =>
     new Array(180).fill(0.08)
   );
@@ -311,8 +379,8 @@ export function SceneDirectorView({
 
   // Export UI state
   const [showExportPanel, setShowExportPanel] = useState(false);
-  const [exportFraming, setExportFraming] = useState<CameraViewId>('bust');
-  const [exportScale, setExportScale] = useState<0.5 | 0.75 | 1>(0.75);
+  const [exportFraming, setExportFraming] = useState<ExportFramingMode>('auto');
+  const [exportScale, setExportScale] = useState<0.5 | 0.75 | 1>(1);
   const [exportProgress, setExportProgress] = useState<{
     active: boolean;
     label: string;
@@ -325,6 +393,99 @@ export function SceneDirectorView({
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const lastRafRef = useRef<number>(0);
+  const dragStateRef = useRef<{
+    active: boolean;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+    target: 'char' | 'bg';
+  } | null>(null);
+
+  const outputCfg = useMemo(() => resolveSceneOutput(scene), [scene]);
+  const bgCfg = useMemo(() => resolveSceneBackground(scene), [scene]);
+
+  useEffect(() => {
+    let alive = true;
+    fetchMp4Capabilities().then((caps) => {
+      if (alive) setMp4Caps(caps);
+    });
+    fetch('/api/scene/ai-status')
+      .then((r) => (r.ok ? r.json() : { configured: false }))
+      .then((d: { configured?: boolean }) => {
+        if (alive) setAiConfigured(Boolean(d.configured));
+      })
+      .catch(() => {
+        if (alive) setAiConfigured(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (bgImageUrl) URL.revokeObjectURL(bgImageUrl);
+    };
+  }, [bgImageUrl]);
+
+  const updateOutput = (patch: Partial<SceneOutputConfig>) => {
+    setScene((prev) => {
+      const cur = resolveSceneOutput(prev);
+      return { ...prev, output: { ...cur, ...patch } };
+    });
+  };
+
+  const updateBackground = (patch: Partial<SceneBackgroundConfig>) => {
+    setScene((prev) => {
+      const cur = resolveSceneBackground(prev);
+      return { ...prev, background: { ...cur, ...patch } };
+    });
+  };
+
+  const handleSelectOutputPreset = (presetId: SceneOutputPresetId) => {
+    const found = SCENE_OUTPUT_PRESETS.find((p) => p.id === presetId);
+    if (!found) return;
+    if (presetId === 'custom') {
+      updateOutput({ preset: 'custom' });
+    } else {
+      updateOutput({ preset: presetId, width: found.width, height: found.height });
+    }
+  };
+
+  const handleUploadBgImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      if (bgImageUrl) URL.revokeObjectURL(bgImageUrl);
+      setBgImageUrl(url);
+      setBgImageEl(img);
+      updateBackground({
+        mode: 'image',
+        imageName: file.name,
+        imageOffsetX: 0,
+        imageOffsetY: 0,
+        imageScale: 1,
+      });
+      setNotice(`Fondo "${file.name}" cargado (${img.naturalWidth}×${img.naturalHeight}px).`);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      setNotice('No se pudo cargar la imagen de fondo.');
+    };
+    img.src = url;
+  };
+
+  const handleClearBgImage = () => {
+    if (bgImageUrl) URL.revokeObjectURL(bgImageUrl);
+    setBgImageUrl(null);
+    setBgImageEl(null);
+    updateBackground({ mode: 'transparent', imageName: null, imageOffsetX: 0, imageOffsetY: 0, imageScale: 1 });
+    if (dragMode === 'bg') setDragMode('off');
+  };
 
   // Persist scene locally (Master Library is persisted in App)
   useEffect(() => {
@@ -406,20 +567,79 @@ export function SceneDirectorView({
   };
 
   const frameEval = useMemo(
-    () => evaluateSceneFrame(scene, timeSec, effectiveGestures, bundle.capabilities),
-    [scene, timeSec, effectiveGestures, bundle.capabilities]
+    () => evaluateSceneFrame(scene, timeSec, effectiveGestures, bundle.capabilities, bundle.rigDefinition),
+    [scene, timeSec, effectiveGestures, bundle.capabilities, bundle.rigDefinition]
   );
 
-  // Paint stage canvas
+  // Paint exact aspect-ratio composition stage canvas
   useEffect(() => {
     const cv = stageCanvasRef.current;
     if (!cv) return;
-    paintRigStage(cv, bundle, frameEval.expr, profile, {
-      view: frameEval.expr.view,
-      onionSkinZero: false,
-      showGizmo: false,
+    const maxPreviewEdge = 960;
+    const aspect = outputCfg.width / Math.max(1, outputCfg.height);
+    let pw: number;
+    let ph: number;
+    if (aspect >= 1) {
+      pw = Math.min(maxPreviewEdge, outputCfg.width);
+      ph = Math.max(2, Math.round(pw / aspect));
+    } else {
+      ph = Math.min(maxPreviewEdge, outputCfg.height);
+      pw = Math.max(2, Math.round(ph * aspect));
+    }
+    paintRigCompositionFrame(cv, bundle, frameEval.expr, profile, pw, ph, {
+      framing: frameEval.expr.view,
+      charScale: outputCfg.charScale,
+      charOffsetX: outputCfg.charOffsetX,
+      charOffsetY: outputCfg.charOffsetY,
+      backgroundMode: bgCfg.mode,
+      backgroundColor: bgCfg.color,
+      backgroundImage: bgImageEl,
+      backgroundFit: bgCfg.imageFit,
+      backgroundOpacity: bgCfg.imageOpacity,
+      backgroundBlurPx: bgCfg.imageBlurPx,
+      backgroundScale: bgCfg.imageScale,
+      backgroundOffsetX: bgCfg.imageOffsetX,
+      backgroundOffsetY: bgCfg.imageOffsetY,
+      showSafeGuides: outputCfg.showSafeGuides,
     });
-  }, [bundle, profile, frameEval.expr]);
+  }, [bundle, profile, frameEval.expr, outputCfg, bgCfg, bgImageEl]);
+
+  const handleStagePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (dragMode === 'off') return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      active: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: dragMode === 'char' ? outputCfg.charOffsetX : bgCfg.imageOffsetX,
+      origY: dragMode === 'char' ? outputCfg.charOffsetY : bgCfg.imageOffsetY,
+      target: dragMode,
+    };
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const ds = dragStateRef.current;
+    if (!ds || !ds.active) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const dxNorm = ((e.clientX - ds.startX) / Math.max(1, rect.width)) * 2;
+    const dyNorm = ((e.clientY - ds.startY) / Math.max(1, rect.height)) * 2;
+    const nextX = Math.max(-1, Math.min(1, Number((ds.origX + dxNorm).toFixed(3))));
+    const nextY = Math.max(-1, Math.min(1, Number((ds.origY + dyNorm).toFixed(3))));
+    if (ds.target === 'char') {
+      updateOutput({ charOffsetX: nextX, charOffsetY: nextY });
+    } else {
+      updateBackground({ imageOffsetX: nextX, imageOffsetY: nextY });
+    }
+  };
+
+  const handleStagePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (dragStateRef.current?.active) {
+      dragStateRef.current = null;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
 
   // Apply parsed transcript & run local rules director (or furious Oye Andrea preset)
   const applyParsedTranscript = (
@@ -535,6 +755,14 @@ export function SceneDirectorView({
           version: '1.0.0',
           sceneGestures: Array.from(nextSceneGestures.values()),
         };
+        const mergedGestures = resolveEffectiveSceneGestures(library, normalizedScene);
+        const report = validateSceneAgainstRig(
+          normalizedScene,
+          bundle,
+          mergedGestures,
+          normalizedScene.durationSec
+        );
+        setImportValidation(report.errors.length > 0 || report.warnings.length > 0 ? report : null);
         setScene(normalizedScene);
         if (!audioUrl && normalizedScene.transcript) {
           setWaveformBars(
@@ -548,8 +776,11 @@ export function SceneDirectorView({
         setSelectedViewBeatId(normalizedScene.viewBeats[0]?.id ?? 'vb_0');
         setSelectedGestureBeatId(normalizedScene.gestureBeats[0]?.id ?? 'gb_0');
         setTimeSec(0);
+        const warnCount = report.errors.length + report.warnings.length;
         setNotice(
-          `Escena "${normalizedScene.name}" importada (las actuaciones nuevas/editadas quedaron aisladas en esta escena).`
+          warnCount > 0
+            ? `Escena "${normalizedScene.name}" importada con ${warnCount} aviso(s) frente al rig actual.`
+            : `Escena "${normalizedScene.name}" importada y validada contra el rig actual.`
         );
         return;
       }
@@ -968,19 +1199,249 @@ export function SceneDirectorView({
     seekTo(ratio * scene.durationSec);
   };
 
-  // Exports (use library + scene-local gestures cleanly)
+  // Exports (clean source-of-truth scene.json, separate baked AE/PS dump, unified AI Context Package)
   const handleDownloadSceneJson = () => {
-    const payload = buildSceneExportJson(scene, bundle, profile, library);
+    const payload = buildSceneExportJson(scene, bundle, library);
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
     });
     downloadBlob(blob, `${scene.name.replace(/\s+/g, '_')}.scene.json`);
   };
 
+  const handleDownloadBakedJson = () => {
+    const payload = buildBakedSceneExportJson(scene, bundle, profile, library);
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json',
+    });
+    downloadBlob(blob, `${scene.name.replace(/\s+/g, '_')}.bake_ae_ps.json`);
+    setNotice('Exportación de cuadros y transformaciones AE/Photoshop descargada.');
+  };
+
+  const handleDownloadAiPackage = () => {
+    const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine');
+    const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
+    downloadBlob(blob, `${scene.name.replace(/\s+/g, '_')}.ai_package.json`);
+  };
+
   const handleDownloadAiRecipe = () => {
-    const md = buildAiSceneRecipeMarkdown(bundle, library);
+    const md = buildAiSceneRecipeMarkdown(bundle, effectiveGestures, scene, aiInstruction);
     const blob = new Blob([md], { type: 'text/markdown' });
-    downloadBlob(blob, 'AREN_AI_SCENE_RECIPE.md');
+    downloadBlob(blob, 'PAQUETE_DIRECCION_IA.md');
+  };
+
+  const handleCopyAiPackage = async () => {
+    const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine');
+    const text = buildDynamicAiPromptText(pkg, aiInstruction);
+    try {
+      await navigator.clipboard.writeText(text);
+      setNotice('Paquete de contexto + esquema real copiado al portapapeles para pegar en otra IA.');
+    } catch {
+      handleDownloadAiRecipe();
+      setNotice('No se pudo acceder al portapapeles; descargué el paquete en Markdown.');
+    }
+  };
+
+  const handleRunAiDirector = async () => {
+    const instruction = aiInstruction.trim();
+    if (!instruction) {
+      setAiError('Escribe una frase indicando cómo dirigir la escena (ej. "termina enojado, casi todo en 3/4").');
+      return;
+    }
+    setAiLoading(true);
+    setAiError(null);
+    try {
+      const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine');
+      const res = await fetch('/api/scene/direct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instruction,
+          contextPackage: pkg,
+          mode: aiMode,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        direction?: Partial<AiSceneDirectionResult>;
+        error?: string;
+        model?: string;
+      };
+      if (!res.ok || !data.direction) {
+        throw new Error(data.error || 'No se pudo obtener una propuesta de dirección.');
+      }
+      const report = validateSceneAgainstRig(
+        data.direction,
+        bundle,
+        effectiveGestures,
+        scene.durationSec
+      );
+      const normalized = normalizeDirectionForRig(
+        data.direction,
+        bundle,
+        effectiveGestures,
+        scene.durationSec
+      );
+      setAiProposal({
+        result: normalized,
+        report,
+        sourceLabel: `Propuesta IA (${data.model || 'Gemini'})`,
+      });
+      setNotice('Propuesta de dirección IA lista para revisar antes de aplicar.');
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Error consultando al Director IA.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleValidatePastedAiJson = () => {
+    if (!pasteJsonText.trim()) {
+      setAiError('Pega primero el JSON devuelto por la IA.');
+      return;
+    }
+    try {
+      const raw = parseExternalAiDirectionJson(pasteJsonText);
+      const report = validateSceneAgainstRig(raw, bundle, effectiveGestures, scene.durationSec);
+      const normalized = normalizeDirectionForRig(
+        raw,
+        bundle,
+        effectiveGestures,
+        scene.durationSec
+      );
+      setAiProposal({
+        result: normalized,
+        report,
+        sourceLabel: 'JSON externo validado',
+      });
+      setShowPasteModal(false);
+      setPasteJsonText('');
+      setAiError(null);
+      setNotice(
+        report.warnings.length + report.errors.length > 0
+          ? `JSON validado con ${report.errors.length} error(es) y ${report.warnings.length} advertencia(s). Revisa antes de aplicar.`
+          : 'JSON externo validado sin errores contra el rig actual.'
+      );
+    } catch (err) {
+      setAiError(
+        err instanceof Error ? `JSON inválido: ${err.message}` : 'No se pudo leer el JSON pegado.'
+      );
+    }
+  };
+
+  const handleApplyAiProposal = () => {
+    if (!aiProposal) return;
+    setSceneUndoSnapshot({
+      viewBeats: scene.viewBeats,
+      gestureBeats: scene.gestureBeats,
+      accents: scene.accents,
+    });
+    const next = aiProposal.result;
+    setScene((prev) => ({
+      ...prev,
+      viewBeats: next.viewBeats,
+      gestureBeats: next.gestureBeats,
+      accents: next.accents,
+    }));
+    setSelectedViewBeatId(next.viewBeats[0]?.id ?? 'vb_0');
+    setSelectedGestureBeatId(next.gestureBeats[0]?.id ?? 'gb_0');
+    setImportValidation(null);
+    setAiProposal(null);
+    setTimeSec(0);
+    setPlaying(false);
+    setNotice('Propuesta aplicada a la línea de tiempo. Ya puedes editarla manualmente o deshacer.');
+  };
+
+  const handleUndoAiApply = () => {
+    if (!sceneUndoSnapshot) return;
+    setScene((prev) => ({
+      ...prev,
+      viewBeats: sceneUndoSnapshot.viewBeats,
+      gestureBeats: sceneUndoSnapshot.gestureBeats,
+      accents: sceneUndoSnapshot.accents,
+    }));
+    setSelectedViewBeatId(sceneUndoSnapshot.viewBeats[0]?.id ?? 'vb_0');
+    setSelectedGestureBeatId(sceneUndoSnapshot.gestureBeats[0]?.id ?? 'gb_0');
+    setSceneUndoSnapshot(null);
+    setNotice('Se restauró la versión anterior de la escena.');
+  };
+
+  const handleAutoFixCurrentScene = () => {
+    const fixed = normalizeDirectionForRig(
+      {
+        viewBeats: scene.viewBeats,
+        gestureBeats: scene.gestureBeats,
+        accents: scene.accents,
+      },
+      bundle,
+      effectiveGestures,
+      scene.durationSec
+    );
+    setSceneUndoSnapshot({
+      viewBeats: scene.viewBeats,
+      gestureBeats: scene.gestureBeats,
+      accents: scene.accents,
+    });
+    setScene((prev) => ({
+      ...prev,
+      viewBeats: fixed.viewBeats,
+      gestureBeats: fixed.gestureBeats,
+      accents: fixed.accents,
+    }));
+    setImportValidation(null);
+    setNotice('Correcciones seguras aplicadas según las capacidades del rig actual.');
+  };
+
+  const exportOutW = useMemo(() => {
+    const raw = Math.max(64, Math.round(outputCfg.width * exportScale));
+    return raw % 2 === 0 ? raw : raw - 1;
+  }, [outputCfg.width, exportScale]);
+
+  const exportOutH = useMemo(() => {
+    const raw = Math.max(64, Math.round(outputCfg.height * exportScale));
+    return raw % 2 === 0 ? raw : raw - 1;
+  }, [outputCfg.height, exportScale]);
+
+  const handleExportMp4 = async () => {
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const total = Math.max(1, Math.ceil(scene.durationSec * scene.fps));
+    setExportProgress({
+      active: true,
+      label: `Preparando MP4 ${exportOutW}×${exportOutH}…`,
+      done: 0,
+      total,
+    });
+    try {
+      const mp4Blob = await exportMp4WithAudio({
+        scene,
+        bundle,
+        profile,
+        gestures: library,
+        framing: exportFraming,
+        scale: exportScale,
+        backgroundImage: bgImageEl,
+        audioBlob,
+        signal: ctrl.signal,
+        onProgress: (done, t, label) =>
+          setExportProgress({
+            active: true,
+            label,
+            done,
+            total: t,
+          }),
+      });
+      const safeName = scene.name.replace(/\s+/g, '_');
+      downloadBlob(mp4Blob, `${safeName}_${exportOutW}x${exportOutH}.mp4`);
+      setNotice(
+        audioBlob
+          ? `MP4 H.264/AAC (${exportOutW}×${exportOutH}) con audio exportado.`
+          : `MP4 H.264 (${exportOutW}×${exportOutH}) exportado.`
+      );
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Error exportando MP4.');
+    } finally {
+      setExportProgress(null);
+      abortRef.current = null;
+    }
   };
 
   const handleExportPngZip = async () => {
@@ -989,7 +1450,7 @@ export function SceneDirectorView({
     const total = Math.max(1, Math.ceil(scene.durationSec * scene.fps));
     setExportProgress({
       active: true,
-      label: 'Renderizando PNG RGBA sin pérdida…',
+      label: `Renderizando PNG ${exportOutW}×${exportOutH} sin pérdida…`,
       done: 0,
       total,
     });
@@ -1001,18 +1462,19 @@ export function SceneDirectorView({
         gestures: library,
         framing: exportFraming,
         scale: exportScale,
+        backgroundImage: bgImageEl,
         audioBlob,
         signal: ctrl.signal,
         onProgress: (done, t) =>
           setExportProgress({
             active: true,
-            label: 'Renderizando PNG RGBA sin pérdida…',
+            label: `Renderizando PNG ${exportOutW}×${exportOutH} sin pérdida…`,
             done,
             total: t,
           }),
       });
-      downloadBlob(zipBlob, `${scene.name.replace(/\s+/g, '_')}_png_alpha.zip`);
-      setNotice('ZIP con secuencia PNG transparente, scene.json y scripts exportado.');
+      downloadBlob(zipBlob, `${scene.name.replace(/\s+/g, '_')}_png_${exportOutW}x${exportOutH}.zip`);
+      setNotice(`ZIP con secuencia PNG (${exportOutW}×${exportOutH}), scene.json y scripts exportado.`);
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Exportación cancelada.');
     } finally {
@@ -1027,7 +1489,7 @@ export function SceneDirectorView({
     const total = Math.max(1, Math.ceil(scene.durationSec * scene.fps));
     setExportProgress({
       active: true,
-      label: 'Codificando WebM con canal alfa…',
+      label: `Codificando WebM ${exportOutW}×${exportOutH}…`,
       done: 0,
       total,
     });
@@ -1039,17 +1501,23 @@ export function SceneDirectorView({
         gestures: library,
         framing: exportFraming,
         scale: exportScale,
+        backgroundImage: bgImageEl,
+        audioBlob,
         signal: ctrl.signal,
         onProgress: (done, t) =>
           setExportProgress({
             active: true,
-            label: 'Codificando WebM con canal alfa…',
+            label: `Codificando WebM ${exportOutW}×${exportOutH}…`,
             done,
             total: t,
           }),
       });
-      downloadBlob(blob, `${scene.name.replace(/\s+/g, '_')}_alpha.webm`);
-      setNotice('Video WebM transparente exportado.');
+      downloadBlob(blob, `${scene.name.replace(/\s+/g, '_')}_${exportOutW}x${exportOutH}.webm`);
+      setNotice(
+        audioBlob
+          ? `Video WebM (${exportOutW}×${exportOutH}) con audio exportado.`
+          : `Video WebM (${exportOutW}×${exportOutH}) exportado.`
+      );
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'Error exportando WebM.');
     } finally {
@@ -1080,6 +1548,10 @@ export function SceneDirectorView({
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mt-1 tabular-nums">
             <span>{scene.name}</span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {outputCfg.width}×{outputCfg.height}
+            </span>
             <span aria-hidden="true">·</span>
             <span>{scene.durationSec.toFixed(2)}s</span>
             <span aria-hidden="true">·</span>
@@ -1146,12 +1618,25 @@ export function SceneDirectorView({
 
           <button
             type="button"
+            onClick={() => setShowAiPanel((v) => !v)}
+            className={`px-3 py-1.5 text-xs font-medium rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              showAiPanel
+                ? 'border-blue-500 bg-blue-600/25 text-blue-100'
+                : 'border-blue-500/40 bg-blue-600/15 hover:bg-blue-600/25 text-blue-200'
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            Director IA
+          </button>
+
+          <button
+            type="button"
             onClick={handleAutoDirect}
             disabled={!scene.transcript}
-            className="px-3 py-1.5 text-xs font-medium rounded-md border border-blue-500/40 bg-blue-600/15 hover:bg-blue-600/25 disabled:opacity-40 text-blue-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-[#141C2B] hover:bg-slate-800 disabled:opacity-40 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Wand2 className="w-3.5 h-3.5" />
-            Autodirigir (Reglas)
+            Reglas locales
           </button>
 
           <label className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
@@ -1272,26 +1757,305 @@ export function SceneDirectorView({
         </div>
       )}
 
+      {/* Undo Banner after applying AI / auto-fix */}
+      {sceneUndoSnapshot && !aiProposal && (
+        <div className="px-3.5 py-2 rounded-md border border-slate-700 bg-[#141C2B] text-xs text-slate-200 flex items-center justify-between gap-3">
+          <span>Escena actualizada. Puedes editarla libremente en la línea de tiempo o revertir al estado previo.</span>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleUndoAiApply}
+              className="px-2.5 py-1 rounded border border-slate-600 hover:bg-slate-800 text-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Undo2 className="w-3 h-3" />
+              Deshacer
+            </button>
+            <button
+              type="button"
+              onClick={() => setSceneUndoSnapshot(null)}
+              className="text-slate-400 hover:text-slate-100 cursor-pointer whitespace-nowrap"
+            >
+              Ok
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Import Validation Banner */}
+      {importValidation && (
+        <div className="px-3.5 py-2.5 rounded-md border border-amber-500/45 bg-amber-500/10 text-xs text-amber-100 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium tabular-nums">
+              Validación contra el rig: {importValidation.errors.length} error(es) ·{' '}
+              {importValidation.warnings.length} advertencia(s)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleAutoFixCurrentScene}
+                className="px-2.5 py-1 rounded bg-amber-500/25 border border-amber-400/50 hover:bg-amber-500/35 text-amber-100 cursor-pointer whitespace-nowrap"
+              >
+                Aplicar correcciones seguras
+              </button>
+              <button
+                type="button"
+                onClick={() => setImportValidation(null)}
+                className="text-amber-200/80 hover:text-white cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+          <ul className="space-y-0.5 text-[11px] text-amber-100/90 max-h-24 overflow-y-auto studio-scroll">
+            {[...importValidation.errors, ...importValidation.warnings].slice(0, 8).map((iss, idx) => (
+              <li key={idx}>
+                <span className="font-mono text-amber-200">{iss.path}</span>: {iss.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* AI Director Panel */}
+      {showAiPanel && (
+        <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <div className="text-sm font-medium text-slate-100">
+                Director IA (Esquema Estricto + Validador de Rig)
+              </div>
+              <div className="text-xs text-slate-400">
+                Usa únicamente las vistas, brazos y gestos de <span className="text-slate-200">{bundle.sourceName}</span>. Lo que el personaje no tenga se lista aparte como sugerencia.
+              </div>
+            </div>
+            <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded text-xs shrink-0">
+              <button
+                type="button"
+                onClick={() => setAiMode('new')}
+                className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
+                  aiMode === 'new' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                Primera versión IA
+              </button>
+              <button
+                type="button"
+                onClick={() => setAiMode('refine')}
+                className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
+                  aiMode === 'refine' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                Mejorar mi escena
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={aiInstruction}
+              onChange={(e) => setAiInstruction(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !aiLoading) handleRunAiDirector();
+              }}
+              placeholder='Ej.: "termina enojado, casi todo en 3/4 con un corte rápido en la pregunta"'
+              className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#0F172A] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
+            />
+            <button
+              type="button"
+              onClick={handleRunAiDirector}
+              disabled={aiLoading || aiConfigured === false}
+              className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-45 disabled:cursor-not-allowed text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {aiLoading ? 'Dirigiendo…' : 'Dirigir con IA'}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyAiPackage}
+                className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <ClipboardCopy className="w-3.5 h-3.5 text-sky-400" />
+                Copiar paquete para otra IA
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAiError(null);
+                  setShowPasteModal(true);
+                }}
+                className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+              >
+                Pegar y validar JSON IA
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadAiPackage}
+                className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-300 cursor-pointer whitespace-nowrap"
+              >
+                Descargar paquete (.json)
+              </button>
+            </div>
+            {aiConfigured === false && (
+              <span className="text-[11px] text-amber-300">
+                API directa no configurada en este entorno; usa copiar/pegar con tu IA preferida.
+              </span>
+            )}
+          </div>
+
+          {aiError && (
+            <div className="px-3 py-2 rounded border border-red-500/40 bg-red-500/10 text-xs text-red-200">
+              {aiError}
+            </div>
+          )}
+
+          {showPasteModal && (
+            <div className="p-3 rounded-md border border-slate-700 bg-[#0F172A] space-y-2">
+              <div className="flex items-center justify-between text-xs text-slate-200">
+                <span className="font-medium">Pega la respuesta JSON de la IA</span>
+                <button
+                  type="button"
+                  onClick={() => setShowPasteModal(false)}
+                  className="text-slate-400 hover:text-slate-100 cursor-pointer"
+                >
+                  Cerrar
+                </button>
+              </div>
+              <textarea
+                value={pasteJsonText}
+                onChange={(e) => setPasteJsonText(e.target.value)}
+                rows={5}
+                placeholder='{"schemaVersion":"2.0.0","summary":"...","viewBeats":[...],"gestureBeats":[...],"accents":[],"suggestions":[]}'
+                className="w-full p-2 text-xs font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleValidatePastedAiJson}
+                  className="px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                >
+                  Validar y previsualizar propuesta
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* AI Proposal Review */}
+          {aiProposal && (
+            <div className="p-3 rounded-md border border-blue-500/45 bg-blue-600/10 space-y-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-medium text-blue-100">
+                    {aiProposal.sourceLabel} · {aiProposal.result.viewBeats.length} vistas ·{' '}
+                    {aiProposal.result.gestureBeats.length} actuaciones ·{' '}
+                    {aiProposal.result.accents.length} acentos
+                  </div>
+                  <div className="text-xs text-slate-200">{aiProposal.result.summary}</div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleApplyAiProposal}
+                    className="px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer whitespace-nowrap"
+                  >
+                    Aplicar a la escena
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAiProposal(null)}
+                    className="px-2.5 py-1.5 text-xs rounded border border-slate-600 text-slate-200 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                  >
+                    Descartar
+                  </button>
+                </div>
+              </div>
+
+              {(aiProposal.report.errors.length > 0 || aiProposal.report.warnings.length > 0) && (
+                <div className="text-[11px] text-amber-200 space-y-0.5 border-t border-blue-500/20 pt-2">
+                  <div className="font-medium">
+                    Ajustes aplicados por el validador ({aiProposal.report.errors.length} error(es),{' '}
+                    {aiProposal.report.warnings.length} advertencia(s)):
+                  </div>
+                  {[...aiProposal.report.errors, ...aiProposal.report.warnings].slice(0, 6).map((iss, idx) => (
+                    <div key={idx}>
+                      <span className="font-mono">{iss.path}</span>: {iss.message}{' '}
+                      {iss.suggestion ? `→ ${iss.suggestion}` : ''}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {aiProposal.result.suggestions.length > 0 && (
+                <div className="text-[11px] text-slate-200 space-y-1 border-t border-blue-500/20 pt-2">
+                  <div className="font-medium text-sky-200">
+                    Sugerencias de piezas que mejorarían esta escena ({aiProposal.result.suggestions.length})
+                  </div>
+                  <ul className="space-y-0.5">
+                    {aiProposal.result.suggestions.map((sug, idx) => (
+                      <li key={idx}>
+                        <span className="text-slate-100 font-medium">{sug.title}</span>
+                        {typeof sug.timeSec === 'number' ? ` (${sug.timeSec}s)` : ''} —{' '}
+                        <span className="text-slate-300">{sug.reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Export Drawer */}
       {showExportPanel && (
         <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
               <div className="text-sm font-medium text-slate-100">
-                Exportación de Escena (Sin Pérdida + JSON + Scripts IA)
+                Exportación de Escena
               </div>
-              <div className="text-xs text-slate-400">
-                El ZIP incluye los PNG RGBA con fondo transparente, scene.json, receta para IA, script FFmpeg (ProRes 4444) y script de After Effects.
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
+                <span>
+                  Salida: {exportOutW}×{exportOutH} ({outputCfg.preset === 'custom' ? 'Libre' : outputCfg.preset})
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Fondo:{' '}
+                  {bgCfg.mode === 'transparent'
+                    ? 'Transparente'
+                    : bgCfg.mode === 'color'
+                      ? `Color ${bgCfg.color}`
+                      : bgCfg.imageName || 'Imagen'}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{audioBlob ? `Audio: ${scene.audioName}` : 'Sin audio'}</span>
               </div>
+              {bgCfg.mode === 'transparent' && (
+                <div className="text-[11px] text-slate-400">
+                  H.264 MP4 no soporta transparencia: usará el color de respaldo{' '}
+                  <span className="font-mono text-slate-200">{outputCfg.mp4FallbackColor}</span>{' '}
+                  (configurable en la pestaña Escena). PNG y WebM conservan alfa.
+                </div>
+              )}
+              {mp4Caps && !mp4Caps.mp4Available && (
+                <div className="text-[11px] text-amber-300">
+                  Codificador MP4 del servidor no disponible; descarga la secuencia PNG y ejecuta assemble_ffmpeg.sh.
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs">
               <label className="flex items-center gap-2 text-slate-300">
                 <span>Encuadre:</span>
                 <select
                   value={exportFraming}
-                  onChange={(e) => setExportFraming(e.target.value as CameraViewId)}
+                  onChange={(e) => setExportFraming(e.target.value as ExportFramingMode)}
                   className="px-2 py-1 bg-[#0F172A] border border-slate-700 rounded text-slate-100"
                 >
+                  <option value="auto">Auto (según pista Vista)</option>
                   <option value="full">Completo</option>
                   <option value="bust">Busto</option>
                   <option value="face">Cara</option>
@@ -1299,15 +2063,15 @@ export function SceneDirectorView({
                 </select>
               </label>
               <label className="flex items-center gap-2 text-slate-300">
-                <span>Resolución:</span>
+                <span>Escala:</span>
                 <select
                   value={exportScale}
                   onChange={(e) => setExportScale(Number(e.target.value) as 0.5 | 0.75 | 1)}
-                  className="px-2 py-1 bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                  className="px-2 py-1 bg-[#0F172A] border border-slate-700 rounded text-slate-100 tabular-nums"
                 >
-                  <option value={0.5}>50% (Rápido)</option>
-                  <option value={0.75}>75% (Equilibrado)</option>
-                  <option value={1}>100% Nativo</option>
+                  <option value={1}>100% ({outputCfg.width}×{outputCfg.height})</option>
+                  <option value={0.75}>75% ({Math.round(outputCfg.width * 0.75)}×{Math.round(outputCfg.height * 0.75)})</option>
+                  <option value={0.5}>50% ({Math.round(outputCfg.width * 0.5)}×{Math.round(outputCfg.height * 0.5)})</option>
                 </select>
               </label>
             </div>
@@ -1343,10 +2107,20 @@ export function SceneDirectorView({
             <div className="flex flex-wrap gap-2 pt-1">
               <button
                 type="button"
-                onClick={handleExportPngZip}
-                className="px-3.5 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white cursor-pointer whitespace-nowrap"
+                onClick={handleExportMp4}
+                disabled={mp4Caps !== null && !mp4Caps.mp4Available}
+                className="px-3.5 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-45 disabled:cursor-not-allowed text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                Descargar Secuencia PNG Alfa (.zip)
+                <Film className="w-3.5 h-3.5" />
+                Exportar MP4 {exportOutW}×{exportOutH}
+                {audioBlob ? ' + Audio' : ''}
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPngZip}
+                className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+              >
+                Secuencia PNG (.zip)
               </button>
               <button
                 type="button"
@@ -1354,21 +2128,31 @@ export function SceneDirectorView({
                 className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Film className="w-3.5 h-3.5 text-amber-400" />
-                Descargar WebM Transparente
+                WebM{audioBlob ? ' + Audio' : ' (Alfa)'}
               </button>
               <button
                 type="button"
                 onClick={handleDownloadSceneJson}
                 className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                title="Solo la escena fuente editable (sin volcado de cuadros ni transforms)"
               >
-                Descargar scene.json
+                scene.json (limpio)
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadBakedJson}
+                className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                title="Volcado cuadro por cuadro y transformaciones para After Effects / Photoshop"
+              >
+                bake_ae_ps.json
               </button>
               <button
                 type="button"
                 onClick={handleDownloadAiRecipe}
                 className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                title="Paquete de contexto y esquema real generado dinámicamente"
               >
-                Descargar Receta IA (.md)
+                Paquete IA (.md)
               </button>
             </div>
           )}
@@ -1379,11 +2163,82 @@ export function SceneDirectorView({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Left: Live Stage + Transport */}
         <div className="lg:col-span-7 bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden flex flex-col">
-          <div className="stage-checker relative h-[430px] flex items-center justify-center">
-            <canvas ref={stageCanvasRef} className="w-full h-full block" />
+          <div className="relative h-[430px] bg-[#0B111E] flex items-center justify-center p-4 pb-14 overflow-hidden">
+            {/* Exact aspect-ratio composition frame surrounded by studio matte */}
+            <div
+              className={`relative max-w-full max-h-full shadow-lg border border-slate-700/80 ${
+                bgCfg.mode === 'transparent' ? 'stage-checker' : 'bg-[#0F172A]'
+              }`}
+              style={{
+                aspectRatio: `${outputCfg.width} / ${outputCfg.height}`,
+                height: outputCfg.height >= outputCfg.width ? '100%' : 'auto',
+                width: outputCfg.width > outputCfg.height ? '100%' : 'auto',
+              }}
+            >
+              <canvas
+                ref={stageCanvasRef}
+                onPointerDown={handleStagePointerDown}
+                onPointerMove={handleStagePointerMove}
+                onPointerUp={handleStagePointerUp}
+                onPointerCancel={handleStagePointerUp}
+                className={`w-full h-full block touch-none ${
+                  dragMode !== 'off' ? 'cursor-grab active:cursor-grabbing' : ''
+                }`}
+              />
+            </div>
+
+            {/* Subtle top-left composition toolbar */}
+            <div className="absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
+              <div className="text-[11px] font-mono tabular-nums text-slate-200 drop-shadow-sm">
+                {outputCfg.width}×{outputCfg.height} · {outputCfg.preset === 'custom' ? 'Libre' : outputCfg.preset}
+              </div>
+              <div className="flex items-center gap-1 pointer-events-auto">
+                <button
+                  type="button"
+                  onClick={() => updateOutput({ showSafeGuides: !outputCfg.showSafeGuides })}
+                  className={`px-2 py-1 text-[11px] rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    outputCfg.showSafeGuides
+                      ? 'border-sky-500/60 bg-sky-600/25 text-sky-100'
+                      : 'border-slate-700 bg-slate-950/75 text-slate-300 hover:bg-slate-800'
+                  }`}
+                  title="Mostrar/ocultar guías de margen seguro (Acción 90%, Título 80% y UI vertical 9:16)"
+                >
+                  <Grid className="w-3 h-3" />
+                  Guías
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDragMode((m) => (m === 'char' ? 'off' : 'char'))}
+                  className={`px-2 py-1 text-[11px] rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    dragMode === 'char'
+                      ? 'border-blue-500 bg-blue-600 text-white'
+                      : 'border-slate-700 bg-slate-950/75 text-slate-300 hover:bg-slate-800'
+                  }`}
+                  title="Arrastrar el lienzo para mover al personaje"
+                >
+                  <Move className="w-3 h-3" />
+                  Encuadrar
+                </button>
+                {bgCfg.mode === 'image' && (
+                  <button
+                    type="button"
+                    onClick={() => setDragMode((m) => (m === 'bg' ? 'off' : 'bg'))}
+                    className={`px-2 py-1 text-[11px] rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                      dragMode === 'bg'
+                        ? 'border-amber-500 bg-amber-600 text-white'
+                        : 'border-slate-700 bg-slate-950/75 text-slate-300 hover:bg-slate-800'
+                    }`}
+                    title="Arrastrar el lienzo para mover la imagen de fondo"
+                  >
+                    <ImageIcon className="w-3 h-3" />
+                    Fondo
+                  </button>
+                )}
+              </div>
+            </div>
 
             {/* Live Subtitle & Context Scrim */}
-            <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-slate-950/90 via-slate-950/55 to-transparent flex flex-wrap items-end justify-between gap-2 pointer-events-none">
+            <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-slate-950/95 via-slate-950/70 to-transparent flex flex-wrap items-end justify-between gap-2 pointer-events-none">
               <div className="space-y-0.5 max-w-[75%]">
                 <div className="text-sm font-medium text-white truncate">
                   {frameEval.activeWord
@@ -1486,14 +2341,15 @@ export function SceneDirectorView({
           </div>
         </div>
 
-        {/* Right: Contextual Inspector (Gestures vs Views vs Beat/Phoneme) */}
+        {/* Right: Contextual Inspector (Gestures / Views / Scene Format & BG / Beat & Phoneme) */}
         <div className="lg:col-span-5 bg-[#141C2B] border border-slate-800 rounded-lg flex flex-col h-[492px]">
           <div className="flex items-center gap-1 p-1.5 border-b border-slate-800 bg-[#0F172A]/60">
             {(
               [
-                ['gestures', 'Actuaciones (Gestos)'],
-                ['view', 'Vista y Transición'],
-                ['beat', 'Beat y Fonemas'],
+                ['gestures', 'Gestos'],
+                ['view', 'Vista'],
+                ['scene', 'Escena y Fondo'],
+                ['beat', 'Beat'],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -1827,6 +2683,423 @@ export function SceneDirectorView({
               </div>
             )}
 
+            {inspectorTab === 'scene' && (
+              <div className="space-y-4">
+                {/* Formato de Salida (Presets estándar redes) */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-200">
+                      Formato de Escena (Lienzo de Salida)
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                      {outputCfg.width}×{outputCfg.height}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {SCENE_OUTPUT_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => handleSelectOutputPreset(preset.id)}
+                        className={`py-1.5 px-2 text-left rounded border cursor-pointer transition-colors ${
+                          outputCfg.preset === preset.id
+                            ? 'border-blue-500 bg-blue-600/20 text-blue-100'
+                            : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="text-[11px] font-medium whitespace-nowrap">
+                          {preset.shortLabel}{' '}
+                          <span className="text-[10px] opacity-70 font-normal">
+                            {preset.id === 'custom' ? '' : `${preset.width}×${preset.height}`}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">{preset.hint}</div>
+                      </button>
+                    ))}
+                  </div>
+
+                  {outputCfg.preset === 'custom' && (
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-400">Ancho (px par)</span>
+                        <input
+                          type="number"
+                          min={256}
+                          max={3840}
+                          step={2}
+                          value={outputCfg.width}
+                          onChange={(e) =>
+                            updateOutput({
+                              width: clampEvenDimension(Number(e.target.value), outputCfg.width),
+                            })
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <span className="text-[11px] text-slate-400">Alto (px par)</span>
+                        <input
+                          type="number"
+                          min={256}
+                          max={3840}
+                          step={2}
+                          value={outputCfg.height}
+                          onChange={(e) =>
+                            updateOutput({
+                              height: clampEvenDimension(Number(e.target.value), outputCfg.height),
+                            })
+                          }
+                          className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-slate-800 bg-[#0F172A] text-xs text-slate-300 cursor-pointer">
+                    <span>
+                      Guías seguras (Acción 90% · Título 80%
+                      {outputCfg.height / Math.max(1, outputCfg.width) > 1.35 ? ' · UI Reels/TikTok' : ''})
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={outputCfg.showSafeGuides}
+                      onChange={(e) => updateOutput({ showSafeGuides: e.target.checked })}
+                      className="accent-blue-500"
+                    />
+                  </label>
+                </div>
+
+                {/* Encuadre del Personaje */}
+                <div className="space-y-2.5 pt-3 border-t border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-200">
+                      Encuadre del Personaje en Escena
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateOutput({ charScale: 1, charOffsetX: 0, charOffsetY: 0 })
+                      }
+                      className="text-[11px] text-slate-400 hover:text-slate-100 cursor-pointer"
+                    >
+                      Restablecer
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {(
+                      [
+                        ['Izq.', { charOffsetX: -0.35 }],
+                        ['Centro', { charOffsetX: 0, charOffsetY: 0 }],
+                        ['Der.', { charOffsetX: 0.35 }],
+                        ['Base', { charOffsetY: 0.25 }],
+                      ] as const
+                    ).map(([label, patch]) => (
+                      <button
+                        key={label}
+                        type="button"
+                        onClick={() => updateOutput(patch)}
+                        className="py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <label className="block space-y-1">
+                    <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                      <span>Escala del personaje</span>
+                      <span className="font-mono text-slate-200">
+                        {Math.round(outputCfg.charScale * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={2.4}
+                      step={0.02}
+                      value={outputCfg.charScale}
+                      onChange={(e) => updateOutput({ charScale: Number(e.target.value) })}
+                      className="studio-slider"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                        <span>Posición X</span>
+                        <span className="font-mono text-slate-200">
+                          {Math.round(outputCfg.charOffsetX * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.01}
+                        value={outputCfg.charOffsetX}
+                        onChange={(e) => updateOutput({ charOffsetX: Number(e.target.value) })}
+                        className="studio-slider"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                        <span>Posición Y</span>
+                        <span className="font-mono text-slate-200">
+                          {Math.round(outputCfg.charOffsetY * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.01}
+                        value={outputCfg.charOffsetY}
+                        onChange={(e) => updateOutput({ charOffsetY: Number(e.target.value) })}
+                        className="studio-slider"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Fondo de Escena */}
+                <div className="space-y-2.5 pt-3 border-t border-slate-800">
+                  <div className="text-xs font-medium text-slate-200">Fondo de Escena</div>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                    {(
+                      [
+                        ['transparent', 'Transparente'],
+                        ['color', 'Color sólido'],
+                        ['image', 'Imagen'],
+                      ] as Array<[SceneBackgroundMode, string]>
+                    ).map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => updateBackground({ mode })}
+                        className={`py-1.5 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
+                          bgCfg.mode === mode
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-400 hover:text-slate-100'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {bgCfg.mode === 'transparent' && (
+                    <div className="space-y-2 p-2.5 rounded border border-slate-800 bg-[#0F172A]">
+                      <div className="text-[11px] text-slate-400">
+                        PNG y WebM conservan canal alfa. Para exportar MP4 (sin alfa), elige el color de respaldo:
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="color"
+                          value={outputCfg.mp4FallbackColor}
+                          onChange={(e) => updateOutput({ mp4FallbackColor: e.target.value })}
+                          className="w-8 h-7 bg-transparent border border-slate-700 rounded cursor-pointer"
+                        />
+                        <span className="text-xs font-mono text-slate-200 tabular-nums">
+                          {outputCfg.mp4FallbackColor.toUpperCase()}
+                        </span>
+                        <div className="flex items-center gap-1 ml-auto">
+                          {BG_COLOR_SWATCHES.slice(0, 5).map((sw) => (
+                            <button
+                              key={sw.hex}
+                              type="button"
+                              onClick={() => updateOutput({ mp4FallbackColor: sw.hex })}
+                              title={sw.label}
+                              className={`w-5 h-5 rounded border cursor-pointer ${
+                                outputCfg.mp4FallbackColor.toLowerCase() === sw.hex.toLowerCase()
+                                  ? 'border-blue-400 scale-110'
+                                  : 'border-slate-600'
+                              }`}
+                              style={{ backgroundColor: sw.hex }}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {bgCfg.mode === 'color' && (
+                    <div className="space-y-2 p-2.5 rounded border border-slate-800 bg-[#0F172A]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {BG_COLOR_SWATCHES.map((sw) => (
+                          <button
+                            key={sw.hex}
+                            type="button"
+                            onClick={() => updateBackground({ color: sw.hex })}
+                            className={`px-2 py-1 text-[10px] rounded border flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                              bgCfg.color.toLowerCase() === sw.hex.toLowerCase()
+                                ? 'border-blue-400 bg-slate-800 text-white'
+                                : 'border-slate-700 bg-[#141C2B] text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            <span
+                              className="w-3 h-3 rounded-xs border border-slate-500 shrink-0"
+                              style={{ backgroundColor: sw.hex }}
+                            />
+                            {sw.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center gap-2 pt-1">
+                        <input
+                          type="color"
+                          value={bgCfg.color}
+                          onChange={(e) => updateBackground({ color: e.target.value })}
+                          className="w-9 h-7 bg-transparent border border-slate-700 rounded cursor-pointer"
+                        />
+                        <span className="text-xs font-mono text-slate-200">{bgCfg.color}</span>
+                      </div>
+                    </div>
+                  )}
+
+                  {bgCfg.mode === 'image' && (
+                    <div className="space-y-2.5 p-2.5 rounded border border-slate-800 bg-[#0F172A]">
+                      <div className="flex items-center gap-2">
+                        <label className="flex-1 py-1.5 px-2.5 text-xs font-medium rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap">
+                          <Upload className="w-3.5 h-3.5 text-sky-400" />
+                          {bgImageEl ? 'Cambiar imagen' : 'Subir imagen de fondo'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleUploadBgImage}
+                            className="hidden"
+                          />
+                        </label>
+                        {bgImageEl && (
+                          <button
+                            type="button"
+                            onClick={handleClearBgImage}
+                            className="p-1.5 rounded border border-red-500/30 text-red-300 hover:bg-red-500/15 cursor-pointer"
+                            title="Quitar imagen"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+
+                      {!bgImageEl && bgCfg.imageName && (
+                        <div className="text-[11px] text-amber-300">
+                          La escena recuerda "{bgCfg.imageName}". Vuelve a seleccionar el archivo para previsualizar y exportar.
+                        </div>
+                      )}
+
+                      {bgImageEl && (
+                        <>
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-slate-400 truncate">{bgCfg.imageName}</span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {(['cover', 'contain'] as const).map((fit) => (
+                                <button
+                                  key={fit}
+                                  type="button"
+                                  onClick={() => updateBackground({ imageFit: fit })}
+                                  className={`px-2 py-0.5 rounded border cursor-pointer ${
+                                    bgCfg.imageFit === fit
+                                      ? 'border-blue-500 bg-blue-600/25 text-blue-100'
+                                      : 'border-slate-700 text-slate-300'
+                                  }`}
+                                >
+                                  {fit === 'cover' ? 'Rellenar' : 'Ajustar'}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-3">
+                            <label className="block space-y-1">
+                              <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                                <span>Opacidad</span>
+                                <span className="font-mono text-slate-200">
+                                  {Math.round(bgCfg.imageOpacity * 100)}%
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0.1}
+                                max={1}
+                                step={0.05}
+                                value={bgCfg.imageOpacity}
+                                onChange={(e) =>
+                                  updateBackground({ imageOpacity: Number(e.target.value) })
+                                }
+                                className="studio-slider"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                                <span>Desenfoque</span>
+                                <span className="font-mono text-slate-200">
+                                  {bgCfg.imageBlurPx}px
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={24}
+                                step={1}
+                                value={bgCfg.imageBlurPx}
+                                onChange={(e) =>
+                                  updateBackground({ imageBlurPx: Number(e.target.value) })
+                                }
+                                className="studio-slider"
+                              />
+                            </label>
+                          </div>
+
+                          <label className="block space-y-1">
+                            <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                              <span>Zoom fondo</span>
+                              <span className="font-mono text-slate-200">
+                                {Math.round(bgCfg.imageScale * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0.5}
+                              max={2.4}
+                              step={0.02}
+                              value={bgCfg.imageScale}
+                              onChange={(e) =>
+                                updateBackground({ imageScale: Number(e.target.value) })
+                              }
+                              className="studio-slider"
+                            />
+                          </label>
+
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="text-slate-400">
+                              Color detrás (si Ajustar o opacidad &lt; 100%)
+                            </span>
+                            <input
+                              type="color"
+                              value={bgCfg.color}
+                              onChange={(e) => updateBackground({ color: e.target.value })}
+                              className="w-7 h-5 bg-transparent border border-slate-700 rounded cursor-pointer"
+                            />
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateBackground({ imageScale: 1, imageOffsetX: 0, imageOffsetY: 0 })
+                            }
+                            className="text-[11px] text-slate-400 hover:text-slate-100 cursor-pointer"
+                          >
+                            Centrar imagen de fondo
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {inspectorTab === 'beat' && activeGestureBeat && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between gap-2">
@@ -1883,6 +3156,28 @@ export function SceneDirectorView({
                       </button>
                     )}
                   </div>
+                </div>
+
+                <div className="space-y-1">
+                  <span className="text-[11px] text-slate-400 block">
+                    Postura Corporal Base (Guía de Personaje)
+                  </span>
+                  <select
+                    value={activeGestureBeat.bodyPoseId ?? ''}
+                    onChange={(e) =>
+                      updateGestureBeat(activeGestureBeat.id, {
+                        bodyPoseId: e.target.value || undefined,
+                      })
+                    }
+                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                  >
+                    <option value="">Usar brazos propios de la actuación</option>
+                    {resolveBodyPosesForRig(bundle.rigDefinition, bundle.capabilities).map((bp) => (
+                      <option key={bp.id} value={bp.id}>
+                        {bp.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
@@ -2059,7 +3354,8 @@ export function SceneDirectorView({
                       value={
                         activeGestureBeat.overrides?.armR ??
                         activeBaseGesture?.patch.armR ??
-                        'B.rest'
+                        bundle.capabilities.armPosesRight[0]?.id ??
+                        ''
                       }
                       onChange={(e) =>
                         updateGestureBeat(activeGestureBeat.id, {
@@ -2085,7 +3381,8 @@ export function SceneDirectorView({
                       value={
                         activeGestureBeat.overrides?.armL ??
                         activeBaseGesture?.patch.armL ??
-                        'B.rest'
+                        bundle.capabilities.armPosesLeft[0]?.id ??
+                        ''
                       }
                       onChange={(e) =>
                         updateGestureBeat(activeGestureBeat.id, {

@@ -6,6 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   Eye,
   FileImage,
   FileUp,
@@ -18,12 +19,14 @@ import {
   Sliders,
   Sparkles,
   Trash2,
+  Upload,
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { getAvailableAnglesFromCapabilities, resolveArmPoseForIntent } from '../rig/armResolver';
 import { DEFAULT_EXPRESSION, HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
 import {
-  autoDetectVariantFolders,
+  autoDetectVariantFoldersByView,
   detectNestedBrowInEyesWarning,
   formatParsedTokensLabel,
   getPsdFolders,
@@ -49,7 +52,12 @@ import {
   type PsdTreeNode,
 } from '../rig/psdImporter';
 import { paintRigStage } from '../rig/renderer';
-import { autoComputePivotsFromNodes, getCanonicalSlots } from '../rig/rigLoader';
+import {
+  autoComputePivotsFromNodes,
+  buildRigBundleFromRaw,
+  createEmptyPngRigBundle,
+  getCanonicalSlots,
+} from '../rig/rigLoader';
 import type {
   CameraViewId,
   CustomRigSlotDef,
@@ -128,7 +136,7 @@ const VARIANT_CARDS: Array<{
   {
     field: 'mouthFolder',
     title: 'Bocas (Mouth & Lip-Sync)',
-    subtitle: 'Carpeta con bocas de reposo y/o subcarpetas A–H (Neutral, Smirk, Angry...)',
+    subtitle: 'Carpeta con bocas de reposo y/o subcarpetas A–H (Neutral, Smirk, Teeth, Wide-Open, Downward o cualquier nombre)',
     kind: 'mouth',
   },
   {
@@ -204,6 +212,8 @@ export function PsdImporterView({
   onReturnToStudio,
 }: PsdImporterViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const slotPngInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingSlotRef = useRef<{ internalPath: string; defaultRawPath: string } | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [dragging, setDragging] = useState(false);
@@ -265,12 +275,10 @@ export function PsdImporterView({
   // Ensure previewAng points to an available view
   useEffect(() => {
     if (!bundle) return;
-    const caps = bundle.capabilities;
-    if (previewAng === 'q3' && !caps.hasQ3 && caps.hasFront) setPreviewAng('fr');
-    else if (previewAng === 'fr' && !caps.hasFront && caps.hasQ3) setPreviewAng('q3');
-    else if (previewAng === 'profile' && !caps.hasProfile) setPreviewAng(caps.hasFront ? 'fr' : 'q3');
-    else if (previewAng === 'back34' && !caps.hasBack34) setPreviewAng(caps.hasFront ? 'fr' : 'q3');
-    else if (previewAng === 'back0' && !caps.hasBack0) setPreviewAng(caps.hasFront ? 'fr' : 'q3');
+    const available = getAvailableAnglesFromCapabilities(bundle.capabilities);
+    if (!available.includes(previewAng)) {
+      setPreviewAng(available[0]);
+    }
   }, [bundle, previewAng]);
 
   const thumbnails = useMemo(() => {
@@ -339,15 +347,25 @@ export function PsdImporterView({
     [bundle]
   );
 
-  // Set of raw layer paths currently consumed by slotMap, variantFolders, or customSlots
+  // Set of raw layer paths currently consumed by slotMap, variantFolders, viewVariantFolders, or customSlots
   const assignedRawPathSet = useMemo(() => {
     const used = new Set<string>();
     if (!bundle) return used;
     Object.values(bundle.slotMap).forEach((p) => {
       if (p) used.add(p);
     });
+    const folderPrefixes: string[] = [];
     const vf = bundle.rigDefinition.variantFolders;
-    const folderPrefixes = Object.values(vf).filter((v): v is string => Boolean(v));
+    Object.values(vf).forEach((v) => {
+      if (v) folderPrefixes.push(v);
+    });
+    const vvf = bundle.rigDefinition.viewVariantFolders || {};
+    Object.values(vvf).forEach((viewMap) => {
+      if (!viewMap) return;
+      Object.values(viewMap).forEach((v) => {
+        if (v) folderPrefixes.push(v);
+      });
+    });
     for (const rp of rawPaths) {
       if (folderPrefixes.some((fp) => rp.startsWith(`${fp}/`))) {
         used.add(rp);
@@ -410,8 +428,18 @@ export function PsdImporterView({
         previewOpenMouth && caps.mouthCharts.length > 0
           ? caps.mouthCharts[0]
           : 'rest',
-      armR: caps.armPosesRight[0]?.id || 'B.rest',
-      armL: caps.armPosesLeft[0]?.id || 'F.rest',
+      armR:
+        caps.armPosesRight.length > 0
+          ? resolveArmPoseForIntent(caps, 'Right', previewAng === 'fr' ? 'rest' : 'point')
+          : bundle.rigDefinition.rigMode === 'aren_legacy'
+            ? 'B.rest'
+            : '',
+      armL:
+        caps.armPosesLeft.length > 0
+          ? resolveArmPoseForIntent(caps, 'Left', previewAng === 'fr' ? 'rest' : 'palm')
+          : bundle.rigDefinition.rigMode === 'aren_legacy'
+            ? 'F.rest'
+            : '',
       flipX: previewFlipX,
     };
 
@@ -481,6 +509,71 @@ export function PsdImporterView({
     applyDefinitionUpdate(bundle.rigDefinition, nextMap);
   };
 
+  const handleStartEmptyPngRig = () => {
+    const cleanName = characterNameInput.trim() || 'Nuevo Personaje PNG';
+    const emptyBundle = createEmptyPngRigBundle(cleanName);
+    setError(null);
+    setImportMode('new_character');
+    setShowBlueprint(false);
+    setCenterTab('base');
+    onUpdateBundleAndDef(emptyBundle);
+  };
+
+  const handleTriggerSlotPngUpload = (internalPath: string, defaultRawPath: string) => {
+    pendingSlotRef.current = { internalPath, defaultRawPath };
+    slotPngInputRef.current?.click();
+  };
+
+  const handleSlotPngFileSelected = (file: File | undefined) => {
+    const target = pendingSlotRef.current;
+    pendingSlotRef.current = null;
+    if (!file || !target || !bundle) return;
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const isFirstLayer = Object.keys(bundle.rawLayers).length === 0;
+      const nextCanvasW = isFirstLayer ? img.naturalWidth || bundle.canvasWidth : bundle.canvasWidth;
+      const nextCanvasH = isFirstLayer ? img.naturalHeight || bundle.canvasHeight : bundle.canvasHeight;
+      const rawPath = target.defaultRawPath || `PNG/${target.internalPath}`;
+      const nextRawLayers = {
+        ...bundle.rawLayers,
+        [rawPath]: {
+          path: rawPath,
+          name: rawPath.split('/').pop() || file.name,
+          x: 0,
+          y: 0,
+          w: img.naturalWidth,
+          h: img.naturalHeight,
+          zIndex: Object.keys(bundle.rawLayers).length,
+        },
+      };
+      const offscreen = document.createElement('canvas');
+      offscreen.width = img.naturalWidth;
+      offscreen.height = img.naturalHeight;
+      const octx = offscreen.getContext('2d');
+      octx?.drawImage(img, 0, 0);
+      const nextRawImages = { ...bundle.rawImages, [rawPath]: offscreen };
+      const nextSlotMap = { ...bundle.slotMap, [target.internalPath]: rawPath };
+      const rebuilt = buildRigBundleFromRaw(
+        bundle.sourceName,
+        bundle.isPsd,
+        nextCanvasW,
+        nextCanvasH,
+        nextRawLayers,
+        nextRawImages,
+        nextSlotMap,
+        bundle.rigDefinition
+      );
+      URL.revokeObjectURL(url);
+      onUpdateBundleAndDef(rebuilt);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      setError(`No se pudo cargar la imagen "${file.name}". Usa un PNG o WebP válido.`);
+    };
+    img.src = url;
+  };
+
   const handleVariantFolderChange = (
     field: keyof VariantGroupAssignments,
     folderPath: string
@@ -500,13 +593,25 @@ export function PsdImporterView({
 
   const handleAutoDetectVariants = () => {
     if (!bundle) return;
-    const detected = autoDetectVariantFolders(bundle.rawLayers);
+    const detected = autoDetectVariantFoldersByView(bundle.rawLayers);
+    const mergedViewFolders: Partial<Record<HeadAngle, VariantGroupAssignments>> = {
+      ...(bundle.rigDefinition.viewVariantFolders || {}),
+    };
+    for (const [angKey, map] of Object.entries(detected.byView) as Array<
+      [HeadAngle, VariantGroupAssignments]
+    >) {
+      mergedViewFolders[angKey] = {
+        ...(mergedViewFolders[angKey] || {}),
+        ...map,
+      };
+    }
     applyDefinitionUpdate({
       ...bundle.rigDefinition,
       variantFolders: {
         ...bundle.rigDefinition.variantFolders,
-        ...detected,
+        ...detected.shared,
       },
+      viewVariantFolders: mergedViewFolders,
     });
   };
 
@@ -740,7 +845,7 @@ export function PsdImporterView({
               Importar Personaje (.PSD) · Esquema Oficial
             </h1>
             <p className="text-xs text-slate-400 mt-0.5">
-              El espacio inicia vacío. Importa un PSD estructurado con Base Compartida (<span className="font-mono text-slate-200">Shared/</span>) y carpetas de vista (<span className="font-mono text-slate-200">Head-Front/</span>, <span className="font-mono text-slate-200">Head-3Q/</span>, etc.) para comenzar a riggear.
+              El espacio inicia vacío. Importa un PSD estructurado con Base Compartida (<span className="font-mono text-slate-200">Shared/</span>) y carpetas de vista de cuerpo completo (<span className="font-mono text-slate-200">View-Front/</span>, <span className="font-mono text-slate-200">View-3Q/</span>, etc.; también acepta alias <span className="font-mono text-slate-300">Head-*</span>) y tripletes opcionales <span className="font-mono text-slate-200">[Color, Shadow, Line]</span>.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -749,7 +854,7 @@ export function PsdImporterView({
               onClick={downloadOfficialPsdTemplate}
               className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-blue-500/50 bg-blue-600/20 hover:bg-blue-600/30 text-blue-200 cursor-pointer whitespace-nowrap"
             >
-              <FileUp className="w-3.5 h-3.5" />
+              <Download className="w-3.5 h-3.5" />
               Descargar Plantilla .PSD Oficial
             </button>
             <button
@@ -780,7 +885,7 @@ export function PsdImporterView({
               Arrastra tu archivo .PSD aquí o selecciónalo desde tu equipo
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              La herramienta detecta automáticamente vistas (<span className="font-mono text-slate-200">Head-Front</span>, <span className="font-mono text-slate-200">Head-3Q</span>, <span className="font-mono text-slate-200">Head-Side</span>, <span className="font-mono text-slate-200">Head-Back-3Q</span>, <span className="font-mono text-slate-200">Head-Back-0</span>), clasifica cada capa por <span className="text-slate-200 font-medium">Rol · Lado · Profundidad · Vista</span> y aplica simetría automática en Frontal si omites el ojo, ceja u oreja derecha.
+              La herramienta detecta automáticamente vistas de cuerpo completo (<span className="font-mono text-slate-200">View-Front</span>, <span className="font-mono text-slate-200">View-3Q</span>, <span className="font-mono text-slate-200">View-Side</span>, <span className="font-mono text-slate-200">View-Back-3Q</span>, <span className="font-mono text-slate-200">View-Back-0</span>; alias <span className="font-mono text-slate-300">Head-*</span>), clasifica por <span className="text-slate-200 font-medium">Rol · Lado/Perspectiva · Profundidad · Vista</span>, soporta tripletes <span className="font-mono text-slate-200">[Color, Shadow, Line]</span> en cualquier carpeta y aplica simetría automática en Frontal si omites el ojo, ceja u oreja derecha.
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-2">
               <label htmlFor="empty-char-name" className="text-xs text-slate-400">
@@ -797,7 +902,7 @@ export function PsdImporterView({
             </div>
           </div>
 
-          <div className="shrink-0">
+          <div className="shrink-0 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
             <input
               ref={fileInputRef}
               type="file"
@@ -809,10 +914,20 @@ export function PsdImporterView({
               type="button"
               disabled={loading}
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center gap-2 px-5 py-3 text-sm font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-2 px-5 py-3 text-sm font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
             >
               <FileUp className="w-4 h-4" />
               {loading ? 'Leyendo archivo PSD…' : 'Cargar archivo .psd'}
+            </button>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleStartEmptyPngRig}
+              className="flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+              title="Abre el árbol vacío y sube tus capas PNG a tamaño de lienzo una por una sin necesitar Photoshop"
+            >
+              <Upload className="w-4 h-4" />
+              Crear desde PNGs
             </button>
           </div>
         </div>
@@ -1050,18 +1165,42 @@ export function PsdImporterView({
                 Guía Oficial de Estructura .PSD (Rol + Lado + Profundidad + Vista)
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Usa <span className="font-mono text-slate-200">Shared/</span> para piezas compartidas y <span className="font-mono text-slate-200">Head-Front / Head-3Q / Head-Side / Head-Back-3Q / Head-Back-0</span> solo para lo específico de cada ángulo.
+                Usa <span className="font-mono text-slate-200">Shared/</span> para piezas compartidas y <span className="font-mono text-slate-200">View-Front / View-3Q / View-Side / View-Back-3Q / View-Back-0</span> (alias <span className="font-mono text-slate-300">Head-*</span>) solo para lo específico de cada ángulo. Cualquier carpeta admite <span className="font-mono text-slate-200">[Color, Shadow, Line]</span>.
               </p>
             </div>
-            <button
-              type="button"
-              onClick={handleCopyBlueprint}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer shrink-0"
-            >
-              {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedTree ? 'Árbol Copiado' : 'Copiar Árbol'}
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={downloadOfficialPsdTemplate}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-blue-500/50 bg-blue-600/20 hover:bg-blue-600/30 text-blue-200 cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Descargar .PSD Oficial
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyBlueprint}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+              >
+                {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedTree ? 'Árbol Copiado' : 'Copiar Árbol'}
+              </button>
+            </div>
           </div>
+
+          <div className="p-2.5 rounded bg-[#0F172A]/80 border border-slate-800 text-[11px] text-slate-300 leading-relaxed">
+            <span className="font-semibold text-amber-300">Refrescamiento · Over/Under vs Near/Far:</span>{' '}
+            <span className="font-mono text-slate-200">Over/Under</span> indica si una capa va sobre o bajo otra dentro del mismo rig y no cambia nunca con la vista (ej. <span className="font-mono">Shirt-Over/Under</span>, <span className="font-mono">Arm-Over/Under</span>).{' '}
+            <span className="font-mono text-slate-200">Near/Far</span> indica qué tan cerca está de la cámara en 3/4 y sí cambia al girar o voltear (ej. <span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>).
+          </div>
+          {bundle.capabilities.refAnchors && bundle.capabilities.refAnchors.length > 0 && (
+            <div className="p-2.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200">
+              <span className="font-semibold">Anclas <span className="font-mono">Ref-</span> activas:</span>{' '}
+              {bundle.capabilities.refAnchors
+                .map((a) => `${a.rawPath.split('/').pop()} (${a.view}: ${a.dx >= 0 ? '+' : ''}${a.dx}, ${a.dy >= 0 ? '+' : ''}${a.dy}px)`)
+                .join(' · ')}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             {PSD_BLUEPRINT_TIERS.map((tier) => (
@@ -1191,6 +1330,60 @@ export function PsdImporterView({
                 </div>
               ))}
             </div>
+
+            {effectiveReadiness.missingParts.length > 0 && (() => {
+              const essentials = effectiveReadiness.missingParts.filter((m) => m.category === 'essential');
+              const recommended = effectiveReadiness.missingParts.filter((m) => m.category === 'recommended');
+              return (
+                <div className="pt-2.5 border-t border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-slate-200">
+                      Partes clave faltantes ({effectiveReadiness.missingParts.length})
+                    </span>
+                    <span className="text-slate-400">
+                      Se omiten automáticamente al animar
+                    </span>
+                  </div>
+                  {essentials.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] uppercase tracking-wider text-red-300/90 font-medium">
+                        Esenciales ({essentials.length})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                        {essentials.map((m) => (
+                          <div
+                            key={m.id}
+                            title={m.detail}
+                            className="flex items-start gap-1.5 px-2 py-1 rounded text-[11px] border border-red-500/25 bg-red-500/10 text-red-200"
+                          >
+                            <AlertTriangle className="w-3 h-3 text-red-400 shrink-0 mt-0.5" />
+                            <span className="leading-snug">{m.label}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {recommended.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[10px] uppercase tracking-wider text-amber-300/80 font-medium">
+                        Recomendadas / Presets ({recommended.length})
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {recommended.map((m) => (
+                          <span
+                            key={m.id}
+                            title={m.detail}
+                            className="px-2 py-0.5 rounded text-[11px] border border-slate-700/80 bg-[#0F172A] text-slate-300"
+                          >
+                            {m.label}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Center Tabs Container */}
@@ -1351,6 +1544,16 @@ export function PsdImporterView({
                   </div>
                 )}
 
+                <input
+                  ref={slotPngInputRef}
+                  type="file"
+                  accept="image/png,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleSlotPngFileSelected(e.target.files?.[0]);
+                    e.target.value = '';
+                  }}
+                />
                 <div className="max-h-[540px] overflow-y-auto studio-scroll divide-y divide-slate-800/70 border border-slate-800 rounded-md">
                   {filteredSlots.map((slot) => {
                     const mapped = bundle.slotMap[slot.internalPath] || '';
@@ -1408,6 +1611,16 @@ export function PsdImporterView({
                               </option>
                             ))}
                           </select>
+
+                          <button
+                            type="button"
+                            onClick={() => handleTriggerSlotPngUpload(slot.internalPath, slot.defaultRawPath)}
+                            title="Subir una imagen PNG/WebP a tamaño de lienzo directamente a este slot"
+                            className="flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-[#0F172A] border border-slate-700/80 text-slate-200 hover:bg-slate-800 cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            <Upload className="w-3 h-3" />
+                            PNG
+                          </button>
 
                           {selectedTreeNode?.type === 'layer' && (
                             <button
@@ -2011,6 +2224,133 @@ export function PsdImporterView({
                   </span>
                 </div>
               ))}
+            </div>
+          </div>
+          {/* Compact Inheritance Matrix + C/S/L Triplets Summary */}
+          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-slate-200">
+                Herencia por Vista
+              </div>
+              {(bundle.capabilities.tripletNodesCount ?? 0) > 0 && (
+                <span className="px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/10 text-[10px] font-mono tabular-nums text-cyan-300">
+                  C/S/L: {bundle.capabilities.tripletNodesCount}
+                </span>
+              )}
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-[10px] font-mono border-collapse">
+                <thead>
+                  <tr className="text-slate-500 border-b border-slate-800">
+                    <th className="text-left py-1 pr-1.5 font-normal">Vista</th>
+                    <th className="text-center py-1 px-1 font-normal">Torso</th>
+                    <th className="text-center py-1 px-1 font-normal">Cuello</th>
+                    <th className="text-center py-1 px-1 font-normal">Piernas</th>
+                    <th className="text-center py-1 px-1 font-normal">Cráneo</th>
+                    <th className="text-center py-1 px-1 font-normal">Ojos</th>
+                    <th className="text-center py-1 pl-1 font-normal">Bocas</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {(
+                    [
+                      ['fr', 'Frontal', 'Frt', 'Legs-F'],
+                      ['q3', '3/4', 'Aren', 'Legs-S'],
+                      ['profile', 'Perfil', 'Prof', 'Legs-Side'],
+                      ['back34', 'Esp. 3/4', 'Back34', 'Legs-Back-3Q'],
+                      ['back0', 'Esp. 0', 'Back0', 'Legs-Back-0'],
+                    ] as const
+                  ).map(([ang, shortLbl, pfx, legsKey]) => {
+                    const isBack = ang === 'back34' || ang === 'back0';
+                    const isTriplet = (key?: string) =>
+                      Boolean(
+                        key &&
+                          (bundle.nodes[`${key}__Shadow`] ||
+                            bundle.nodes[`${key}__Line`] ||
+                            (key.endsWith('/Torso/Base') &&
+                              bundle.nodes[key.replace('/Base', '/Shadow')]))
+                      );
+                    const cellStatus = (
+                      ownKey: string,
+                      sharedKey?: string,
+                      mirrored = false
+                    ): { txt: string; cls: string } => {
+                      const own = bundle.nodes[ownKey];
+                      const sh = sharedKey ? bundle.nodes[sharedKey] : undefined;
+                      if (own?.provenance === 'own' || (own && !own.provenance)) {
+                        return {
+                          txt: isTriplet(ownKey) ? 'C·S·L' : 'Propia',
+                          cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
+                        };
+                      }
+                      if (own?.provenance === 'mirrored' || mirrored) {
+                        return {
+                          txt: 'Espejo',
+                          cls: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300',
+                        };
+                      }
+                      if (sh || own?.provenance === 'shared') {
+                        return {
+                          txt: isTriplet(sharedKey || ownKey) ? 'S·C/S/L' : 'Shared',
+                          cls: 'border-slate-700 bg-slate-800/60 text-slate-300',
+                        };
+                      }
+                      return {
+                        txt: '—',
+                        cls: 'border-transparent text-slate-600',
+                      };
+                    };
+
+                    const torsoSt = cellStatus(`${pfx}/Body/Torso/Base`, 'Body/Torso/Base');
+                    const neckSt = cellStatus(`${pfx}/Neck/Base/Color`, 'Shared/Neck/Base/Color');
+                    const legsFallback =
+                      ang === 'back0' ? 'Body/Legs-F' : ang === 'fr' ? 'Body/Legs-F' : 'Body/Legs-S';
+                    const legsSt = cellStatus(
+                      `${pfx}/Body/${legsKey}`,
+                      bundle.nodes[`Body/${legsKey}`] ? `Body/${legsKey}` : legsFallback
+                    );
+                    const headSt = cellStatus(`${pfx}/Head-Base`);
+                    const eyeSampleKey =
+                      ang === 'profile'
+                        ? 'Prof/Face/Eye'
+                        : `${pfx}/Face/Eyes/${bundle.capabilities.eyeStates[0] || 'Open'}/Left/Base`;
+                    const eyeRightMirrored =
+                      ang === 'fr' &&
+                      Boolean(
+                        bundle.nodes[
+                          `Frt/Face/Eyes/${bundle.capabilities.eyeStates[0] || 'Open'}/Right/Base`
+                        ]?.provenance === 'mirrored'
+                      );
+                    const eyesSt = isBack
+                      ? { txt: 'N/A', cls: 'border-transparent text-slate-600' }
+                      : cellStatus(eyeSampleKey, undefined, eyeRightMirrored);
+                    const mouthSampleKey =
+                      ang === 'profile'
+                        ? 'Prof/Face/Mouth'
+                        : `${pfx}/Face/Resting-Mouth/${bundle.capabilities.restingMouths[0] || 'Neutral'}`;
+                    const mouthsSt = isBack
+                      ? { txt: 'N/A', cls: 'border-transparent text-slate-600' }
+                      : cellStatus(mouthSampleKey);
+
+                    return (
+                      <tr key={ang}>
+                        <td className="py-1.5 pr-1.5 text-slate-300 whitespace-nowrap">
+                          {shortLbl}
+                        </td>
+                        {[torsoSt, neckSt, legsSt, headSt, eyesSt, mouthsSt].map((st, idx) => (
+                          <td key={idx} className="py-1 px-0.5 text-center">
+                            <span
+                              className={`inline-block px-1 py-0.5 rounded border text-[9px] leading-none whitespace-nowrap ${st.cls}`}
+                            >
+                              {st.txt}
+                            </span>
+                          </td>
+                        ))}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>

@@ -21,7 +21,11 @@ export const VIEW_LABELS = HEAD_ANGLE_LABELS;
 
 export const HEAD_SLOT_META: Record<
   HeadSlotId,
-  { label: string; group: 'Cabello & Cráneo' | 'Rasgos Faciales' | 'Cuello'; tip: string }
+  {
+    label: string;
+    group: 'Cabello & Cráneo' | 'Rasgos Faciales' | 'Cuello' | 'Secundarios & Reacciones';
+    tip: string;
+  }
 > = {
   backHair: {
     label: 'Cabello Trasero (Hair-Under)',
@@ -54,9 +58,19 @@ export const HEAD_SLOT_META: Record<
     tip: 'En 3/4 gira alrededor del borde lateral; en Frontal es la oreja izquierda y en Perfil la oreja única.',
   },
   faceGroup: {
-    label: 'Bloque Facial (Boca, Lunar, Barba)',
+    label: 'Boca / Bloque Facial',
     group: 'Rasgos Faciales',
-    tip: 'Superficie frontal del cilindro facial; lleva el paralaje principal de boca y mentón.',
+    tip: 'Superficie frontal de la boca y mentón; lleva el paralaje principal independiente del lunar y vello facial.',
+  },
+  mole: {
+    label: 'Lunar Facial (Mole)',
+    group: 'Rasgos Faciales',
+    tip: 'Se adhiere al cráneo (Head-Base) de forma independiente a la boca para ajustar su paralaje o posición por vista.',
+  },
+  faceHair: {
+    label: 'Vello Facial (Face-Hair)',
+    group: 'Rasgos Faciales',
+    tip: 'Barba, bigote o patillas separadas de la boca; sigue la mandíbula/cráneo sin deformarse con el lip-sync.',
   },
   nose: {
     label: 'Nariz (Nose)',
@@ -83,10 +97,45 @@ export const HEAD_SLOT_META: Record<
     group: 'Rasgos Faciales',
     tip: 'En 3/4 acompaña al ojo cercano; en Frontal es la ceja izquierda y en Perfil la ceja única.',
   },
+  sideHairRight: {
+    label: 'Mechón Lateral Der (Side-Hair-R)',
+    group: 'Secundarios & Reacciones',
+    tip: 'Mechón secundario derecho; sigue al cabello frontal con resorte y admite offset/escala independiente.',
+  },
+  sideHairLeft: {
+    label: 'Mechón Lateral Izq (Side-Hair-L)',
+    group: 'Secundarios & Reacciones',
+    tip: 'Mechón secundario izquierdo; sigue al cabello frontal con resorte y admite offset/escala independiente.',
+  },
+  blush: {
+    label: 'Rubor (Blush)',
+    group: 'Secundarios & Reacciones',
+    tip: 'Reacción anime sobre mejillas; calibra su encaje por vista aunque se comparta desde Shared/Reactions.',
+  },
+  foreheadShadow: {
+    label: 'Sombra Dramática (Forehead)',
+    group: 'Secundarios & Reacciones',
+    tip: 'Sombra de frente para escenas tensas o dramáticas; editable por vista y jerarquía.',
+  },
+  sweatDrop: {
+    label: 'Gota de Sudor (Sweat-Drop)',
+    group: 'Secundarios & Reacciones',
+    tip: 'Reacción de nerviosismo o pena en la sien; ajústala para que no flote fuera de la silueta en 3/4 o frontal.',
+  },
+  angerVein: {
+    label: 'Vena de Enojo (Anger-Vein)',
+    group: 'Secundarios & Reacciones',
+    tip: 'Reacción cómica/enfado en la frente; editable y re-parentable por vista.',
+  },
   neck: {
     label: 'Cuello (Neck)',
     group: 'Cuello',
     tip: 'Ancla la cabeza al torso con rotación y desplazamiento amortiguados.',
+  },
+  neckShadow: {
+    label: 'Sombra del Cuello (Neck-Shadow)',
+    group: 'Cuello',
+    tip: 'Sombra proyectada bajo la barbilla sobre el cuello; sigue a la cabeza o al cuello según el toggle correspondiente.',
   },
 };
 
@@ -115,8 +164,16 @@ export const BODY_SLOT_META: Record<
     tip: 'Desplazamiento de cadera/postura; selecciona automáticamente Legs-Front, Legs-3Q, Legs-Side o vista trasera según el ángulo.',
   },
   neckBody: {
-    label: 'Cuello de Camisa / Hombros',
-    tip: 'Transición entre cuello y hombros del torso.',
+    label: 'Cuello de Camisa Delantero (Shirt-Front)',
+    tip: 'Transición frontal entre cuello y hombros del torso.',
+  },
+  shirtBack: {
+    label: 'Cuello de Camisa Trasero (Shirt-Back)',
+    tip: 'Borde interior/trasero del cuello de la camisa dibujado detrás del cuello.',
+  },
+  cloak: {
+    label: 'Capa / Chaqueta Trasera (Cloak)',
+    tip: 'Pieza secundaria trasera detrás de torso y cabello; permite calibrar su anclaje y balanceo.',
   },
 };
 
@@ -143,12 +200,21 @@ export function neutralHeadMap(): HeadKeyMap {
     middleLock: k(0, 0),
     nearEar: k(0, 0),
     faceGroup: k(0, 0),
+    mole: k(0, 0),
+    faceHair: k(0, 0),
     nose: k(0, 0),
     farEye: k(0, 0),
     nearEye: k(0, 0),
     farBrow: k(0, 0),
     nearBrow: k(0, 0),
+    sideHairRight: k(0, 0),
+    sideHairLeft: k(0, 0),
+    blush: k(0, 0),
+    foreheadShadow: k(0, 0),
+    sweatDrop: k(0, 0),
+    angerVein: k(0, 0),
     neck: k(0, 0),
+    neckShadow: k(0, 0),
   };
 }
 
@@ -160,7 +226,17 @@ export function neutralBodyMap(): BodyKeyMap {
     armLeft: k(0, 0, 1, 1, 0, 'top-left'),
     legs: k(0, 0, 1, 1, 0, 'top-center'),
     neckBody: k(0, 0, 1, 1, 0, 'bottom-center'),
+    shirtBack: k(0, 0, 1, 1, 0, 'bottom-center'),
+    cloak: k(0, 0, 1, 1, 0, 'top-center'),
   };
+}
+
+function fillHeadMap(overrides: Partial<HeadKeyMap>): HeadKeyMap {
+  return { ...neutralHeadMap(), ...overrides };
+}
+
+function fillBodyMap(overrides: Partial<BodyKeyMap>): BodyKeyMap {
+  return { ...neutralBodyMap(), ...overrides };
 }
 
 export function createNeutralPoseProfile(name = 'Perfil Flexible Base'): RigPoseProfile {
@@ -195,7 +271,7 @@ export const DEFAULT_POSE_PROFILE: RigPoseProfile = {
   updatedAt: new Date().toISOString(),
   head3qYaw: {
     // +1: personaje gira ligeramente hacia su propia izquierda (abriendo 3/4 hacia el centro, manteniendo lectura 3/4)
-    plus1: {
+    plus1: fillHeadMap({
       backHair: k(
         -9,
         0,
@@ -339,9 +415,9 @@ export const DEFAULT_POSE_PROFILE: RigPoseProfile = {
         0.5,
         'Desplazamiento mínimo de pivote cervical.'
       ),
-    },
+    }),
     // -1: personaje gira hacia su propia derecha (cerrando 3/4 hacia perfil)
-    minus1: {
+    minus1: fillHeadMap({
       backHair: k(
         11,
         0,
@@ -475,11 +551,11 @@ export const DEFAULT_POSE_PROFILE: RigPoseProfile = {
         'Ceja cercana acompaña la frente.'
       ),
       neck: k(-1.5, 0, 1, 1, 0, 'bottom-center', 'linear', 0.5, ''),
-    },
+    }),
   },
   head3qPitch: {
     // -1: mirar arriba
-    minus1: {
+    minus1: fillHeadMap({
       backHair: k(0, 6, 1, 0.98, 0, 'top-center', 'smoothstep', 0.5, 'Cabello trasero baja en contramovimiento al inclinar arriba.'),
       farEar: k(0, 5, 1, 0.97, 0, 'middle-center', 'smoothstep', 0.5, 'Orejas descienden ligeramente cuando la barbilla sube.'),
       headBase: k(0, -3, 1, 0.975, 0, 'bottom-center', 'smoothstep', 0.5, 'Base craneal se acorta verticalmente desde la nuca.'),
@@ -493,9 +569,9 @@ export const DEFAULT_POSE_PROFILE: RigPoseProfile = {
       farBrow: k(0, -15, 1, 0.95, 0, 'top-center', 'smoothstep', 0.5, ''),
       nearBrow: k(0, -15, 1, 0.95, 0, 'top-center', 'smoothstep', 0.5, ''),
       neck: k(0, -3, 1, 1, 0, 'bottom-center', 'linear', 0.5, ''),
-    },
+    }),
     // +1: mirar abajo
-    plus1: {
+    plus1: fillHeadMap({
       backHair: k(0, -6, 1, 0.98, 0, 'bottom-center', 'smoothstep', 0.5, 'Cabello trasero sube al bajar el rostro.'),
       farEar: k(0, -4, 1, 0.97, 0, 'middle-center', 'smoothstep', 0.5, ''),
       headBase: k(0, 3, 1, 0.98, 0, 'top-center', 'smoothstep', 0.5, ''),
@@ -509,17 +585,17 @@ export const DEFAULT_POSE_PROFILE: RigPoseProfile = {
       farBrow: k(0, 12, 1, 0.96, 0, 'bottom-center', 'smoothstep', 0.5, ''),
       nearBrow: k(0, 12, 1, 0.96, 0, 'bottom-center', 'smoothstep', 0.5, ''),
       neck: k(0, 4, 1, 0.98, 0, 'bottom-center', 'linear', 0.5, ''),
-    },
+    }),
   },
   headFrontYaw: {
-    // Vista Frontal "0": giro corto simétrico
-    plus1: {
+    // Vista Frontal "0": giro corto simétrico (eje izq/der invertido entre +1 y -1)
+    plus1: fillHeadMap({
       backHair: k(-6, 0, 0.98, 1, 0, 'middle-right', 'smoothstep', 0.5, 'Cabello trasero en contramovimiento leve.'),
-      farEar: k(-4, 0, 0.88, 1, 0, 'middle-right', 'smoothstep', 0.5, 'Oreja del lado hacia donde gira se comprime.'),
+      farEar: k(-4, 0, 1.0, 1, 0, 'middle-right', 'smoothstep', 0.5, 'Oreja visible acompaña el contramovimiento de la cabeza.'),
       headBase: k(2, 0, 0.98, 1, 0, 'middle-left', 'smoothstep', 0.5, ''),
       frontHair: k(7, 0, 0.98, 1, 1.2, 'middle-left', 'smoothstep', 0.5, ''),
       middleLock: k(11, 0, 0.97, 1, 0.8, 'middle-left', 'smoothstep', 0.5, ''),
-      nearEar: k(4, 0, 0.94, 1, 0, 'middle-left', 'smoothstep', 0.5, ''),
+      nearEar: k(-6, 0, 0.78, 1, 0, 'middle-left', 'smoothstep', 0.5, 'Oreja del lado hacia donde gira se oculta y comprime detrás de la mejilla.'),
       faceGroup: k(11, 0, 0.97, 1, 0, 'middle-left', 'smoothstep', 0.5, ''),
       nose: k(14, 0, 1, 1, 0, 'middle-center', 'smoothstep', 0.5, ''),
       farEye: k(10, 0, 1.03, 1, 0, 'middle-right', 'smoothstep', 0.5, ''),
@@ -527,14 +603,14 @@ export const DEFAULT_POSE_PROFILE: RigPoseProfile = {
       farBrow: k(10, 0, 1.02, 1, 0, 'middle-right', 'smoothstep', 0.5, ''),
       nearBrow: k(11, 0, 0.9, 1, 0, 'middle-left', 'smoothstep', 0.5, ''),
       neck: k(1, 0, 1, 1, 0, 'bottom-center', 'linear', 0.5, ''),
-    },
-    minus1: {
+    }),
+    minus1: fillHeadMap({
       backHair: k(6, 0, 0.98, 1, 0, 'middle-left', 'smoothstep', 0.5, 'Simétrico hacia el lado contrario.'),
-      farEar: k(-4, 0, 0.94, 1, 0, 'middle-right', 'smoothstep', 0.5, ''),
+      farEar: k(6, 0, 0.78, 1, 0, 'middle-right', 'smoothstep', 0.5, 'Oreja del lado hacia donde gira se oculta y comprime detrás de la mejilla.'),
       headBase: k(-2, 0, 0.98, 1, 0, 'middle-right', 'smoothstep', 0.5, ''),
       frontHair: k(-7, 0, 0.98, 1, -1.2, 'middle-right', 'smoothstep', 0.5, ''),
       middleLock: k(-11, 0, 0.97, 1, -0.8, 'middle-right', 'smoothstep', 0.5, ''),
-      nearEar: k(4, 0, 0.88, 1, 0, 'middle-left', 'smoothstep', 0.5, ''),
+      nearEar: k(4, 0, 1.0, 1, 0, 'middle-left', 'smoothstep', 0.5, 'Oreja visible acompaña el contramovimiento de la cabeza.'),
       faceGroup: k(-11, 0, 0.97, 1, 0, 'middle-right', 'smoothstep', 0.5, ''),
       nose: k(-14, 0, 1, 1, 0, 'middle-center', 'smoothstep', 0.5, ''),
       farEye: k(-11, 0, 0.88, 1, 0, 'middle-right', 'smoothstep', 0.5, ''),
@@ -542,10 +618,10 @@ export const DEFAULT_POSE_PROFILE: RigPoseProfile = {
       farBrow: k(-11, 0, 0.9, 1, 0, 'middle-right', 'smoothstep', 0.5, ''),
       nearBrow: k(-10, 0, 1.02, 1, 0, 'middle-left', 'smoothstep', 0.5, ''),
       neck: k(-1, 0, 1, 1, 0, 'bottom-center', 'linear', 0.5, ''),
-    },
+    }),
   },
   headFrontPitch: {
-    minus1: {
+    minus1: fillHeadMap({
       backHair: k(0, 6, 1, 0.98, 0, 'top-center', 'smoothstep', 0.5, ''),
       farEar: k(0, 4, 1, 0.97, 0, 'middle-center', 'smoothstep', 0.5, ''),
       headBase: k(0, -2, 1, 0.98, 0, 'bottom-center', 'smoothstep', 0.5, ''),
@@ -559,8 +635,8 @@ export const DEFAULT_POSE_PROFILE: RigPoseProfile = {
       farBrow: k(0, -14, 1, 0.95, 0, 'top-center', 'smoothstep', 0.5, ''),
       nearBrow: k(0, -14, 1, 0.95, 0, 'top-center', 'smoothstep', 0.5, ''),
       neck: k(0, -2, 1, 1, 0, 'bottom-center', 'linear', 0.5, ''),
-    },
-    plus1: {
+    }),
+    plus1: fillHeadMap({
       backHair: k(0, -5, 1, 0.98, 0, 'bottom-center', 'smoothstep', 0.5, ''),
       farEar: k(0, -4, 1, 0.97, 0, 'middle-center', 'smoothstep', 0.5, ''),
       headBase: k(0, 2, 1, 0.98, 0, 'top-center', 'smoothstep', 0.5, ''),
@@ -574,25 +650,25 @@ export const DEFAULT_POSE_PROFILE: RigPoseProfile = {
       farBrow: k(0, 11, 1, 0.96, 0, 'bottom-center', 'smoothstep', 0.5, ''),
       nearBrow: k(0, 11, 1, 0.96, 0, 'bottom-center', 'smoothstep', 0.5, ''),
       neck: k(0, 3, 1, 0.98, 0, 'bottom-center', 'linear', 0.5, ''),
-    },
+    }),
   },
   bodyPose: {
-    minus1: {
+    minus1: fillBodyMap({
       torso: k(-8, 2, 0.95, 1, -2.5, 'bottom-center', 'smoothstep', 0.5, 'Torso gira ligeramente a su derecha y se comprime desde la cadera.'),
       torsoShadow: k(-28, 0, 1, 1, 0, 'middle-center', 'smoothstep', 0.5, 'Sombra corporal acompaña el giro hacia la derecha del personaje.'),
       armRight: k(12, 2, 0.93, 1, -2, 'top-right', 'smoothstep', 0.5, 'Hombro derecho retrocede hacia atrás en profundidad.'),
       armLeft: k(-10, -1, 1.02, 1, 1.5, 'top-left', 'smoothstep', 0.5, 'Hombro izquierdo avanza hacia cámara.'),
       legs: k(-3, 0, 0.98, 1, 0, 'top-center', 'smoothstep', 0.5, 'Base de cadera estable.'),
       neckBody: k(-4, 1, 0.98, 1, -1.2, 'bottom-center', 'smoothstep', 0.5, ''),
-    },
-    plus1: {
+    }),
+    plus1: fillBodyMap({
       torso: k(8, 2, 0.95, 1, 2.5, 'bottom-center', 'smoothstep', 0.5, 'Torso gira ligeramente a su izquierda abriendo hombros.'),
       torsoShadow: k(28, 0, 1, 1, 0, 'middle-center', 'smoothstep', 0.5, 'Sombra del torso se desplaza acompañando el volumen del pecho.'),
       armRight: k(-10, -1, 1.02, 1, -1.5, 'top-right', 'smoothstep', 0.5, 'Hombro derecho avanza ligeramente.'),
       armLeft: k(12, 2, 0.93, 1, 2, 'top-left', 'smoothstep', 0.5, 'Hombro izquierdo retrocede y comprime desde la axila.'),
       legs: k(3, 0, 0.98, 1, 0, 'top-center', 'smoothstep', 0.5, ''),
       neckBody: k(4, 1, 0.98, 1, 1.2, 'bottom-center', 'smoothstep', 0.5, ''),
-    },
+    }),
     torsoShadowBaseQ3: -80,
     torsoShadowBaseFr: 0,
     neckFollowHeadPos: 0.25,

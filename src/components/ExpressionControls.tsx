@@ -1,6 +1,19 @@
 import { BookmarkPlus, ExternalLink } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { formatMouthLabel, RIG_CONSTANTS } from '../rig/defaultProfiles';
+import {
+  BODY_POSE_CATEGORY_LABEL,
+  bodyPoseToExpressionPatch,
+  describeArmRuleShort,
+  filterArmPosesForView,
+  formatArmPoseLabelClean,
+  getArmPerspectiveRole,
+  isSplitArmPose,
+  resolveArmEffectiveRule,
+  resolveBodyPoseForView,
+  resolveBodyPosesForRig,
+  resolveSplitArmPoseId,
+} from '../rig/armResolver';
+import { formatMouthLabel, HEAD_ANGLE_LABELS, RIG_CONSTANTS } from '../rig/defaultProfiles';
 import {
   captureExpressionAsGesture,
   GESTURE_CATEGORIES,
@@ -14,6 +27,8 @@ import {
 } from '../rig/sceneDirector';
 import type {
   ArmPoseCode,
+  BodyPoseCategory,
+  BodyPosePreset,
   BrowState,
   ExpressionState,
   EyeState,
@@ -32,6 +47,7 @@ interface ExpressionControlsProps {
   onChange: (patch: Partial<ExpressionState>) => void;
   onApplyPreset: (patch: Partial<ExpressionState>) => void;
   onSaveToLibrary: (item: GestureAction) => void;
+  onSaveBodyPose?: (pose: BodyPosePreset) => void;
   onOpenShowcase: () => void;
   onRandomize: () => void;
   onResetExpression: () => void;
@@ -53,6 +69,7 @@ export function ExpressionControls({
   onChange,
   onApplyPreset,
   onSaveToLibrary,
+  onSaveBodyPose,
   onOpenShowcase,
   onRandomize,
   onResetExpression,
@@ -68,6 +85,12 @@ export function ExpressionControls({
   const [saveDesc, setSaveDesc] = useState('');
   const [overwriteId, setOverwriteId] = useState<string>('');
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const [showBodyPoseSaver, setShowBodyPoseSaver] = useState(false);
+  const [bodyPoseName, setBodyPoseName] = useState('');
+  const [bodyPoseCat, setBodyPoseCat] = useState<BodyPoseCategory>('confident');
+  const [bodyPoseHint, setBodyPoseHint] = useState('');
+  const [bodyPoseSavedMsg, setBodyPoseSavedMsg] = useState<string | null>(null);
+  const [selectedBodyPoseId, setSelectedBodyPoseId] = useState<string>('pose_idle_neutral');
 
   const activeCategories = useMemo(() => {
     const present = new Set(expressionLibrary.map((g) => g.category));
@@ -112,21 +135,65 @@ export function ExpressionControls({
     setTimeout(() => setSavedNotice(null), 3200);
   };
 
-  const rightArmOptions =
-    caps.armPosesRight.length > 0
-      ? caps.armPosesRight.map((a) => ({
-          id: a.id,
-          label: `${a.pass === 'Behind' ? 'Detrás' : 'Delante'} · ${a.label}${a.isExtra ? ' (PSD)' : ''}`,
-        }))
-      : RIG_CONSTANTS.armOptions.map(([id, label]) => ({ id, label }));
+  const roleR = getArmPerspectiveRole(expr.ang, 'Right');
+  const roleL = getArmPerspectiveRole(expr.ang, 'Left');
 
-  const leftArmOptions =
-    caps.armPosesLeft.length > 0
-      ? caps.armPosesLeft.map((a) => ({
-          id: a.id,
-          label: `${a.pass === 'Behind' ? 'Detrás' : 'Delante'} · ${a.label}${a.isExtra ? ' (PSD)' : ''}`,
-        }))
-      : RIG_CONSTANTS.armOptions.map(([id, label]) => ({ id, label }));
+  const formatArmOptionLabel = (a: (typeof caps.armPosesRight)[number]) =>
+    `${a.pass === 'Behind' ? 'Detrás (Under)' : 'Delante (Over)'} · ${formatArmPoseLabelClean(a)}`;
+
+  const rightArmList = filterArmPosesForView(caps, 'Right', expr.ang);
+  const leftArmList = filterArmPosesForView(caps, 'Left', expr.ang);
+
+  const renderArmOptions = (
+    list: typeof caps.armPosesRight,
+    passFilter: 'Behind' | 'Front' | null
+  ) => {
+    if (list.length === 0) {
+      return RIG_CONSTANTS.armOptions.map(([id, label]) => (
+        <option key={id} value={id}>
+          {label}
+        </option>
+      ));
+    }
+    if (passFilter) {
+      return list.map((a) => (
+        <option key={a.id} value={a.id}>
+          {formatArmPoseLabelClean(a)}
+        </option>
+      ));
+    }
+    const underList = list.filter((a) => a.pass === 'Behind');
+    const overList = list.filter((a) => a.pass === 'Front');
+    return (
+      <>
+        {underList.length > 0 && (
+          <optgroup label="Detrás del torso (Under)">
+            {underList.map((a) => (
+              <option key={a.id} value={a.id}>
+                {formatArmPoseLabelClean(a)}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {overList.length > 0 && (
+          <optgroup label="Delante del torso (Over · Apoyo)">
+            {overList.map((a) => (
+              <option key={a.id} value={a.id}>
+                {formatArmPoseLabelClean(a)}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        {underList.length === 0 &&
+          overList.length === 0 &&
+          list.map((a) => (
+            <option key={a.id} value={a.id}>
+              {formatArmOptionLabel(a)}
+            </option>
+          ))}
+      </>
+    );
+  };
 
   const showArmsSection =
     caps.armPosesRight.length > 0 ||
@@ -138,158 +205,390 @@ export function ExpressionControls({
     caps.availableHeadSlots.includes('backHair');
 
   if (mode === 'bodyPhysics') {
+    const bodyPoses = resolveBodyPosesForRig(bundle.rigDefinition, caps);
+    const activeBodyPose =
+      bodyPoses.find((bp) => bp.id === selectedBodyPoseId) ||
+      bodyPoses.find((bp) => {
+        const rv = resolveBodyPoseForView(bp, expr.ang);
+        return rv.armR === expr.armR && rv.armL === expr.armL;
+      }) ||
+      bodyPoses[0];
+
+    const armInfoR = caps.armPosesRight.find((a) => a.id === expr.armR);
+    const armInfoL = caps.armPosesLeft.find((a) => a.id === expr.armL);
+    const isBackView = expr.ang === 'back34' || expr.ang === 'back0';
+    const ruleR = resolveArmEffectiveRule(
+      bundle.rigDefinition,
+      expr.ang,
+      expr.armR,
+      armInfoR?.forearmPath,
+      armInfoR?.pass || 'Front',
+      isBackView,
+      false,
+      armInfoR?.upperArmPath
+    );
+    const ruleL = resolveArmEffectiveRule(
+      bundle.rigDefinition,
+      expr.ang,
+      expr.armL,
+      armInfoL?.forearmPath,
+      armInfoL?.pass || 'Front',
+      isBackView,
+      false,
+      armInfoL?.upperArmPath
+    );
+
+    const buildCurrentViewOverride = () => ({
+      armR: expr.armR,
+      armL: expr.armL,
+      forearmRotR: expr.forearmRotR,
+      forearmRotL: expr.forearmRotL,
+      ...(caps.handsRight.length > 0 ? { handR: expr.handR } : {}),
+      ...(caps.handsLeft.length > 0 ? { handL: expr.handL } : {}),
+      bodyTurn: expr.bodyTurn,
+      bodyDy: expr.bodyDy,
+      bodySquashX: expr.bodySquashX,
+      bodySquashY: expr.bodySquashY,
+      legsMode: expr.legsMode,
+    });
+
+    const handleUpdateActiveBodyPoseForView = () => {
+      if (!onSaveBodyPose || !activeBodyPose) return;
+      const viewOverride = buildCurrentViewOverride();
+      const updatedPose: BodyPosePreset = {
+        ...activeBodyPose,
+        byView: {
+          ...(activeBodyPose.byView || {}),
+          [expr.ang]: viewOverride,
+        },
+        ...(activeBodyPose.allowedViews.includes(expr.ang)
+          ? {}
+          : { allowedViews: [...activeBodyPose.allowedViews, expr.ang] }),
+      };
+      onSaveBodyPose(updatedPose);
+      setBodyPoseSavedMsg(
+        `«${activeBodyPose.name}» actualizada solo para ${HEAD_ANGLE_LABELS[expr.ang]}.`
+      );
+      setTimeout(() => setBodyPoseSavedMsg(null), 3000);
+    };
+
+    const handleSaveNewBodyPose = () => {
+      if (!onSaveBodyPose) return;
+      const cleanName = bodyPoseName.trim() || `Postura ${bodyPoses.length + 1}`;
+      const viewOverride = buildCurrentViewOverride();
+      const newPose: BodyPosePreset = {
+        id: `pose_custom_${Date.now()}`,
+        name: cleanName,
+        category: bodyPoseCat,
+        isBuiltIn: false,
+        armR: expr.armR,
+        armL: expr.armL,
+        forearmRotR: expr.forearmRotR,
+        forearmRotL: expr.forearmRotL,
+        ...(caps.handsRight.length > 0 ? { handR: expr.handR } : {}),
+        ...(caps.handsLeft.length > 0 ? { handL: expr.handL } : {}),
+        bodyTurn: expr.bodyTurn,
+        bodyDy: expr.bodyDy,
+        bodySquashX: expr.bodySquashX,
+        bodySquashY: expr.bodySquashY,
+        legsMode: expr.legsMode,
+        byView: {
+          [expr.ang]: viewOverride,
+        },
+        allowedViews:
+          bundle.capabilities.detectedViews && bundle.capabilities.detectedViews.length > 0
+            ? bundle.capabilities.detectedViews
+            : [expr.ang],
+        aiUsageHint:
+          bodyPoseHint.trim() ||
+          `Postura corporal "${cleanName}" configurada en Estudio (${HEAD_ANGLE_LABELS[expr.ang]}).`,
+      };
+      onSaveBodyPose(newPose);
+      setSelectedBodyPoseId(newPose.id);
+      setShowBodyPoseSaver(false);
+      setBodyPoseName('');
+      setBodyPoseHint('');
+      setBodyPoseSavedMsg(`Postura "${cleanName}" creada para ${HEAD_ANGLE_LABELS[expr.ang]}.`);
+      setTimeout(() => setBodyPoseSavedMsg(null), 3000);
+    };
+
+    const armBlocks: Array<{
+      side: 'Right' | 'Left';
+      role: typeof roleR;
+      list: typeof rightArmList;
+      code: ArmPoseCode;
+      rule: typeof ruleR;
+      hasSplit: boolean;
+      hands: string[];
+      forearmRot: number;
+      handValue: string | undefined;
+    }> = [
+      {
+        side: 'Right',
+        role: roleR,
+        list: rightArmList,
+        code: expr.armR,
+        rule: ruleR,
+        hasSplit: caps.hasSplitArmsRight,
+        hands: caps.handsRight,
+        forearmRot: expr.forearmRotR ?? 0,
+        handValue: expr.handR,
+      },
+      {
+        side: 'Left',
+        role: roleL,
+        list: leftArmList,
+        code: expr.armL,
+        rule: ruleL,
+        hasSplit: caps.hasSplitArmsLeft,
+        hands: caps.handsLeft,
+        forearmRot: expr.forearmRotL ?? 0,
+        handValue: expr.handL,
+      },
+    ];
+
+    // En 3/4 y back34 mostrar primero Brazo Cercano (Over) para mayor claridad
+    const orderedArmBlocks =
+      expr.ang === 'q3' || expr.ang === 'back34'
+        ? [...armBlocks].sort((a, b) => (a.role.role === 'near' ? -1 : b.role.role === 'near' ? 1 : 0))
+        : armBlocks;
+
     return (
       <div className="space-y-4">
-        {/* Arms */}
+        {/* Editable Per-View Body Pose Presets */}
+        {showArmsSection && (
+          <div className="space-y-2 pb-3 border-b border-slate-800/80">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-xs font-medium text-slate-200 truncate">
+                  Poses Corporales Base
+                </span>
+                <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-500/35 text-[9px] font-mono text-blue-300 shrink-0">
+                  {HEAD_ANGLE_LABELS[expr.ang]}
+                </span>
+              </div>
+              {onSaveBodyPose && !hideLibrarySaver && (
+                <button
+                  type="button"
+                  onClick={() => setShowBodyPoseSaver((v) => !v)}
+                  className="text-[11px] text-blue-300 hover:text-blue-200 cursor-pointer whitespace-nowrap"
+                >
+                  {showBodyPoseSaver ? 'Cerrar' : '+ Nueva'}
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {bodyPoses.map((bp) => {
+                const isSelected = activeBodyPose?.id === bp.id;
+                const hasViewEdit = Boolean(bp.byView?.[expr.ang]);
+                return (
+                  <button
+                    key={bp.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedBodyPoseId(bp.id);
+                      onApplyPreset(
+                        bodyPoseToExpressionPatch(bp, caps, bundle.rigDefinition, expr.ang)
+                      );
+                    }}
+                    title={bp.aiUsageHint}
+                    className={`px-2 py-1.5 text-left rounded border text-[11px] transition-colors cursor-pointer flex items-center justify-between gap-1 ${
+                      isSelected
+                        ? 'border-blue-500/70 bg-blue-600/20 text-blue-100 font-medium'
+                        : 'border-slate-800 bg-[#0F172A] hover:bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <span className="truncate">{bp.name}</span>
+                    {hasViewEdit && (
+                      <span
+                        title={`Editada en ${HEAD_ANGLE_LABELS[expr.ang]}`}
+                        className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            {onSaveBodyPose && !hideLibrarySaver && activeBodyPose && (
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={handleUpdateActiveBodyPoseForView}
+                  className="flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/85 hover:bg-blue-500 text-white transition-colors cursor-pointer truncate"
+                >
+                  Guardar cambios en «{activeBodyPose.name}» ({HEAD_ANGLE_LABELS[expr.ang]})
+                </button>
+              </div>
+            )}
+
+            {bodyPoseSavedMsg && (
+              <div className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded px-2 py-1">
+                {bodyPoseSavedMsg}
+              </div>
+            )}
+
+            {showBodyPoseSaver && onSaveBodyPose && (
+              <div className="p-2.5 rounded-lg bg-[#0F172A] border border-slate-700/80 space-y-2">
+                <input
+                  type="text"
+                  value={bodyPoseName}
+                  onChange={(e) => setBodyPoseName(e.target.value)}
+                  placeholder="Nombre (ej. Brazos en cintura altivo)"
+                  className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <select
+                    value={bodyPoseCat}
+                    onChange={(e) => setBodyPoseCat(e.target.value as BodyPoseCategory)}
+                    className="px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                  >
+                    {(Object.keys(BODY_POSE_CATEGORY_LABEL) as BodyPoseCategory[]).map((c) => (
+                      <option key={c} value={c}>
+                        {BODY_POSE_CATEGORY_LABEL[c]}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={handleSaveNewBodyPose}
+                    className="px-2 py-1 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                  >
+                    Crear Pose
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={bodyPoseHint}
+                  onChange={(e) => setBodyPoseHint(e.target.value)}
+                  placeholder="Cuándo usarla (nota para Escenas / IA)…"
+                  className="w-full px-2 py-1 text-[11px] bg-[#141C2B] border border-slate-700 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Arms (Perspective-aware: Near/Far in 3/4, Under/Over grouped in Frontal 0) */}
         {(showArmsSection || showLegsOption) && (
           <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
-            <div className="text-xs font-medium text-slate-200">Brazos y Capas de Profundidad</div>
-            <div className="space-y-2">
-              {(caps.armPosesRight.length > 0 || bundle.rigDefinition.rigMode === 'aren_legacy') && (
-                <label className="block space-y-1">
-                  <span className="text-[11px] text-slate-400">Brazo Derecho (personaje)</span>
-                  <select
-                    value={expr.armR}
-                    onChange={(e) => onChange({ armR: e.target.value as ArmPoseCode })}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
-                  >
-                    {rightArmOptions.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-200">Brazos y Codos</span>
+              <span className="text-[10px] text-slate-400">
+                {expr.ang === 'q3' || expr.ang === 'back34'
+                  ? 'Por cercanía a cámara'
+                  : 'Under = detrás · Over = apoyo'}
+              </span>
+            </div>
 
-              {(caps.hasSplitArmsRight || caps.handsRight.length > 0) && (
-                <div className="pl-2.5 border-l border-blue-500/40 space-y-2 py-1">
-                  {caps.hasSplitArmsRight && (
+            <div className="space-y-2.5">
+              {orderedArmBlocks.map((arm) => {
+                const showThisArm =
+                  arm.list.length > 0 || bundle.rigDefinition.rigMode === 'aren_legacy';
+                if (!showThisArm) return null;
+                const isRight = arm.side === 'Right';
+                return (
+                  <div key={arm.side} className="space-y-1.5">
                     <label className="block space-y-1">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-slate-300">Codo Derecho (Antebrazo)</span>
-                        <span className="font-mono tabular-nums text-blue-300">
-                          {expr.forearmRotR ?? 0}°
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-300 font-medium truncate">
+                          {arm.role.label}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-mono truncate">
+                          {arm.role.passFilter
+                            ? arm.role.hint
+                            : describeArmRuleShort(arm.rule)}
                         </span>
                       </div>
-                      <input
-                        type="range"
-                        min={-110}
-                        max={110}
-                        step={1}
-                        value={expr.forearmRotR ?? 0}
-                        onChange={(e) =>
-                          onChange({
-                            armR: 'split:Front',
-                            forearmRotR: parseFloat(e.target.value),
-                          })
-                        }
-                        className="studio-slider"
-                      />
-                    </label>
-                  )}
-                  {caps.handsRight.length > 0 && (
-                    <label className="block space-y-1">
-                      <span className="text-[11px] text-slate-400">Mano Derecha (PSD)</span>
                       <select
-                        value={
-                          expr.armR === 'split:Front'
-                            ? expr.handR || caps.handsRight[0]
-                            : expr.handR || ''
-                        }
+                        value={arm.code}
                         onChange={(e) =>
-                          onChange({
-                            handR: e.target.value || undefined,
-                          })
+                          onChange(
+                            isRight
+                              ? { armR: e.target.value as ArmPoseCode }
+                              : { armL: e.target.value as ArmPoseCode }
+                          )
                         }
-                        className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                        className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
                       >
-                        {expr.armR !== 'split:Front' && (
-                          <option value="">Integrada en dibujo de brazo</option>
-                        )}
-                        {caps.handsRight.map((h) => (
-                          <option key={h} value={h}>
-                            {h}
-                          </option>
-                        ))}
+                        {renderArmOptions(arm.list, arm.role.passFilter)}
                       </select>
                     </label>
-                  )}
-                </div>
-              )}
 
-              {(caps.armPosesLeft.length > 0 || bundle.rigDefinition.rigMode === 'aren_legacy') && (
-                <label className="block space-y-1">
-                  <span className="text-[11px] text-slate-400">Brazo Izquierdo (personaje)</span>
-                  <select
-                    value={expr.armL}
-                    onChange={(e) => onChange({ armL: e.target.value as ArmPoseCode })}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
-                  >
-                    {leftArmOptions.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-
-              {(caps.hasSplitArmsLeft || caps.handsLeft.length > 0) && (
-                <div className="pl-2.5 border-l border-blue-500/40 space-y-2 py-1">
-                  {caps.hasSplitArmsLeft && (
-                    <label className="block space-y-1">
-                      <div className="flex justify-between text-[11px]">
-                        <span className="text-slate-300">Codo Izquierdo (Antebrazo)</span>
-                        <span className="font-mono tabular-nums text-blue-300">
-                          {expr.forearmRotL ?? 0}°
-                        </span>
+                    {(arm.hasSplit || arm.hands.length > 0) && (
+                      <div className="p-2 rounded border border-slate-800 bg-[#0F172A]/60 space-y-2">
+                        {arm.hasSplit && (
+                          <label className="block space-y-1">
+                            <div className="flex justify-between text-[11px]">
+                              <span className="text-slate-300">
+                                Codo {arm.role.role === 'near' ? 'Cercano' : arm.role.role === 'far' ? 'Lejano' : isRight ? 'Derecho' : 'Izquierdo'}
+                              </span>
+                              <span className="font-mono tabular-nums text-blue-300">
+                                {arm.forearmRot}°
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={arm.rule.forearmRotMinDeg ?? -90}
+                              max={arm.rule.forearmRotMaxDeg ?? 90}
+                              step={1}
+                              value={arm.forearmRot}
+                              onChange={(e) => {
+                                const splitId =
+                                  resolveSplitArmPoseId(
+                                    caps,
+                                    arm.side,
+                                    arm.code,
+                                    arm.role.passFilter || 'Front'
+                                  ) || arm.code;
+                                const val = parseFloat(e.target.value);
+                                onChange(
+                                  isRight
+                                    ? { armR: splitId, forearmRotR: val }
+                                    : { armL: splitId, forearmRotL: val }
+                                );
+                              }}
+                              className="studio-slider"
+                            />
+                          </label>
+                        )}
+                        {arm.hands.length > 0 && (
+                          <label className="block space-y-1">
+                            <span className="text-[11px] text-slate-400">
+                              Mano {isRight ? 'Derecha' : 'Izquierda'} (PSD)
+                            </span>
+                            <select
+                              value={
+                                isSplitArmPose(caps, arm.side, arm.code)
+                                  ? arm.handValue || arm.hands[0]
+                                  : arm.handValue || ''
+                              }
+                              onChange={(e) =>
+                                onChange(
+                                  isRight
+                                    ? { handR: e.target.value || undefined }
+                                    : { handL: e.target.value || undefined }
+                                )
+                              }
+                              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                            >
+                              {!isSplitArmPose(caps, arm.side, arm.code) && (
+                                <option value="">Integrada en dibujo de brazo</option>
+                              )}
+                              {arm.hands.map((h) => (
+                                <option key={h} value={h}>
+                                  {h}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
                       </div>
-                      <input
-                        type="range"
-                        min={-110}
-                        max={110}
-                        step={1}
-                        value={expr.forearmRotL ?? 0}
-                        onChange={(e) =>
-                          onChange({
-                            armL: 'split:Front',
-                            forearmRotL: parseFloat(e.target.value),
-                          })
-                        }
-                        className="studio-slider"
-                      />
-                    </label>
-                  )}
-                  {caps.handsLeft.length > 0 && (
-                    <label className="block space-y-1">
-                      <span className="text-[11px] text-slate-400">Mano Izquierda (PSD)</span>
-                      <select
-                        value={
-                          expr.armL === 'split:Front'
-                            ? expr.handL || caps.handsLeft[0]
-                            : expr.handL || ''
-                        }
-                        onChange={(e) =>
-                          onChange({
-                            handL: e.target.value || undefined,
-                          })
-                        }
-                        className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-                      >
-                        {expr.armL !== 'split:Front' && (
-                          <option value="">Integrada en dibujo de brazo</option>
-                        )}
-                        {caps.handsLeft.map((h) => (
-                          <option key={h} value={h}>
-                            {h}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  )}
-                </div>
-              )}
+                    )}
+                  </div>
+                );
+              })}
 
               {showLegsOption && (
                 <div className="space-y-1 pt-1">

@@ -1,5 +1,11 @@
+import {
+  resolveArmPoseForIntent,
+  resolveBrowForBundle,
+  resolveEyeForBundle,
+  resolveRestMouthForBundle,
+} from './armResolver';
 import { DEFAULT_EXPRESSION } from './defaultProfiles';
-import type { BrowState, ExpressionState, EyeState, HeadAngle, MouthChartId } from '../types/rig';
+import type { BrowState, ExpressionState, EyeState, HeadAngle, MouthChartId, RigCapabilities } from '../types/rig';
 
 export interface PhonemeSegment {
   v: string; // 'A'..'H' | 'X'
@@ -257,6 +263,7 @@ export function buildLipSyncFrameState(params: {
   bobs: number[];
   enableBlink: boolean;
   enableBob: boolean;
+  capabilities?: RigCapabilities;
 }): {
   expr: ExpressionState;
   activeSegIndex: number;
@@ -278,20 +285,29 @@ export function buildLipSyncFrameState(params: {
     bobs,
     enableBlink,
     enableBob,
+    capabilities,
   } = params;
+
+  const resolvedRest = capabilities
+    ? resolveRestMouthForBundle(capabilities, rest)
+    : rest;
+  const resolvedSet: MouthChartId =
+    capabilities && capabilities.mouthCharts.length > 0 && !capabilities.mouthCharts.includes(set)
+      ? capabilities.mouthCharts[0]
+      : set;
 
   const expr: ExpressionState = {
     ...DEFAULT_EXPRESSION,
     ang,
-    armR: ang === 'fr' ? 'B.rest' : 'B.point',
-    armL: ang === 'fr' ? 'B.rest' : 'F.palm',
-    eyeR: mood.eye[0],
-    eyeL: mood.eye[1],
-    browR: mood.brow[0],
-    browL: mood.brow[1],
+    armR: resolveArmPoseForIntent(capabilities, 'Right', ang === 'fr' ? 'rest' : 'point'),
+    armL: resolveArmPoseForIntent(capabilities, 'Left', ang === 'fr' ? 'rest' : 'palm'),
+    eyeR: capabilities ? resolveEyeForBundle(capabilities, mood.eye[0]) : mood.eye[0],
+    eyeL: capabilities ? resolveEyeForBundle(capabilities, mood.eye[1]) : mood.eye[1],
+    browR: capabilities ? resolveBrowForBundle(capabilities, mood.brow[0]) : mood.brow[0],
+    browL: capabilities ? resolveBrowForBundle(capabilities, mood.brow[1]) : mood.brow[1],
     browRy: mood.browY,
     browLy: mood.browY,
-    rest,
+    rest: resolvedRest,
   };
 
   let activeSegIndex = -1;
@@ -310,12 +326,20 @@ export function buildLipSyncFrameState(params: {
     expr.mouthMode = 'rest';
   } else {
     mouthLetter = remap[phoneme] || phoneme;
-    expr.mouthMode = set;
+    expr.mouthMode = resolvedSet;
     expr.letter = mouthLetter;
   }
 
   if (enableBlink) {
-    const seq: EyeState[] = ['Upper-Closed', 'Closed', 'Upper-Closed'];
+    const closedEye = capabilities
+      ? capabilities.closedEyeStates[0] || resolveEyeForBundle(capabilities, 'Closed')
+      : 'Closed';
+    const upperClosedEye = capabilities
+      ? capabilities.eyeStates.includes('Upper-Closed')
+        ? 'Upper-Closed'
+        : closedEye
+      : 'Upper-Closed';
+    const seq: EyeState[] = [upperClosedEye, closedEye, upperClosedEye];
     for (const bt of blinks) {
       const f = (tq - bt) * fps;
       if (f >= 0 && f < seq.length * hold) {

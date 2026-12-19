@@ -1,6 +1,13 @@
 import { Pause, Play, RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_EXPRESSION, formatMouthLabel, RIG_CONSTANTS } from '../rig/defaultProfiles';
+import {
+  getAvailableAnglesFromCapabilities,
+  resolveArmPoseForIntent,
+  resolveBrowForBundle,
+  resolveEyeForBundle,
+  resolveRestMouthForBundle,
+} from '../rig/armResolver';
+import { DEFAULT_EXPRESSION, formatMouthLabel, HEAD_ANGLE_LABELS, RIG_CONSTANTS } from '../rig/defaultProfiles';
 import {
   buildLipSyncFrameState,
   computeLipSyncTracks,
@@ -62,6 +69,7 @@ function ChartTile({
   useEffect(() => {
     const cv = cvRef.current;
     if (!cv) return;
+    const caps = bundle.capabilities;
     paintRigThumbnail(
       cv,
       bundle,
@@ -70,11 +78,13 @@ function ChartTile({
         ang,
         mouthMode: letter === 'X' ? 'rest' : set,
         letter: mappedLetter === 'X' ? 'A' : mappedLetter,
-        rest,
-        eyeR: moodEye[0],
-        eyeL: moodEye[1],
-        browR: moodBrow[0],
-        browL: moodBrow[1],
+        rest: resolveRestMouthForBundle(caps, rest),
+        eyeR: resolveEyeForBundle(caps, moodEye[0]),
+        eyeL: resolveEyeForBundle(caps, moodEye[1]),
+        browR: resolveBrowForBundle(caps, moodBrow[0]),
+        browL: resolveBrowForBundle(caps, moodBrow[1]),
+        armR: resolveArmPoseForIntent(caps, 'Right', ang === 'fr' ? 'rest' : 'point'),
+        armL: resolveArmPoseForIntent(caps, 'Left', ang === 'fr' ? 'rest' : 'palm'),
       },
       profile,
       cropBox,
@@ -176,11 +186,23 @@ export function MouthActionView({
     [segs, total]
   );
 
+  const availableAngles = useMemo(() => {
+    const all = getAvailableAnglesFromCapabilities(caps);
+    const faceViews = all.filter((a) => a === 'q3' || a === 'fr' || a === 'profile');
+    return faceViews.length > 0 ? faceViews : all;
+  }, [caps]);
+
+  useEffect(() => {
+    if (availableAngles.length > 0 && !availableAngles.includes(ang)) {
+      onChangeAngle(availableAngles[0]);
+    }
+  }, [availableAngles, ang, onChangeAngle]);
+
   const handleSelectMood = (id: string) => {
     const m = LIP_SYNC_MOODS.find((x) => x.id === id) || LIP_SYNC_MOODS[0];
     setMoodId(m.id);
-    setMouthSet(m.set);
-    setRestMouth(m.rest);
+    setMouthSet(caps.mouthCharts.includes(m.set) ? m.set : caps.mouthCharts[0] || m.set);
+    setRestMouth(resolveRestMouthForBundle(caps, m.rest));
     setRemap({ ...m.remap });
   };
 
@@ -229,8 +251,9 @@ export function MouthActionView({
         bobs,
         enableBlink,
         enableBob,
+        capabilities: bundle.capabilities,
       }),
-    [tq, hold, ang, mood, mouthSet, restMouth, remap, segs, blinks, bobs, enableBlink, enableBob]
+    [tq, hold, ang, mood, mouthSet, restMouth, remap, segs, blinks, bobs, enableBlink, enableBob, bundle.capabilities]
   );
 
   // Render Cara + Busto canvases
@@ -289,24 +312,18 @@ export function MouthActionView({
         </div>
 
         <div className="flex items-center gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
-          <button
-            type="button"
-            onClick={() => onChangeAngle('q3')}
-            className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer ${
-              ang === 'q3' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Vista 3/4
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeAngle('fr')}
-            className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer ${
-              ang === 'fr' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Vista Frontal 0
-          </button>
+          {availableAngles.map((angOpt) => (
+            <button
+              key={angOpt}
+              type="button"
+              onClick={() => onChangeAngle(angOpt)}
+              className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer ${
+                ang === angOpt ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              {HEAD_ANGLE_LABELS[angOpt]}
+            </button>
+          ))}
         </div>
       </div>
 

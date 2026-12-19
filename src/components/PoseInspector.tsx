@@ -1,4 +1,12 @@
-import { Copy, RotateCcw, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, Copy, RotateCcw, Sparkles } from 'lucide-react';
+import {
+  extractForearmRuleKey,
+  filterArmPosesForView,
+  formatArmPoseLabelClean,
+  getArmPerspectiveRole,
+  resolveForearmLinkRule,
+} from '../rig/armResolver';
 import {
   BODY_SLOT_META,
   getBodyPoseKeys,
@@ -9,18 +17,32 @@ import {
   k,
 } from '../rig/defaultProfiles';
 import { NEUTRAL_TRANSFORM } from '../rig/interpolation';
+import {
+  getAssignableParentOptions,
+  hasCustomParentOverride,
+  hasGlobalParentOverride,
+  hasViewParentOverride,
+  resolveEffectiveParentMap,
+} from '../rig/parentHierarchy';
 import type {
+  ArmForearmLinkRule,
+  ArmRigConfig,
   BodySlotId,
+  ExpressionState,
   HeadAngle,
   HeadSlotId,
+  HierarchyCompensationMode,
   InterpCurve,
   KeyExtreme,
   LayerKeyTransform,
   Pivot9,
   PoseAxis,
+  RigAssetBundle,
   RigCapabilities,
+  RigDefinition,
   RigPoseProfile,
   RigSlotId,
+  SlotParentRule,
 } from '../types/rig';
 import { Pivot9Selector } from './Pivot9Selector';
 
@@ -31,6 +53,10 @@ interface PoseInspectorProps {
   selectedSlot: RigSlotId;
   profile: RigPoseProfile;
   capabilities?: RigCapabilities;
+  rigDefinition?: RigDefinition;
+  bundle?: RigAssetBundle;
+  expr?: ExpressionState;
+  activeNodeKey?: string;
   onAxisChange: (axis: PoseAxis) => void;
   onExtremeChange: (extreme: KeyExtreme) => void;
   onSelectSlot: (slot: RigSlotId) => void;
@@ -40,6 +66,16 @@ interface PoseInspectorProps {
     slot: RigSlotId,
     patch: Partial<LayerKeyTransform>
   ) => void;
+  onUpdateParentRule?: (
+    slotId: RigSlotId,
+    rule: SlotParentRule | null,
+    scope?: 'global' | 'view'
+  ) => void;
+  onUpdateArmConfig?: (armRigConfig: ArmRigConfig) => void;
+  onChangeArmPose?: (side: 'Right' | 'Left', poseId: string) => void;
+  armEditTarget?: 'upper' | 'forearm';
+  onArmEditTargetChange?: (target: 'upper' | 'forearm') => void;
+  onUpdateHierarchyMode?: (mode: HierarchyCompensationMode) => void;
   onMirrorToOpposite: (axis: PoseAxis, fromExtreme: KeyExtreme, slot: RigSlotId) => void;
   onSuggestLayer: (axis: PoseAxis, extreme: KeyExtreme, slot: RigSlotId) => void;
   onSuggestFullPose: (axis: PoseAxis, extreme: KeyExtreme) => void;
@@ -113,10 +149,20 @@ export function PoseInspector({
   selectedSlot,
   profile,
   capabilities,
+  rigDefinition,
+  bundle,
+  expr,
+  activeNodeKey,
   onAxisChange,
   onExtremeChange,
   onSelectSlot,
   onUpdateTransform,
+  onUpdateParentRule,
+  onUpdateArmConfig,
+  onChangeArmPose,
+  armEditTarget,
+  onArmEditTargetChange,
+  onUpdateHierarchyMode,
   onMirrorToOpposite,
   onSuggestLayer,
   onSuggestFullPose,
@@ -168,6 +214,40 @@ export function PoseInspector({
   }
 
   const meta = getSlotMeta(effectiveSlot, customSlots, ang);
+  const hasViewOverrideForSlot = hasViewParentOverride(rigDefinition, ang, effectiveSlot);
+  const [hierarchyScope, setHierarchyScope] = useState<'global' | 'view'>(
+    hasViewOverrideForSlot ? 'view' : 'global'
+  );
+  const [armAdvancedOpen, setArmAdvancedOpen] = useState(false);
+  const [localArmEditTarget, setLocalArmEditTarget] = useState<'upper' | 'forearm'>('upper');
+  const activeArmEditTarget = armEditTarget ?? localArmEditTarget;
+  const setActiveArmEditTarget = (t: 'upper' | 'forearm') => {
+    if (onArmEditTargetChange) onArmEditTargetChange(t);
+    else setLocalArmEditTarget(t);
+  };
+
+  useEffect(() => {
+    setHierarchyScope(hasViewOverrideForSlot ? 'view' : 'global');
+  }, [effectiveSlot, ang, hasViewOverrideForSlot]);
+
+  const isArmSlot = effectiveSlot === 'armRight' || effectiveSlot === 'armLeft';
+  const activeArmSide = effectiveSlot === 'armLeft' ? 'Left' : 'Right';
+  const activeArmCode =
+    isArmSlot && expr
+      ? activeArmSide === 'Right'
+        ? expr.armR
+        : expr.armL
+      : '';
+  const availableArmPosesForView = useMemo(() => {
+    if (!isArmSlot || !capabilities) return [];
+    return filterArmPosesForView(capabilities, activeArmSide, ang);
+  }, [isArmSlot, capabilities, activeArmSide, ang]);
+  const activeArmPoseInfo = useMemo(() => {
+    if (!isArmSlot || !capabilities) return undefined;
+    const allList =
+      activeArmSide === 'Right' ? capabilities.armPosesRight : capabilities.armPosesLeft;
+    return allList.find((a) => a.id === activeArmCode) || availableArmPosesForView[0] || allList[0];
+  }, [isArmSlot, capabilities, activeArmSide, activeArmCode, availableArmPosesForView]);
 
   const update = (patch: Partial<LayerKeyTransform>) => {
     onUpdateTransform(axis, extreme, effectiveSlot, patch);
@@ -301,8 +381,8 @@ export function PoseInspector({
         )}
       </div>
 
-      {/* Selected Slot Header & Tip */}
-      <div className="space-y-2 pb-3 border-b border-slate-800/80">
+      {/* Selected Slot Header & Cropped Photoshop-style Layer Preview */}
+      <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
         <div className="flex items-start justify-between gap-2">
           <div>
             <div className="flex items-center gap-2">
@@ -325,7 +405,7 @@ export function PoseInspector({
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           <button
             type="button"
             onClick={() => onSuggestLayer(axis, extreme, effectiveSlot)}
@@ -361,71 +441,806 @@ export function PoseInspector({
         </div>
       </div>
 
-      {/* 9-Point Pivot Anchor */}
-      <div className="space-y-2 pb-3 border-b border-slate-800/80">
-        <div className="text-xs font-medium text-slate-300">Pivote de Transformación (Ancla)</div>
-        <Pivot9Selector
-          value={currentTransform.pivot9}
-          onChange={(pivot9) => update({ pivot9 })}
-        />
-      </div>
+      {/* Simplified Deterministic Arm Rules (strictly independent per view) */}
+      {isArmSlot && onUpdateArmConfig && (
+        <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-2.5">
+          {(() => {
+            const roleInfo = getArmPerspectiveRole(ang, activeArmSide);
+            const poseId = activeArmPoseInfo?.id || activeArmCode || '';
+            const forearmKey = extractForearmRuleKey(activeArmPoseInfo?.forearmPath, poseId);
+            const triggerKey = forearmKey || poseId;
+            const pass = activeArmPoseInfo?.pass || 'Front';
+            const linkRule = resolveForearmLinkRule(
+              rigDefinition,
+              ang,
+              triggerKey,
+              activeArmPoseInfo?.upperArmPath
+            );
+            const upperOptions = (
+              (activeArmSide === 'Right'
+                ? capabilities?.availableUpperArmsRight
+                : capabilities?.availableUpperArmsLeft) || []
+            ).filter((u) => u.pass === pass);
+            const allUpperFallback = (
+              (activeArmSide === 'Right'
+                ? capabilities?.availableUpperArmsRight
+                : capabilities?.availableUpperArmsLeft) || []
+            );
+            const usableUpperOptions =
+              upperOptions.length > 0 ? upperOptions : allUpperFallback;
 
-      {/* Translation, Scale, Rotation Sliders */}
-      <div className="space-y-3 pb-3 border-b border-slate-800/80">
-        <SliderRow
-          label="Desplazamiento Horizontal (ΔX)"
-          value={currentTransform.dx}
-          min={-90}
-          max={90}
-          step={0.5}
-          unit="px"
-          onChange={(dx) => update({ dx })}
-        />
-        <SliderRow
-          label="Desplazamiento Vertical (ΔY)"
-          value={currentTransform.dy}
-          min={-90}
-          max={90}
-          step={0.5}
-          unit="px"
-          onChange={(dy) => update({ dy })}
-        />
-        <SliderRow
-          label={
-            effectiveSlot === 'farEye' || effectiveSlot === 'farBrow'
-              ? ang === 'fr'
-                ? 'Anchura Ojo/Ceja Der (W%)'
-                : 'Anchura Ojo/Ceja Lejana (W%)'
-              : 'Escala Horizontal · Encoger / Ensanchar (W%)'
-          }
-          value={currentTransform.scaleX}
-          min={0.55}
-          max={1.45}
-          step={0.005}
-          unit="%"
-          displayValue={(currentTransform.scaleX * 100).toFixed(1)}
-          onChange={(scaleX) => update({ scaleX })}
-        />
-        <SliderRow
-          label="Escala Vertical (H%)"
-          value={currentTransform.scaleY}
-          min={0.7}
-          max={1.3}
-          step={0.005}
-          unit="%"
-          displayValue={(currentTransform.scaleY * 100).toFixed(1)}
-          onChange={(scaleY) => update({ scaleY })}
-        />
-        <SliderRow
-          label="Rotación"
-          value={currentTransform.rotation}
-          min={-25}
-          max={25}
-          step={0.2}
-          unit="°"
-          onChange={(rotation) => update({ rotation })}
-        />
-      </div>
+            const updateViewLink = (patch: Partial<ArmForearmLinkRule> | null) => {
+              const cfg = rigDefinition?.armRigConfig || {};
+              const nextByView = { ...(cfg.forearmLinksByView || {}) };
+              const viewMap = { ...(nextByView[ang] || {}) };
+              if (patch === null) {
+                delete viewMap[triggerKey];
+                if (Object.keys(viewMap).length === 0) {
+                  delete nextByView[ang];
+                } else {
+                  nextByView[ang] = viewMap;
+                }
+              } else {
+                const existing = viewMap[triggerKey] || {
+                  upperArmPath: linkRule.upperArmPath,
+                  elbowOrder: linkRule.elbowOrder,
+                };
+                viewMap[triggerKey] = {
+                  ...existing,
+                  ...patch,
+                };
+                nextByView[ang] = viewMap;
+              }
+              onUpdateArmConfig({
+                ...cfg,
+                forearmLinksByView: nextByView,
+              });
+            };
+
+            return (
+              <>
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-200 truncate">
+                        {roleInfo.label}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-500/35 text-[9px] font-mono text-blue-300 shrink-0">
+                        Solo {HEAD_ANGLE_LABELS[ang]}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">
+                      Carpeta PSD:{' '}
+                      <span className="text-slate-200 font-medium">
+                        {pass === 'Behind'
+                          ? 'Detrás del torso (Under)'
+                          : 'Delante del torso (Over)'}
+                      </span>
+                    </div>
+                  </div>
+                  {linkRule.hasViewOverride && (
+                    <button
+                      type="button"
+                      onClick={() => updateViewLink(null)}
+                      className="text-[10px] text-amber-300/90 hover:text-amber-200 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Restaurar
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick selector for the active arm pose / Forearm right in Studio */}
+                {availableArmPosesForView.length > 0 && onChangeArmPose && (
+                  <label className="block space-y-1">
+                    <span className="text-[10px] text-slate-400 block">
+                      Pose / Antebrazo editando ({HEAD_ANGLE_LABELS[ang]})
+                    </span>
+                    <select
+                      value={poseId}
+                      onChange={(e) => onChangeArmPose(activeArmSide, e.target.value)}
+                      className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                    >
+                      {availableArmPosesForView.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.pass === 'Behind' ? 'Detrás' : 'Delante'} ·{' '}
+                          {formatArmPoseLabelClean(p)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
+
+                {activeArmPoseInfo?.isSplit ? (
+                  <>
+                    {/* Segmented toggle: Upper-Arm (Padre) vs Forearm (Hijo) */}
+                    <div className="space-y-1 pt-0.5">
+                      <span className="text-[10px] text-slate-400 block">
+                        Segmento a posicionar ({HEAD_ANGLE_LABELS[ang]})
+                      </span>
+                      <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                        <button
+                          type="button"
+                          onClick={() => setActiveArmEditTarget('upper')}
+                          className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                            activeArmEditTarget === 'upper'
+                              ? 'bg-blue-600 text-white'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Upper-Arm (Padre)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveArmEditTarget('forearm')}
+                          className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                            activeArmEditTarget === 'forearm'
+                              ? 'bg-cyan-600 text-white'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Forearm (Hijo)
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 1:1 Upper-Arm Binding */}
+                    <label className="block space-y-1">
+                      <span className="text-[10px] text-slate-400 block">
+                        ¿Qué Brazo Superior (Upper-Arm) usa esta pose?
+                      </span>
+                      <select
+                        value={linkRule.upperArmPath || 'none'}
+                        onChange={(e) => updateViewLink({ upperArmPath: e.target.value })}
+                        className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                      >
+                        <option value="none">Ninguno (solo antebrazo)</option>
+                        {usableUpperOptions.map((u) => (
+                          <option key={u.path} value={u.path}>
+                            {u.key} ({u.pass === 'Behind' ? 'Under' : 'Over'})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {/* Plain-language Elbow Order */}
+                    <div className="space-y-1">
+                      <span className="text-[10px] text-slate-400 block">
+                        En el codo, ¿qué se ve encima?
+                      </span>
+                      <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                        <button
+                          type="button"
+                          onClick={() => updateViewLink({ elbowOrder: 'forearm_over_upper' })}
+                          className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                            linkRule.elbowOrder === 'forearm_over_upper'
+                              ? 'bg-blue-600/85 text-white'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Antebrazo encima
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateViewLink({ elbowOrder: 'upper_over_forearm' })}
+                          className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                            linkRule.elbowOrder === 'upper_over_forearm'
+                              ? 'bg-blue-600/85 text-white'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Brazo sup. encima
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Exact Child Transform Editor when Forearm (Hijo) is selected */}
+                    {activeArmEditTarget === 'forearm' && (
+                      <div className="pt-2 border-t border-cyan-500/25 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-cyan-200">
+                            Posición exacta de Forearm (Hijo)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateViewLink({
+                                offsetX: 0,
+                                offsetY: 0,
+                                rotDeg: 0,
+                                scaleX: 1,
+                                scaleY: 1,
+                              })
+                            }
+                            className="text-[10px] text-amber-300/90 hover:text-amber-200 cursor-pointer whitespace-nowrap"
+                          >
+                            Restaurar Forearm
+                          </button>
+                        </div>
+                        <p className="text-[10px] text-slate-400 leading-relaxed">
+                          El antebrazo hereda las transformaciones del Upper-Arm. Estos ajustes solo
+                          afectan a esta pose en {HEAD_ANGLE_LABELS[ang]}.
+                        </p>
+
+                        <SliderRow
+                          label="Desplazamiento Forearm ΔX"
+                          value={linkRule.offsetX}
+                          min={-200}
+                          max={200}
+                          step={1}
+                          unit="px"
+                          onChange={(offsetX) => updateViewLink({ offsetX })}
+                        />
+                        <SliderRow
+                          label="Desplazamiento Forearm ΔY"
+                          value={linkRule.offsetY}
+                          min={-200}
+                          max={200}
+                          step={1}
+                          unit="px"
+                          onChange={(offsetY) => updateViewLink({ offsetY })}
+                        />
+                        <SliderRow
+                          label="Rotación Forearm"
+                          value={linkRule.rotDeg}
+                          min={-180}
+                          max={180}
+                          step={1}
+                          unit="°"
+                          onChange={(rotDeg) => updateViewLink({ rotDeg })}
+                        />
+                        <SliderRow
+                          label="Escala Horizontal Forearm"
+                          value={linkRule.scaleX}
+                          min={0.5}
+                          max={1.5}
+                          step={0.01}
+                          unit="%"
+                          displayValue={(linkRule.scaleX * 100).toFixed(0)}
+                          onChange={(scaleX) => updateViewLink({ scaleX })}
+                        />
+                        <SliderRow
+                          label="Escala Vertical Forearm"
+                          value={linkRule.scaleY}
+                          min={0.5}
+                          max={1.5}
+                          step={0.01}
+                          unit="%"
+                          displayValue={(linkRule.scaleY * 100).toFixed(0)}
+                          onChange={(scaleY) => updateViewLink({ scaleY })}
+                        />
+
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <label className="space-y-1">
+                            <span className="text-[10px] text-slate-400 block">
+                              Pivote Codo X%
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={2}
+                              value={Math.round((linkRule.elbowPivotNorm?.x ?? 0.5) * 100)}
+                              onChange={(e) =>
+                                updateViewLink({
+                                  elbowPivotNorm: {
+                                    x: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
+                                    y: linkRule.elbowPivotNorm?.y ?? 0.12,
+                                  },
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                            />
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-[10px] text-slate-400 block">
+                              Pivote Codo Y%
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step={2}
+                              value={Math.round((linkRule.elbowPivotNorm?.y ?? 0.12) * 100)}
+                              onChange={(e) =>
+                                updateViewLink({
+                                  elbowPivotNorm: {
+                                    x: linkRule.elbowPivotNorm?.x ?? 0.5,
+                                    y: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
+                                  },
+                                })
+                              }
+                              className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Collapsible Fine-Tuning */}
+                    <div className="pt-1 border-t border-slate-800/80">
+                      <button
+                        type="button"
+                        onClick={() => setArmAdvancedOpen((v) => !v)}
+                        className="w-full flex items-center justify-between text-[10px] text-slate-400 hover:text-slate-200 py-0.5 cursor-pointer"
+                      >
+                        <span>Ajuste fino (límites de codo y pivote)</span>
+                        {armAdvancedOpen ? (
+                          <ChevronDown className="w-3 h-3" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3" />
+                        )}
+                      </button>
+
+                      {armAdvancedOpen && (
+                        <div className="mt-2 space-y-2">
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="space-y-1">
+                              <span className="text-[10px] text-slate-400 block">Codo Mín (°)</span>
+                              <input
+                                type="number"
+                                min={-160}
+                                max={0}
+                                step={5}
+                                value={linkRule.forearmRotMinDeg ?? -90}
+                                onChange={(e) =>
+                                  updateViewLink({
+                                    forearmRotMinDeg: Number(e.target.value) || -90,
+                                  })
+                                }
+                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-[10px] text-slate-400 block">Codo Máx (°)</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={160}
+                                step={5}
+                                value={linkRule.forearmRotMaxDeg ?? 90}
+                                onChange={(e) =>
+                                  updateViewLink({
+                                    forearmRotMaxDeg: Number(e.target.value) || 90,
+                                  })
+                                }
+                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                              />
+                            </label>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="space-y-1">
+                              <span className="text-[10px] text-slate-400 block">
+                                Pivote Codo X%
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={2}
+                                value={Math.round((linkRule.elbowPivotNorm?.x ?? 0.5) * 100)}
+                                onChange={(e) =>
+                                  updateViewLink({
+                                    elbowPivotNorm: {
+                                      x: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
+                                      y: linkRule.elbowPivotNorm?.y ?? 0.12,
+                                    },
+                                  })
+                                }
+                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-[10px] text-slate-400 block">
+                                Pivote Codo Y%
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={2}
+                                value={Math.round((linkRule.elbowPivotNorm?.y ?? 0.12) * 100)}
+                                onChange={(e) =>
+                                  updateViewLink({
+                                    elbowPivotNorm: {
+                                      x: linkRule.elbowPivotNorm?.x ?? 0.5,
+                                      y: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
+                                    },
+                                  })
+                                }
+                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                              />
+                            </label>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <p className="text-[10px] text-slate-400 leading-relaxed">
+                    Esta pose es de 1 pieza completa. Su profundidad respecto al torso viene fijada
+                    por su carpeta PSD ({pass === 'Behind' ? 'Under' : 'Over'}).
+                  </p>
+                )}
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Configurable Parent-Child Hierarchy */}
+      {onUpdateParentRule && (
+        <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-2.5">
+          {(() => {
+            const effMap = resolveEffectiveParentMap(rigDefinition, ang, customSlots);
+            const curRule = effMap[effectiveSlot] || {
+              parentSlotId: 'root',
+              inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: false },
+              socket: { mode: 'auto' },
+            };
+            const parentOpts = getAssignableParentOptions(effMap, effectiveSlot, customSlots);
+            const hasGlobalOverride = hasGlobalParentOverride(rigDefinition, effectiveSlot);
+            const hasViewOverride = hasViewParentOverride(rigDefinition, ang, effectiveSlot);
+            const isOverridden = hasCustomParentOverride(rigDefinition, ang, effectiveSlot);
+            const isAdditive = rigDefinition?.hierarchyCompensation === 'additive_from_bind';
+            const canResetCurrentScope =
+              hierarchyScope === 'view' ? hasViewOverride : hasGlobalOverride;
+            const socketMode = curRule.socket?.mode === 'manual' ? 'manual' : 'auto';
+            const anchorNorm = curRule.socket?.parentAnchorNorm || { x: 0.5, y: 0.5 };
+            const anchorXPct = Math.round(anchorNorm.x * 100);
+            const anchorYPct = Math.round(anchorNorm.y * 100);
+
+            const applyRule = (nextRule: SlotParentRule) => {
+              onUpdateParentRule(effectiveSlot, nextRule, hierarchyScope);
+            };
+
+            return (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-semibold text-slate-200 whitespace-nowrap">
+                      Jerarquía Padre–Hijo
+                    </span>
+                    <span className="text-[10px] text-slate-400 truncate">
+                      ·{' '}
+                      {hasViewOverride
+                        ? `Vista ${HEAD_ANGLE_LABELS[ang]}`
+                        : isOverridden
+                          ? 'Global'
+                          : 'Predefinido'}
+                    </span>
+                  </div>
+                  {canResetCurrentScope && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateParentRule(effectiveSlot, null, hierarchyScope)}
+                      className="text-[10px] text-amber-300/90 hover:text-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      {hierarchyScope === 'view'
+                        ? 'Quitar override vista'
+                        : 'Restaurar predefinido'}
+                    </button>
+                  )}
+                </div>
+
+                {/* Scope selector: Global vs Current View */}
+                <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                  <button
+                    type="button"
+                    onClick={() => setHierarchyScope('global')}
+                    className={`py-1 px-1.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                      hierarchyScope === 'global'
+                        ? 'bg-slate-700 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Todas las vistas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHierarchyScope('view')}
+                    className={`py-1 px-1.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                      hierarchyScope === 'view'
+                        ? 'bg-blue-600/80 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Solo {HEAD_ANGLE_LABELS[ang]}
+                    {hasViewOverride ? ' *' : ''}
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label
+                    htmlFor="slot-parent-select"
+                    className="text-[11px] text-slate-400 shrink-0"
+                  >
+                    Padre:
+                  </label>
+                  <select
+                    id="slot-parent-select"
+                    value={curRule.parentSlotId}
+                    onChange={(e) =>
+                      applyRule({
+                        ...curRule,
+                        parentSlotId: e.target.value as RigSlotId | 'root',
+                      })
+                    }
+                    className="flex-1 min-w-0 px-2 py-1 text-xs bg-[#1E293B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    {parentOpts.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {curRule.parentSlotId !== 'root' && (
+                  <>
+                    <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                      {(
+                        [
+                          ['inheritPosition', 'Posición'],
+                          ['inheritRotation', 'Rotación'],
+                          ['inheritScale', 'Escala'],
+                        ] as const
+                      ).map(([flag, lbl]) => (
+                        <label
+                          key={flag}
+                          className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={curRule.inheritance[flag]}
+                            onChange={(e) =>
+                              applyRule({
+                                ...curRule,
+                                inheritance: {
+                                  ...curRule.inheritance,
+                                  [flag]: e.target.checked,
+                                },
+                              })
+                            }
+                            className="rounded border-slate-600 bg-slate-900 text-blue-500 focus:ring-0"
+                          />
+                          <span>{lbl}</span>
+                        </label>
+                      ))}
+                    </div>
+
+                    {/* Socket Anchor Config (Auto vs Manual) */}
+                    <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-slate-300 whitespace-nowrap">
+                          Anclaje (Socket)
+                        </span>
+                        <div className="flex items-center gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              applyRule({
+                                ...curRule,
+                                socket: { mode: 'auto' },
+                              })
+                            }
+                            className={`px-2 py-0.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                              socketMode === 'auto'
+                                ? 'bg-slate-700 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Auto
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              applyRule({
+                                ...curRule,
+                                socket: {
+                                  mode: 'manual',
+                                  parentAnchorNorm: { ...anchorNorm },
+                                },
+                              })
+                            }
+                            className={`px-2 py-0.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                              socketMode === 'manual'
+                                ? 'bg-emerald-600/85 text-white'
+                                : 'text-slate-400 hover:text-slate-200'
+                            }`}
+                          >
+                            Manual
+                          </button>
+                        </div>
+                      </div>
+
+                      {socketMode === 'manual' && (
+                        <div className="space-y-1.5">
+                          <div className="grid grid-cols-5 gap-1">
+                            {(
+                              [
+                                ['Sup', 0.5, 0.1],
+                                ['Centro', 0.5, 0.5],
+                                ['Inf', 0.5, 0.9],
+                                ['Izq', 0.15, 0.5],
+                                ['Der', 0.85, 0.5],
+                              ] as const
+                            ).map(([lbl, px, py]) => (
+                              <button
+                                key={lbl}
+                                type="button"
+                                onClick={() =>
+                                  applyRule({
+                                    ...curRule,
+                                    socket: {
+                                      mode: 'manual',
+                                      parentAnchorNorm: { x: px, y: py },
+                                    },
+                                  })
+                                }
+                                className="py-1 text-[10px] rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/70 transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="text-slate-400">Ancla X en Padre</span>
+                              <span className="font-mono tabular-nums text-emerald-300">
+                                {anchorXPct}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={1}
+                              value={anchorXPct}
+                              onChange={(e) =>
+                                applyRule({
+                                  ...curRule,
+                                  socket: {
+                                    mode: 'manual',
+                                    parentAnchorNorm: {
+                                      x: Number(e.target.value) / 100,
+                                      y: anchorNorm.y,
+                                    },
+                                  },
+                                })
+                              }
+                              className="studio-slider"
+                            />
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="text-slate-400">Ancla Y en Padre</span>
+                              <span className="font-mono tabular-nums text-emerald-300">
+                                {anchorYPct}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={1}
+                              value={anchorYPct}
+                              onChange={(e) =>
+                                applyRule({
+                                  ...curRule,
+                                  socket: {
+                                    mode: 'manual',
+                                    parentAnchorNorm: {
+                                      x: anchorNorm.x,
+                                      y: Number(e.target.value) / 100,
+                                    },
+                                  },
+                                })
+                              }
+                              className="studio-slider"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {onUpdateHierarchyMode && (
+                  <label
+                    title="Activo: los hijos heredan también los extremos Yaw/Pitch/Body ±1 del padre. Desactivado: protege poses ±1 pre-calibradas heredando Pose 0, squash y re-emparentados."
+                    className="flex items-center gap-1.5 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 cursor-pointer select-none"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isAdditive}
+                      onChange={(e) =>
+                        onUpdateHierarchyMode(
+                          e.target.checked ? 'additive_from_bind' : 'socket_deltas_only'
+                        )
+                      }
+                      className="rounded border-slate-600 bg-slate-900 text-blue-500 focus:ring-0"
+                    />
+                    <span>Heredar también poses ±1 del padre (modo estricto)</span>
+                  </label>
+                )}
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {!(isArmSlot && activeArmPoseInfo?.isSplit && activeArmEditTarget === 'forearm') && (
+        <>
+          {/* 9-Point Pivot Anchor */}
+          <div className="space-y-2 pb-3 border-b border-slate-800/80">
+            <div className="text-xs font-medium text-slate-300">Pivote de Transformación (Ancla)</div>
+            <Pivot9Selector
+              value={currentTransform.pivot9}
+              onChange={(pivot9) => update({ pivot9 })}
+            />
+          </div>
+
+          {/* Translation, Scale, Rotation Sliders */}
+          <div className="space-y-3 pb-3 border-b border-slate-800/80">
+            <SliderRow
+              label="Desplazamiento Horizontal (ΔX)"
+              value={currentTransform.dx}
+              min={-90}
+              max={90}
+              step={0.5}
+              unit="px"
+              onChange={(dx) => update({ dx })}
+            />
+            <SliderRow
+              label="Desplazamiento Vertical (ΔY)"
+              value={currentTransform.dy}
+              min={-90}
+              max={90}
+              step={0.5}
+              unit="px"
+              onChange={(dy) => update({ dy })}
+            />
+            <SliderRow
+              label={
+                effectiveSlot === 'farEye' || effectiveSlot === 'farBrow'
+                  ? ang === 'fr'
+                    ? 'Anchura Ojo/Ceja Der (W%)'
+                    : 'Anchura Ojo/Ceja Lejana (W%)'
+                  : 'Escala Horizontal · Encoger / Ensanchar (W%)'
+              }
+              value={currentTransform.scaleX}
+              min={0.55}
+              max={1.45}
+              step={0.005}
+              unit="%"
+              displayValue={(currentTransform.scaleX * 100).toFixed(1)}
+              onChange={(scaleX) => update({ scaleX })}
+            />
+            <SliderRow
+              label="Escala Vertical (H%)"
+              value={currentTransform.scaleY}
+              min={0.7}
+              max={1.3}
+              step={0.005}
+              unit="%"
+              displayValue={(currentTransform.scaleY * 100).toFixed(1)}
+              onChange={(scaleY) => update({ scaleY })}
+            />
+            <SliderRow
+              label="Rotación"
+              value={currentTransform.rotation}
+              min={-25}
+              max={25}
+              step={0.2}
+              unit="°"
+              onChange={(rotation) => update({ rotation })}
+            />
+          </div>
+        </>
+      )}
 
       {/* Interpolation Curve */}
       <div className="space-y-2.5 pb-3 border-b border-slate-800/80">

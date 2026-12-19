@@ -1,112 +1,146 @@
 import JSZip from 'jszip';
-import { RIG_CONSTANTS } from './defaultProfiles';
 import { buildPhotoshopPoseExport } from './photoshopExport';
-import { paintRigExportFrame } from './renderer';
+import { paintRigCompositionFrame, type SceneCompositionOptions } from './renderer';
 import {
   evaluateSceneFrame,
   resolveEffectiveSceneGestures,
+  resolveSceneBackground,
+  resolveSceneOutput,
   type GestureAction,
   type SceneProject,
 } from './sceneDirector';
+import {
+  buildAiContextPackage,
+  buildDynamicAiPromptText,
+  SCENE_SCHEMA_VERSION,
+} from './sceneSchema';
 import type { CameraViewId, RigAssetBundle, RigPoseProfile } from '../types/rig';
+
+export type ExportFramingMode = 'auto' | CameraViewId;
+
+export interface Mp4Capabilities {
+  mp4Available: boolean;
+  aacAvailable: boolean;
+  ffmpeg: boolean;
+}
+
+export async function fetchMp4Capabilities(): Promise<Mp4Capabilities> {
+  try {
+    const res = await fetch('/api/export/capabilities');
+    if (!res.ok) return { mp4Available: false, aacAvailable: false, ffmpeg: false };
+    return (await res.json()) as Mp4Capabilities;
+  } catch {
+    return { mp4Available: false, aacAvailable: false, ffmpeg: false };
+  }
+}
+
+function buildCompositionOpts(
+  scene: SceneProject,
+  activeFraming: CameraViewId,
+  framingMode: ExportFramingMode,
+  backgroundImage?: HTMLImageElement | null,
+  opaqueFallbackColor?: string
+): SceneCompositionOptions {
+  const out = resolveSceneOutput(scene);
+  const bg = resolveSceneBackground(scene);
+  return {
+    framing: framingMode === 'auto' ? activeFraming : framingMode,
+    charScale: out.charScale,
+    charOffsetX: out.charOffsetX,
+    charOffsetY: out.charOffsetY,
+    backgroundMode: bg.mode,
+    backgroundColor: bg.color,
+    backgroundImage: backgroundImage ?? null,
+    backgroundFit: bg.imageFit,
+    backgroundOpacity: bg.imageOpacity,
+    backgroundBlurPx: bg.imageBlurPx,
+    backgroundScale: bg.imageScale,
+    backgroundOffsetX: bg.imageOffsetX,
+    backgroundOffsetY: bg.imageOffsetY,
+    opaqueFallbackColor,
+    showSafeGuides: false,
+  };
+}
+
+function getScaledEvenDims(scene: SceneProject, scale: number): { outW: number; outH: number } {
+  const out = resolveSceneOutput(scene);
+  const rawW = Math.max(64, Math.round(out.width * scale));
+  const rawH = Math.max(64, Math.round(out.height * scale));
+  return {
+    outW: rawW % 2 === 0 ? rawW : rawW - 1,
+    outH: rawH % 2 === 0 ? rawH : rawH - 1,
+  };
+}
 
 export function buildAiSceneRecipeMarkdown(
   bundle: RigAssetBundle,
-  gestures: GestureAction[]
+  gestures: GestureAction[],
+  scene?: SceneProject,
+  userInstruction?: string
 ): string {
-  const caps = bundle.capabilities;
-  const views: string[] = ['q3 (3/4)', 'fr (Frontal 0)'];
-  if (caps.hasProfile) views.push('profile (Perfil 90°)');
-  if (caps.hasBack34) views.push('back34 (Espalda 3/4)');
-  if (caps.hasBack0) views.push('back0 (Espalda 0)');
-
-  const gestureCatalog = gestures
-    .map(
-      (g) =>
-        `- \`${g.id}\` (${g.category}): ${g.name} — ${g.description} [dinámica por defecto: ${g.entryDynamic}]`
-    )
-    .join('\n');
-
-  const armsR = caps.armPosesRight.map((a) => `\`${a.id}\` (${a.label})`).join(', ');
-  const armsL = caps.armPosesLeft.map((a) => `\`${a.id}\` (${a.label})`).join(', ');
-
-  return `# Receta de Escena JSON — Aren Rig Studio
-
-Usa esta guía para que cualquier IA o script externo redacte o modifique escenas compatibles con **Aren Rig Studio**.
-
-## 1. Regla fundamental de separación
-- **Pista de Vistas (\`viewBeats\`)**: Controla únicamente la vista de cabeza/cuerpo (\`ang\`), espejo horizontal (\`flipX\` manteniendo el lunar en el lado correcto), encuadre (\`framing\`) y transición de entrada (\`transition\`: \`"cut" | "anticipate_squash" | "smear_turn" | "soft_ease"\`).
-- **Pista de Actuaciones (\`gestureBeats\`)**: Son **independientes de la vista**. Aplican gestos faciales, mouth charts, brazos/manos y micro-dinámicas sobre la vista activa.
-
-## 2. Capacidades detectadas en el rig actual (${bundle.sourceName})
-- **Vistas disponibles**: ${views.join(', ')}
-- **Mouth Charts disponibles**: ${caps.mouthCharts.join(', ')}
-- **Brazos Derechos disponibles**: ${armsR}
-- **Brazos Izquierdos disponibles**: ${armsL}
-- **Manos Derecho / Izquierdo**: ${caps.handsRight.join(', ') || 'integradas'} / ${caps.handsLeft.join(', ') || 'integradas'}
-- **Reacciones faciales**: ${caps.reactions.join(', ') || 'ninguna'}
-
-## 3. Catálogo de Expresiones de Biblioteca disponibles (\`gestureId\`)
-${gestureCatalog}
-
-## 4. Actuaciones exclusivas o editadas en escena (\`sceneGestures\`)
-Si necesitas una emoción nueva que no esté en la Biblioteca Maestra (o ajustar una expresión solo para esta escena sin afectar el resto del proyecto), declárala en \`scene.sceneGestures\` con su \`id\` y úsala desde \`scene.gestureBeats\`.
-
-## 5. Schema mínimo de \`scene.json\`
-\`\`\`json
-{
-  "schemaVersion": "1.0.0",
-  "exporter": "Aren Rig Studio",
-  "scene": {
-    "name": "Mi Escena",
-    "fps": 24,
-    "durationSec": 10.5,
-    "viewBeats": [
-      {
-        "id": "vb_0",
-        "startSec": 0,
-        "endSec": 4.2,
-        "ang": "q3",
-        "flipX": false,
-        "framing": "bust",
-        "transition": "cut",
-        "transitionFrames": 4
-      },
-      {
-        "id": "vb_1",
-        "startSec": 4.2,
-        "endSec": 10.5,
-        "ang": "fr",
-        "flipX": false,
-        "framing": "bust",
-        "transition": "anticipate_squash",
-        "transitionFrames": 4
-      }
-    ],
-    "gestureBeats": [
-      {
-        "id": "gb_0",
-        "startSec": 0,
-        "endSec": 4.2,
-        "gestureId": "reclamo_senalando",
-        "entryDynamic": "snap_squash"
-      }
-    ],
-    "sceneGestures": [],
-    "accents": [
-      { "id": "ac_1", "timeSec": 1.8, "kind": "blink", "durationSec": 0.16 },
-      { "id": "ac_2", "timeSec": 4.2, "kind": "squash_pop", "durationSec": 0.22 }
-    ]
-  }
-}
-\`\`\`
-
-## 6. Transformaciones compatibles con Photoshop / After Effects
-Cada clave en \`sampledKeyTransforms\` incluye \`photoshopFreeTransform\` con \`deltaX_px\`, \`deltaY_px\`, \`scaleX_pct\`, \`scaleY_pct\`, \`rotation_deg\` y \`referencePoint9Grid\` respecto al lienzo PSD original (${bundle.canvasWidth}x${bundle.canvasHeight}px).
-`;
+  const placeholderScene: SceneProject = scene ?? {
+    version: '1.0.0',
+    name: 'Escena',
+    fps: 24,
+    durationSec: 10,
+    audioName: null,
+    transcriptName: null,
+    transcript: null,
+    viewBeats: [],
+    gestureBeats: [],
+    accents: [],
+    enableAutoBlink: true,
+    enableHeadBob: true,
+    enableHairLag: true,
+    enableSquashStretch: true,
+  };
+  const pkg = buildAiContextPackage(placeholderScene, bundle, gestures, Boolean(scene));
+  return buildDynamicAiPromptText(pkg, userInstruction);
 }
 
+/**
+ * Clean editable scene JSON (source of truth ONLY — no redundant baked frame dumps).
+ */
 export function buildSceneExportJson(
+  scene: SceneProject,
+  bundle: RigAssetBundle,
+  gestures: GestureAction[]
+) {
+  const fps = scene.fps || 24;
+  return {
+    schemaVersion: SCENE_SCHEMA_VERSION,
+    exporter: 'Aren Rig Studio',
+    exportedAt: new Date().toISOString(),
+    rigSource: bundle.sourceName,
+    capabilities: bundle.capabilities,
+    gestureLibrary: gestures,
+    scene: {
+      name: scene.name,
+      fps,
+      durationSec: scene.durationSec,
+      audioName: scene.audioName,
+      transcriptName: scene.transcriptName,
+      output: resolveSceneOutput(scene),
+      background: resolveSceneBackground(scene),
+      enableAutoBlink: scene.enableAutoBlink,
+      enableHeadBob: scene.enableHeadBob,
+      enableHairLag: scene.enableHairLag,
+      enableSquashStretch: scene.enableSquashStretch,
+      viewBeats: scene.viewBeats,
+      gestureBeats: scene.gestureBeats,
+      sceneGestures: scene.sceneGestures || [],
+      pinnedCastIds: scene.pinnedCastIds || [],
+      accents: scene.accents,
+      transcript: scene.transcript,
+    },
+  };
+}
+
+/**
+ * Separate baked export containing evaluated per-frame states and Photoshop Free Transform snapshots
+ * for After Effects / Photoshop automation pipelines.
+ */
+export function buildBakedSceneExportJson(
   scene: SceneProject,
   bundle: RigAssetBundle,
   profile: RigPoseProfile,
@@ -116,7 +150,6 @@ export function buildSceneExportJson(
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
 
-  // Sample compact per-frame state + Photoshop transform snapshots at View/Gesture beat starts
   const frames: Array<{
     frame: number;
     timeSec: number;
@@ -137,7 +170,7 @@ export function buildSceneExportJson(
 
   for (let i = 0; i < totalFrames; i++) {
     const t = i / fps;
-    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities);
+    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
     frames.push({
       frame: i,
       timeSec: Number(t.toFixed(4)),
@@ -157,7 +190,6 @@ export function buildSceneExportJson(
     });
   }
 
-  // Build Photoshop-compatible transform snapshots at every ViewBeat & GestureBeat start
   const keyTimes = Array.from(
     new Set([
       0,
@@ -167,7 +199,7 @@ export function buildSceneExportJson(
   ).sort((a, b) => a - b);
 
   const sampledKeyTransforms = keyTimes.map((t, idx) => {
-    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities);
+    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
     const psPose = buildPhotoshopPoseExport(bundle, profile, {
       kind: 'live',
       ang: ev.expr.ang,
@@ -186,48 +218,45 @@ export function buildSceneExportJson(
   });
 
   return {
-    schemaVersion: '1.0.0',
-    exporter: 'Aren Rig Studio',
+    schemaVersion: SCENE_SCHEMA_VERSION,
+    exporter: 'Aren Rig Studio (Baked AE/Photoshop)',
     exportedAt: new Date().toISOString(),
     rigSource: bundle.sourceName,
-    capabilities: bundle.capabilities,
-    gestureLibrary: gestures,
-    scene: {
-      name: scene.name,
-      fps,
-      durationSec: scene.durationSec,
-      audioName: scene.audioName,
-      transcriptName: scene.transcriptName,
-      enableAutoBlink: scene.enableAutoBlink,
-      enableHeadBob: scene.enableHeadBob,
-      enableHairLag: scene.enableHairLag,
-      enableSquashStretch: scene.enableSquashStretch,
-      viewBeats: scene.viewBeats,
-      gestureBeats: scene.gestureBeats,
-      sceneGestures: scene.sceneGestures || [],
-      pinnedCastIds: scene.pinnedCastIds || [],
-      accents: scene.accents,
-      transcript: scene.transcript,
-    },
+    canvasWidth: bundle.canvasWidth,
+    canvasHeight: bundle.canvasHeight,
+    fps,
+    durationSec: scene.durationSec,
+    totalFrames,
     frames,
     sampledKeyTransforms,
   };
 }
 
-function buildFfmpegScript(fps: number, audioFileName: string | null): string {
+function buildFfmpegScript(
+  fps: number,
+  audioFileName: string | null,
+  outW: number,
+  outH: number
+): string {
   const audioInput = audioFileName
     ? `-i "${audioFileName}"`
     : '# (opcional) agrega -i tu_audio.mp3 para mezclar sonido';
-  const audioMap = audioFileName ? '-map 0:v -map 1:a -c:a aac -shortest' : '';
+  const audioMapMp4 = audioFileName
+    ? '-map 0:v:0 -map 1:a:0 -c:a aac -b:a 192k -ar 48000 -shortest'
+    : '';
+  const audioMapAlpha = audioFileName ? '-map 0:v -map 1:a -c:a aac -shortest' : '';
   return `#!/usr/bin/env bash
-# Ensambla la secuencia PNG transparente sin pérdida a ProRes 4444 (.mov con alfa) o MP4
+# Ensambla la secuencia PNG (${outW}x${outH} @ ${fps}fps) en MP4 H.264, ProRes 4444 (alfa) o WebM (alfa)
 set -e
 
-# 1. Video profesional sin pérdida con canal Alfa (After Effects / Premiere / DaVinci)
-ffmpeg -y -framerate ${fps} -i frames/frame_%04d.png ${audioInput} -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le ${audioMap} "${'scene_alpha_prores4444.mov'}"
+# 1. MP4 compatible con YouTube / TikTok / Reels / Instagram (H.264 + AAC)
+ffmpeg -y -framerate ${fps} -i frames/frame_%04d.png ${audioInput} -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p -movflags +faststart ${audioMapMp4} "scene_${outW}x${outH}.mp4"
 
-# 2. Versión WebM transparente ligera (VP9 + Alfa)
-# ffmpeg -y -framerate ${fps} -i frames/frame_%04d.png ${audioInput} -c:v libvpx-vp9 -pix_fmt yuva420p -b:v 0 -crf 18 ${audioMap} "scene_alpha.webm"
+# 2. Video profesional sin pérdida con canal Alfa (After Effects / Premiere / DaVinci)
+# ffmpeg -y -framerate ${fps} -i frames/frame_%04d.png ${audioInput} -c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le ${audioMapAlpha} "scene_alpha_prores4444.mov"
+
+# 3. Versión WebM transparente ligera (VP9 + Alfa)
+# ffmpeg -y -framerate ${fps} -i frames/frame_%04d.png ${audioInput} -c:v libvpx-vp9 -pix_fmt yuva420p -b:v 0 -crf 18 ${audioMapAlpha} "scene_alpha.webm"
 `;
 }
 
@@ -266,8 +295,9 @@ export async function exportLosslessPngZip(params: {
   bundle: RigAssetBundle;
   profile: RigPoseProfile;
   gestures: GestureAction[];
-  framing: CameraViewId;
+  framing: ExportFramingMode;
   scale?: number;
+  backgroundImage?: HTMLImageElement | null;
   audioBlob?: Blob | null;
   onProgress?: (done: number, total: number) => void;
   signal?: AbortSignal;
@@ -279,6 +309,7 @@ export async function exportLosslessPngZip(params: {
     gestures,
     framing,
     scale = 1,
+    backgroundImage,
     audioBlob,
     onProgress,
     signal,
@@ -287,9 +318,7 @@ export async function exportLosslessPngZip(params: {
   const fps = scene.fps || 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
-  const viewBox = RIG_CONSTANTS.views[framing];
-  const outW = Math.max(64, Math.round(viewBox.w * scale));
-  const outH = Math.max(64, Math.round(viewBox.h * scale));
+  const { outW, outH } = getScaledEvenDims(scene, scale);
 
   const zip = new JSZip();
   const framesFolder = zip.folder('frames');
@@ -304,8 +333,9 @@ export async function exportLosslessPngZip(params: {
       throw new Error('Exportación cancelada por el usuario.');
     }
     const t = i / fps;
-    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities);
-    paintRigExportFrame(canvas, bundle, ev.expr, profile, outW, outH, framing);
+    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+    const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
+    paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
 
     const pngBlob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
@@ -317,16 +347,18 @@ export async function exportLosslessPngZip(params: {
     framesFolder.file(`frame_${idxStr}.png`, pngBlob);
 
     onProgress?.(i + 1, totalFrames);
-    // Yield to browser UI every 4 frames so progress bar stays fluid
     if (i % 4 === 0) {
       await new Promise((r) => setTimeout(r, 0));
     }
   }
 
-  const sceneJson = buildSceneExportJson(scene, bundle, profile, gestures);
+  const sceneJson = buildSceneExportJson(scene, bundle, gestures);
+  const bakedJson = buildBakedSceneExportJson(scene, bundle, profile, gestures);
+  const aiPkg = buildAiContextPackage(scene, bundle, effectiveGestures, true);
   zip.file('scene.json', JSON.stringify(sceneJson, null, 2));
-  zip.file('AI_RECIPE.md', buildAiSceneRecipeMarkdown(bundle, gestures));
-  zip.file('assemble_ffmpeg.sh', buildFfmpegScript(fps, scene.audioName));
+  zip.file('bake_ae_ps.json', JSON.stringify(bakedJson, null, 2));
+  zip.file('ai_context_package.json', JSON.stringify(aiPkg, null, 2));
+  zip.file('assemble_ffmpeg.sh', buildFfmpegScript(fps, scene.audioName, outW, outH));
   zip.file('after_effects_import.jsx', buildAfterEffectsScript(fps, scene.name));
 
   if (audioBlob && scene.audioName) {
@@ -341,30 +373,69 @@ export async function exportWebmAlphaVideo(params: {
   bundle: RigAssetBundle;
   profile: RigPoseProfile;
   gestures: GestureAction[];
-  framing: CameraViewId;
+  framing: ExportFramingMode;
   scale?: number;
+  backgroundImage?: HTMLImageElement | null;
+  audioBlob?: Blob | null;
   onProgress?: (done: number, total: number) => void;
   signal?: AbortSignal;
 }): Promise<Blob> {
-  const { scene, bundle, profile, gestures, framing, scale = 0.75, onProgress, signal } = params;
+  const {
+    scene,
+    bundle,
+    profile,
+    gestures,
+    framing,
+    scale = 0.75,
+    backgroundImage,
+    audioBlob,
+    onProgress,
+    signal,
+  } = params;
   const fps = scene.fps || 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
-  const viewBox = RIG_CONSTANTS.views[framing];
-  const outW = Math.max(64, Math.round(viewBox.w * scale));
-  const outH = Math.max(64, Math.round(viewBox.h * scale));
+  const { outW, outH } = getScaledEvenDims(scene, scale);
 
-  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-    ? 'video/webm;codecs=vp9'
-    : 'video/webm';
+  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+    ? 'video/webm;codecs=vp9,opus'
+    : MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+      ? 'video/webm;codecs=vp9'
+      : 'video/webm';
 
   const canvas = document.createElement('canvas');
   canvas.width = outW;
   canvas.height = outH;
 
-  const stream = canvas.captureStream(fps);
+  const videoStream = canvas.captureStream(fps);
+  let audioCtx: AudioContext | null = null;
+  let audioSource: AudioBufferSourceNode | null = null;
+  const combinedTracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
+
+  if (audioBlob) {
+    try {
+      audioCtx = new AudioContext();
+      const buf = await audioBlob.arrayBuffer();
+      const decoded = await audioCtx.decodeAudioData(buf);
+      const dest = audioCtx.createMediaStreamDestination();
+      audioSource = audioCtx.createBufferSource();
+      audioSource.buffer = decoded;
+      audioSource.connect(dest);
+      const audioTrack = dest.stream.getAudioTracks()[0];
+      if (audioTrack) combinedTracks.push(audioTrack);
+    } catch {
+      // Fallback gracefully to video-only WebM if browser cannot decode audio track
+      if (audioCtx) {
+        audioCtx.close().catch(() => {});
+        audioCtx = null;
+      }
+      audioSource = null;
+    }
+  }
+
+  const stream = new MediaStream(combinedTracks);
   const recorder = new MediaRecorder(stream, {
     mimeType: mime,
-    videoBitsPerSecond: 8_000_000,
+    videoBitsPerSecond: 10_000_000,
   });
 
   const chunks: BlobPart[] = [];
@@ -373,11 +444,29 @@ export async function exportWebmAlphaVideo(params: {
   };
 
   const stopped = new Promise<Blob>((resolve, reject) => {
-    recorder.onstop = () => resolve(new Blob(chunks, { type: mime }));
+    recorder.onstop = () => {
+      if (audioSource) {
+        try {
+          audioSource.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (audioCtx) {
+        audioCtx.close().catch(() => {});
+      }
+      resolve(new Blob(chunks, { type: mime }));
+    };
     recorder.onerror = () => reject(new Error('Error grabando video WebM.'));
   });
 
   recorder.start();
+  if (audioSource && audioCtx) {
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume().catch(() => {});
+    }
+    audioSource.start(0);
+  }
 
   const frameMs = 1000 / fps;
   const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
@@ -387,12 +476,156 @@ export async function exportWebmAlphaVideo(params: {
       throw new Error('Exportación WebM cancelada.');
     }
     const t = i / fps;
-    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities);
-    paintRigExportFrame(canvas, bundle, ev.expr, profile, outW, outH, framing);
+    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+    const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
+    paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
     onProgress?.(i + 1, totalFrames);
     await new Promise((r) => setTimeout(r, frameMs));
   }
 
   recorder.stop();
   return stopped;
+}
+
+export async function exportMp4WithAudio(params: {
+  scene: SceneProject;
+  bundle: RigAssetBundle;
+  profile: RigPoseProfile;
+  gestures: GestureAction[];
+  framing: ExportFramingMode;
+  scale?: number;
+  backgroundImage?: HTMLImageElement | null;
+  audioBlob?: Blob | null;
+  onProgress?: (done: number, total: number, label: string) => void;
+  signal?: AbortSignal;
+}): Promise<Blob> {
+  const {
+    scene,
+    bundle,
+    profile,
+    gestures,
+    framing,
+    scale = 1,
+    backgroundImage,
+    audioBlob,
+    onProgress,
+    signal,
+  } = params;
+
+  const fps = scene.fps || 24;
+  const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
+  const outConfig = resolveSceneOutput(scene);
+  const { outW, outH } = getScaledEvenDims(scene, scale);
+
+  const sessionRes = await fetch('/api/export/mp4/session', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fps,
+      width: outW,
+      height: outH,
+      totalFrames,
+      frameFormat: 'jpg',
+    }),
+    signal,
+  });
+
+  if (!sessionRes.ok) {
+    const errBody = await sessionRes.json().catch(() => ({} as { error?: string }));
+    throw new Error(
+      errBody.error ||
+        'El codificador MP4 del servidor no está disponible. Puedes descargar la secuencia PNG con script FFmpeg.'
+    );
+  }
+
+  const { sessionId } = (await sessionRes.json()) as { sessionId: string };
+  let finished = false;
+
+  const cleanupSession = () => {
+    if (finished) return;
+    fetch(`/api/export/mp4/session/${sessionId}`, { method: 'DELETE' }).catch(() => {});
+  };
+
+  try {
+    if (audioBlob) {
+      onProgress?.(0, totalFrames, 'Subiendo pista de audio…');
+      const audioRes = await fetch(`/api/export/mp4/session/${sessionId}/audio`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': audioBlob.type || 'application/octet-stream',
+          'X-Audio-Filename': scene.audioName || 'audio.mp3',
+        },
+        body: audioBlob,
+        signal,
+      });
+      if (!audioRes.ok) {
+        const errBody = await audioRes.json().catch(() => ({} as { error?: string }));
+        throw new Error(errBody.error || 'No se pudo cargar la pista de audio en el servidor.');
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = outW;
+    canvas.height = outH;
+    const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
+
+    for (let i = 0; i < totalFrames; i++) {
+      if (signal?.aborted) {
+        throw new Error('Exportación MP4 cancelada por el usuario.');
+      }
+      const t = i / fps;
+      const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+      const compOpts = buildCompositionOpts(
+        scene,
+        ev.expr.view,
+        framing,
+        backgroundImage,
+        outConfig.mp4FallbackColor
+      );
+      paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
+
+      const frameBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Fallo al codificar frame JPEG.'))),
+          'image/jpeg',
+          0.95
+        );
+      });
+
+      const uploadRes = await fetch(`/api/export/mp4/session/${sessionId}/frame/${i}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/jpeg' },
+        body: frameBlob,
+        signal,
+      });
+      if (!uploadRes.ok) {
+        const errBody = await uploadRes.json().catch(() => ({} as { error?: string }));
+        throw new Error(errBody.error || `Error enviando frame ${i + 1}.`);
+      }
+
+      onProgress?.(i + 1, totalFrames, `Renderizando MP4 ${outW}×${outH}…`);
+      if (i % 4 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+
+    onProgress?.(totalFrames, totalFrames, 'Codificando H.264 / AAC con FFmpeg…');
+    const finalizeRes = await fetch(`/api/export/mp4/session/${sessionId}/finalize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename: scene.name }),
+      signal,
+    });
+
+    if (!finalizeRes.ok) {
+      const errBody = await finalizeRes.json().catch(() => ({} as { error?: string }));
+      throw new Error(errBody.error || 'FFmpeg falló al generar el MP4.');
+    }
+
+    finished = true;
+    return await finalizeRes.blob();
+  } catch (err) {
+    cleanupSession();
+    throw err;
+  }
 }

@@ -1,17 +1,22 @@
 import { HEAD_ANGLE_LABELS, RIG_CONSTANTS } from './defaultProfiles';
 import {
   detectViewsFromRawLayers,
+  extractArmAngleToken,
   isClosedEyeStateName,
   normalizeToken,
   parseLayerNomenclature,
+  parseRefAnchorLayer,
   scanEyeFolder,
   scanMouthFolder,
   scanSimpleFolder,
 } from './nomenclature';
 import type {
   BodySlotId,
+  CharacterView,
   CustomRigSlotDef,
+  CustomSlotParent,
   DiscoveredArmPose,
+  DiscoveredUpperArm,
   HeadAngle,
   HeadSlotId,
   MouthChartId,
@@ -119,6 +124,9 @@ export function createDefaultArenRigDefinition(
       ...(overrides?.variantFolders || {}),
     },
     customSlots: overrides?.customSlots || [],
+    ...(overrides?.parentHierarchy ? { parentHierarchy: overrides.parentHierarchy } : {}),
+    ...(overrides?.parentHierarchyByView ? { parentHierarchyByView: overrides.parentHierarchyByView } : {}),
+    ...(overrides?.hierarchyCompensation ? { hierarchyCompensation: overrides.hierarchyCompensation } : {}),
   };
 }
 
@@ -146,6 +154,9 @@ export function createFlexibleRigDefinition(
     bodySquashPivot: overrides?.bodySquashPivot || { x: 640, y: 1100 },
     variantFolders,
     customSlots,
+    ...(overrides?.parentHierarchy ? { parentHierarchy: overrides.parentHierarchy } : {}),
+    ...(overrides?.parentHierarchyByView ? { parentHierarchyByView: overrides.parentHierarchyByView } : {}),
+    ...(overrides?.hierarchyCompensation ? { hierarchyCompensation: overrides.hierarchyCompensation } : {}),
   };
 }
 
@@ -171,7 +182,26 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
       { internalPath: `${prefix}/Head-Base`, defaultRawPath: `${viewFolder}/Head-Base`, label: `${cat} · Cráneo Base (Head-Base)`, category: cat, dx, dy: 0, optional, isMinimumViable: allowMvp },
       { internalPath: `${prefix}/Front-Hair`, defaultRawPath: `${viewFolder}/Hair-Over`, label: `${cat} · Cabello Delantero (Hair-Over)`, category: cat, dx, dy: 0, optional: true },
       { internalPath: `${prefix}/Middle-Lock`, defaultRawPath: `${viewFolder}/Middle-Lock`, label: `${cat} · Mechón Central (Middle-Lock)`, category: cat, dx, dy: 0, optional: true },
-      { internalPath: `${prefix}/Left-Ear`, defaultRawPath: `${viewFolder}/${prefix === 'Prof' ? 'Ear-Side' : 'Ear-Left'}`, label: prefix === 'Prof' ? `${cat} · Oreja (Ear-Side)` : `${cat} · Oreja Izquierda (Ear-Left)`, category: cat, dx, dy: 0, optional: true },
+      {
+        internalPath: `${prefix}/Left-Ear`,
+        defaultRawPath: `${viewFolder}/${
+          prefix === 'Prof'
+            ? 'Ear-Side'
+            : prefix === 'Aren' || prefix === 'Back34'
+              ? 'Ear-Near'
+              : 'Ear-Left'
+        }`,
+        label:
+          prefix === 'Prof'
+            ? `${cat} · Oreja (Ear-Side)`
+            : prefix === 'Aren' || prefix === 'Back34'
+              ? `${cat} · Oreja Cercana (Ear-Near)`
+              : `${cat} · Oreja Izquierda (Ear-Left)`,
+        category: cat,
+        dx,
+        dy: 0,
+        optional: true,
+      },
       { internalPath: `${prefix}/Neck/Shirt-Back`, defaultRawPath: `${viewFolder}/Neck/Shirt-Under`, label: `${cat} · Cuello Camisa Detrás (Shirt-Under)`, category: cat, dx, dy: 0, optional: true },
       { internalPath: `${prefix}/Neck/Base/Color`, defaultRawPath: `${viewFolder}/Neck/Color`, label: `${cat} · Cuello Color (Neck/Color)`, category: cat, dx, dy: 0, optional: true },
       { internalPath: `${prefix}/Neck/Base/Shadow`, defaultRawPath: `${viewFolder}/Neck/Shadow`, label: `${cat} · Cuello Sombra (Neck/Shadow)`, category: cat, dx, dy: 0, optional: true },
@@ -184,8 +214,8 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
     );
     if (!isBack) {
       slots.push(
-        { internalPath: `${prefix}/Face/Resting-Mouth/Face-Hair`, defaultRawPath: `${viewFolder}/Face-Hair`, label: `${cat} · Vello Facial (Face-Hair)`, category: cat, dx, dy: 0, optional: true },
-        { internalPath: `${prefix}/Mole`, defaultRawPath: `${viewFolder}/Mole`, label: `${cat} · Lunar / Marca (Mole)`, category: cat, dx, dy: 0, optional: true },
+        { internalPath: `${prefix}/Face/Resting-Mouth/Face-Hair`, defaultRawPath: `${viewFolder}/Facial-Features/Face-Hair`, label: `${cat} · Vello Facial (Face-Hair)`, category: cat, dx, dy: 0, optional: true },
+        { internalPath: `${prefix}/Mole`, defaultRawPath: `${viewFolder}/Facial-Features/Mole`, label: `${cat} · Lunar / Marca (Mole)`, category: cat, dx, dy: 0, optional: true },
         { internalPath: `${prefix}/Face/Nose`, defaultRawPath: `${viewFolder}/${prefix === 'Prof' ? 'Nose-Side' : 'Nose'}`, label: `${cat} · Nariz (Nose)`, category: cat, dx, dy: 0, optional: true }
       );
     }
@@ -203,12 +233,12 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
     optional: true,
   });
 
-  // Vista 3/4 (Near = Left, Far = Right dinámicamente)
+  // Vista 3/4 (Perspectiva relativa: Near / Far; mapeo interno Left=Near, Right=Far)
   addViewSlots('Aren', 'Vista 3/4', 'View-3Q', centerOffsetX, true, false, false, 'Legs-S');
   slots.push({
     internalPath: 'Aren/Right-Ear',
-    defaultRawPath: 'View-3Q/Ear-Right',
-    label: 'Vista 3/4 · Oreja Lejana (Far / Ear-Right)',
+    defaultRawPath: 'View-3Q/Ear-Far',
+    label: 'Vista 3/4 · Oreja Lejana (Ear-Far)',
     category: 'Vista 3/4',
     dx: farEarDx,
     dy: 0,
@@ -239,8 +269,8 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
   addViewSlots('Back34', 'Vista Espalda 3/4 (Opcional)', 'View-Back-3Q', centerOffsetX, true, false, true, 'Legs-Back-3Q');
   slots.push({
     internalPath: 'Back34/Right-Ear',
-    defaultRawPath: 'View-Back-3Q/Ear-Right',
-    label: 'Vista Espalda 3/4 · Oreja Lejana (Opcional)',
+    defaultRawPath: 'View-Back-3Q/Ear-Far',
+    label: 'Vista Espalda 3/4 · Oreja Lejana (Ear-Far, Opcional)',
     category: 'Vista Espalda 3/4 (Opcional)',
     dx: centerOffsetX,
     dy: 0,
@@ -269,13 +299,13 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
       { internalPath: `Body/${side}-Arm-Behind/90°-Out`, defaultRawPath: `Shared/Arm-${side}-Under/90°-Out`, label: `Brazos ${sideEs} · 90° Horizontal (Under)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
       { internalPath: `Body/${side}-Arm-Behind/135°-Raised`, defaultRawPath: `Shared/Arm-${side}-Under/135°-Raised`, label: `Brazos ${sideEs} · 135° Arriba (Under)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
       { internalPath: `Body/${side}-Arm-Behind/Behind-Back`, defaultRawPath: `Shared/Arm-${side}-Under/Behind-Back`, label: `Brazos ${sideEs} · Detrás Espalda (Under)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
-      { internalPath: `Body/${side}-Upper-Arm`, defaultRawPath: `Shared/Arm-${side}-Split/Upper-Arm`, label: `Brazo Articulado ${sideEs} · Brazo Superior`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
-      { internalPath: `Body/${side}-Forearm`, defaultRawPath: `Shared/Arm-${side}-Split/Forearm`, label: `Brazo Articulado ${sideEs} · Antebrazo`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true }
+      { internalPath: `Body/${side}-Upper-Arm`, defaultRawPath: `Shared/Arm-${side}-Over/Upper-Arm`, label: `Brazo Articulado ${sideEs} · Brazo Superior (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
+      { internalPath: `Body/${side}-Forearm`, defaultRawPath: `Shared/Arm-${side}-Over/Forearm`, label: `Brazo Articulado ${sideEs} · Antebrazo (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true }
     );
     for (const h of STANDARD_HAND_SHAPES) {
       slots.push({
         internalPath: `Body/${side}-Hand/${h.key}`,
-        defaultRawPath: `Shared/Hands-${side}/${h.key}`,
+        defaultRawPath: `Shared/Arm-${side}-Over/Hands/${h.key}`,
         label: `Manos ${sideEs} · ${h.label}`,
         category: 'Brazos, Manos y Reacciones',
         dx: centerOffsetX,
@@ -298,75 +328,287 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
   return slots;
 }
 
+function compactArmFolderToken(raw: string): string {
+  return normalizeToken(raw).replace(/[-_\s]+/g, '');
+}
+
 function buildArmPoseDiscovery(
   nodes: Record<string, RigLayerAsset>,
   side: 'Left' | 'Right',
   hasSplit: boolean,
   hands: string[]
-): DiscoveredArmPose[] {
+): { poses: DiscoveredArmPose[]; upperArms: DiscoveredUpperArm[] } {
   const poses: DiscoveredArmPose[] = [];
+  const discoveredUpperArms: DiscoveredUpperArm[] = [];
+  let hasUnifiedSplit = false;
 
   const baseDefs: Array<{ id: string; pass: 'Behind' | 'Front'; label: string; files: string[] }> = [
-    { id: 'B.rest', pass: 'Behind', label: 'Detrás · Descanso (0°)', files: ['Resting-Down-0°', '0°'] },
-    { id: 'B.palm', pass: 'Behind', label: 'Detrás · Palma arriba (45°)', files: ['45°', 'Palm-Up-45°'] },
-    { id: 'B.point', pass: 'Behind', label: 'Detrás · Señalando (75°)', files: ['75°', 'Pointing-Up-75°'] },
-    { id: 'F.rest', pass: 'Front', label: 'Delante · Descanso (0°)', files: ['Resting-Down-0°', '0°'] },
-    { id: 'F.palm', pass: 'Front', label: 'Delante · Palma arriba (45°)', files: ['45°', 'Palm-Up-45°'] },
-    { id: 'F.waist', pass: 'Front', label: 'Delante · En cintura (75°)', files: ['On-Waist-75°', '75°'] },
+    { id: 'B.rest', pass: 'Behind', label: 'Descanso (0°)', files: ['Resting-Down-0°', '0°'] },
+    { id: 'B.palm', pass: 'Behind', label: 'Palma arriba (45°)', files: ['45°', 'Palm-Up-45°'] },
+    { id: 'B.point', pass: 'Behind', label: 'Señalando (75°)', files: ['75°', 'Pointing-Up-75°'] },
+    { id: 'F.rest', pass: 'Front', label: 'Descanso (0°)', files: ['Resting-Down-0°', '0°'] },
+    { id: 'F.palm', pass: 'Front', label: 'Palma arriba (45°)', files: ['45°', 'Palm-Up-45°'] },
+    { id: 'F.waist', pass: 'Front', label: 'En cintura (75°)', files: ['On-Waist-75°', '75°'] },
   ];
 
+  const viewRootEntries: Array<{ root: string; view: CharacterView | 'shared' }> = [
+    { root: 'Body', view: 'shared' },
+    { root: 'Frt/Body', view: 'fr' },
+    { root: 'Aren/Body', view: 'q3' },
+    { root: 'Prof/Body', view: 'profile' },
+    { root: 'Back34/Body', view: 'back34' },
+    { root: 'Back0/Body', view: 'back0' },
+  ];
+  const viewRoots = viewRootEntries.map((v) => v.root);
+  const addedPoseIds = new Set<string>();
+  const pushPose = (pose: DiscoveredArmPose) => {
+    if (addedPoseIds.has(pose.id)) return;
+    addedPoseIds.add(pose.id);
+    poses.push(pose);
+  };
+  const toAvailableViews = (views: Set<CharacterView | 'shared'>): CharacterView[] | undefined => {
+    if (views.size === 0 || views.has('shared')) return undefined;
+    return Array.from(views) as CharacterView[];
+  };
+  const mergeViews = (
+    target: Map<string, Set<CharacterView | 'shared'>>,
+    key: string,
+    view: CharacterView | 'shared'
+  ) => {
+    const s = target.get(key) || new Set<CharacterView | 'shared'>();
+    s.add(view);
+    target.set(key, s);
+  };
+
   for (const def of baseDefs) {
-    const paths = def.files
-      .map((f) => `Body/${side}-Arm-${def.pass}/${f}`)
-      .filter((p) => Boolean(nodes[p]));
-    if (paths.length > 0) {
-      poses.push({
-        id: def.id,
-        side,
-        pass: def.pass,
-        label: def.label,
-        layerPaths: paths,
-        isExtra: false,
+    if (addedPoseIds.has(def.id)) continue;
+    const foundViews = new Set<CharacterView | 'shared'>();
+    for (const vr of viewRootEntries) {
+      const hasFile = def.files.some((f) => {
+        const asset = nodes[`${vr.root}/${side}-Arm-${def.pass}/${f}`];
+        return Boolean(asset && asset.w > 0 && asset.h > 0);
       });
+      if (hasFile) foundViews.add(vr.view);
+    }
+    if (foundViews.size > 0) {
+      const paths = def.files
+        .map((f) => `Body/${side}-Arm-${def.pass}/${f}`)
+        .filter((p) =>
+          viewRoots.some((root) => {
+            const asset = nodes[`${root}/${p.slice('Body/'.length)}`] || nodes[p];
+            return Boolean(asset && asset.w > 0 && asset.h > 0);
+          })
+        );
+      if (paths.length > 0) {
+        const availViews = toAvailableViews(foundViews);
+        pushPose({
+          id: def.id,
+          side,
+          pass: def.pass,
+          label: def.label,
+          layerPaths: [paths[0]],
+          isExtra: false,
+          ...(availViews ? { availableViews: availViews } : {}),
+        });
+      }
     }
   }
 
-  // Discover pro optional poses AND any custom arm groups/layers added in PSD
+  // Discover unified poses inside each pass across shared Body/ and per-view ${pfx}/Body/ overrides:
+  // - Full/* => 1-piece full arm swap
+  // - Upper-Arm/* + Forearm/* (any hyphen/underscore variation) => 1:1 articulated forearm poses
+  // - Hands/* => ignored here (handled separately only when a Hands folder exists)
   (['Behind', 'Front'] as const).forEach((pass) => {
-    const root = `Body/${side}-Arm-${pass}/`;
     const grouped = new Map<string, string[]>();
-    for (const nodePath of Object.keys(nodes)) {
-      if (!nodePath.startsWith(root)) continue;
-      const rel = nodePath.slice(root.length);
-      const topSegment = rel.split('/')[0];
-      if (CANONICAL_ARM_LEAVES.has(rel) || CANONICAL_ARM_LEAVES.has(topSegment)) continue;
-      grouped.set(topSegment, [...(grouped.get(topSegment) || []), nodePath]);
+    const groupedViews = new Map<string, Set<CharacterView | 'shared'>>();
+    const fullViews = new Map<string, Set<CharacterView | 'shared'>>();
+    const upperArms = new Map<string, { key: string; path: string; angle?: string }>();
+    const forearms = new Map<string, { key: string; path: string; angle?: string }>();
+    const forearmViews = new Map<string, Set<CharacterView | 'shared'>>();
+
+    for (const vr of viewRootEntries) {
+      const root = `${vr.root}/${side}-Arm-${pass}/`;
+      for (const nodePath of Object.keys(nodes)) {
+        if (!nodePath.startsWith(root)) continue;
+        if (nodePath.endsWith('__Shadow') || nodePath.endsWith('__Line')) continue;
+        const asset = nodes[nodePath];
+        if (!asset || asset.w <= 0 || asset.h <= 0) continue;
+        const rel = nodePath.slice(root.length);
+        const canonicalPath = `Body/${side}-Arm-${pass}/${rel}`;
+        const segments = rel.split('/');
+        const topSegment = segments[0];
+        const topCompact = compactArmFolderToken(topSegment);
+
+        // Skip hands folder (handled by mapHandFolder / nested hand lift)
+        if (topCompact === 'hands' || topCompact === 'hand' || topCompact === 'manos' || topCompact === 'mano') {
+          continue;
+        }
+
+        // Upper-Arm/* (matches Upper-Arm, upper_arm, UpperArm, Brazo-Superior, etc.)
+        if (
+          topCompact === 'upperarm' ||
+          topCompact === 'upper' ||
+          topCompact === 'brazosuperior' ||
+          topCompact === 'hombro'
+        ) {
+          const leafKey = segments.slice(1).join('/') || topSegment;
+          if (!upperArms.has(leafKey)) {
+            const angle = extractArmAngleToken(leafKey);
+            upperArms.set(leafKey, {
+              key: leafKey,
+              path: canonicalPath,
+              angle,
+            });
+            discoveredUpperArms.push({
+              key: leafKey,
+              path: canonicalPath,
+              pass,
+              ...(angle ? { angle } : {}),
+            });
+          }
+          continue;
+        }
+
+        // Forearm/* (matches Fore-Arm, Forearm, fore_arm, Fore Arm, Antebrazo, etc.)
+        if (
+          topCompact === 'forearm' ||
+          topCompact === 'antebrazo' ||
+          topCompact === 'fore'
+        ) {
+          const leafKey = segments.slice(1).join('/') || topSegment;
+          mergeViews(forearmViews, leafKey, vr.view);
+          if (!forearms.has(leafKey)) {
+            forearms.set(leafKey, {
+              key: leafKey,
+              path: canonicalPath,
+              angle: extractArmAngleToken(leafKey),
+            });
+          }
+          continue;
+        }
+
+        // Full/* explicit 1-piece arm swaps
+        if (topCompact === 'full' || topCompact === 'completo') {
+          const leafKey = segments.slice(1).join('/') || topSegment;
+          mergeViews(fullViews, leafKey, vr.view);
+          const friendly = PRO_ARM_LABELS[leafKey] || leafKey;
+          const availViews = toAvailableViews(fullViews.get(leafKey) || new Set());
+          pushPose({
+            id: `ext:${pass}:Full/${leafKey}`,
+            side,
+            pass,
+            label: `${friendly} (completo)`,
+            layerPaths: [canonicalPath],
+            isExtra: true,
+            isSplit: false,
+            ...(availViews ? { availableViews: availViews } : {}),
+          });
+          continue;
+        }
+
+        if (CANONICAL_ARM_LEAVES.has(rel) || CANONICAL_ARM_LEAVES.has(topSegment)) continue;
+        mergeViews(groupedViews, topSegment, vr.view);
+        mergeViews(groupedViews, canonicalPath, vr.view);
+        const prev = grouped.get(topSegment) || [];
+        if (!prev.includes(canonicalPath)) {
+          grouped.set(topSegment, [...prev, canonicalPath]);
+        }
+      }
     }
+
+    // Extra / custom non-standard entries:
+    // NEVER bundle multiple sibling variant layers into one stacked draw!
     for (const [groupName, layerPaths] of grouped.entries()) {
-      const friendlyName = PRO_ARM_LABELS[groupName] || groupName;
-      poses.push({
-        id: `ext:${pass}:${groupName}`,
-        side,
-        pass,
-        label: `${pass === 'Behind' ? 'Detrás' : 'Delante'} · ${friendlyName}`,
-        layerPaths: layerPaths.sort((a, b) => (nodes[a]?.zIndex || 0) - (nodes[b]?.zIndex || 0)),
-        isExtra: true,
-      });
+      const sorted = layerPaths.sort((a, b) => (nodes[a]?.zIndex || 0) - (nodes[b]?.zIndex || 0));
+      if (sorted.length === 1) {
+        const friendlyName = PRO_ARM_LABELS[groupName] || groupName;
+        const availViews = toAvailableViews(groupedViews.get(sorted[0]) || new Set());
+        pushPose({
+          id: `ext:${pass}:${groupName}`,
+          side,
+          pass,
+          label: friendlyName,
+          layerPaths: [sorted[0]],
+          isExtra: true,
+          isSplit: false,
+          ...(availViews ? { availableViews: availViews } : {}),
+        });
+      } else {
+        for (const singlePath of sorted) {
+          const leafName = singlePath.split('/').pop() || groupName;
+          const friendlyLeaf = PRO_ARM_LABELS[leafName] || leafName;
+          const friendlyGroup = PRO_ARM_LABELS[groupName] || groupName;
+          const availViews = toAvailableViews(groupedViews.get(singlePath) || new Set());
+          pushPose({
+            id: `ext:${pass}:${groupName}/${leafName}`,
+            side,
+            pass,
+            label: `${friendlyGroup} · ${friendlyLeaf}`,
+            layerPaths: [singlePath],
+            isExtra: true,
+            isSplit: false,
+            ...(availViews ? { availableViews: availViews } : {}),
+          });
+        }
+      }
+    }
+
+    // 1:1 Forearm -> Upper-Arm poses (NO cartesian product explosion!)
+    const upperList = Array.from(upperArms.values()).sort((a, b) =>
+      a.key.localeCompare(b.key, undefined, { numeric: true })
+    );
+    const foreList = Array.from(forearms.values()).sort((a, b) =>
+      a.key.localeCompare(b.key, undefined, { numeric: true })
+    );
+
+    if (foreList.length > 0) {
+      hasUnifiedSplit = true;
+      for (const fo of foreList) {
+        // Default 1:1 Upper-Arm match: exact angle token first, else first available Upper-Arm
+        const matchedUpper =
+          (fo.angle ? upperList.find((u) => u.angle === fo.angle) : undefined) ||
+          upperList[0] ||
+          undefined;
+        const matchAngle = matchedUpper?.angle && fo.angle === matchedUpper.angle
+          ? fo.angle
+          : fo.angle || matchedUpper?.angle;
+        const friendlyFore = PRO_ARM_LABELS[fo.key] || fo.key;
+        const availViews = toAvailableViews(forearmViews.get(fo.key) || new Set());
+        pushPose({
+          id: matchedUpper
+            ? `split:${pass}:${matchedUpper.key}|${fo.key}`
+            : `split:${pass}:none|${fo.key}`,
+          side,
+          pass,
+          label: friendlyFore,
+          layerPaths: matchedUpper ? [matchedUpper.path, fo.path] : [fo.path],
+          isExtra: true,
+          isSplit: true,
+          ...(matchedUpper ? { upperArmPath: matchedUpper.path } : {}),
+          forearmPath: fo.path,
+          ...(matchAngle ? { matchAngle } : {}),
+          ...(availViews ? { availableViews: availViews } : {}),
+        });
+      }
     }
   });
 
-  if (hasSplit) {
+  // Legacy Arm-{Side}-Split support (only when no unified Upper-Arm+Forearm poses exist)
+  if (hasSplit && !hasUnifiedSplit) {
     poses.push({
       id: 'split:Front',
       side,
       pass: 'Front',
-      label: `Articulado · Codo + Mano (${hands.length || 1} manos)`,
+      label: hands.length > 0 ? `Articulado · Codo + Mano (${hands.length})` : 'Articulado · Codo',
       layerPaths: [`Body/${side}-Upper-Arm`, `Body/${side}-Forearm`],
       isExtra: true,
+      isSplit: true,
+      upperArmPath: `Body/${side}-Upper-Arm`,
+      forearmPath: `Body/${side}-Forearm`,
     });
   }
 
-  return poses;
+  return { poses, upperArms: discoveredUpperArms };
 }
 
 export function autoComputePivotsFromNodes(
@@ -472,6 +714,23 @@ export function buildRigBundleFromRaw(
   }
   if (rigDefInput?.viewOverrides) {
     rigDefinition.viewOverrides = rigDefInput.viewOverrides;
+  }
+  if (rigDefInput?.parentHierarchy) {
+    rigDefinition.parentHierarchy = rigDefInput.parentHierarchy;
+    if (rigDefinition.customSlots.length > 0) {
+      rigDefinition.customSlots = rigDefinition.customSlots.map((cs) => {
+        const rule = rigDefInput.parentHierarchy?.[cs.id];
+        return rule
+          ? { ...cs, parentSlotId: rule.parentSlotId as CustomSlotParent }
+          : cs;
+      });
+    }
+  }
+  if (rigDefInput?.parentHierarchyByView) {
+    rigDefinition.parentHierarchyByView = rigDefInput.parentHierarchyByView;
+  }
+  if (rigDefInput?.hierarchyCompensation) {
+    rigDefinition.hierarchyCompensation = rigDefInput.hierarchyCompensation;
   }
 
   const centerOffsetX = rigDefinition.viewAnchors.centerOffsetX;
@@ -754,6 +1013,23 @@ export function buildRigBundleFromRaw(
   mapHandFolder('Body', 'Left', vf.handsLeftFolder || (rigMode === 'aren_legacy' ? 'Front-View/Left-Arm-Split/Hands' : undefined), sharedArmProv);
   mapHandFolder('Body', 'Right', vf.handsRightFolder || (rigMode === 'aren_legacy' ? 'Front-View/Right-Arm-Split/Hands' : undefined), sharedArmProv);
 
+  // Also lift any Hands/* nested directly inside Body/{side}-Arm-{pass}/Hands/* into Body/{side}-Hand/*
+  // so unified Over/Under arm folders always expose their hands without needing a separate Split folder.
+  (['Left', 'Right'] as const).forEach((side) => {
+    (['Behind', 'Front'] as const).forEach((pass) => {
+      const handPfx = `Body/${side}-Arm-${pass}/Hands/`;
+      for (const k of Object.keys(nodes)) {
+        if (!k.startsWith(handPfx)) continue;
+        const handName = k.slice(handPfx.length);
+        const dst = `Body/${side}-Hand/${handName}`;
+        if (!nodes[dst]) {
+          nodes[dst] = nodes[k];
+          slotMap[dst] = slotMap[k];
+        }
+      }
+    });
+  });
+
   for (const [ang, pfx] of viewPrefixPairs) {
     const viewVf = vvf[ang];
     if (!viewVf) continue;
@@ -767,6 +1043,22 @@ export function buildRigBundleFromRaw(
     mapArmFolder(`${pfx}/Body`, 'Right', 'Front', viewVf.armsRightFrontFolder, ownProv);
     mapHandFolder(`${pfx}/Body`, 'Left', viewVf.handsLeftFolder, ownProv);
     mapHandFolder(`${pfx}/Body`, 'Right', viewVf.handsRightFolder, ownProv);
+
+    // Lift Hands/* nested inside per-view arm folders too
+    (['Left', 'Right'] as const).forEach((side) => {
+      (['Behind', 'Front'] as const).forEach((pass) => {
+        const handPfx = `${pfx}/Body/${side}-Arm-${pass}/Hands/`;
+        for (const k of Object.keys(nodes)) {
+          if (!k.startsWith(handPfx)) continue;
+          const handName = k.slice(handPfx.length);
+          const dst = `${pfx}/Body/${side}-Hand/${handName}`;
+          if (!nodes[dst]) {
+            nodes[dst] = nodes[k];
+            slotMap[dst] = slotMap[k];
+          }
+        }
+      });
+    });
   }
 
   // 3. Mouths (from assigned shared mouthFolder + per-view mouthFolder overrides)
@@ -859,20 +1151,40 @@ export function buildRigBundleFromRaw(
   const legacyRightBrowQ3 = 'Front-View/Far-Eye/Eyebrows';
   const legacyRightBrowFrt = 'Front-View/Right-Side/Eyebrow';
 
-  const effectiveLeftEyeQ3 = vvf.q3?.eyesLeftFolder || vf.eyesLeftFolder || (rigMode === 'aren_legacy' ? 'Front-View/Left-Side/Eye' : undefined);
-  const effectiveLeftEyeFrt = vvf.fr?.eyesLeftFolder || vf.eyesLeftFolder || (rigMode === 'aren_legacy' ? 'Front-View/Left-Side/Eye' : undefined);
-  const effectiveLeftBrowQ3 = vvf.q3?.browsLeftFolder || vf.browsLeftFolder || (rigMode === 'aren_legacy' ? 'Front-View/Left-Side/Eyebrow' : undefined);
-  const effectiveLeftBrowFrt = vvf.fr?.browsLeftFolder || vf.browsLeftFolder || (rigMode === 'aren_legacy' ? 'Front-View/Left-Side/Eyebrow' : undefined);
+  const q3LeftEyeOverride =
+    vvf.q3?.eyesLeftFolder ||
+    findViewSpecificFolder(['view-3q', 'head-3q', '3q-head', '3-4-head'], ['eye-near', 'eyes-near', 'eye-left', 'eyes-left']);
+  const q3LeftBrowOverride =
+    vvf.q3?.browsLeftFolder ||
+    findViewSpecificFolder(['view-3q', 'head-3q', '3q-head', '3-4-head'], ['brow-near', 'brows-near', 'brow-left', 'brows-left']);
 
-  const q3RightEyeOverride = vvf.q3?.eyesRightFolder || findViewSpecificFolder(['view-3q', 'head-3q', '3q-head', '3-4-head', 'far-eye'], ['eye-right', 'eyes-right', 'eye-far', '/eyes']);
-  const q3RightBrowOverride = vvf.q3?.browsRightFolder || findViewSpecificFolder(['view-3q', 'head-3q', '3q-head', '3-4-head', 'far-eye'], ['brow-right', 'brows-right', 'brow-far', '/eyebrows']);
-  const frRightEyeOverride = vvf.fr?.eyesRightFolder || findViewSpecificFolder(['view-front', 'head-front', 'front-head', '0-head', 'right-side'], ['eye-right', 'eyes-right', '/eye']);
-  const frRightBrowOverride = vvf.fr?.browsRightFolder || findViewSpecificFolder(['view-front', 'head-front', 'front-head', '0-head', 'right-side'], ['brow-right', 'brows-right', '/eyebrow']);
+  const effectiveLeftEyeQ3 =
+    q3LeftEyeOverride || vf.eyesLeftFolder || (rigMode === 'aren_legacy' ? 'Front-View/Left-Side/Eye' : undefined);
+  const effectiveLeftEyeFrt =
+    vvf.fr?.eyesLeftFolder || vf.eyesLeftFolder || (rigMode === 'aren_legacy' ? 'Front-View/Left-Side/Eye' : undefined);
+  const effectiveLeftBrowQ3 =
+    q3LeftBrowOverride || vf.browsLeftFolder || (rigMode === 'aren_legacy' ? 'Front-View/Left-Side/Eyebrow' : undefined);
+  const effectiveLeftBrowFrt =
+    vvf.fr?.browsLeftFolder || vf.browsLeftFolder || (rigMode === 'aren_legacy' ? 'Front-View/Left-Side/Eyebrow' : undefined);
 
+  const q3RightEyeOverride =
+    vvf.q3?.eyesRightFolder ||
+    findViewSpecificFolder(['view-3q', 'head-3q', '3q-head', '3-4-head', 'far-eye'], ['eye-far', 'eyes-far', 'eye-right', 'eyes-right', '/eyes']);
+  const q3RightBrowOverride =
+    vvf.q3?.browsRightFolder ||
+    findViewSpecificFolder(['view-3q', 'head-3q', '3q-head', '3-4-head', 'far-eye'], ['brow-far', 'brows-far', 'brow-right', 'brows-right', '/eyebrows']);
+  const frRightEyeOverride =
+    vvf.fr?.eyesRightFolder ||
+    findViewSpecificFolder(['view-front', 'head-front', 'front-head', '0-head', 'right-side'], ['eye-right', 'eyes-right', '/eye']);
+  const frRightBrowOverride =
+    vvf.fr?.browsRightFolder ||
+    findViewSpecificFolder(['view-front', 'head-front', 'front-head', '0-head', 'right-side'], ['brow-right', 'brows-right', '/eyebrow']);
+
+  // En View-3Q priorizar siempre Eye-Far / Brow-Far propios de 3/4 sobre Shared/Eye-Right
   const effectiveRightEyeQ3 =
     rigMode === 'aren_legacy'
       ? vf.eyesRightFolder || legacyRightEyeQ3
-      : q3RightEyeOverride || vf.eyesRightFolder || effectiveLeftEyeQ3;
+      : q3RightEyeOverride || effectiveLeftEyeQ3 || vf.eyesRightFolder;
 
   const effectiveRightEyeFrt =
     rigMode === 'aren_legacy'
@@ -884,7 +1196,7 @@ export function buildRigBundleFromRaw(
   const effectiveRightBrowQ3 =
     rigMode === 'aren_legacy'
       ? vf.browsRightFolder || legacyRightBrowQ3
-      : q3RightBrowOverride || vf.browsRightFolder || effectiveLeftBrowQ3;
+      : q3RightBrowOverride || effectiveLeftBrowQ3 || vf.browsRightFolder;
 
   const effectiveRightBrowFrt =
     rigMode === 'aren_legacy'
@@ -909,6 +1221,71 @@ export function buildRigBundleFromRaw(
       vvf.profile?.browsLeftFolder || vvf.profile?.browsRightFolder,
       centerOffsetX
     );
+  }
+
+  // 4b. Apply flattened Ref-* position-anchor locators inside View-* folders
+  // (e.g. View-3Q/Ref-Shared-Eye-Left, View-3Q/Ref-Mouth). Their pixels are never drawn;
+  // only their bounding center shifts the inherited Shared/ group in that view.
+  const refAnchors: Array<{ view: HeadAngle; target: string; rawPath: string; dx: number; dy: number }> = [];
+  const viewPrefixByAngle: Record<HeadAngle, string> = {
+    q3: 'Aren',
+    fr: 'Frt',
+    profile: 'Prof',
+    back34: 'Back34',
+    back0: 'Back0',
+  };
+  for (const [rawPath, meta] of Object.entries(rawLayers)) {
+    const parsedRef = parseRefAnchorLayer(rawPath);
+    if (!parsedRef) continue;
+    const pfx = viewPrefixByAngle[parsedRef.view];
+    const targetKeys = Object.keys(nodes).filter((k) => {
+      switch (parsedRef.target) {
+        case 'eyeLeft':
+          return k.startsWith(`${pfx}/Face/Eyes/`) && (k.includes('/Left/') || k.endsWith('/Left'));
+        case 'eyeRight':
+          return k.startsWith(`${pfx}/Face/Eyes/`) && (k.includes('/Right/') || k.endsWith('/Right'));
+        case 'browLeft':
+          return k.startsWith(`${pfx}/Face/Eyebrows/`) && k.endsWith('/Left');
+        case 'browRight':
+          return k.startsWith(`${pfx}/Face/Eyebrows/`) && k.endsWith('/Right');
+        case 'mouth':
+          return k.startsWith(`${pfx}/Face/Mouth-`) || (k.startsWith(`${pfx}/Face/Resting-Mouth/`) && !k.endsWith('/Face-Hair'));
+        case 'nose':
+          return k === `${pfx}/Face/Nose`;
+        case 'mole':
+          return k === `${pfx}/Mole`;
+        case 'faceHair':
+          return k === `${pfx}/Face/Resting-Mouth/Face-Hair`;
+        default:
+          return false;
+      }
+    });
+    if (targetKeys.length === 0) continue;
+    // Compute combined bounding box center of the target group in this view
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const tk of targetKeys) {
+      const n = nodes[tk];
+      if (!n) continue;
+      minX = Math.min(minX, n.x);
+      minY = Math.min(minY, n.y);
+      maxX = Math.max(maxX, n.x + n.w);
+      maxY = Math.max(maxY, n.y + n.h);
+    }
+    if (!Number.isFinite(minX)) continue;
+    const curCx = (minX + maxX) / 2;
+    const curCy = (minY + maxY) / 2;
+    const refCx = meta.x + meta.w / 2;
+    const refCy = meta.y + meta.h / 2;
+    const shiftX = Math.round(refCx - curCx);
+    const shiftY = Math.round(refCy - curCy);
+    if (shiftX !== 0 || shiftY !== 0) {
+      for (const tk of targetKeys) {
+        const n = nodes[tk];
+        if (!n) continue;
+        nodes[tk] = { ...n, x: n.x + shiftX, y: n.y + shiftY };
+      }
+    }
+    refAnchors.push({ view: parsedRef.view, target: parsedRef.target, rawPath, dx: shiftX, dy: shiftY });
   }
 
   // Apply explicit per-view overrides on non-canonical paths (eyes, brows, mouths, reactions, custom)
@@ -1002,15 +1379,28 @@ export function buildRigBundleFromRaw(
 
   // 6. Discover Dynamic Rig Capabilities from actual loaded nodes
   const nodeKeys = Object.keys(nodes);
-  const handsRight = nodeKeys
-    .filter((p) => p.startsWith('Body/Right-Hand/'))
-    .map((p) => p.slice('Body/Right-Hand/'.length));
-  const handsLeft = nodeKeys
-    .filter((p) => p.startsWith('Body/Left-Hand/'))
-    .map((p) => p.slice('Body/Left-Hand/'.length));
+  const collectHands = (side: 'Right' | 'Left'): string[] => {
+    const set = new Set<string>();
+    const rx = new RegExp(`^(?:(?:Frt|Aren|Prof|Back34|Back0)/)?Body/${side}-Hand/(.+)$`);
+    for (const p of nodeKeys) {
+      if (p.endsWith('__Shadow') || p.endsWith('__Line')) continue;
+      const m = rx.exec(p);
+      if (m) set.add(m[1]);
+    }
+    return Array.from(set);
+  };
+  const handsRight = collectHands('Right');
+  const handsLeft = collectHands('Left');
 
-  const hasSplitArmsRight = Boolean(nodes['Body/Right-Upper-Arm'] && nodes['Body/Right-Forearm']);
-  const hasSplitArmsLeft = Boolean(nodes['Body/Left-Upper-Arm'] && nodes['Body/Left-Forearm']);
+  const hasSplitArms = (side: 'Right' | 'Left') =>
+    Boolean(
+      (nodes[`Body/${side}-Upper-Arm`] && nodes[`Body/${side}-Forearm`]) ||
+        (['Frt', 'Aren', 'Prof', 'Back34', 'Back0'] as const).some(
+          (pfx) => nodes[`${pfx}/Body/${side}-Upper-Arm`] && nodes[`${pfx}/Body/${side}-Forearm`]
+        )
+    );
+  const hasSplitArmsRight = hasSplitArms('Right');
+  const hasSplitArmsLeft = hasSplitArms('Left');
 
   const reactions: ReactionFlag[] = [];
   if (nodes['Reactions/Blush']) reactions.push('blush');
@@ -1036,14 +1426,21 @@ export function buildRigBundleFromRaw(
   const eyeStates = discoveredEyes.length > 0 ? discoveredEyes : [];
   const closedEyeStates = eyeStates.filter((st) => {
     if (isClosedEyeStateName(st)) return true;
-    const hasChildPupilOrBase = Boolean(
-      nodes[`Aren/Face/Eyes/${st}/Left/Base`] ||
-        nodes[`Aren/Face/Eyes/${st}/Right/Base`] ||
-        nodes[`Frt/Face/Eyes/${st}/Left/Base`] ||
-        nodes[`Frt/Face/Eyes/${st}/Right/Base`] ||
-        nodes[`Prof/Face/Eyes/${st}/Left/Base`]
+    // Semi-closed eyes (e.g. Upper-Closed) keep sclera + pupil if present
+    const stNorm = normalizeToken(st);
+    const hasChildPupilOrBase = (['Aren', 'Frt', 'Prof'] as const).some((pfx) =>
+      (['Left', 'Right'] as const).some((side) =>
+        Boolean(
+          nodes[`${pfx}/Face/Eyes/${st}/${side}/Base`] ||
+            nodes[`${pfx}/Face/Eyes/${st}/${side}/Sclera`] ||
+            nodes[`${pfx}/Face/Eyes/${st}/${side}/Pupils`] ||
+            nodes[`${pfx}/Face/Eyes/${st}/${side}/Pupil`]
+        )
+      )
     );
-    return !hasChildPupilOrBase;
+    if (hasChildPupilOrBase) return false;
+    if (stNorm.includes('upper-closed') || stNorm.includes('upperclosed')) return false;
+    return true;
   });
 
   // Discover Brow States actually present
@@ -1078,16 +1475,21 @@ export function buildRigBundleFromRaw(
     return a.localeCompare(b);
   });
 
-  // Discover Mouth Charts & Letters
-  const mouthChartOrder: MouthChartId[] = ['Neutral', 'Smirk', 'Angry', 'Disgust', 'Clenched'];
-  const mouthCharts = mouthChartOrder.filter((chart) =>
-    nodeKeys.some(
-      (k) =>
-        k.startsWith(`Aren/Face/Mouth-${chart}/`) ||
-        k.startsWith(`Frt/Face/Mouth-${chart}/`) ||
-        k.startsWith(`Prof/Face/Mouth-${chart}/`)
-    )
-  );
+  // Discover Mouth Charts & Letters dynamically (canonical charts first, custom charts alphabetically)
+  const canonicalMouthChartOrder: readonly string[] = ['Neutral', 'Smirk', 'Angry', 'Disgust', 'Clenched'];
+  const mouthChartSet = new Set<string>();
+  for (const k of nodeKeys) {
+    const m = /^(Aren|Frt|Prof)\/Face\/Mouth-([^/]+)\//.exec(k);
+    if (m && m[2]) mouthChartSet.add(m[2]);
+  }
+  const mouthCharts: MouthChartId[] = Array.from(mouthChartSet).sort((a, b) => {
+    const ia = canonicalMouthChartOrder.indexOf(a);
+    const ib = canonicalMouthChartOrder.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
   const mouthLetterSet = new Set<string>();
   for (const k of nodeKeys) {
     const m = /^(Aren|Frt|Prof)\/Face\/Mouth-[^/]+\/([A-Ha-h])$/.exec(k);
@@ -1095,11 +1497,19 @@ export function buildRigBundleFromRaw(
   }
   const mouthLetters = Array.from(mouthLetterSet).sort();
 
-  const hasQ3 = Boolean(nodes['Aren/Head-Base'] || nodes['Aren/Back-Hair'] || nodes['Aren/Front-Hair'] || nodes['Aren/Body/Torso/Base']);
-  const hasFront = Boolean(nodes['Frt/Head-Base'] || nodes['Frt/Back-Hair'] || nodes['Frt/Front-Hair'] || nodes['Frt/Body/Torso/Base']);
-  const hasProfile = Boolean(nodes['Prof/Head-Base'] || nodes['Prof/Back-Hair'] || nodes['Prof/Front-Hair'] || nodes['Prof/Body/Torso/Base']);
-  const hasBack34 = Boolean(nodes['Back34/Head-Base'] || nodes['Back34/Back-Hair'] || nodes['Back34/Front-Hair'] || nodes['Back34/Body/Torso/Base']);
-  const hasBack0 = Boolean(nodes['Back0/Head-Base'] || nodes['Back0/Back-Hair'] || nodes['Back0/Front-Hair'] || nodes['Back0/Body/Torso/Base']);
+  const hasViewOwned = (pfx: string) =>
+    Boolean(
+      nodes[`${pfx}/Head-Base`] ||
+        nodes[`${pfx}/Back-Hair`] ||
+        nodes[`${pfx}/Front-Hair`] ||
+        (nodes[`${pfx}/Body/Torso/Base`] && nodes[`${pfx}/Body/Torso/Base`].provenance !== 'shared')
+    );
+
+  const hasQ3 = hasViewOwned('Aren');
+  const hasFront = hasViewOwned('Frt');
+  const hasProfile = hasViewOwned('Prof');
+  const hasBack34 = hasViewOwned('Back34');
+  const hasBack0 = hasViewOwned('Back0');
 
   const detectedViewSet = new Set<HeadAngle>(detectViewsFromRawLayers(rawLayers));
   if (hasFront) detectedViewSet.add('fr');
@@ -1123,8 +1533,14 @@ export function buildRigBundleFromRaw(
   );
   const hasBrows = browStates.length > 0 || Boolean(nodes['Prof/Face/Eyebrow']);
 
-  const armPosesRight = buildArmPoseDiscovery(nodes, 'Right', hasSplitArmsRight, handsRight);
-  const armPosesLeft = buildArmPoseDiscovery(nodes, 'Left', hasSplitArmsLeft, handsLeft);
+  const discoveredRight = buildArmPoseDiscovery(nodes, 'Right', hasSplitArmsRight, handsRight);
+  const discoveredLeft = buildArmPoseDiscovery(nodes, 'Left', hasSplitArmsLeft, handsLeft);
+  const armPosesRight = discoveredRight.poses;
+  const armPosesLeft = discoveredLeft.poses;
+  const availableUpperArmsRight = discoveredRight.upperArms;
+  const availableUpperArmsLeft = discoveredLeft.upperArms;
+  const effectiveSplitArmsRight = hasSplitArmsRight || armPosesRight.some((p) => Boolean(p.isSplit));
+  const effectiveSplitArmsLeft = hasSplitArmsLeft || armPosesLeft.some((p) => Boolean(p.isSplit));
 
   // Available Head & Body slots for Outliner / PoseInspector
   const availableHeadSlots: HeadSlotId[] = [];
@@ -1146,16 +1562,25 @@ export function buildRigBundleFromRaw(
   checkHeadSlot('frontHair', anyPrefixNode('Front-Hair') || rigMode === 'aren_legacy');
   checkHeadSlot('middleLock', anyPrefixNode('Middle-Lock') || rigMode === 'aren_legacy');
   checkHeadSlot('nearEar', anyPrefixNode('Left-Ear') || rigMode === 'aren_legacy');
-  checkHeadSlot(
-    'faceGroup',
-    restingMouths.length > 0 || mouthCharts.length > 0 || Boolean(nodes['Prof/Face/Mouth']) || anyPrefixNode('Mole') || rigMode === 'aren_legacy'
-  );
+  checkHeadSlot('faceGroup', restingMouths.length > 0 || mouthCharts.length > 0 || Boolean(nodes['Prof/Face/Mouth']) || rigMode === 'aren_legacy');
+  checkHeadSlot('mole', anyPrefixNode('Mole'));
+  checkHeadSlot('faceHair', anyPrefixNode('Face/Resting-Mouth/Face-Hair'));
   checkHeadSlot('nose', hasNose || rigMode === 'aren_legacy');
   checkHeadSlot('farEye', eyeStates.length > 0 || rigMode === 'aren_legacy');
   checkHeadSlot('nearEye', eyeStates.length > 0 || Boolean(nodes['Prof/Face/Eye']) || rigMode === 'aren_legacy');
   checkHeadSlot('farBrow', browStates.length > 0 || rigMode === 'aren_legacy');
   checkHeadSlot('nearBrow', hasBrows || rigMode === 'aren_legacy');
+  checkHeadSlot('sideHairRight', Boolean(nodes['Secondary/Side-Hair-Right']));
+  checkHeadSlot('sideHairLeft', Boolean(nodes['Secondary/Side-Hair-Left']));
+  checkHeadSlot('blush', Boolean(nodes['Reactions/Blush']));
+  checkHeadSlot('foreheadShadow', Boolean(nodes['Reactions/Forehead-Shadow']));
+  checkHeadSlot('sweatDrop', Boolean(nodes['Reactions/Sweat-Drop']));
+  checkHeadSlot('angerVein', Boolean(nodes['Reactions/Anger-Vein']));
   checkHeadSlot('neck', anyPrefixNode('Neck/Base/Color') || anyPrefixNode('Neck/Base/Line') || rigMode === 'aren_legacy');
+  checkHeadSlot(
+    'neckShadow',
+    anyPrefixNode('Neck/Base/Shadow') || Boolean(nodes['Shared/Neck/Base/Shadow'])
+  );
 
   const hasLegsFront = Boolean(nodes['Body/Legs-F'] || nodes['Frt/Body/Legs-F']);
   const hasLegsQ3 = Boolean(nodes['Body/Legs-S'] || nodes['Aren/Body/Legs-S']);
@@ -1181,6 +1606,12 @@ export function buildRigBundleFromRaw(
   if (anyPrefixNode('Neck/Shirt-Front') || nodes['Shared/Neck/Shirt-Front'] || rigMode === 'aren_legacy') {
     availableBodySlots.push('neckBody');
   }
+  if (anyPrefixNode('Neck/Shirt-Back') || nodes['Shared/Neck/Shirt-Back']) {
+    availableBodySlots.push('shirtBack');
+  }
+  if (nodes['Secondary/Cloak']) {
+    availableBodySlots.push('cloak');
+  }
 
   let tripletNodesCount = 0;
   for (const k of nodeKeys) {
@@ -1198,8 +1629,8 @@ export function buildRigBundleFromRaw(
     hasBack34,
     hasBack0,
     detectedViews,
-    hasSplitArmsRight,
-    hasSplitArmsLeft,
+    hasSplitArmsRight: effectiveSplitArmsRight,
+    hasSplitArmsLeft: effectiveSplitArmsLeft,
     handsRight,
     handsLeft,
     reactions,
@@ -1220,9 +1651,12 @@ export function buildRigBundleFromRaw(
     mouthLetters: mouthLetters.length > 0 ? mouthLetters : rigMode === 'aren_legacy' ? ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] : [],
     armPosesRight,
     armPosesLeft,
+    availableUpperArmsRight,
+    availableUpperArmsLeft,
     availableHeadSlots,
     availableBodySlots,
     customSlots: rigDefinition.customSlots,
+    ...(refAnchors.length > 0 ? { refAnchors } : {}),
   };
 
   return {
@@ -1310,5 +1744,32 @@ export async function loadDefaultArenRig(
     rawImages,
     undefined,
     createDefaultArenRigDefinition(manifest.canvas[0])
+  );
+}
+
+/**
+ * Creates an empty flexible rig ready to be populated one full-canvas PNG at a time
+ * (without needing Photoshop or a .PSD file).
+ */
+export function createEmptyPngRigBundle(
+  name = 'Nuevo Personaje PNG',
+  canvasWidth = 1274,
+  canvasHeight = 1274
+): RigAssetBundle {
+  const id = `png_${Date.now()}`;
+  const rigDef = createFlexibleRigDefinition(id, name.trim() || 'Nuevo Personaje PNG', {}, [], {
+    headPivot: { x: Math.round(canvasWidth / 2), y: Math.round(canvasHeight * 0.34) },
+    neckPivot: { x: Math.round(canvasWidth / 2), y: Math.round(canvasHeight * 0.42) },
+    bodySquashPivot: { x: Math.round(canvasWidth / 2), y: Math.round(canvasHeight * 0.9) },
+  });
+  return buildRigBundleFromRaw(
+    `${rigDef.name} (PNG)`,
+    false,
+    canvasWidth,
+    canvasHeight,
+    {},
+    {},
+    {},
+    rigDef
   );
 }
