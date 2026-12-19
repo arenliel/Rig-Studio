@@ -5,8 +5,11 @@ import {
   resolveBodyPosesForRig,
 } from './armResolver';
 import { HEAD_ANGLE_LABELS } from './defaultProfiles';
+import { buildMorphologyGuidanceForAi } from './morphologySemantics';
 import {
   resolveMatchingRestMouthForChart,
+  type CameraMotionMode,
+  type CameraZoomMode,
   type GestureAction,
   type GestureBeat,
   type GestureEntryDynamic,
@@ -17,6 +20,7 @@ import {
 } from './sceneDirector';
 import type {
   CameraViewId,
+  EyeState,
   HeadAngle,
   MouthChartId,
   ReactionFlag,
@@ -43,6 +47,8 @@ export const VALID_GESTURE_DYNAMICS: GestureEntryDynamic[] = [
 ];
 
 export const VALID_CAM_FRAMINGS: CameraViewId[] = ['full', 'bust', 'face', 'head'];
+export const VALID_CAM_MOTIONS: CameraMotionMode[] = ['static', 'handheld', 'handheld_intense'];
+export const VALID_CAM_ZOOMS: CameraZoomMode[] = ['none', 'slow_zoom_in', 'punch_in', 'slow_zoom_out'];
 
 export const VALID_ACCENT_KINDS: SceneAccentMarker['kind'][] = [
   'blink',
@@ -119,6 +125,20 @@ export function buildAiDirectionJsonSchema(
         'Single resting mouth (mood) used in pauses during this beat; MUST stay emotionally coherent with mouthChart.',
     };
   }
+  if (caps.eyeStates.length > 0) {
+    overridesProps.eyeR = {
+      type: 'string',
+      enum: caps.eyeStates,
+      description:
+        'Optional right-eye shape override from rigCapabilities.eyeStates (use morphologyGuidance.eyeStates for neutral eyelid/pupil names like Lower Lifted, Upper Closed, Thin Narrowed, Tight Closed, Softly Closed, Wide Open).',
+    };
+    overridesProps.eyeL = {
+      type: 'string',
+      enum: caps.eyeStates,
+      description:
+        'Optional left-eye shape override from rigCapabilities.eyeStates (match morphologyGuidance.eyeStates).',
+    };
+  }
   if (armRIds.length > 0) {
     overridesProps.armR = {
       type: 'string',
@@ -163,6 +183,22 @@ export function buildAiDirectionJsonSchema(
             framing: { type: 'string', enum: VALID_CAM_FRAMINGS },
             transition: { type: 'string', enum: VALID_VIEW_TRANSITIONS },
             transitionFrames: { type: 'integer' },
+            cameraMotion: {
+              type: 'string',
+              enum: VALID_CAM_MOTIONS,
+              description:
+                'Documentary/reality-show handheld oscillation: static (calm), handheld (subtle shoulder-rig drift), handheld_intense (shouts/shock/chaos).',
+            },
+            zoomMode: {
+              type: 'string',
+              enum: VALID_CAM_ZOOMS,
+              description:
+                'Optional smooth camera zoom push/pull across the shot (use occasional zoom-ins for emphasis or comedic/dramatic beats).',
+            },
+            zoomAmount: {
+              type: 'number',
+              description: 'Peak zoom multiplier when zoomMode != none (1.04 to 1.35, default ~1.14).',
+            },
           },
           required: [
             'id',
@@ -251,6 +287,7 @@ export interface AiSceneContextPackage {
   durationSec: number;
   fps: 12 | 24;
   rules: string[];
+  morphologyGuidance: ReturnType<typeof buildMorphologyGuidanceForAi>;
   rigCapabilities: {
     rigMode: 'aren_legacy' | 'flexible_standard';
     availableViews: Array<{ id: HeadAngle; label: string }>;
@@ -440,7 +477,8 @@ export function buildAiContextPackage(
       'Responde ÚNICAMENTE con un objeto JSON válido que cumpla outputJsonSchema.',
       'Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats controla actuación reutilizable independiente de la vista.',
       'Usa ÚNICAMENTE los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft), gestureCatalog y opcionalmente bodyPoseId de bodyPosesCatalog.',
-      'Coherencia y uso estratégico de bocas (mouthCharts y restingMouths): usa UN SOLO mouthChart y UN SOLO mood/restMouth coherente por cada gesto o beat (nunca los mezcles arbitrariamente ni combines una boca de reposo contradictoria con el mouthChart activo). Aprovecha estratégicamente los distintos mouthCharts disponibles en rigCapabilities.mouthCharts mediante gestureCatalog o overrides.{ mouthChart, restMouth } según el contexto emocional de la escena.',
+      'Coherencia y versatilidad morfológica de bocas y ojos: usa UN SOLO mouthChart y UN SOLO mood/restMouth coherente por cada gesto o beat. Interpreta los nombres NEUTROS/ANATÓMICOS usando morphologyGuidance (ej: Wide Open sirve para enojo, grito o sorpresa; Downward sirve para asco, conformidad/"ok", aburrimiento, indiferencia o tristeza; Teeth sirve para rabia contenida, tensión, incomodidad, esfuerzo o ironía; Lower Lifted para sonrisa/malicia/complicidad; Upper Closed para aburrimiento/indiferencia/calma/resignación; Thin Narrowed para shock helado/rabia fría; Tight Closed para grito/esfuerzo/cringe; Softly Closed para alivio/tristeza serena). Puedes usar overrides.{ eyeR, eyeL } con los IDs exactos de eyeStates.',
+      'Lenguaje de cámara cinematográfico: además de framing (bust, face, head, full), alterna ocasionalmente planos cerrados (face), zoom-ins sutiles o punch-ins (zoomMode: slow_zoom_in | punch_in | slow_zoom_out, zoomAmount: 1.04..1.35) y cámara inquieta estilo documental/reality show (cameraMotion: static | handheld | handheld_intense) según la energía del diálogo. No abuses: los planos cerrados y zooms destacan mejor cuando se dosifican.',
       'Límites estrictos sobre brazos (armRigConfig): recibes en rigCapabilities.armPosesRight y rigCapabilities.armPosesLeft todas las combinaciones ya resueltas por el usuario (incluidas combinaciones personalizadas custom_arm:*). Elige únicamente entre esas combinaciones pre-resueltas (o bodyPoseId) según la vista actual (availableViews) y armDepthRulesSummary. NUNCA elijas el ángulo del brazo superior (Upper-Arm) por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso (pass Front vs Behind) ni muevas, rotes o escales el antebrazo (Forearm).',
       'Reglas deterministas de Estudio (solo lectura): (1) Over (Front) siempre dibuja delante del torso y Under (Behind) detrás; (2) cada Forearm hereda su vínculo 1:1 con Upper-Arm y orden de codo configurados en armRigConfig (armDepthRulesSummary); (3) en 3/4 (q3) el brazo cercano (Left) es Over y el lejano (Right) es Under (inverso en back34); en Frontal 0 (fr) la postura neutra inicia con ambos brazos Under.',
       'Cuando combines expresión facial (gestureId) con una postura corporal base del personaje (bodyPoseId), respeta las allowedViews indicadas en bodyPosesCatalog. El motor aplica automáticamente las reglas de profundidad de brazos y ajustes hijos Forearm configurados en Estudio.',
@@ -450,6 +488,7 @@ export function buildAiContextPackage(
       'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
       'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
     ],
+    morphologyGuidance: buildMorphologyGuidanceForAi(caps),
     rigCapabilities: {
       rigMode: bundle.rigDefinition.rigMode,
       availableViews,
@@ -567,6 +606,7 @@ export function validateSceneAgainstRig(
   );
   const mouthSet = new Set<string>(caps.mouthCharts);
   const restMouthSet = new Set<string>(caps.restingMouths);
+  const eyeSet = new Set<string>(caps.eyeStates);
   const armRSet = new Set(caps.armPosesRight.map((a) => a.id));
   const armLSet = new Set(caps.armPosesLeft.map((a) => a.id));
   const handRSet = new Set(caps.handsRight);
@@ -633,6 +673,26 @@ export function validateSceneAgainstRig(
           path: `${path}.transition`,
           message: `Transición "${vb.transition}" desconocida.`,
           suggestion: 'Usar "cut".',
+        });
+      }
+
+      if (vb.cameraMotion && !VALID_CAM_MOTIONS.includes(vb.cameraMotion)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'invalid_camera_motion',
+          path: `${path}.cameraMotion`,
+          message: `Movimiento de cámara "${vb.cameraMotion}" desconocido.`,
+          suggestion: 'Usar "static", "handheld" o "handheld_intense".',
+        });
+      }
+
+      if (vb.zoomMode && !VALID_CAM_ZOOMS.includes(vb.zoomMode)) {
+        warnings.push({
+          severity: 'warning',
+          code: 'invalid_zoom_mode',
+          path: `${path}.zoomMode`,
+          message: `Modo de zoom "${vb.zoomMode}" desconocido.`,
+          suggestion: 'Usar "none", "slow_zoom_in", "punch_in" o "slow_zoom_out".',
         });
       }
     });
@@ -714,6 +774,24 @@ export function validateSceneAgainstRig(
             path: `${path}.overrides.restMouth`,
             message: `Boca de reposo "${ov.restMouth}" no existe en este rig.`,
             suggestion: `Usar "${caps.restingMouths[0] ?? 'Neutral'}".`,
+          });
+        }
+        if (ov.eyeR && eyeSet.size > 0 && !eyeSet.has(ov.eyeR)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_eye_r',
+            path: `${path}.overrides.eyeR`,
+            message: `Ojo derecho "${ov.eyeR}" no existe en este rig.`,
+            suggestion: `Usar "${caps.eyeStates[0] ?? 'Open'}".`,
+          });
+        }
+        if (ov.eyeL && eyeSet.size > 0 && !eyeSet.has(ov.eyeL)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_eye_l',
+            path: `${path}.overrides.eyeL`,
+            message: `Ojo izquierdo "${ov.eyeL}" no existe en este rig.`,
+            suggestion: `Usar "${caps.eyeStates[0] ?? 'Open'}".`,
           });
         }
         if (ov.armR && armRSet.size > 0 && !armRSet.has(ov.armR)) {
@@ -824,12 +902,23 @@ export function normalizeDirectionForRig(
   const handLSet = new Set(caps.handsLeft);
   const maxDur = Math.max(0.5, durationSec);
 
+  const eyeSet = new Set<string>(caps.eyeStates);
   const safeViewBeats: ViewBeat[] = Array.isArray(raw.viewBeats)
     ? raw.viewBeats
         .filter((v) => v && typeof v.startSec === 'number' && typeof v.endSec === 'number')
         .map((v, i) => {
           const start = Math.max(0, Math.min(maxDur - 0.05, Number(v.startSec.toFixed(3))));
           const end = Math.max(start + 0.05, Math.min(maxDur, Number(v.endSec.toFixed(3))));
+          const cameraMotion =
+            v.cameraMotion && VALID_CAM_MOTIONS.includes(v.cameraMotion)
+              ? v.cameraMotion
+              : undefined;
+          const zoomMode =
+            v.zoomMode && VALID_CAM_ZOOMS.includes(v.zoomMode) ? v.zoomMode : undefined;
+          const zoomAmount =
+            typeof v.zoomAmount === 'number' && Number.isFinite(v.zoomAmount)
+              ? Math.max(1.04, Math.min(1.35, Number(v.zoomAmount.toFixed(2))))
+              : undefined;
           return {
             id: typeof v.id === 'string' && v.id ? v.id : `vb_ai_${i}`,
             startSec: start,
@@ -842,6 +931,9 @@ export function normalizeDirectionForRig(
               1,
               Math.min(12, Math.round(typeof v.transitionFrames === 'number' ? v.transitionFrames : 4))
             ),
+            ...(cameraMotion ? { cameraMotion } : {}),
+            ...(zoomMode ? { zoomMode } : {}),
+            ...(zoomMode && zoomMode !== 'none' && zoomAmount !== undefined ? { zoomAmount } : {}),
           };
         })
     : [];
@@ -898,6 +990,16 @@ export function normalizeDirectionForRig(
             }
             if (ov.handL && handLSet.size > 0 && !handLSet.has(ov.handL)) {
               delete ov.handL;
+            }
+            if (ov.eyeR && eyeSet.size > 0 && !eyeSet.has(ov.eyeR)) {
+              delete ov.eyeR;
+            } else if (ov.eyeR) {
+              ov.eyeR = ov.eyeR as EyeState;
+            }
+            if (ov.eyeL && eyeSet.size > 0 && !eyeSet.has(ov.eyeL)) {
+              delete ov.eyeL;
+            } else if (ov.eyeL) {
+              ov.eyeL = ov.eyeL as EyeState;
             }
             // Task 7: La IA nunca mueve ni rota el antebrazo por su cuenta
             delete ov.forearmRotR;

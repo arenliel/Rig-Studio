@@ -17,6 +17,13 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const EXPORT_ROOT = path.join(os.tmpdir(), 'aren-rig-exports');
 const SESSION_TTL_MS = 15 * 60 * 1000;
 const MAX_FRAMES = 7200;
+const MAX_CONCURRENT_SESSIONS = 4;
+const MAX_SESSION_BYTES = 300 * 1024 * 1024;
+const MAX_TOTAL_EXPORT_BYTES = 900 * 1024 * 1024;
+const FFMPEG_TIMEOUT_MS = 3 * 60 * 1000;
+const MAX_JSON_DEPTH = 14;
+const MAX_CONTEXT_PACKAGE_BYTES = 384 * 1024;
+const MAX_RIG_SNAPSHOT_BYTES = 256 * 1024;
 const ALLOWED_AUDIO_EXTS = new Set(['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.webm']);
 
 interface ExportSession {
@@ -27,13 +34,278 @@ interface ExportSession {
   height: number;
   totalFrames: number;
   frameExt: 'jpg' | 'png';
-  receivedFrames: number;
+  receivedFrameIndices: Set<number>;
+  frameSizes: Map<number, number>;
+  audioBytes: number;
+  bytesWritten: number;
   audioPath: string | null;
   createdAt: number;
   busy: boolean;
 }
 
 const sessions = new Map<string, ExportSession>();
+
+function getTotalExportBytes(): number {
+  let total = 0;
+  for (const s of sessions.values()) {
+    total += s.bytesWritten;
+  }
+  return total;
+}
+
+interface RateBucket {
+  count: number;
+  resetAt: number;
+}
+
+function createRateLimiter(opts: { windowMs: number; max: number; message: string }) {
+  const buckets = new Map<string, RateBucket>();
+
+  setInterval(() => {
+    const now = Date.now();
+    for (const [key, bucket] of buckets.entries()) {
+      if (now >= bucket.resetAt) buckets.delete(key);
+    }
+  }, Math.max(30_000, opts.windowMs)).unref();
+
+  return (req: Request, res: Response, next: () => void) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const existing = buckets.get(ip);
+    if (!existing || now >= existing.resetAt) {
+      buckets.set(ip, { count: 1, resetAt: now + opts.windowMs });
+      next();
+      return;
+    }
+    if (existing.count >= opts.max) {
+      const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retryAfterSec));
+      res.status(429).json({ error: opts.message });
+      return;
+    }
+    existing.count += 1;
+    next();
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function exceedsMaxDepth(value: unknown, maxDepth: number, depth = 0): boolean {
+  if (depth > maxDepth) return true;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (exceedsMaxDepth(item, maxDepth, depth + 1)) return true;
+    }
+    return false;
+  }
+  if (isPlainObject(value)) {
+    for (const key of Object.keys(value)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') return true;
+      if (exceedsMaxDepth(value[key], maxDepth, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+function validateJsonObjectPayload(
+  value: unknown,
+  maxBytes: number,
+  maxDepth = MAX_JSON_DEPTH
+): { ok: true; obj: Record<string, unknown> } | { ok: false; error: string } {
+  if (!isPlainObject(value)) {
+    return { ok: false, error: 'El payload debe ser un objeto JSON válido.' };
+  }
+  if (exceedsMaxDepth(value, maxDepth)) {
+    return { ok: false, error: 'El payload contiene una estructura demasiado profunda o claves no permitidas.' };
+  }
+  const serialized = JSON.stringify(value);
+  if (Buffer.byteLength(serialized, 'utf8') > maxBytes) {
+    return { ok: false, error: 'El payload excede el tamaño máximo permitido.' };
+  }
+  return { ok: true, obj: value };
+}
+
+function sanitizeIdList(raw: unknown, maxItems = 200, fallback: string[] = []): string[] {
+  if (!Array.isArray(raw)) return fallback;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const entry of raw) {
+    const candidate =
+      typeof entry === 'string'
+        ? entry
+        : isPlainObject(entry) && typeof entry.id === 'string'
+          ? entry.id
+          : '';
+    const trimmed = candidate.trim();
+    if (!trimmed || trimmed.length > 120 || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= maxItems) break;
+  }
+  return out.length > 0 ? out : fallback;
+}
+
+function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string, unknown> {
+  const caps = isPlainObject(pkg.rigCapabilities) ? pkg.rigCapabilities : {};
+  const availableViews = sanitizeIdList(caps.availableViews, 16, ['q3', 'fr']).filter((v) =>
+    ['fr', 'q3', 'profile', 'back34', 'back0'].includes(v)
+  );
+  const safeViews = availableViews.length > 0 ? availableViews : ['q3', 'fr'];
+  const mouthCharts = sanitizeIdList(caps.mouthCharts, 80, ['Neutral']);
+  const restingMouths = sanitizeIdList(caps.restingMouths, 120);
+  const eyeStates = sanitizeIdList(caps.eyeStates, 120);
+  const armRIds = sanitizeIdList(caps.armPosesRight, 160);
+  const armLIds = sanitizeIdList(caps.armPosesLeft, 160);
+  const handsRight = sanitizeIdList(caps.handsRight, 80);
+  const handsLeft = sanitizeIdList(caps.handsLeft, 80);
+  const safeGestureIds = sanitizeIdList(pkg.gestureCatalog, 240, ['escucha_neutro']);
+  const bodyPoseIds = sanitizeIdList(pkg.bodyPosesCatalog, 80);
+
+  const overridesProps: Record<string, unknown> = {
+    mouthChart: { type: 'string', enum: mouthCharts },
+  };
+  if (restingMouths.length > 0) overridesProps.restMouth = { type: 'string', enum: restingMouths };
+  if (eyeStates.length > 0) {
+    overridesProps.eyeR = { type: 'string', enum: eyeStates };
+    overridesProps.eyeL = { type: 'string', enum: eyeStates };
+  }
+  if (armRIds.length > 0) overridesProps.armR = { type: 'string', enum: armRIds };
+  if (armLIds.length > 0) overridesProps.armL = { type: 'string', enum: armLIds };
+  if (handsRight.length > 0) overridesProps.handR = { type: 'string', enum: handsRight };
+  if (handsLeft.length > 0) overridesProps.handL = { type: 'string', enum: handsLeft };
+
+  const gestureItemProps: Record<string, unknown> = {
+    id: { type: 'string' },
+    startSec: { type: 'number' },
+    endSec: { type: 'number' },
+    gestureId: { type: 'string', enum: safeGestureIds },
+    entryDynamic: {
+      type: 'string',
+      enum: ['smooth', 'snap_squash', 'nod_accent', 'tilt_curious', 'impact_shake'],
+    },
+    note: { type: 'string' },
+    overrides: {
+      type: 'object',
+      properties: overridesProps,
+    },
+  };
+  if (bodyPoseIds.length > 0) {
+    gestureItemProps.bodyPoseId = { type: 'string', enum: bodyPoseIds };
+  }
+
+  return {
+    type: 'object',
+    properties: {
+      schemaVersion: { type: 'string' },
+      summary: { type: 'string' },
+      viewBeats: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            startSec: { type: 'number' },
+            endSec: { type: 'number' },
+            ang: { type: 'string', enum: safeViews },
+            flipX: { type: 'boolean' },
+            framing: { type: 'string', enum: ['full', 'bust', 'face', 'head'] },
+            transition: { type: 'string', enum: ['cut', 'anticipate_squash', 'smear_turn', 'soft_ease'] },
+            transitionFrames: { type: 'integer' },
+            cameraMotion: { type: 'string', enum: ['static', 'handheld', 'handheld_intense'] },
+            zoomMode: { type: 'string', enum: ['none', 'slow_zoom_in', 'punch_in', 'slow_zoom_out'] },
+            zoomAmount: { type: 'number' },
+          },
+          required: ['id', 'startSec', 'endSec', 'ang', 'flipX', 'framing', 'transition', 'transitionFrames'],
+        },
+      },
+      gestureBeats: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: gestureItemProps,
+          required: ['id', 'startSec', 'endSec', 'gestureId'],
+        },
+      },
+      accents: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            timeSec: { type: 'number' },
+            kind: { type: 'string', enum: ['blink', 'head_bob', 'squash_pop', 'impact_bw'] },
+            durationSec: { type: 'number' },
+          },
+          required: ['id', 'timeSec', 'kind', 'durationSec'],
+        },
+      },
+      suggestions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            kind: {
+              type: 'string',
+              enum: ['view', 'gesture', 'mouthChart', 'arm', 'hand', 'reaction', 'other'],
+            },
+            title: { type: 'string' },
+            reason: { type: 'string' },
+            timeSec: { type: 'number' },
+          },
+          required: ['kind', 'title', 'reason'],
+        },
+      },
+    },
+    required: ['schemaVersion', 'summary', 'viewBeats', 'gestureBeats', 'accents', 'suggestions'],
+  };
+}
+
+function hasJpegMagic(buf: Buffer): boolean {
+  return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+}
+
+function hasPngMagic(buf: Buffer): boolean {
+  return (
+    buf.length >= 8 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  );
+}
+
+function hasKnownAudioMagic(buf: Buffer): boolean {
+  if (buf.length < 12) return false;
+  // ID3 tag (MP3)
+  if (buf[0] === 0x49 && buf[1] === 0x44 && buf[2] === 0x33) return true;
+  // MPEG ADTS / MP3 frame sync
+  if (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) return true;
+  // WAV (RIFF....WAVE)
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WAVE') {
+    return true;
+  }
+  // OGG (OggS)
+  if (buf.subarray(0, 4).toString('ascii') === 'OggS') return true;
+  // FLAC (fLaC)
+  if (buf.subarray(0, 4).toString('ascii') === 'fLaC') return true;
+  // MP4 / M4A (....ftyp)
+  if (buf.subarray(4, 8).toString('ascii') === 'ftyp') return true;
+  // WebM / Matroska (EBML header)
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) return true;
+  return false;
+}
+
+class FfmpegTimeoutError extends Error {
+  constructor() {
+    super('La codificación de video excedió el tiempo máximo permitido.');
+  }
+}
 
 function checkFfmpeg(): { available: boolean; hasLibx264: boolean; hasAac: boolean } {
   try {
@@ -114,19 +386,55 @@ function sanitizeAudioExt(rawName: string | undefined, contentType: string | und
   return '.mp3';
 }
 
-function runFfmpeg(args: string[]): Promise<void> {
+function runFfmpeg(args: string[], timeoutMs = FFMPEG_TIMEOUT_MS): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
+    let settled = false;
+    let killTimer: NodeJS.Timeout | null = null;
+
+    const clearTimers = () => {
+      clearTimeout(timeoutTimer);
+      if (killTimer) clearTimeout(killTimer);
+    };
+
+    const timeoutTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      killTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }, 3000);
+      killTimer.unref();
+      reject(new FfmpegTimeoutError());
+    }, timeoutMs);
+    timeoutTimer.unref();
+
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderr.length < 4000) stderr += chunk.toString('utf8');
     });
-    child.on('error', (err) => reject(err));
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
+      reject(err);
+    });
     child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
       if (code === 0) {
         resolve();
       } else {
-        reject(new Error(`FFmpeg terminó con código ${code}: ${stderr.slice(-400)}`));
+        reject(new Error(`FFmpeg exit code ${code}: ${stderr.slice(-400)}`));
       }
     });
   });
@@ -186,19 +494,32 @@ function sendGeminiError(res: Response, err: unknown): void {
     res.status(502).json({ error: err.message });
     return;
   }
-  const msg = err instanceof Error ? err.message : 'Error llamando a la API de Gemini.';
-  const statusMatch =
-    msg.includes('403') || msg.includes('PERMISSION_DENIED')
-      ? 403
-      : msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')
-        ? 429
-        : 500;
-  res.status(statusMatch).json({ error: msg });
+  console.error('[AI endpoint error]', err);
+  const rawMsg = err instanceof Error ? err.message : '';
+  if (rawMsg.includes('403') || rawMsg.includes('PERMISSION_DENIED')) {
+    res.status(403).json({ error: 'Acceso denegado por el servicio de IA. Revisa la configuración del servidor.' });
+    return;
+  }
+  if (rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED')) {
+    res.status(429).json({ error: 'Se alcanzó el límite temporal del servicio de IA. Intenta de nuevo en unos segundos.' });
+    return;
+  }
+  res.status(500).json({ error: 'No se pudo completar la solicitud de IA en este momento.' });
 }
 
 async function startServer(): Promise<void> {
   ensureExportRoot();
   const app = express();
+  const aiRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 15,
+    message: 'Demasiadas solicitudes de IA en poco tiempo. Espera un minuto antes de reintentar.',
+  });
+  const exportSessionRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 8,
+    message: 'Demasiadas sesiones de exportación iniciadas en poco tiempo. Espera un momento.',
+  });
 
   app.get('/api/export/capabilities', (_req: Request, res: Response) => {
     res.json({
@@ -215,18 +536,24 @@ async function startServer(): Promise<void> {
     });
   });
 
-  app.post('/api/scene/direct', express.json({ limit: '512kb' }), async (req: Request, res: Response) => {
+  app.post('/api/scene/direct', aiRateLimiter, express.json({ limit: '512kb' }), async (req: Request, res: Response) => {
     const apiKey = getGeminiApiKeyOrRespond(
       res,
       'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets o usa "Copiar paquete para otra IA".'
     );
     if (!apiKey) return;
 
-    const body = (req.body || {}) as {
+    const body = (isPlainObject(req.body) ? req.body : {}) as {
       instruction?: unknown;
-      contextPackage?: Record<string, unknown>;
+      contextPackage?: unknown;
       mode?: unknown;
     };
+
+    if (body.mode !== undefined && body.mode !== 'new' && body.mode !== 'refine') {
+      res.status(400).json({ error: 'Modo de dirección inválido (usa "new" o "refine").' });
+      return;
+    }
+    const mode = body.mode === 'refine' ? 'refine' : 'new';
 
     const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
     if (!instruction || instruction.length > 2000) {
@@ -236,15 +563,15 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    const pkg = body.contextPackage;
-    if (!pkg || typeof pkg !== 'object' || !pkg.outputJsonSchema || typeof pkg.outputJsonSchema !== 'object') {
+    const pkgCheck = validateJsonObjectPayload(body.contextPackage, MAX_CONTEXT_PACKAGE_BYTES);
+    if (!pkgCheck.ok) {
       res.status(400).json({
-        error: 'El paquete de contexto de la escena está incompleto o no incluye outputJsonSchema.',
+        error: `Paquete de contexto inválido: ${pkgCheck.error}`,
       });
       return;
     }
-
-    const mode = body.mode === 'refine' ? 'refine' : 'new';
+    const pkg = pkgCheck.obj;
+    const serverSchema = buildServerDirectionSchema(pkg);
     const systemInstruction = [
       'Eres un director profesional de animación 2D de personajes para Aren Rig Studio.',
       'Devuelve ÚNICAMENTE el objeto JSON que cumple el esquema proporcionado.',
@@ -252,14 +579,15 @@ async function startServer(): Promise<void> {
       '1. Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats solo controla actuación reutilizable independiente de la vista.',
       '2. Trabaja ESTRICTAMENTE con los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft) y gestureCatalog. Los brazos ya vienen pre-resueltos como combinaciones finales en armPosesRight/armPosesLeft (IDs ext:*, split:* o custom_arm:*); nunca asumas códigos legacy (B.rest, F.palm, B.point, F.waist) si no están listados.',
       '3. Límites estrictos de la IA sobre brazos (armRigConfig): elige únicamente entre las combinaciones de brazo ya resueltas según la vista actual y armDepthRulesSummary, respetando Over/Under (profundidad Front/Behind con el torso) vs Near/Far (perspectiva de cámara). NUNCA elijas el ángulo del Upper-Arm por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso ni muevas o rotes el antebrazo (Forearm). Usa handR/handL solo cuando exista en handsRight/handsLeft.',
-      '4. Coherencia estricta de boca por beat: usa UN SOLO mouthChart y UN SOLO restMouth (mood en reposo) emocionalmente coherente por beat según el contexto de la escena (ej: Angry/Fury con Downturn-Pouting o Open-Jaw-Drop; Clenched con Nervous-Lips o Closed-Lower-Lip; Disgust con Downturned-Lips; Smirk con Smirk o Smile-Teeth; Neutral con Neutral). Aprovecha estratégicamente todos los mouthCharts disponibles en rigCapabilities según la curva emocional del diálogo, sin mezclarlos arbitrariamente ni combinar estados contradictorios.',
+      '4. Morfología versátil de bocas y ojos (morphologyGuidance): usa UN SOLO mouthChart y UN SOLO restMouth coherente por beat. No encasilles los nombres neutros en una sola emoción: interpreta su forma física (ej: Wide Open sirve para enojo, grito o sorpresa; Downward sirve para asco, conformidad/"ok", aburrimiento, indiferencia o tristeza; Teeth sirve para rabia contenida, tensión, incomodidad, esfuerzo o ironía; Lower Lifted para sonrisa/malicia/complicidad; Upper Closed para aburrimiento/indiferencia/calma/resignación; Thin Narrowed para shock helado/rabia fría; Tight Closed para grito/esfuerzo/cringe; Softly Closed para alivio/tristeza serena). Usa overrides.{ eyeR, eyeL } cuando mejore la actuación con IDs exactos de rigCapabilities.eyeStates.',
       '5. Nunca inventes IDs inexistentes en viewBeats ni gestureBeats. Si una vista, gesto, brazo, mano o reacción que falta mejoraría la actuación, añádela al arreglo suggestions con un título claro, motivo en español y timeSec aproximado.',
       '6. En vistas traseras (back34, back0) no uses expresiones que dependan de ojos, cejas o boca visibles.',
       '7. Cubre de forma continua desde 0 hasta durationSec sin huecos ni solapamientos en viewBeats y gestureBeats.',
       '8. Acompaña el ritmo de la transcripción cuando esté disponible (palabras, pausas, signos de exclamación/pregunta) y agrega acentos útiles (blink, head_bob, squash_pop, impact_bw) con criterio.',
+      '9. Lenguaje de cámara: alterna ocasionalmente framing "face" (primer plano), zoomMode ("slow_zoom_in", "punch_in", "slow_zoom_out" con zoomAmount 1.04–1.35) y cámara inquieta estilo documental/reality show (cameraMotion: "static" | "handheld" | "handheld_intense") en momentos clave sin abusar.',
       mode === 'refine'
-        ? '9. Estás REFINANDO una escena ya creada por el usuario (currentScene): mejora lo que pide la instrucción conservando los buenos cortes y tiempos existentes.'
-        : '9. Estás creando la PRIMERA VERSIÓN dirigida por IA de la escena para que el usuario luego la edite manualmente en la línea de tiempo.',
+        ? '10. Estás REFINANDO una escena ya creada por el usuario (currentScene): mejora lo que pide la instrucción conservando los buenos cortes y tiempos existentes.'
+        : '10. Estás creando la PRIMERA VERSIÓN dirigida por IA de la escena para que el usuario luego la edite manualmente en la línea de tiempo.',
     ].join('\n');
 
     const promptContext = { ...pkg };
@@ -277,7 +605,7 @@ async function startServer(): Promise<void> {
         apiKey,
         systemInstruction,
         userPrompt,
-        schema: pkg.outputJsonSchema as Record<string, unknown>,
+        schema: serverSchema,
       });
       res.json({ direction: parsed, model: GEMINI_MODEL });
     } catch (err) {
@@ -285,25 +613,31 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/studio/ai-assist', express.json({ limit: '512kb' }), async (req: Request, res: Response) => {
+  app.post('/api/studio/ai-assist', aiRateLimiter, express.json({ limit: '512kb' }), async (req: Request, res: Response) => {
     const apiKey = getGeminiApiKeyOrRespond(
       res,
       'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets para usar IA Estudio.'
     );
     if (!apiKey) return;
 
-    const body = (req.body || {}) as {
+    const body = (isPlainObject(req.body) ? req.body : {}) as {
       mode?: unknown;
       instruction?: unknown;
-      rigSnapshot?: Record<string, unknown>;
+      rigSnapshot?: unknown;
     };
 
-    const mode = body.mode === 'generate_expressions' ? 'generate_expressions' : 'audit';
-    const rigSnapshot = body.rigSnapshot;
-    if (!rigSnapshot || typeof rigSnapshot !== 'object') {
-      res.status(400).json({ error: 'Falta el snapshot real del rig (rigSnapshot).' });
+    if (body.mode !== undefined && body.mode !== 'audit' && body.mode !== 'generate_expressions') {
+      res.status(400).json({ error: 'Modo de asistencia inválido (usa "audit" o "generate_expressions").' });
       return;
     }
+    const mode = body.mode === 'generate_expressions' ? 'generate_expressions' : 'audit';
+
+    const snapCheck = validateJsonObjectPayload(body.rigSnapshot, MAX_RIG_SNAPSHOT_BYTES);
+    if (!snapCheck.ok) {
+      res.status(400).json({ error: `Snapshot del rig inválido: ${snapCheck.error}` });
+      return;
+    }
+    const rigSnapshot = snapCheck.obj;
 
     const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
     if (mode === 'generate_expressions' && (!instruction || instruction.length > 1500)) {
@@ -469,7 +803,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.post('/api/export/mp4/session', express.json({ limit: '64kb' }), (req: Request, res: Response) => {
+  app.post('/api/export/mp4/session', exportSessionRateLimiter, express.json({ limit: '64kb' }), (req: Request, res: Response) => {
     if (!ffmpegCaps.available || !ffmpegCaps.hasLibx264) {
       res.status(503).json({
         error: 'FFmpeg con libx264 no está disponible en este servidor.',
@@ -478,7 +812,13 @@ async function startServer(): Promise<void> {
     }
 
     sweepExpiredSessions();
-    const body = (req.body || {}) as {
+    if (sessions.size >= MAX_CONCURRENT_SESSIONS) {
+      res.status(503).json({
+        error: 'Hay demasiadas exportaciones de video en curso. Espera a que termine una e inténtalo de nuevo.',
+      });
+      return;
+    }
+    const body = (isPlainObject(req.body) ? req.body : {}) as {
       fps?: unknown;
       width?: unknown;
       height?: unknown;
@@ -516,7 +856,10 @@ async function startServer(): Promise<void> {
       height,
       totalFrames: totalFramesRaw,
       frameExt,
-      receivedFrames: 0,
+      receivedFrameIndices: new Set<number>(),
+      frameSizes: new Map<number, number>(),
+      audioBytes: 0,
+      bytesWritten: 0,
       audioPath: null,
       createdAt: Date.now(),
       busy: false,
@@ -560,11 +903,33 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const validMagic = session.frameExt === 'png' ? hasPngMagic(buf) : hasJpegMagic(buf);
+      if (!validMagic) {
+        res.status(400).json({
+          error: `El archivo de frame no coincide con el formato esperado (${session.frameExt.toUpperCase()}).`,
+        });
+        return;
+      }
+
+      const prevSize = session.frameSizes.get(idx) || 0;
+      const deltaBytes = buf.length - prevSize;
+      if (
+        session.bytesWritten + deltaBytes > MAX_SESSION_BYTES ||
+        getTotalExportBytes() + deltaBytes > MAX_TOTAL_EXPORT_BYTES
+      ) {
+        res.status(413).json({
+          error: 'La exportación excedió el límite temporal de almacenamiento del servidor.',
+        });
+        return;
+      }
+
       const fileName = `frame_${String(idx + 1).padStart(5, '0')}.${session.frameExt}`;
       const framePath = path.join(session.dir, 'frames', fileName);
       try {
         await fs.promises.writeFile(framePath, buf);
-        session.receivedFrames += 1;
+        session.receivedFrameIndices.add(idx);
+        session.frameSizes.set(idx, buf.length);
+        session.bytesWritten += deltaBytes;
         res.json({ ok: true, index: idx });
       } catch {
         res.status(500).json({ error: 'No se pudo guardar el frame temporal.' });
@@ -592,14 +957,35 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      if (!hasKnownAudioMagic(buf)) {
+        res.status(400).json({ error: 'El archivo subido no parece ser un audio válido.' });
+        return;
+      }
+
+      const deltaBytes = buf.length - session.audioBytes;
+      if (
+        session.bytesWritten + deltaBytes > MAX_SESSION_BYTES ||
+        getTotalExportBytes() + deltaBytes > MAX_TOTAL_EXPORT_BYTES
+      ) {
+        res.status(413).json({
+          error: 'La pista de audio excede el límite temporal de almacenamiento del servidor.',
+        });
+        return;
+      }
+
       const headerName = typeof req.headers['x-audio-filename'] === 'string'
         ? req.headers['x-audio-filename']
         : undefined;
       const ext = sanitizeAudioExt(headerName, req.headers['content-type']);
       const audioPath = path.join(session.dir, `audio_input${ext}`);
       try {
+        if (session.audioPath && session.audioPath !== audioPath && fs.existsSync(session.audioPath)) {
+          await fs.promises.unlink(session.audioPath).catch(() => {});
+        }
         await fs.promises.writeFile(audioPath, buf);
         session.audioPath = audioPath;
+        session.bytesWritten += deltaBytes;
+        session.audioBytes = buf.length;
         res.json({ ok: true });
       } catch {
         res.status(500).json({ error: 'No se pudo guardar la pista de audio.' });
@@ -615,10 +1001,17 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    if (session.receivedFrameIndices.size < session.totalFrames) {
+      res.status(400).json({
+        error: `Faltan fotogramas por subir (${session.receivedFrameIndices.size}/${session.totalFrames}).`,
+      });
+      return;
+    }
+
     session.busy = true;
     const outputPath = path.join(session.dir, 'output.mp4');
     const pattern = path.join(session.dir, 'frames', `frame_%05d.${session.frameExt}`);
-    const body = (req.body || {}) as { filename?: unknown };
+    const body = (isPlainObject(req.body) ? req.body : {}) as { filename?: unknown };
     const safeNameBase =
       typeof body.filename === 'string'
         ? body.filename.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 64)
@@ -682,9 +1075,15 @@ async function startServer(): Promise<void> {
       });
       stream.pipe(res);
     } catch (err) {
+      console.error('[MP4 export error]', err);
       removeSessionDir(session);
-      const msg = err instanceof Error ? err.message : 'Fallo al codificar MP4 con FFmpeg.';
-      res.status(500).json({ error: msg });
+      if (err instanceof FfmpegTimeoutError) {
+        res.status(504).json({ error: err.message });
+      } else {
+        res.status(500).json({
+          error: 'No se pudo codificar el video MP4. Verifica el audio y la duración e inténtalo de nuevo.',
+        });
+      }
     }
   });
 

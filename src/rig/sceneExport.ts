@@ -18,6 +18,17 @@ import type { CameraViewId, RigAssetBundle, RigPoseProfile } from '../types/rig'
 
 export type ExportFramingMode = 'auto' | CameraViewId;
 
+export const MAX_EXPORT_FRAMES = 7200;
+
+export function assertExportFrameLimit(totalFrames: number, fps: number): void {
+  if (!Number.isFinite(totalFrames) || totalFrames > MAX_EXPORT_FRAMES) {
+    const maxSec = Math.floor(MAX_EXPORT_FRAMES / Math.max(1, fps));
+    throw new Error(
+      `La escena (${totalFrames} fotogramas) supera el límite seguro de exportación (${MAX_EXPORT_FRAMES} fotogramas, aprox. ${maxSec}s a ${fps} fps).`
+    );
+  }
+}
+
 export interface Mp4Capabilities {
   mp4Available: boolean;
   aacAvailable: boolean;
@@ -148,6 +159,7 @@ export function buildBakedSceneExportJson(
 ) {
   const fps = scene.fps || 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
+  assertExportFrameLimit(totalFrames, fps);
   const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
 
   const frames: Array<{
@@ -232,19 +244,40 @@ export function buildBakedSceneExportJson(
   };
 }
 
-function buildFfmpegScript(
+export function sanitizeSafeZipEntryName(rawName: string): string {
+  const normalized = rawName.replace(/\\/g, '/').replace(/\0/g, '');
+  const base = normalized.split('/').pop() || 'audio.mp3';
+  const cleaned = base
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[^a-zA-Z0-9._ -]+/g, '_')
+    .replace(/^\.+/, '')
+    .trim();
+  return cleaned.slice(0, 120) || 'audio.mp3';
+}
+
+export function escapeShellSingleQuoted(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+export function buildFfmpegScript(
   fps: number,
   audioFileName: string | null,
   outW: number,
   outH: number
 ): string {
-  const audioInput = audioFileName
-    ? `-i "${audioFileName}"`
+  const safeAudioName = audioFileName ? sanitizeSafeZipEntryName(audioFileName) : null;
+  const audioInput = safeAudioName
+    ? `-i ${escapeShellSingleQuoted(safeAudioName)}`
     : '# (opcional) agrega -i tu_audio.mp3 para mezclar sonido';
-  const audioMapMp4 = audioFileName
+  const audioMapMp4 = safeAudioName
     ? '-map 0:v:0 -map 1:a:0 -c:a aac -b:a 192k -ar 48000 -shortest'
     : '';
-  const audioMapAlpha = audioFileName ? '-map 0:v -map 1:a -c:a aac -shortest' : '';
+  const audioMapAlpha = safeAudioName ? '-map 0:v -map 1:a -c:a aac -shortest' : '';
   return `#!/usr/bin/env bash
 # Ensambla la secuencia PNG (${outW}x${outH} @ ${fps}fps) en MP4 H.264, ProRes 4444 (alfa) o WebM (alfa)
 set -e
@@ -317,6 +350,7 @@ export async function exportLosslessPngZip(params: {
 
   const fps = scene.fps || 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
+  assertExportFrameLimit(totalFrames, fps);
   const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
   const { outW, outH } = getScaledEvenDims(scene, scale);
 
@@ -328,41 +362,46 @@ export async function exportLosslessPngZip(params: {
   canvas.width = outW;
   canvas.height = outH;
 
-  for (let i = 0; i < totalFrames; i++) {
-    if (signal?.aborted) {
-      throw new Error('Exportación cancelada por el usuario.');
-    }
-    const t = i / fps;
-    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
-    const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
-    paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
+  try {
+    for (let i = 0; i < totalFrames; i++) {
+      if (signal?.aborted) {
+        throw new Error('Exportación cancelada por el usuario.');
+      }
+      const t = i / fps;
+      const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+      const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
+      paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
 
-    const pngBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (b) => (b ? resolve(b) : reject(new Error('Fallo al codificar frame PNG.'))),
-        'image/png'
-      );
-    });
-    const idxStr = String(i + 1).padStart(4, '0');
-    framesFolder.file(`frame_${idxStr}.png`, pngBlob);
+      const pngBlob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Fallo al codificar frame PNG.'))),
+          'image/png'
+        );
+      });
+      const idxStr = String(i + 1).padStart(4, '0');
+      framesFolder.file(`frame_${idxStr}.png`, pngBlob);
 
-    onProgress?.(i + 1, totalFrames);
-    if (i % 4 === 0) {
-      await new Promise((r) => setTimeout(r, 0));
+      onProgress?.(i + 1, totalFrames);
+      if (i % 4 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
     }
+  } finally {
+    releaseCanvas(canvas);
   }
 
+  const safeAudioEntryName = scene.audioName ? sanitizeSafeZipEntryName(scene.audioName) : null;
   const sceneJson = buildSceneExportJson(scene, bundle, gestures);
   const bakedJson = buildBakedSceneExportJson(scene, bundle, profile, gestures);
   const aiPkg = buildAiContextPackage(scene, bundle, effectiveGestures, true);
   zip.file('scene.json', JSON.stringify(sceneJson, null, 2));
   zip.file('bake_ae_ps.json', JSON.stringify(bakedJson, null, 2));
   zip.file('ai_context_package.json', JSON.stringify(aiPkg, null, 2));
-  zip.file('assemble_ffmpeg.sh', buildFfmpegScript(fps, scene.audioName, outW, outH));
+  zip.file('assemble_ffmpeg.sh', buildFfmpegScript(fps, safeAudioEntryName, outW, outH));
   zip.file('after_effects_import.jsx', buildAfterEffectsScript(fps, scene.name));
 
-  if (audioBlob && scene.audioName) {
-    zip.file(scene.audioName, audioBlob);
+  if (audioBlob && safeAudioEntryName) {
+    zip.file(safeAudioEntryName, audioBlob);
   }
 
   return zip.generateAsync({ type: 'blob', compression: 'STORE' });
@@ -394,6 +433,7 @@ export async function exportWebmAlphaVideo(params: {
   } = params;
   const fps = scene.fps || 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
+  assertExportFrameLimit(totalFrames, fps);
   const { outW, outH } = getScaledEvenDims(scene, scale);
 
   const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
@@ -443,48 +483,88 @@ export async function exportWebmAlphaVideo(params: {
     if (ev.data && ev.data.size > 0) chunks.push(ev.data);
   };
 
+  let cleanedUp = false;
+  const cleanupMedia = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (audioSource) {
+      try {
+        audioSource.stop();
+      } catch {
+        // ignore
+      }
+      audioSource = null;
+    }
+    if (audioCtx) {
+      audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+    for (const track of combinedTracks) {
+      try {
+        track.stop();
+      } catch {
+        // ignore
+      }
+    }
+    for (const track of videoStream.getTracks()) {
+      try {
+        track.stop();
+      } catch {
+        // ignore
+      }
+    }
+    releaseCanvas(canvas);
+  };
+
   const stopped = new Promise<Blob>((resolve, reject) => {
     recorder.onstop = () => {
-      if (audioSource) {
-        try {
-          audioSource.stop();
-        } catch {
-          // ignore
-        }
-      }
-      if (audioCtx) {
-        audioCtx.close().catch(() => {});
-      }
+      cleanupMedia();
       resolve(new Blob(chunks, { type: mime }));
     };
-    recorder.onerror = () => reject(new Error('Error grabando video WebM.'));
+    recorder.onerror = () => {
+      cleanupMedia();
+      reject(new Error('Error grabando video WebM.'));
+    };
   });
 
-  recorder.start();
-  if (audioSource && audioCtx) {
-    if (audioCtx.state === 'suspended') {
-      await audioCtx.resume().catch(() => {});
+  try {
+    recorder.start();
+    if (audioSource && audioCtx) {
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume().catch(() => {});
+      }
+      audioSource.start(0);
     }
-    audioSource.start(0);
-  }
 
-  const frameMs = 1000 / fps;
-  const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
-  for (let i = 0; i < totalFrames; i++) {
-    if (signal?.aborted) {
-      recorder.stop();
-      throw new Error('Exportación WebM cancelada.');
+    const frameMs = 1000 / fps;
+    const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
+    for (let i = 0; i < totalFrames; i++) {
+      if (signal?.aborted) {
+        if (recorder.state !== 'inactive') recorder.stop();
+        cleanupMedia();
+        throw new Error('Exportación WebM cancelada.');
+      }
+      const t = i / fps;
+      const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+      const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
+      paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
+      onProgress?.(i + 1, totalFrames);
+      await new Promise((r) => setTimeout(r, frameMs));
     }
-    const t = i / fps;
-    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
-    const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
-    paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
-    onProgress?.(i + 1, totalFrames);
-    await new Promise((r) => setTimeout(r, frameMs));
-  }
 
-  recorder.stop();
-  return stopped;
+    if (recorder.state !== 'inactive') recorder.stop();
+    return await stopped;
+  } catch (err) {
+    if (recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // ignore
+      }
+    }
+    cleanupMedia();
+    throw err;
+  }
 }
 
 export async function exportMp4WithAudio(params: {
@@ -514,6 +594,7 @@ export async function exportMp4WithAudio(params: {
 
   const fps = scene.fps || 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
+  assertExportFrameLimit(totalFrames, fps);
   const outConfig = resolveSceneOutput(scene);
   const { outW, outH } = getScaledEvenDims(scene, scale);
 
@@ -569,44 +650,48 @@ export async function exportMp4WithAudio(params: {
     canvas.height = outH;
     const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
 
-    for (let i = 0; i < totalFrames; i++) {
-      if (signal?.aborted) {
-        throw new Error('Exportación MP4 cancelada por el usuario.');
-      }
-      const t = i / fps;
-      const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
-      const compOpts = buildCompositionOpts(
-        scene,
-        ev.expr.view,
-        framing,
-        backgroundImage,
-        outConfig.mp4FallbackColor
-      );
-      paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
-
-      const frameBlob = await new Promise<Blob>((resolve, reject) => {
-        canvas.toBlob(
-          (b) => (b ? resolve(b) : reject(new Error('Fallo al codificar frame JPEG.'))),
-          'image/jpeg',
-          0.95
+    try {
+      for (let i = 0; i < totalFrames; i++) {
+        if (signal?.aborted) {
+          throw new Error('Exportación MP4 cancelada por el usuario.');
+        }
+        const t = i / fps;
+        const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+        const compOpts = buildCompositionOpts(
+          scene,
+          ev.expr.view,
+          framing,
+          backgroundImage,
+          outConfig.mp4FallbackColor
         );
-      });
+        paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
 
-      const uploadRes = await fetch(`/api/export/mp4/session/${sessionId}/frame/${i}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'image/jpeg' },
-        body: frameBlob,
-        signal,
-      });
-      if (!uploadRes.ok) {
-        const errBody = await uploadRes.json().catch(() => ({} as { error?: string }));
-        throw new Error(errBody.error || `Error enviando frame ${i + 1}.`);
-      }
+        const frameBlob = await new Promise<Blob>((resolve, reject) => {
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(new Error('Fallo al codificar frame JPEG.'))),
+            'image/jpeg',
+            0.95
+          );
+        });
 
-      onProgress?.(i + 1, totalFrames, `Renderizando MP4 ${outW}×${outH}…`);
-      if (i % 4 === 0) {
-        await new Promise((r) => setTimeout(r, 0));
+        const uploadRes = await fetch(`/api/export/mp4/session/${sessionId}/frame/${i}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'image/jpeg' },
+          body: frameBlob,
+          signal,
+        });
+        if (!uploadRes.ok) {
+          const errBody = await uploadRes.json().catch(() => ({} as { error?: string }));
+          throw new Error(errBody.error || `Error enviando frame ${i + 1}.`);
+        }
+
+        onProgress?.(i + 1, totalFrames, `Renderizando MP4 ${outW}×${outH}…`);
+        if (i % 4 === 0) {
+          await new Promise((r) => setTimeout(r, 0));
+        }
       }
+    } finally {
+      releaseCanvas(canvas);
     }
 
     onProgress?.(totalFrames, totalFrames, 'Codificando H.264 / AAC con FFmpeg…');

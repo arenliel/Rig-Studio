@@ -47,6 +47,7 @@ import { downloadOfficialPsdTemplate } from '../rig/psdTemplateGenerator';
 import {
   buildPsdTreeFromRawLayers,
   buildThumbnailsMap,
+  collectAssignedRawPaths,
   evaluateCharacterReadiness,
   importPsdFile,
   rebuildBundleWithDefinition,
@@ -409,35 +410,11 @@ export function PsdImporterView({
     [bundle]
   );
 
-  // Set of raw layer paths currently consumed by slotMap, variantFolders, viewVariantFolders, or customSlots
+  // Set of raw layer paths actually consumed by the built rig (nodes, triplet siblings, variant folders, Ref-* anchors, custom slots/arms)
   const assignedRawPathSet = useMemo(() => {
-    const used = new Set<string>();
-    if (!bundle) return used;
-    Object.values(bundle.slotMap).forEach((p) => {
-      if (p) used.add(p);
-    });
-    const folderPrefixes: string[] = [];
-    const vf = bundle.rigDefinition.variantFolders;
-    Object.values(vf).forEach((v) => {
-      if (v) folderPrefixes.push(v);
-    });
-    const vvf = bundle.rigDefinition.viewVariantFolders || {};
-    Object.values(vvf).forEach((viewMap) => {
-      if (!viewMap) return;
-      Object.values(viewMap).forEach((v) => {
-        if (v) folderPrefixes.push(v);
-      });
-    });
-    for (const rp of rawPaths) {
-      if (folderPrefixes.some((fp) => rp.startsWith(`${fp}/`))) {
-        used.add(rp);
-      }
-    }
-    for (const cs of bundle.rigDefinition.customSlots) {
-      cs.sourcePaths.forEach((sp) => used.add(sp));
-    }
-    return used;
-  }, [bundle, rawPaths]);
+    if (!bundle) return new Set<string>();
+    return collectAssignedRawPaths(bundle);
+  }, [bundle]);
 
   const unassignedRawPaths = useMemo(
     () => rawPaths.filter((rp) => !assignedRawPathSet.has(rp)),
@@ -591,6 +568,16 @@ export function PsdImporterView({
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
+      if (
+        img.naturalWidth <= 0 ||
+        img.naturalHeight <= 0 ||
+        img.naturalWidth > 8192 ||
+        img.naturalHeight > 8192
+      ) {
+        URL.revokeObjectURL(url);
+        setError(`Dimensiones inválidas en "${file.name}" (${img.naturalWidth}×${img.naturalHeight}px). Máximo 8192×8192px.`);
+        return;
+      }
       const isFirstLayer = Object.keys(bundle.rawLayers).length === 0;
       const nextCanvasW = isFirstLayer ? img.naturalWidth || bundle.canvasWidth : bundle.canvasWidth;
       const nextCanvasH = isFirstLayer ? img.naturalHeight || bundle.canvasHeight : bundle.canvasHeight;

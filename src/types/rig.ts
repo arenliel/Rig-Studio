@@ -67,6 +67,7 @@ export interface LayerKeyTransform {
   pivot9: Pivot9;
   curve: InterpCurve;
   midRatio: number; // used when curve === 'twoStage' (value at 0.5 normalized as fraction of extreme, e.g. 0.5)
+  editedManually?: boolean;
   note?: string;
 }
 
@@ -228,6 +229,8 @@ export interface ExpressionState {
   impactFlash?: number;
   camShakeX?: number;
   camShakeY?: number;
+  camZoom?: number;
+  camRollDeg?: number;
 }
 
 export interface RawManifestNode {

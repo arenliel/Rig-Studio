@@ -75,12 +75,18 @@ function getEyeBoundsOrFallback(
     : { w: fallbackW, h: fallbackH, x: 500, y: 300 };
 }
 
+export interface SuggestHeadOptions {
+  /** Arco de rotación opcional para cabello frontal/mechón central (desactivado por defecto). */
+  includeHairArcRotation?: boolean;
+}
+
 export function suggestHeadLayerTransform(
   bundle: RigAssetBundle,
   ang: HeadAngle,
   axis: 'yaw' | 'pitch',
   extreme: KeyExtreme,
-  slot: HeadSlotId
+  slot: HeadSlotId,
+  options: SuggestHeadOptions = {}
 ): LayerKeyTransform {
   if (extreme === 'zero') {
     return {
@@ -202,11 +208,13 @@ export function suggestHeadLayerTransform(
       }
 
       case 'frontHair': {
-        // Large frontal volume: moves forward along cylinder, compresses from turn-direction edge, and arcs slightly
+        // Large frontal volume: moves forward along cylinder, compresses from turn-direction edge; arc rotation optional
         const dx = round2(sign * 0.38 * R * sinT);
         const hairAspect = frontHairBox.w / Math.max(80, frontHairBox.h);
         const scaleX = round2(1 - (1 - cosT) * 0.85);
-        const rotation = round2(sign * Math.min(3.5, 1.4 * hairAspect));
+        const rotation = options.includeHairArcRotation
+          ? round2(sign * Math.min(3.5, 1.4 * hairAspect))
+          : 0;
         const pivot9: Pivot9 =
           ang === 'q3' ? 'middle-left' : sign > 0 ? 'middle-left' : 'middle-right';
         return {
@@ -218,16 +226,18 @@ export function suggestHeadLayerTransform(
           pivot9,
           curve: 'smoothstep',
           midRatio: 0.5,
-          note: `Cabello frontal (${frontHairBox.w}px): pivote fijo en borde de giro y rotación de arco (${rotation}°) para envolver la frente.`,
+          note: options.includeHairArcRotation
+            ? `Cabello frontal (${frontHairBox.w}px): pivote fijo en borde de giro y rotación de arco (${rotation}°).`
+            : `Cabello frontal (${frontHairBox.w}px): pivote fijo en borde de giro sin rotación automática.`,
         };
       }
 
       case 'middleLock': {
-        // Protruding central lock: highest hair parallax, subtle tip compression
+        // Protruding central lock: highest hair parallax, subtle tip compression; arc rotation optional
         const lockFactor = Math.min(1.15, Math.max(0.85, midLockBox.h / 115));
         const dx = round2(sign * 0.88 * R * sinT * lockFactor);
         const scaleX = round2(1 - (1 - cosT) * 1.1);
-        const rotation = round2(sign * 1.3);
+        const rotation = options.includeHairArcRotation ? round2(sign * 1.3) : 0;
         const pivot9: Pivot9 =
           ang === 'q3' ? 'middle-left' : sign > 0 ? 'middle-left' : 'middle-right';
         return {
@@ -677,7 +687,8 @@ export function suggestSingleSlotTransform(
   ang: HeadAngle,
   axis: PoseAxis,
   extreme: KeyExtreme,
-  slot: RigSlotId
+  slot: RigSlotId,
+  options: SuggestHeadOptions = {}
 ): LayerKeyTransform {
   const customSlot = bundle.capabilities.customSlots.find((c) => c.id === slot);
   if (customSlot || (!(slot in HEAD_SLOT_META) && !(slot in BODY_SLOT_META))) {
@@ -692,14 +703,15 @@ export function suggestSingleSlotTransform(
   if (axis === 'body') {
     return suggestBodyLayerTransform(bundle, extreme, slot as BodySlotId, ang);
   }
-  return suggestHeadLayerTransform(bundle, ang, axis, extreme, slot as HeadSlotId);
+  return suggestHeadLayerTransform(bundle, ang, axis, extreme, slot as HeadSlotId, options);
 }
 
 export function suggestFullHeadPose(
   bundle: RigAssetBundle,
   ang: HeadAngle,
   axis: 'yaw' | 'pitch',
-  extreme: KeyExtreme
+  extreme: KeyExtreme,
+  options: SuggestHeadOptions = {}
 ): HeadKeyMap {
   const slots: HeadSlotId[] = [
     'backHair',
@@ -727,7 +739,7 @@ export function suggestFullHeadPose(
   ];
   const result = {} as HeadKeyMap;
   for (const s of slots) {
-    result[s] = suggestHeadLayerTransform(bundle, ang, axis, extreme, s);
+    result[s] = suggestHeadLayerTransform(bundle, ang, axis, extreme, s, options);
   }
   return result;
 }

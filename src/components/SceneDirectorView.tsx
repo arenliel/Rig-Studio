@@ -41,6 +41,8 @@ import {
 } from '../rig/renderer';
 import {
   autoDirectSceneFromTranscript,
+  CAMERA_MOTION_LABELS,
+  CAMERA_ZOOM_LABELS,
   captureExpressionAsGesture,
   clampEvenDimension,
   DEFAULT_GESTURES,
@@ -52,12 +54,16 @@ import {
   GESTURE_CATEGORY_LABEL,
   GESTURE_DYNAMIC_LABELS,
   getSceneCastEntries,
+  loadStoredSceneProject,
   resolveEffectiveSceneGestures,
   resolveMatchingRestMouthForChart,
   resolveSceneBackground,
   resolveSceneOutput,
+  saveStoredSceneProject,
   SCENE_OUTPUT_PRESETS,
   VIEW_TRANSITION_LABELS,
+  type CameraMotionMode,
+  type CameraZoomMode,
   type GestureAction,
   type GestureBeat,
   type GestureCategory,
@@ -70,6 +76,7 @@ import {
   type ViewBeat,
   type ViewTransitionDynamic,
 } from '../rig/sceneDirector';
+import type { LiveSceneMediaSnapshot } from '../rig/projectArchive';
 import {
   buildAiSceneRecipeMarkdown,
   buildBakedSceneExportJson,
@@ -120,6 +127,13 @@ export interface SceneGestureCommitSignal {
   targetBeatId?: string;
 }
 
+export interface ExternalSceneLoadSignal {
+  seq: number;
+  scene: SceneProject;
+  backgroundImageBlob: Blob | null;
+  audioBlob: Blob | null;
+}
+
 interface SceneDirectorViewProps {
   bundle: RigAssetBundle;
   profile: RigPoseProfile;
@@ -127,9 +141,9 @@ interface SceneDirectorViewProps {
   library: GestureAction[];
   onEditGestureInStudio: (req: SceneGestureEditRequest) => void;
   pendingGestureCommit: SceneGestureCommitSignal | null;
+  externalSceneLoad?: ExternalSceneLoadSignal | null;
+  onRegisterSnapshotGetter?: (getter: (() => LiveSceneMediaSnapshot) | null) => void;
 }
-
-const SCENE_STORAGE_KEY = 'aren-rig-studio-scene-v1';
 
 function formatTimecode(sec: number): string {
   const s = Math.max(0, sec);
@@ -148,55 +162,7 @@ function downloadBlob(blob: Blob, filename: string) {
 }
 
 function createInitialScene(): SceneProject {
-  try {
-    const raw = localStorage.getItem(SCENE_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SceneProject;
-      if (parsed && Array.isArray(parsed.viewBeats) && Array.isArray(parsed.gestureBeats)) {
-        return parsed;
-      }
-    }
-  } catch {
-    // ignore corrupted localStorage
-  }
-  return {
-    version: '1.0.0',
-    name: 'Escena 01',
-    fps: 24,
-    durationSec: 12,
-    audioName: null,
-    transcriptName: null,
-    transcript: null,
-    viewBeats: [
-      {
-        id: 'vb_0',
-        startSec: 0,
-        endSec: 12,
-        ang: 'q3',
-        flipX: false,
-        framing: 'bust',
-        transition: 'cut',
-        transitionFrames: 4,
-      },
-    ],
-    gestureBeats: [
-      {
-        id: 'gb_0',
-        startSec: 0,
-        endSec: 12,
-        gestureId: 'escucha_neutro',
-      },
-    ],
-    accents: [
-      { id: 'ac_init_blk', timeSec: 2.2, kind: 'blink', durationSec: 0.16 },
-    ],
-    enableAutoBlink: true,
-    enableHeadBob: true,
-    enableHairLag: true,
-    enableSquashStretch: true,
-    output: { ...DEFAULT_SCENE_OUTPUT },
-    background: { ...DEFAULT_SCENE_BACKGROUND },
-  };
+  return loadStoredSceneProject();
 }
 
 const BG_COLOR_SWATCHES = [
@@ -330,6 +296,8 @@ export function SceneDirectorView({
   library,
   onEditGestureInStudio,
   pendingGestureCommit,
+  externalSceneLoad,
+  onRegisterSnapshotGetter,
 }: SceneDirectorViewProps) {
   const [scene, setScene] = useState<SceneProject>(createInitialScene);
   const [inspectorTab, setInspectorTab] = useState<'gestures' | 'view' | 'scene' | 'beat'>('gestures');
@@ -350,6 +318,12 @@ export function SceneDirectorView({
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [bgImageUrl, setBgImageUrl] = useState<string | null>(null);
   const [bgImageEl, setBgImageEl] = useState<HTMLImageElement | null>(null);
+  const [bgImageBlob, setBgImageBlob] = useState<Blob | null>(null);
+  const bgImageUrlRef = useRef<string | null>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const bgUploadSeqRef = useRef<number>(0);
+  const audioUploadSeqRef = useRef<number>(0);
+  const lastAppliedExternalSeqRef = useRef<number>(0);
   const [dragMode, setDragMode] = useState<'off' | 'char' | 'bg'>('off');
   const [mp4Caps, setMp4Caps] = useState<Mp4Capabilities | null>(null);
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
@@ -424,11 +398,36 @@ export function SceneDirectorView({
     };
   }, []);
 
+  const replaceBgImageUrl = (nextUrl: string | null) => {
+    const prev = bgImageUrlRef.current;
+    if (prev && prev !== nextUrl) {
+      URL.revokeObjectURL(prev);
+    }
+    bgImageUrlRef.current = nextUrl;
+    setBgImageUrl(nextUrl);
+  };
+
+  const replaceAudioUrl = (nextUrl: string | null) => {
+    const prev = audioUrlRef.current;
+    if (prev && prev !== nextUrl) {
+      URL.revokeObjectURL(prev);
+    }
+    audioUrlRef.current = nextUrl;
+    setAudioUrl(nextUrl);
+  };
+
   useEffect(() => {
     return () => {
-      if (bgImageUrl) URL.revokeObjectURL(bgImageUrl);
+      if (bgImageUrlRef.current) {
+        URL.revokeObjectURL(bgImageUrlRef.current);
+        bgImageUrlRef.current = null;
+      }
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
     };
-  }, [bgImageUrl]);
+  }, []);
 
   const updateOutput = (patch: Partial<SceneOutputConfig>) => {
     setScene((prev) => {
@@ -458,12 +457,17 @@ export function SceneDirectorView({
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
+    const reqSeq = ++bgUploadSeqRef.current;
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
-      if (bgImageUrl) URL.revokeObjectURL(bgImageUrl);
-      setBgImageUrl(url);
+      if (reqSeq !== bgUploadSeqRef.current) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      replaceBgImageUrl(url);
       setBgImageEl(img);
+      setBgImageBlob(file);
       updateBackground({
         mode: 'image',
         imageName: file.name,
@@ -475,27 +479,114 @@ export function SceneDirectorView({
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      setNotice('No se pudo cargar la imagen de fondo.');
+      if (reqSeq === bgUploadSeqRef.current) {
+        setNotice('No se pudo cargar la imagen de fondo.');
+      }
     };
     img.src = url;
   };
 
   const handleClearBgImage = () => {
-    if (bgImageUrl) URL.revokeObjectURL(bgImageUrl);
-    setBgImageUrl(null);
+    bgUploadSeqRef.current += 1;
+    replaceBgImageUrl(null);
     setBgImageEl(null);
+    setBgImageBlob(null);
     updateBackground({ mode: 'transparent', imageName: null, imageOffsetX: 0, imageOffsetY: 0, imageScale: 1 });
     if (dragMode === 'bg') setDragMode('off');
   };
 
   // Persist scene locally (Master Library is persisted in App)
   useEffect(() => {
-    try {
-      localStorage.setItem(SCENE_STORAGE_KEY, JSON.stringify(scene));
-    } catch {
-      // ignore quota
-    }
+    saveStoredSceneProject(scene);
   }, [scene]);
+
+  // Expose live scene + media blobs to App for full project export
+  const liveSnapshotRef = useRef<LiveSceneMediaSnapshot>({
+    scene,
+    backgroundImageBlob: bgImageBlob,
+    audioBlob,
+  });
+  liveSnapshotRef.current = {
+    scene,
+    backgroundImageBlob: bgImageBlob,
+    audioBlob,
+  };
+
+  useEffect(() => {
+    if (!onRegisterSnapshotGetter) return;
+    onRegisterSnapshotGetter(() => liveSnapshotRef.current);
+    return () => {
+      onRegisterSnapshotGetter(null);
+    };
+  }, [onRegisterSnapshotGetter]);
+
+  // Hydrate imported project scene, background image, and audio when triggered from App
+  useEffect(() => {
+    if (!externalSceneLoad || externalSceneLoad.seq === 0) return;
+    if (lastAppliedExternalSeqRef.current === externalSceneLoad.seq) return;
+    lastAppliedExternalSeqRef.current = externalSceneLoad.seq;
+
+    let cancelled = false;
+    setPlaying(false);
+    setTimeSec(0);
+    setScene(externalSceneLoad.scene);
+    saveStoredSceneProject(externalSceneLoad.scene);
+    setSelectedViewBeatId(externalSceneLoad.scene.viewBeats[0]?.id ?? 'vb_0');
+    setSelectedGestureBeatId(externalSceneLoad.scene.gestureBeats[0]?.id ?? 'gb_0');
+    setSelectedWordIdx(null);
+    setAiProposal(null);
+    setSceneUndoSnapshot(null);
+
+    const bgSeq = ++bgUploadSeqRef.current;
+    if (externalSceneLoad.backgroundImageBlob) {
+      const bgBlob = externalSceneLoad.backgroundImageBlob;
+      const nextBgUrl = URL.createObjectURL(bgBlob);
+      const img = new Image();
+      img.onload = () => {
+        if (cancelled || bgSeq !== bgUploadSeqRef.current) {
+          URL.revokeObjectURL(nextBgUrl);
+          return;
+        }
+        replaceBgImageUrl(nextBgUrl);
+        setBgImageEl(img);
+        setBgImageBlob(bgBlob);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(nextBgUrl);
+      };
+      img.src = nextBgUrl;
+    } else {
+      replaceBgImageUrl(null);
+      setBgImageEl(null);
+      setBgImageBlob(null);
+    }
+
+    const audioSeq = ++audioUploadSeqRef.current;
+    if (externalSceneLoad.audioBlob) {
+      const aBlob = externalSceneLoad.audioBlob;
+      const nextAudioUrl = URL.createObjectURL(aBlob);
+      replaceAudioUrl(nextAudioUrl);
+      setAudioBlob(aBlob);
+      aBlob
+        .arrayBuffer()
+        .then((buf) => decodeAudioWaveform(buf, 180))
+        .then(({ bars }) => {
+          if (!cancelled && audioSeq === audioUploadSeqRef.current) setWaveformBars(bars);
+        })
+        .catch(() => {
+          // keep fallback waveform bars
+        });
+    } else {
+      if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
+      replaceAudioUrl(null);
+      setAudioBlob(null);
+      setWaveformBars(new Array(180).fill(0.08));
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [externalSceneLoad]);
 
   const effectiveGestures = useMemo(
     () => resolveEffectiveSceneGestures(library, scene),
@@ -506,13 +597,6 @@ export function SceneDirectorView({
     () => getSceneCastEntries(library, scene),
     [library, scene]
   );
-
-  // Cleanup audio URL on unmount
-  useEffect(() => {
-    return () => {
-      if (audioUrl) URL.revokeObjectURL(audioUrl);
-    };
-  }, [audioUrl]);
 
   // Playback sync loop (locks to <audio> clock when audio is loaded, RAF otherwise)
   useEffect(() => {
@@ -693,12 +777,13 @@ export function SceneDirectorView({
     const file = e.target.files?.[0];
     if (!file) return;
     e.target.value = '';
+    const reqSeq = ++audioUploadSeqRef.current;
     try {
       const buf = await file.arrayBuffer();
       const { durationSec, bars } = await decodeAudioWaveform(buf, 180);
-      if (audioUrl) URL.revokeObjectURL(audioUrl);
+      if (reqSeq !== audioUploadSeqRef.current) return;
       const url = URL.createObjectURL(file);
-      setAudioUrl(url);
+      replaceAudioUrl(url);
       setAudioBlob(file);
       setWaveformBars(bars);
       setScene((prev) => {
@@ -1110,9 +1195,9 @@ export function SceneDirectorView({
   };
 
   const handleClearAudio = () => {
+    audioUploadSeqRef.current += 1;
     if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
-    if (audioUrl) URL.revokeObjectURL(audioUrl);
-    setAudioUrl(null);
+    replaceAudioUrl(null);
     setAudioBlob(null);
     setPlaying(false);
     setScene((prev) => ({ ...prev, audioName: null }));
@@ -2632,6 +2717,82 @@ export function SceneDirectorView({
                   </div>
                 </div>
 
+                <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                  <div className="text-[11px] text-slate-400">Movimiento de cámara</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(Object.keys(CAMERA_MOTION_LABELS) as CameraMotionMode[]).map((cm) => {
+                      const active = (activeViewBeat.cameraMotion ?? 'static') === cm;
+                      return (
+                        <button
+                          key={cm}
+                          type="button"
+                          onClick={() => updateViewBeat(activeViewBeat.id, { cameraMotion: cm })}
+                          className={`py-1.5 px-1.5 text-[11px] rounded border cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'border-blue-500 bg-blue-600/20 text-blue-100'
+                              : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {CAMERA_MOTION_LABELS[cm]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] text-slate-400">Zoom del plano</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(Object.keys(CAMERA_ZOOM_LABELS) as CameraZoomMode[]).map((zm) => {
+                      const active = (activeViewBeat.zoomMode ?? 'none') === zm;
+                      return (
+                        <button
+                          key={zm}
+                          type="button"
+                          onClick={() =>
+                            updateViewBeat(activeViewBeat.id, {
+                              zoomMode: zm,
+                              ...(zm !== 'none' && !activeViewBeat.zoomAmount
+                                ? { zoomAmount: zm === 'punch_in' ? 1.16 : 1.14 }
+                                : {}),
+                            })
+                          }
+                          className={`py-1.5 px-2 text-[11px] rounded border cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'border-blue-500 bg-blue-600/20 text-blue-100'
+                              : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {CAMERA_ZOOM_LABELS[zm]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(activeViewBeat.zoomMode ?? 'none') !== 'none' && (
+                    <label className="block space-y-1 pt-1">
+                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                        <span>Intensidad de zoom</span>
+                        <span className="font-mono text-slate-200">
+                          {Math.round((activeViewBeat.zoomAmount ?? 1.14) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1.04}
+                        max={1.35}
+                        step={0.01}
+                        value={activeViewBeat.zoomAmount ?? 1.14}
+                        onChange={(e) =>
+                          updateViewBeat(activeViewBeat.id, {
+                            zoomAmount: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                    </label>
+                  )}
+                </div>
+
                 <div className="space-y-2 pt-2 border-t border-slate-800">
                   <div className="text-[11px] text-slate-400">
                     Dinámica de entrada al pasar a esta vista
@@ -3236,6 +3397,35 @@ export function SceneDirectorView({
                       {bundle.capabilities.mouthCharts.map((mc) => (
                         <option key={mc} value={mc}>
                           {mc}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400">Ojos (Override)</span>
+                    <select
+                      value={activeGestureBeat.overrides?.eyeR ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        const nextOv = { ...activeGestureBeat.overrides };
+                        if (!val) {
+                          delete nextOv.eyeR;
+                          delete nextOv.eyeL;
+                        } else {
+                          nextOv.eyeR = val;
+                          nextOv.eyeL = val;
+                        }
+                        updateGestureBeat(activeGestureBeat.id, {
+                          overrides: Object.keys(nextOv).length > 0 ? nextOv : undefined,
+                        });
+                      }}
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    >
+                      <option value="">Según gesto base</option>
+                      {bundle.capabilities.eyeStates.map((es) => (
+                        <option key={es} value={es}>
+                          {es}
                         </option>
                       ))}
                     </select>

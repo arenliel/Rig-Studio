@@ -3,6 +3,7 @@ import {
   autoDetectVariantFoldersByView,
   normalizeToken,
   parseLayerNomenclature,
+  parseRefAnchorLayer,
   SLOT_NOMENCLATURE_ALIASES,
 } from './nomenclature';
 import {
@@ -89,7 +90,11 @@ export interface CharacterReadinessReport {
   views: ViewReadinessInfo[];
 }
 
+const thumbnailCache = new WeakMap<HTMLImageElement | HTMLCanvasElement, string>();
+
 function makeThumbnailDataUrl(canvas: HTMLCanvasElement, maxSize = 64): string {
+  const cached = thumbnailCache.get(canvas);
+  if (cached !== undefined && maxSize <= 64) return cached;
   const w = canvas.width || 1;
   const h = canvas.height || 1;
   const scale = Math.min(1, maxSize / Math.max(w, h));
@@ -98,14 +103,19 @@ function makeThumbnailDataUrl(canvas: HTMLCanvasElement, maxSize = 64): string {
   const thumb = document.createElement('canvas');
   thumb.width = tw;
   thumb.height = th;
-  const ctx = thumb.getContext('2d');
-  if (ctx) {
-    ctx.drawImage(canvas, 0, 0, tw, th);
-  }
   try {
-    return thumb.toDataURL('image/png');
+    const ctx = thumb.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(canvas, 0, 0, tw, th);
+    }
+    const url = thumb.toDataURL('image/png');
+    if (maxSize <= 64) thumbnailCache.set(canvas, url);
+    return url;
   } catch {
     return '';
+  } finally {
+    thumb.width = 0;
+    thumb.height = 0;
   }
 }
 
@@ -114,19 +124,29 @@ export function buildThumbnailsMap(
 ): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [path, img] of Object.entries(rawImages)) {
+    const cached = thumbnailCache.get(img);
+    if (cached !== undefined) {
+      out[path] = cached;
+      continue;
+    }
     if (img instanceof HTMLCanvasElement) {
       out[path] = makeThumbnailDataUrl(img, 56);
     } else if (img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0) {
       const c = document.createElement('canvas');
-      const scale = Math.min(1, 56 / Math.max(img.naturalWidth, img.naturalHeight));
-      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
-      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
-      const ctx = c.getContext('2d');
-      ctx?.drawImage(img, 0, 0, c.width, c.height);
       try {
-        out[path] = c.toDataURL('image/png');
+        const scale = Math.min(1, 56 / Math.max(img.naturalWidth, img.naturalHeight));
+        c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        const ctx = c.getContext('2d');
+        ctx?.drawImage(img, 0, 0, c.width, c.height);
+        const url = c.toDataURL('image/png');
+        thumbnailCache.set(img, url);
+        out[path] = url;
       } catch {
         // ignore tainted canvas
+      } finally {
+        c.width = 0;
+        c.height = 0;
       }
     }
   }
@@ -226,9 +246,15 @@ function extractLayersRecursive(
       const w = layer.canvas.width;
       const h = layer.canvas.height;
 
+      if (zState.counter >= MAX_PSD_LAYER_COUNT) {
+        throw new Error(
+          `El archivo PSD supera el máximo de ${MAX_PSD_LAYER_COUNT} capas con píxeles.`
+        );
+      }
+
       let uniquePath = fullPath;
       let idx = 2;
-      while (rawLayers[uniquePath]) {
+      while (Object.prototype.hasOwnProperty.call(rawLayers, uniquePath)) {
         uniquePath = `${fullPath}__${idx++}`;
       }
 
@@ -474,10 +500,128 @@ export interface ImportPsdOptions {
   fallbackBaseBundle?: RigAssetBundle | null;
 }
 
+const TEMPLATE_SKELETON_MARKERS = new Set([
+  'shared',
+  'view-front',
+  'view-3q',
+  'view-side',
+  'view-back-3q',
+  'view-back-0',
+  'head-base',
+  'upper-arm',
+  'forearm',
+]);
+
+export function classifyEmptyPsdError(layers: Layer[] | undefined): string {
+  if (!layers || layers.length === 0) {
+    return 'El archivo PSD no contiene capas legibles o está vacío.';
+  }
+  let totalNodes = 0;
+  let templateMarkerHits = 0;
+  const walk = (nodes: Layer[]) => {
+    for (const node of nodes) {
+      totalNodes += 1;
+      const norm = normalizeToken(node.name || '');
+      if (TEMPLATE_SKELETON_MARKERS.has(norm)) {
+        templateMarkerHits += 1;
+      }
+      if (node.children && node.children.length > 0) {
+        walk(node.children);
+      }
+    }
+  };
+  walk(layers);
+
+  if (templateMarkerHits >= 2) {
+    return 'Este PSD contiene la estructura de carpetas de la plantilla oficial, pero sus capas aún están vacías (0 píxeles dibujados). Ábrelo en Photoshop o Clip Studio, pinta tu personaje dentro de las capas y vuelve a importarlo (o usa «Crear desde PNGs» si ya tienes tus sprites).';
+  }
+  if (totalNodes > 0) {
+    return `El archivo PSD contiene ${totalNodes} capas o carpetas, pero ninguna tiene píxeles renderizables. Si usas objetos inteligentes, textos o vectores, rasterízalos y guarda el PSD con «Maximizar compatibilidad».`;
+  }
+  return 'El archivo PSD no contiene capas legibles o está vacío.';
+}
+
+export function collectAssignedRawPaths(bundle: RigAssetBundle): Set<string> {
+  const used = new Set<string>();
+  const rawPaths = Object.keys(bundle.rawLayers);
+
+  // 1. Mapeos explícitos de slotMap
+  Object.values(bundle.slotMap).forEach((p) => {
+    if (p) used.add(p);
+  });
+
+  // 2. Carpetas de variantes (compartidas y por vista)
+  const folderPrefixes: string[] = [];
+  Object.values(bundle.rigDefinition.variantFolders).forEach((v) => {
+    if (v) folderPrefixes.push(v);
+  });
+  Object.values(bundle.rigDefinition.viewVariantFolders || {}).forEach((viewMap) => {
+    if (!viewMap) return;
+    Object.values(viewMap).forEach((v) => {
+      if (v) folderPrefixes.push(v);
+    });
+  });
+  for (const rp of rawPaths) {
+    if (folderPrefixes.some((fp) => rp.startsWith(`${fp}/`))) {
+      used.add(rp);
+    }
+  }
+
+  // 3. Slots personalizados y combinaciones personalizadas de brazos
+  for (const cs of bundle.rigDefinition.customSlots) {
+    cs.sourcePaths.forEach((sp) => used.add(sp));
+  }
+  for (const combo of bundle.rigDefinition.customArmCombinations || []) {
+    if (combo.upperArmPath && bundle.rawLayers[combo.upperArmPath]) {
+      used.add(combo.upperArmPath);
+    }
+    if (combo.forearmPath && bundle.rawLayers[combo.forearmPath]) {
+      used.add(combo.forearmPath);
+    }
+  }
+
+  // 4. Overrides explícitos activos en cualquier vista
+  Object.values(bundle.rigDefinition.viewOverrides || {}).forEach((ovMap) => {
+    if (!ovMap) return;
+    Object.values(ovMap).forEach((ov) => {
+      if (!ov.hidden && ov.sourceRawPath && bundle.rawLayers[ov.sourceRawPath]) {
+        used.add(ov.sourceRawPath);
+      }
+    });
+  });
+
+  // 5. Fuente única de verdad: nodos realmente montados en el rig (incluye Shadow/Line hermanas,
+  // carpetas auto-detectadas por vista como View-3Q/Eye-Far, cuello compartido y brazos)
+  Object.values(bundle.nodes).forEach((node) => {
+    if (node?.sourcePath && bundle.rawLayers[node.sourcePath]) {
+      used.add(node.sourcePath);
+    }
+  });
+
+  // 6. Capas locator Ref-* que posicionan grupos compartidos dentro de cada View-*
+  for (const rp of rawPaths) {
+    if (parseRefAnchorLayer(rp)) {
+      used.add(rp);
+    }
+  }
+
+  return used;
+}
+
+export const MAX_PSD_FILE_BYTES = 200 * 1024 * 1024;
+export const MAX_PSD_CANVAS_DIM = 8192;
+export const MAX_PSD_LAYER_COUNT = 2500;
+
 export async function importPsdFile(
   file: File,
   options: ImportPsdOptions
 ): Promise<PsdImportResult> {
+  if (file.size > MAX_PSD_FILE_BYTES) {
+    throw new Error(
+      `El archivo PSD es demasiado grande (${Math.round(file.size / (1024 * 1024))} MB). El máximo recomendado es ${Math.round(MAX_PSD_FILE_BYTES / (1024 * 1024))} MB.`
+    );
+  }
+
   const buffer = await file.arrayBuffer();
   const psd = readPsd(buffer, {
     skipCompositeImageData: true,
@@ -485,11 +629,21 @@ export async function importPsdFile(
   });
 
   if (!psd || !psd.children || psd.children.length === 0) {
-    throw new Error('El archivo PSD no contiene capas legibles o está vacío.');
+    throw new Error(classifyEmptyPsdError(psd?.children));
   }
 
   const canvasWidth = psd.width || 1274;
   const canvasHeight = psd.height || 1274;
+  if (
+    canvasWidth <= 0 ||
+    canvasHeight <= 0 ||
+    canvasWidth > MAX_PSD_CANVAS_DIM ||
+    canvasHeight > MAX_PSD_CANVAS_DIM
+  ) {
+    throw new Error(
+      `Las dimensiones del PSD (${canvasWidth}×${canvasHeight}px) superan el límite seguro de ${MAX_PSD_CANVAS_DIM}×${MAX_PSD_CANVAS_DIM}px.`
+    );
+  }
   const psdRawLayers: Record<string, PsdLayerSummary> = {};
   const psdRawImages: Record<string, HTMLCanvasElement> = {};
   const thumbnails: Record<string, string> = {};
@@ -508,9 +662,7 @@ export async function importPsdFile(
   );
 
   if (extractedLayers.length === 0) {
-    throw new Error(
-      'No se encontraron capas de píxeles renderizables en el PSD. Asegúrate de guardar con "Maximizar compatibilidad" o rasterizar grupos inteligentes.'
-    );
+    throw new Error(classifyEmptyPsdError(psd.children));
   }
 
   const isNewClean = options.mode === 'new_character';

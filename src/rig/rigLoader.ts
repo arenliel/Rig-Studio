@@ -697,7 +697,10 @@ export function autoComputePivotsFromNodes(
 
   const neckPivot = neck
     ? { x: Math.round(neck.x + neck.w * 0.5), y: Math.round(neck.y + neck.h * 0.85) }
-    : { x: headPivot.x, y: Math.round(headPivot.y + 55) };
+    : {
+        x: headPivot.x,
+        y: Math.round(headPivot.y + (head ? head.h * 0.22 : canvasHeight * 0.04)),
+      };
 
   const bodyAnchor = legs || torso;
   const bodySquashPivot = bodyAnchor
@@ -707,21 +710,33 @@ export function autoComputePivotsFromNodes(
   return { headPivot, neckPivot, bodySquashPivot };
 }
 
+const mirroredCanvasCache = new WeakMap<
+  HTMLImageElement | HTMLCanvasElement,
+  { w: number; h: number; canvas: HTMLImageElement | HTMLCanvasElement }
+>();
+
 function createHorizontallyMirroredCanvas(
   img: HTMLImageElement | HTMLCanvasElement,
   w: number,
   h: number
 ): HTMLImageElement | HTMLCanvasElement {
   if (typeof document === 'undefined') return img;
+  const targetW = Math.max(1, w);
+  const targetH = Math.max(1, h);
+  const cached = mirroredCanvasCache.get(img);
+  if (cached && cached.w === targetW && cached.h === targetH) {
+    return cached.canvas;
+  }
   const c = document.createElement('canvas');
-  c.width = Math.max(1, w);
-  c.height = Math.max(1, h);
+  c.width = targetW;
+  c.height = targetH;
   const ctx = c.getContext('2d');
   if (ctx) {
     ctx.translate(c.width, 0);
     ctx.scale(-1, 1);
     ctx.drawImage(img, 0, 0, c.width, c.height);
   }
+  mirroredCanvasCache.set(img, { w: targetW, h: targetH, canvas: c });
   return c;
 }
 
@@ -1138,6 +1153,7 @@ export function buildRigBundleFromRaw(
   }
 
   // 4. Eyes, Tears & Brows (Shared Pool + View Overrides + Frontal Symmetry Auto-Mirroring)
+  const closedEyeStateSet = new Set<string>();
   const mapEyeFolderToPrefix = (
     prefix: 'Aren' | 'Frt' | 'Prof',
     side: 'Left' | 'Right',
@@ -1148,6 +1164,9 @@ export function buildRigBundleFromRaw(
     if (eyeFolder) {
       const eyeVariants = scanEyeFolder(rawLayers, eyeFolder);
       for (const ev of eyeVariants) {
+        if (ev.isClosed) {
+          closedEyeStateSet.add(ev.stateName);
+        }
         if (ev.flatPath) {
           setNodeFromRaw(`${prefix}/Face/Eyes/${ev.stateName}/${side}`, ev.flatPath, dx);
         } else {
@@ -1401,12 +1420,29 @@ export function buildRigBundleFromRaw(
       };
     };
 
+    const replaceLastLeftSegment = (path: string): string | null => {
+      const parts = path.split('/');
+      for (let i = parts.length - 1; i >= 0; i--) {
+        if (parts[i] === 'Left') {
+          parts[i] = 'Right';
+          return parts.join('/');
+        }
+      }
+      return null;
+    };
+
     if (!effectiveRightEyeFrt && !frOv['Frt/Right-Eye']) {
       for (const k of Object.keys(nodes)) {
-        if (k.startsWith('Frt/Face/Eyes/') && k.includes('/Left')) {
-          mirrorAssetNode(k, k.replace('/Left', '/Right'), 'Espejado simétrico desde Eye-Left');
-        } else if ((k === 'Frt/Face/Tears/Left' || k === 'Frt/Face/Small-Tears/Left')) {
-          mirrorAssetNode(k, k.replace('/Left', '/Right'), 'Espejado simétrico desde Eye-Left');
+        if (k.startsWith('Frt/Face/Eyes/')) {
+          const dst = replaceLastLeftSegment(k);
+          if (dst) {
+            mirrorAssetNode(k, dst, 'Espejado simétrico desde Eye-Left');
+          }
+        } else if (k === 'Frt/Face/Tears/Left' || k === 'Frt/Face/Small-Tears/Left') {
+          const dst = replaceLastLeftSegment(k);
+          if (dst) {
+            mirrorAssetNode(k, dst, 'Espejado simétrico desde Eye-Left');
+          }
         }
       }
     }
@@ -1414,7 +1450,10 @@ export function buildRigBundleFromRaw(
     if (!effectiveRightBrowFrt) {
       for (const k of Object.keys(nodes)) {
         if (k.startsWith('Frt/Face/Eyebrows/') && k.endsWith('/Left')) {
-          mirrorAssetNode(k, k.replace('/Left', '/Right'), 'Espejado simétrico desde Brow-Left');
+          const dst = replaceLastLeftSegment(k);
+          if (dst) {
+            mirrorAssetNode(k, dst, 'Espejado simétrico desde Brow-Left');
+          }
         }
       }
     }
@@ -1498,24 +1537,9 @@ export function buildRigBundleFromRaw(
     return a.localeCompare(b);
   });
   const eyeStates = discoveredEyes.length > 0 ? discoveredEyes : [];
-  const closedEyeStates = eyeStates.filter((st) => {
-    if (isClosedEyeStateName(st)) return true;
-    // Semi-closed eyes (e.g. Upper-Closed) keep sclera + pupil if present
-    const stNorm = normalizeToken(st);
-    const hasChildPupilOrBase = (['Aren', 'Frt', 'Prof'] as const).some((pfx) =>
-      (['Left', 'Right'] as const).some((side) =>
-        Boolean(
-          nodes[`${pfx}/Face/Eyes/${st}/${side}/Base`] ||
-            nodes[`${pfx}/Face/Eyes/${st}/${side}/Sclera`] ||
-            nodes[`${pfx}/Face/Eyes/${st}/${side}/Pupils`] ||
-            nodes[`${pfx}/Face/Eyes/${st}/${side}/Pupil`]
-        )
-      )
-    );
-    if (hasChildPupilOrBase) return false;
-    if (stNorm.includes('upper-closed') || stNorm.includes('upperclosed')) return false;
-    return true;
-  });
+  const closedEyeStates = eyeStates.filter(
+    (st) => closedEyeStateSet.has(st) || isClosedEyeStateName(st)
+  );
 
   // Discover Brow States actually present
   const browStateSet = new Set<string>();

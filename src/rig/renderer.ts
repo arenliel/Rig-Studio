@@ -2254,11 +2254,10 @@ export function getCameraViewsForBundle(
   const minY = Math.min(...allNodes.map((n) => n.y));
   const maxX = Math.max(...allNodes.map((n) => n.x + n.w));
   const maxY = Math.max(...allNodes.map((n) => n.y + n.h));
-  const bodyW = Math.max(240, maxX - minX);
-  const bodyH = Math.max(300, maxY - minY);
-  const fullPadX = Math.round(bodyW * 0.18);
-  const fullPadY = Math.round(bodyH * 0.08);
-  const fullSide = Math.max(bodyW + fullPadX * 2, bodyH + fullPadY * 2);
+  const bodyW = Math.max(40, maxX - minX);
+  const bodyH = Math.max(40, maxY - minY);
+  const fullPadX = Math.round(bodyW * 0.1);
+  const fullPadY = Math.round(bodyH * 0.06);
   const fullCx = (minX + maxX) / 2;
 
   const head =
@@ -2267,26 +2266,68 @@ export function getCameraViewsForBundle(
     bundle.nodes['Prof/Head-Base'] ||
     bundle.nodes['Back34/Head-Base'] ||
     bundle.nodes['Back0/Head-Base'];
-  const hx = head ? head.x + head.w / 2 : fullCx;
-  const hy = head ? head.y + head.h / 2 : minY + bodyH * 0.25;
-  const headDim = head ? Math.max(head.w, head.h) : Math.round(bodyH * 0.28);
+  const torso =
+    bundle.nodes['Body/Torso/Base'] ||
+    bundle.nodes['Frt/Body/Torso/Base'] ||
+    bundle.nodes['Aren/Body/Torso/Base'] ||
+    bundle.nodes['Prof/Body/Torso/Base'];
+  const hasLegs = Boolean(
+    bundle.nodes['Body/Legs-S'] ||
+      bundle.nodes['Body/Legs-F'] ||
+      bundle.nodes['Body/Legs-Side'] ||
+      bundle.nodes['Body/Legs-Back-3Q'] ||
+      bundle.nodes['Body/Legs-Back-0'] ||
+      bundle.nodes['Frt/Body/Legs-F'] ||
+      bundle.nodes['Aren/Body/Legs-S'] ||
+      bundle.nodes['Prof/Body/Legs-Side']
+  );
 
-  const bustH = Math.round(bodyH * 0.68);
-  const faceBox = Math.round(headDim * 1.45);
-  const headBox = Math.round(headDim * 1.85);
+  const fullW = Math.max(40, Math.round(bodyW + fullPadX * 2));
+  const fullH = Math.max(40, Math.round(bodyH + fullPadY * 2));
+
+  const isFullBody =
+    hasLegs || (head ? bodyH / Math.max(1, head.h) >= 5.0 : false);
+  const hx = head ? head.x + head.w / 2 : fullCx;
+  const hy = head ? head.y + head.h / 2 : minY + bodyH * (isFullBody ? 0.11 : 0.25);
+  const headDim = head
+    ? Math.max(head.w, head.h)
+    : Math.round(bodyH * (isFullBody ? 0.16 : 0.28));
+
+  // Cinematic Medium Close-Up (Bust): chest-up on fullbody rigs instead of cutting at knees
+  const bustTop = Math.round(minY - fullPadY);
+  const bustBottom = isFullBody
+    ? Math.round(
+        torso
+          ? torso.y + torso.h * 0.6
+          : (head ? head.y : minY) + headDim * 2.55
+      )
+    : Math.round(minY + bodyH * 0.72);
+  const minBustH = Math.round(headDim * 2.1);
+  const maxBustH = Math.round(bodyH * 0.78);
+  const bustH = Math.max(
+    40,
+    Math.min(maxBustH, Math.max(minBustH, bustBottom - bustTop))
+  );
+  const bustW = Math.max(
+    Math.round(bustH * 0.95),
+    torso ? Math.round(torso.w * 1.45) : Math.round(bustH * 1.05)
+  );
+
+  const faceBox = Math.max(40, Math.round(headDim * 1.45));
+  const headBox = Math.max(40, Math.round(headDim * 1.85));
 
   return {
     full: {
-      x: Math.round(fullCx - fullSide * 0.45),
+      x: Math.round(fullCx - fullW / 2),
       y: Math.round(minY - fullPadY),
-      w: Math.round(fullSide * 0.9),
-      h: Math.round(fullSide),
+      w: fullW,
+      h: fullH,
       label: 'Completo',
     },
     bust: {
-      x: Math.round(fullCx - bustH * 0.56),
-      y: Math.round(minY - fullPadY),
-      w: Math.round(bustH * 1.12),
+      x: Math.round(hx - bustW / 2),
+      y: bustTop,
+      w: bustW,
       h: bustH,
       label: 'Busto',
     },
@@ -2307,6 +2348,69 @@ export function getCameraViewsForBundle(
   };
 }
 
+/**
+ * Computes screen-space scale & offset following cinematic/broadcast framing rules
+ * (headroom & eye-line bias on tall/vertical frames) independent of imported rig dimensions.
+ */
+export function computeCinematicScenePlacement(
+  outWidth: number,
+  outHeight: number,
+  baseView: { x: number; y: number; w: number; h: number },
+  framing: CameraViewId,
+  zoomMultiplier = 1
+): { scale: number; offsetX: number; offsetY: number; viewBox: { x: number; y: number; w: number; h: number } } {
+  const safeZoom = Math.max(0.1, zoomMultiplier);
+  const w = baseView.w / safeZoom;
+  const h = baseView.h / safeZoom;
+  const cx = baseView.x + baseView.w / 2;
+  const cy = baseView.y + baseView.h / 2;
+  const x = cx - w / 2;
+  const y = cy - h / 2;
+
+  // Base fit preserves aspect ratio across any output resolution (1080×1920, 1920×1080, 1:1, etc.)
+  const baseScale = Math.min(outWidth / Math.max(1, w), outHeight / Math.max(1, h));
+  const outAspect = outWidth / Math.max(1, outHeight);
+  const isPortraitOut = outAspect < 0.85;
+
+  // Align vertically with generous headroom / lower-third caption space in portrait scenes
+  const alignY =
+    framing === 'full'
+      ? 0.5
+      : isPortraitOut
+        ? 0.34
+        : 0.44;
+
+  const freeW = outWidth - w * baseScale;
+  const freeH = outHeight - h * baseScale;
+  const offsetX = freeW / 2 - x * baseScale;
+  const offsetY = (freeH > 0 ? freeH * alignY : freeH / 2) - y * baseScale;
+
+  return {
+    scale: baseScale,
+    offsetX,
+    offsetY,
+    viewBox: { x, y, w, h },
+  };
+}
+
+/**
+ * Scales reference camera shake offsets (calibrated around a ~1000px shot box)
+ * proportionally to the active shot dimensions so handheld/impact feel matches across rig sizes.
+ */
+export function scaleCameraShakeToView(
+  bundle: RigAssetBundle | undefined,
+  viewId: CameraViewId,
+  shakeX = 0,
+  shakeY = 0
+): { x: number; y: number } {
+  if (!shakeX && !shakeY) return { x: 0, y: 0 };
+  const baseView = getCameraViewsForBundle(bundle)[viewId];
+  return {
+    x: shakeX * (baseView.w / 1000),
+    y: shakeY * (baseView.h / 1000),
+  };
+}
+
 export function getViewportTransform(
   canvasWidth: number,
   canvasHeight: number,
@@ -2314,10 +2418,27 @@ export function getViewportTransform(
   zoomMultiplier = 1,
   panX = 0,
   panY = 0,
-  bundle?: RigAssetBundle
+  bundle?: RigAssetBundle,
+  useCinematicComposition = false
 ) {
   const views = getCameraViewsForBundle(bundle);
   const baseView = views[viewId];
+
+  if (useCinematicComposition) {
+    return computeCinematicScenePlacement(
+      canvasWidth,
+      canvasHeight,
+      {
+        x: baseView.x - panX,
+        y: baseView.y - panY,
+        w: baseView.w,
+        h: baseView.h,
+      },
+      viewId,
+      zoomMultiplier
+    );
+  }
+
   const w = baseView.w / zoomMultiplier;
   const h = baseView.h / zoomMultiplier;
   const cx = baseView.x + baseView.w / 2 - panX;
@@ -2354,13 +2475,14 @@ export function paintRigStage(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, pw, ph);
 
+  const shake = scaleCameraShakeToView(bundle, options.view, s.camShakeX || 0, s.camShakeY || 0);
   const vt = getViewportTransform(
     pw,
     ph,
     options.view,
     options.zoomMultiplier || 1,
-    (options.panX || 0) + (s.camShakeX || 0),
-    (options.panY || 0) + (s.camShakeY || 0),
+    (options.panX || 0) + shake.x,
+    (options.panY || 0) + shake.y,
     bundle
   );
 
@@ -2786,13 +2908,14 @@ export function paintRigExportFrame(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, outWidth, outHeight);
 
+  const shake = scaleCameraShakeToView(bundle, framing, s.camShakeX || 0, s.camShakeY || 0);
   const vt = getViewportTransform(
     outWidth,
     outHeight,
     framing,
     1,
-    s.camShakeX || 0,
-    s.camShakeY || 0,
+    shake.x,
+    shake.y,
     bundle
   );
   const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
@@ -2957,23 +3080,37 @@ export function paintRigCompositionFrame(
   // 1. Background layer (transparent / solid / image)
   drawCompositionBackground(ctx, safeW, safeH, opts);
 
-  // 2. Character rig layer with composition scale + offset
-  const zoom = Math.max(0.25, opts.charScale ?? 1);
+  // 2. Character rig layer with composition scale + dynamic scene zoom + offset
+  const baseScale = Math.max(0.25, opts.charScale ?? 1);
+  const dynZoom = Math.max(0.75, Math.min(1.6, s.camZoom ?? 1));
+  const rollDeg = Math.max(-3, Math.min(3, s.camRollDeg ?? 0));
+  const hasHandheldMotion =
+    Math.abs(rollDeg) > 0.01 || Math.abs(s.camShakeX || 0) > 0.25 || Math.abs(s.camShakeY || 0) > 0.25;
+  // Tiny safety overscan when camera tilts/oscillates so borders never flash empty
+  const safetyScale = hasHandheldMotion ? 1.03 : 1;
+  const zoom = baseScale * dynZoom * safetyScale;
+  const shake = scaleCameraShakeToView(bundle, opts.framing, s.camShakeX || 0, s.camShakeY || 0);
   const vt = getViewportTransform(
     safeW,
     safeH,
     opts.framing,
     zoom,
-    s.camShakeX || 0,
-    s.camShakeY || 0,
-    bundle
+    shake.x,
+    shake.y,
+    bundle,
+    true
   );
   const shiftX = (opts.charOffsetX ?? 0) * safeW * 0.5;
   const shiftY = (opts.charOffsetY ?? 0) * safeH * 0.5;
   const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
 
   ctx.save();
-  ctx.setTransform(vt.scale, 0, 0, vt.scale, vt.offsetX + shiftX, vt.offsetY + shiftY);
+  if (Math.abs(rollDeg) > 0.005) {
+    ctx.translate(safeW * 0.5, safeH * 0.5);
+    ctx.rotate((rollDeg * Math.PI) / 180);
+    ctx.translate(-safeW * 0.5, -safeH * 0.5);
+  }
+  ctx.transform(vt.scale, 0, 0, vt.scale, vt.offsetX + shiftX, vt.offsetY + shiftY);
   if (s.impactInvert) {
     ctx.filter = 'invert(1) contrast(1.85) grayscale(1)';
   }

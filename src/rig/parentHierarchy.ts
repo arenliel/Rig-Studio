@@ -367,7 +367,11 @@ export function topologicalSortSlots(
   const ordered: RigSlotId[] = [];
 
   const visit = (id: RigSlotId) => {
-    if (visited.has(id) || visiting.has(id)) return;
+    if (visited.has(id)) return;
+    if (visiting.has(id)) {
+      console.warn(`[parentHierarchy] Ciclo detectado en jerarquía al visitar "${id}"; se interrumpe la dependencia.`);
+      return;
+    }
     visiting.add(id);
     const parent = rules[id]?.parentSlotId;
     if (parent && parent !== 'root' && present.has(parent)) {
@@ -402,18 +406,17 @@ export function computeDefaultSocketAnchor(
   const childBottom = childBounds.y + childBounds.h;
   const parentTop = parentBounds.y;
 
+  const clampToParent = (x: number, y: number) => ({
+    x: Math.max(parentBounds.x, Math.min(parentBounds.x + parentBounds.w, x)),
+    y: Math.max(parentBounds.y, Math.min(parentBounds.y + parentBounds.h, y)),
+  });
+
   // Unión vertical anatómica (ej. cabeza/cuello o cuello/torso)
   if (childBottom <= parentTop + parentBounds.h * 0.35) {
-    return {
-      x: Math.max(parentBounds.x, Math.min(parentBounds.x + parentBounds.w, childCenterX)),
-      y: Math.max(parentBounds.y, Math.min(parentBounds.y + parentBounds.h, childBottom)),
-    };
+    return clampToParent(childCenterX, childBottom);
   }
-  // Unión estándar (rasgos faciales, pelo, brazos): centro del hijo en espacio del padre
-  return {
-    x: childCenterX,
-    y: childBounds.y + childBounds.h / 2,
-  };
+  // Unión estándar (rasgos faciales, pelo, brazos): centro del hijo proyectado dentro del padre
+  return clampToParent(childCenterX, childBounds.y + childBounds.h / 2);
 }
 
 /** Convierte el anclaje automático en coordenadas normalizadas [0..1] respecto al padre */
@@ -521,11 +524,15 @@ export function evaluateHierarchyChain(
     const inhDx = rule.inheritance.inheritPosition ? movedSocket.x - socket.x : 0;
     const inhDy = rule.inheritance.inheritPosition ? movedSocket.y - socket.y : 0;
 
-    // Extraer rotación y escala aproximada de la matriz 2D del padre
+    // Extraer rotación y escala aproximada de la matriz 2D del padre.
+    // Nota: esta descomposición preserva reflexión negativa vía determinante (det < 0),
+    // pero no representa cizalla (shear) producida por escalas no uniformes rotadas.
     const pm = effectiveParentMat;
-    const pScaleX = Math.hypot(pm[0], pm[1]) || 1;
+    const det = pm[0] * pm[3] - pm[1] * pm[2];
+    const signX = det < 0 ? -1 : 1;
+    const pScaleX = (Math.hypot(pm[0], pm[1]) || 1) * signX;
     const pScaleY = Math.hypot(pm[2], pm[3]) || 1;
-    const pRotDeg = (Math.atan2(pm[1], pm[0]) * 180) / Math.PI;
+    const pRotDeg = (Math.atan2(pm[1] * signX, pm[0] * signX) * 180) / Math.PI;
 
     const inhRot = rule.inheritance.inheritRotation ? pRotDeg : 0;
     const inhSx = rule.inheritance.inheritScale ? pScaleX : 1;

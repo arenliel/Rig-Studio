@@ -161,7 +161,12 @@ function LibraryShowcaseCard({
   useEffect(() => {
     const cv = cvRef.current;
     if (!cv) return;
-    const exprPatch = gestureToExpressionPatch(item, bundle.capabilities);
+    const exprPatch = gestureToExpressionPatch(
+      item,
+      bundle.capabilities,
+      previewAng,
+      bundle.rigDefinition
+    );
     const merged: ExpressionState = {
       ...DEFAULT_EXPRESSION,
       ...exprPatch,

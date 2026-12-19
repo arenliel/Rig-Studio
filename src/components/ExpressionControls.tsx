@@ -1001,7 +1001,11 @@ export function ExpressionControls({
             <button
               key={p.id}
               type="button"
-              onClick={() => onApplyPreset(gestureToExpressionPatch(p, caps))}
+              onClick={() =>
+                onApplyPreset(
+                  gestureToExpressionPatch(p, caps, expr.ang, bundle.rigDefinition)
+                )
+              }
               title={`${GESTURE_CATEGORY_LABEL[p.category]} · ${p.description}`}
               className="px-2 py-1 text-[11px] rounded bg-[#0F172A] hover:bg-slate-800 border border-slate-700/70 text-slate-300 transition-colors cursor-pointer"
             >

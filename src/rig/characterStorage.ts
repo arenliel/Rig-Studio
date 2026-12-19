@@ -61,7 +61,16 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
-async function imageToPngBlob(
+async function withDb<T>(fn: (db: IDBDatabase) => Promise<T>): Promise<T> {
+  const db = await openDb();
+  try {
+    return await fn(db);
+  } finally {
+    db.close();
+  }
+}
+
+export async function imageToPngBlob(
   img: HTMLImageElement | HTMLCanvasElement
 ): Promise<Blob | null> {
   if (img instanceof HTMLCanvasElement) {
@@ -74,12 +83,22 @@ async function imageToPngBlob(
   c.width = w;
   c.height = h;
   const ctx = c.getContext('2d');
-  if (!ctx) return null;
+  if (!ctx) {
+    c.width = 0;
+    c.height = 0;
+    return null;
+  }
   ctx.drawImage(img, 0, 0);
-  return new Promise((resolve) => c.toBlob((b) => resolve(b), 'image/png'));
+  return new Promise((resolve) =>
+    c.toBlob((b) => {
+      c.width = 0;
+      c.height = 0;
+      resolve(b);
+    }, 'image/png')
+  );
 }
 
-function blobToImage(blob: Blob): Promise<HTMLImageElement> {
+export function blobToImage(blob: Blob): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob);
     const img = new Image();
@@ -149,13 +168,17 @@ export async function saveCustomCharacter(
 ): Promise<CharacterLibraryEntry> {
   const layerBlobs: Record<string, Blob> = {};
   const entries = Object.entries(bundle.rawImages);
-  await Promise.all(
-    entries.map(async ([path, img]) => {
-      if (!bundle.rawLayers[path]) return;
-      const blob = await imageToPngBlob(img);
-      if (blob) layerBlobs[path] = blob;
-    })
-  );
+  const SAVE_BATCH_SIZE = 8;
+  for (let i = 0; i < entries.length; i += SAVE_BATCH_SIZE) {
+    const batch = entries.slice(i, i + SAVE_BATCH_SIZE);
+    await Promise.all(
+      batch.map(async ([path, img]) => {
+        if (!bundle.rawLayers[path]) return;
+        const blob = await imageToPngBlob(img);
+        if (blob) layerBlobs[path] = blob;
+      })
+    );
+  }
 
   const now = new Date().toISOString();
   const record: StoredCharacterRecord = {
@@ -172,29 +195,35 @@ export async function saveCustomCharacter(
     profile: { ...profile, updatedAt: now },
   };
 
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).put(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error || new Error('No se pudo guardar el personaje.'));
+  return saveStoredCharacterRecord(record);
+}
+
+export async function saveStoredCharacterRecord(
+  record: StoredCharacterRecord
+): Promise<CharacterLibraryEntry> {
+  await withDb(async (db) => {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('No se pudo guardar el personaje.'));
+    });
   });
-  db.close();
 
   const meta: CharacterLibraryEntry = {
-    id,
+    id: record.id,
     name: record.name,
     sourceName: record.sourceName,
     isSystemDefault: false,
-    updatedAt: now,
+    updatedAt: record.updatedAt,
     canvasWidth: record.canvasWidth,
     canvasHeight: record.canvasHeight,
   };
 
   const currentIndex = loadCharacterIndex();
-  const exists = currentIndex.some((c) => c.id === id);
+  const exists = currentIndex.some((c) => c.id === record.id);
   const nextIndex = exists
-    ? currentIndex.map((c) => (c.id === id ? meta : c))
+    ? currentIndex.map((c) => (c.id === record.id ? meta : c))
     : [...currentIndex, meta];
   saveCharacterIndex(nextIndex);
   return meta;
@@ -206,52 +235,65 @@ export async function updateCustomCharacterProfileOnly(
 ): Promise<void> {
   if (id === AREN_SYSTEM_ID) return;
   try {
-    const db = await openDb();
-    const record = await new Promise<StoredCharacterRecord | undefined>((resolve, reject) => {
+    let updatedAt: string | null = null;
+    await withDb(async (db) => {
+      const record = await new Promise<StoredCharacterRecord | undefined>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(id);
+        req.onsuccess = () => resolve(req.result as StoredCharacterRecord | undefined);
+        req.onerror = () => reject(req.error);
+      });
+      if (!record) return;
+      const now = new Date().toISOString();
+      record.profile = profile;
+      record.updatedAt = now;
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(record);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      updatedAt = now;
+    });
+    if (updatedAt) {
+      const currentIndex = loadCharacterIndex();
+      if (currentIndex.some((c) => c.id === id)) {
+        saveCharacterIndex(
+          currentIndex.map((c) => (c.id === id ? { ...c, updatedAt: updatedAt! } : c))
+        );
+      }
+    }
+  } catch (err) {
+    console.warn('[characterStorage] No se pudo actualizar el perfil del personaje:', err);
+  }
+}
+
+export async function loadCustomCharacter(id: string): Promise<LoadedCharacterData | null> {
+  const record = await withDb(async (db) => {
+    return new Promise<StoredCharacterRecord | undefined>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const req = tx.objectStore(STORE_NAME).get(id);
       req.onsuccess = () => resolve(req.result as StoredCharacterRecord | undefined);
       req.onerror = () => reject(req.error);
     });
-    if (!record) {
-      db.close();
-      return;
-    }
-    record.profile = profile;
-    record.updatedAt = new Date().toISOString();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    db.close();
-  } catch {
-    // non-fatal
-  }
-}
-
-export async function loadCustomCharacter(id: string): Promise<LoadedCharacterData | null> {
-  const db = await openDb();
-  const record = await new Promise<StoredCharacterRecord | undefined>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readonly');
-    const req = tx.objectStore(STORE_NAME).get(id);
-    req.onsuccess = () => resolve(req.result as StoredCharacterRecord | undefined);
-    req.onerror = () => reject(req.error);
   });
-  db.close();
   if (!record) return null;
 
   const rawImages: Record<string, HTMLImageElement> = {};
-  await Promise.all(
-    Object.entries(record.layerBlobs || {}).map(async ([path, blob]) => {
-      try {
-        rawImages[path] = await blobToImage(blob);
-      } catch {
-        // skip corrupted sprite
-      }
-    })
-  );
+  const blobEntries = Object.entries(record.layerBlobs || {});
+  const LOAD_BATCH_SIZE = 12;
+  for (let i = 0; i < blobEntries.length; i += LOAD_BATCH_SIZE) {
+    const batch = blobEntries.slice(i, i + LOAD_BATCH_SIZE);
+    await Promise.all(
+      batch.map(async ([path, blob]) => {
+        try {
+          rawImages[path] = await blobToImage(blob);
+        } catch {
+          // skip corrupted sprite
+        }
+      })
+    );
+  }
 
   return {
     id: record.id,
@@ -271,14 +313,14 @@ export async function loadCustomCharacter(id: string): Promise<LoadedCharacterDa
 export async function deleteCustomCharacter(id: string): Promise<void> {
   if (id === AREN_SYSTEM_ID) return;
   try {
-    const db = await openDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+    await withDb(async (db) => {
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
     });
-    db.close();
   } catch {
     // ignore
   }

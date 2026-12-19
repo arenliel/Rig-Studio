@@ -91,7 +91,7 @@ function getHeadSlotBoundsInPsd(
   bundle: RigAssetBundle,
   ang: HeadAngle,
   slot: HeadSlotId
-): { bounds: LayerBounds; internalPath: string; psdPath: string | null } {
+): { bounds: LayerBounds; internalPath: string; psdPath: string | null } | null {
   const pfx =
     ang === 'fr'
       ? 'Frt'
@@ -204,11 +204,7 @@ function getHeadSlotBoundsInPsd(
   const unshiftX = -(bundle.rigDefinition?.viewAnchors?.centerOffsetX ?? bundle.centerOffsetX); // restore exact PSD X coordinates
 
   if (!node) {
-    return {
-      bounds: { x: 0, y: 0, w: 100, h: 100 },
-      internalPath,
-      psdPath: bundle.slotMap[internalPath] || null,
-    };
+    return null;
   }
 
   return {
@@ -227,7 +223,7 @@ function getBodySlotBoundsInPsd(
   bundle: RigAssetBundle,
   slot: BodySlotId,
   ang: HeadAngle = 'q3'
-): { bounds: LayerBounds; internalPath: string; psdPath: string | null } {
+): { bounds: LayerBounds; internalPath: string; psdPath: string | null } | null {
   const pfx =
     ang === 'fr'
       ? 'Frt'
@@ -315,11 +311,7 @@ function getBodySlotBoundsInPsd(
   const unshiftX = -(bundle.rigDefinition?.viewAnchors?.centerOffsetX ?? bundle.centerOffsetX);
 
   if (!node) {
-    return {
-      bounds: { x: 0, y: 0, w: 100, h: 100 },
-      internalPath,
-      psdPath: bundle.slotMap[internalPath] || null,
-    };
+    return null;
   }
 
   return {
@@ -337,7 +329,7 @@ function getBodySlotBoundsInPsd(
 function getCustomSlotBoundsInPsd(
   bundle: RigAssetBundle,
   slotDef: CustomRigSlotDef
-): { bounds: LayerBounds; internalPath: string; psdPath: string | null } {
+): { bounds: LayerBounds; internalPath: string; psdPath: string | null } | null {
   const unshiftX = -(bundle.rigDefinition?.viewAnchors?.centerOffsetX ?? bundle.centerOffsetX);
   const paths = slotDef.sourcePaths || [];
   let minX = Infinity;
@@ -357,11 +349,7 @@ function getCustomSlotBoundsInPsd(
   }
 
   if (!Number.isFinite(minX)) {
-    return {
-      bounds: { x: 0, y: 0, w: 100, h: 100 },
-      internalPath: `Custom/${slotDef.id}`,
-      psdPath: paths[0] || null,
-    };
+    return null;
   }
 
   return {
@@ -523,6 +511,7 @@ export function buildPhotoshopPoseExport(
     bodyOrder.forEach((slot) => {
       const k = bodyZeroKeys[slot] || NEUTRAL_TRANSFORM;
       const metaBounds = getBodySlotBoundsInPsd(bundle, slot, target.ang);
+      if (!metaBounds) return;
       const localT = {
         dx: k.dx,
         dy: k.dy,
@@ -543,6 +532,7 @@ export function buildPhotoshopPoseExport(
     activeCustomBody.forEach((cSlot) => {
       const k = bodyZeroCustom[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
       const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+      if (!metaBounds) return;
       inputs[cSlot.id] = {
         slotId: cSlot.id,
         bounds: metaBounds.bounds,
@@ -558,52 +548,58 @@ export function buildPhotoshopPoseExport(
     });
 
     const headZeroKeys = axisKeys.zero || neutralHeadMap();
-    const headResolvedInfo = headOrder.map((slot) => {
-      const k = keyMap[slot] || NEUTRAL_TRANSFORM;
-      const kz = headZeroKeys[slot] || NEUTRAL_TRANSFORM;
-      const metaBounds = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
-      inputs[slot] = {
-        slotId: slot,
-        bounds: metaBounds.bounds,
-        localTransform: {
-          dx: k.dx,
-          dy: k.dy,
-          scaleX: k.scaleX,
-          scaleY: k.scaleY,
-          rotation: k.rotation,
-          pivot9: k.pivot9,
-        },
-        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, {
-          dx: kz.dx,
-          dy: kz.dy,
-          scaleX: kz.scaleX,
-          scaleY: kz.scaleY,
-          rotation: kz.rotation,
-          pivot9: kz.pivot9,
-        }),
-        skipParentLocalTransform:
-          !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
-      };
-      return { slot, k, ...metaBounds };
-    });
+    const headResolvedInfo = headOrder
+      .map((slot) => {
+        const k = keyMap[slot] || NEUTRAL_TRANSFORM;
+        const kz = headZeroKeys[slot] || NEUTRAL_TRANSFORM;
+        const metaBounds = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
+        if (!metaBounds) return null;
+        inputs[slot] = {
+          slotId: slot,
+          bounds: metaBounds.bounds,
+          localTransform: {
+            dx: k.dx,
+            dy: k.dy,
+            scaleX: k.scaleX,
+            scaleY: k.scaleY,
+            rotation: k.rotation,
+            pivot9: k.pivot9,
+          },
+          baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, {
+            dx: kz.dx,
+            dy: kz.dy,
+            scaleX: kz.scaleX,
+            scaleY: kz.scaleY,
+            rotation: kz.rotation,
+            pivot9: kz.pivot9,
+          }),
+          skipParentLocalTransform:
+            !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
+        };
+        return { slot, k, ...metaBounds };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    const customHeadInfo = activeCustomHead.map((cSlot) => {
-      const k = customMap[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
-      const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
-      inputs[cSlot.id] = {
-        slotId: cSlot.id,
-        bounds: metaBounds.bounds,
-        localTransform: {
-          dx: k.dx,
-          dy: k.dy,
-          scaleX: k.scaleX,
-          scaleY: k.scaleY,
-          rotation: k.rotation,
-          pivot9: k.pivot9,
-        },
-      };
-      return { cSlot, k, ...metaBounds };
-    });
+    const customHeadInfo = activeCustomHead
+      .map((cSlot) => {
+        const k = customMap[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
+        const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+        if (!metaBounds) return null;
+        inputs[cSlot.id] = {
+          slotId: cSlot.id,
+          bounds: metaBounds.bounds,
+          localTransform: {
+            dx: k.dx,
+            dy: k.dy,
+            scaleX: k.scaleX,
+            scaleY: k.scaleY,
+            rotation: k.rotation,
+            pivot9: k.pivot9,
+          },
+        };
+        return { cSlot, k, ...metaBounds };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
     const solved = evaluateHierarchyChain(inputs, rules);
 
@@ -696,6 +692,7 @@ export function buildPhotoshopPoseExport(
     headOrder.forEach((slot) => {
       const k = headZeroKeys[slot] || NEUTRAL_TRANSFORM;
       const metaBounds = getHeadSlotBoundsInPsd(bundle, bodyAng, slot);
+      if (!metaBounds) return;
       const localT = {
         dx: k.dx,
         dy: k.dy,
@@ -716,6 +713,7 @@ export function buildPhotoshopPoseExport(
     activeCustomHead.forEach((cSlot) => {
       const k = headZeroCustom[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
       const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+      if (!metaBounds) return;
       inputs[cSlot.id] = {
         slotId: cSlot.id,
         bounds: metaBounds.bounds,
@@ -731,52 +729,58 @@ export function buildPhotoshopPoseExport(
     });
 
     const bodyZeroKeys = bodyKeys.zero || neutralBodyMap();
-    const bodyInfo = bodyOrder.map((slot) => {
-      const k = keyMap[slot] || NEUTRAL_TRANSFORM;
-      const kz = bodyZeroKeys[slot] || NEUTRAL_TRANSFORM;
-      const metaBounds = getBodySlotBoundsInPsd(bundle, slot, bodyAng);
-      inputs[slot] = {
-        slotId: slot,
-        bounds: metaBounds.bounds,
-        localTransform: {
-          dx: k.dx,
-          dy: k.dy,
-          scaleX: k.scaleX,
-          scaleY: k.scaleY,
-          rotation: k.rotation,
-          pivot9: k.pivot9,
-        },
-        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, {
-          dx: kz.dx,
-          dy: kz.dy,
-          scaleX: kz.scaleX,
-          scaleY: kz.scaleY,
-          rotation: kz.rotation,
-          pivot9: kz.pivot9,
-        }),
-        skipParentLocalTransform:
-          !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, bodyAng, slot),
-      };
-      return { slot, k, ...metaBounds };
-    });
+    const bodyInfo = bodyOrder
+      .map((slot) => {
+        const k = keyMap[slot] || NEUTRAL_TRANSFORM;
+        const kz = bodyZeroKeys[slot] || NEUTRAL_TRANSFORM;
+        const metaBounds = getBodySlotBoundsInPsd(bundle, slot, bodyAng);
+        if (!metaBounds) return null;
+        inputs[slot] = {
+          slotId: slot,
+          bounds: metaBounds.bounds,
+          localTransform: {
+            dx: k.dx,
+            dy: k.dy,
+            scaleX: k.scaleX,
+            scaleY: k.scaleY,
+            rotation: k.rotation,
+            pivot9: k.pivot9,
+          },
+          baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, {
+            dx: kz.dx,
+            dy: kz.dy,
+            scaleX: kz.scaleX,
+            scaleY: kz.scaleY,
+            rotation: kz.rotation,
+            pivot9: kz.pivot9,
+          }),
+          skipParentLocalTransform:
+            !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, bodyAng, slot),
+        };
+        return { slot, k, ...metaBounds };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
-    const customBodyInfo = activeCustomBody.map((cSlot) => {
-      const k = customMap[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
-      const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
-      inputs[cSlot.id] = {
-        slotId: cSlot.id,
-        bounds: metaBounds.bounds,
-        localTransform: {
-          dx: k.dx,
-          dy: k.dy,
-          scaleX: k.scaleX,
-          scaleY: k.scaleY,
-          rotation: k.rotation,
-          pivot9: k.pivot9,
-        },
-      };
-      return { cSlot, k, ...metaBounds };
-    });
+    const customBodyInfo = activeCustomBody
+      .map((cSlot) => {
+        const k = customMap[cSlot.id] || { ...NEUTRAL_TRANSFORM, pivot9: cSlot.defaultPivot9 };
+        const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+        if (!metaBounds) return null;
+        inputs[cSlot.id] = {
+          slotId: cSlot.id,
+          bounds: metaBounds.bounds,
+          localTransform: {
+            dx: k.dx,
+            dy: k.dy,
+            scaleX: k.scaleX,
+            scaleY: k.scaleY,
+            rotation: k.rotation,
+            pivot9: k.pivot9,
+          },
+        };
+        return { cSlot, k, ...metaBounds };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
 
     const solved = evaluateHierarchyChain(inputs, rules);
 
@@ -862,69 +866,81 @@ export function buildPhotoshopPoseExport(
   ]);
   const liveInputs: Record<string, HierarchicalSlotInput> = {};
 
-  const headLiveInfo = headOrder.map((slot) => {
-    const ev = evaluateHeadSlot(slot, target.yaw, target.pitch, yawKeys, pitchKeys);
-    const evZero = evaluateHeadSlot(slot, 0, 0, yawKeys, pitchKeys);
-    const metaBounds = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
-    liveInputs[slot] = {
-      slotId: slot,
-      bounds: metaBounds.bounds,
-      localTransform: ev,
-      baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, evZero),
-      skipParentLocalTransform:
-        !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
-    };
-    return { slot, ev, ...metaBounds };
-  });
+  const headLiveInfo = headOrder
+    .map((slot) => {
+      const ev = evaluateHeadSlot(slot, target.yaw, target.pitch, yawKeys, pitchKeys);
+      const evZero = evaluateHeadSlot(slot, 0, 0, yawKeys, pitchKeys);
+      const metaBounds = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
+      if (!metaBounds) return null;
+      liveInputs[slot] = {
+        slotId: slot,
+        bounds: metaBounds.bounds,
+        localTransform: ev,
+        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, evZero),
+        skipParentLocalTransform:
+          !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
+      };
+      return { slot, ev, ...metaBounds };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
 
-  const customHeadLiveInfo = activeCustomHead.map((cSlot) => {
-    const ev = evaluateCustomHeadSlot(
-      cSlot.id,
-      target.yaw,
-      target.pitch,
-      yawKeys.custom,
-      pitchKeys.custom,
-      cSlot.defaultPivot9
-    );
-    const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
-    liveInputs[cSlot.id] = {
-      slotId: cSlot.id,
-      bounds: metaBounds.bounds,
-      localTransform: ev,
-    };
-    return { cSlot, ev, ...metaBounds };
-  });
+  const customHeadLiveInfo = activeCustomHead
+    .map((cSlot) => {
+      const ev = evaluateCustomHeadSlot(
+        cSlot.id,
+        target.yaw,
+        target.pitch,
+        yawKeys.custom,
+        pitchKeys.custom,
+        cSlot.defaultPivot9
+      );
+      const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+      if (!metaBounds) return null;
+      liveInputs[cSlot.id] = {
+        slotId: cSlot.id,
+        bounds: metaBounds.bounds,
+        localTransform: ev,
+      };
+      return { cSlot, ev, ...metaBounds };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
 
-  const bodyLiveInfo = bodyOrder.map((slot) => {
-    const ev = evaluateBodySlot(slot, target.bodyTurn, liveBodyKeys);
-    const evZero = evaluateBodySlot(slot, 0, liveBodyKeys);
-    const metaBounds = getBodySlotBoundsInPsd(bundle, slot, target.ang);
-    liveInputs[slot] = {
-      slotId: slot,
-      bounds: metaBounds.bounds,
-      localTransform: ev,
-      baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, evZero),
-      skipParentLocalTransform:
-        !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
-    };
-    return { slot, ev, ...metaBounds };
-  });
+  const bodyLiveInfo = bodyOrder
+    .map((slot) => {
+      const ev = evaluateBodySlot(slot, target.bodyTurn, liveBodyKeys);
+      const evZero = evaluateBodySlot(slot, 0, liveBodyKeys);
+      const metaBounds = getBodySlotBoundsInPsd(bundle, slot, target.ang);
+      if (!metaBounds) return null;
+      liveInputs[slot] = {
+        slotId: slot,
+        bounds: metaBounds.bounds,
+        localTransform: ev,
+        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, evZero),
+        skipParentLocalTransform:
+          !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
+      };
+      return { slot, ev, ...metaBounds };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
 
-  const customBodyLiveInfo = activeCustomBody.map((cSlot) => {
-    const ev = evaluateCustomBodySlot(
-      cSlot.id,
-      target.bodyTurn,
-      liveBodyKeys.custom,
-      cSlot.defaultPivot9
-    );
-    const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
-    liveInputs[cSlot.id] = {
-      slotId: cSlot.id,
-      bounds: metaBounds.bounds,
-      localTransform: ev,
-    };
-    return { cSlot, ev, ...metaBounds };
-  });
+  const customBodyLiveInfo = activeCustomBody
+    .map((cSlot) => {
+      const ev = evaluateCustomBodySlot(
+        cSlot.id,
+        target.bodyTurn,
+        liveBodyKeys.custom,
+        cSlot.defaultPivot9
+      );
+      const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
+      if (!metaBounds) return null;
+      liveInputs[cSlot.id] = {
+        slotId: cSlot.id,
+        bounds: metaBounds.bounds,
+        localTransform: ev,
+      };
+      return { cSlot, ev, ...metaBounds };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
 
   const liveSolved = evaluateHierarchyChain(liveInputs, liveRules);
 
@@ -1029,5 +1045,5 @@ export function downloadJsonFile(filename: string, data: unknown): void {
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }

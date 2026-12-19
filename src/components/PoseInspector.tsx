@@ -52,15 +52,32 @@ interface PoseInspectorProps {
   axis: PoseAxis;
   extreme: KeyExtreme;
   selectedSlot: RigSlotId;
+  selectedSlots?: RigSlotId[];
   profile: RigPoseProfile;
   capabilities?: RigCapabilities;
   rigDefinition?: RigDefinition;
   bundle?: RigAssetBundle;
   expr?: ExpressionState;
   activeNodeKey?: string;
+  includeHairArcRotation?: boolean;
+  autoRigNotice?: string | null;
   onAxisChange: (axis: PoseAxis) => void;
   onExtremeChange: (extreme: KeyExtreme) => void;
   onSelectSlot: (slot: RigSlotId) => void;
+  onToggleHairArcRotation?: (enabled: boolean) => void;
+  onClearMultiSelect?: () => void;
+  onApplyRelativeMultiDelta?: (delta: {
+    dx?: number;
+    dy?: number;
+    scaleDelta?: number;
+    rotDelta?: number;
+  }) => void;
+  onToggleEditedManually?: (
+    axis: PoseAxis,
+    extreme: KeyExtreme,
+    slot: RigSlotId,
+    edited: boolean
+  ) => void;
   onUpdateTransform: (
     axis: PoseAxis,
     extreme: KeyExtreme,
@@ -148,15 +165,22 @@ export function PoseInspector({
   axis,
   extreme,
   selectedSlot,
+  selectedSlots,
   profile,
   capabilities,
   rigDefinition,
   bundle,
   expr,
   activeNodeKey,
+  includeHairArcRotation = false,
+  autoRigNotice,
   onAxisChange,
   onExtremeChange,
   onSelectSlot,
+  onToggleHairArcRotation,
+  onClearMultiSelect,
+  onApplyRelativeMultiDelta,
+  onToggleEditedManually,
   onUpdateTransform,
   onUpdateParentRule,
   onUpdateArmConfig,
@@ -386,12 +410,22 @@ export function PoseInspector({
       <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h3 className="text-sm font-semibold text-slate-100 leading-tight">{meta.label}</h3>
               {isCustomSlot && (
                 <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
                   Custom
                 </span>
+              )}
+              {currentTransform.editedManually && (
+                <button
+                  type="button"
+                  onClick={() => onToggleEditedManually?.(axis, extreme, effectiveSlot, false)}
+                  title="Editada manualmente: Auto-rig la respeta y no la sobrescribe. Clic para liberar."
+                  className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 cursor-pointer"
+                >
+                  Protegida (manual)
+                </button>
               )}
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed mt-1">{meta.tip}</p>
@@ -405,6 +439,95 @@ export function PoseInspector({
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        {/* Multi-selection relative edit bar (separate from parent-child hierarchy) */}
+        {selectedSlots && selectedSlots.length > 1 && onApplyRelativeMultiDelta && (
+          <div className="p-2 rounded-md bg-cyan-950/35 border border-cyan-500/35 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-cyan-200">
+                Selección múltiple: {selectedSlots.length} capas
+              </span>
+              {onClearMultiSelect && (
+                <button
+                  type="button"
+                  onClick={onClearMultiSelect}
+                  className="text-[10px] text-cyan-300/90 hover:text-cyan-100 cursor-pointer whitespace-nowrap"
+                >
+                  Quitar selección
+                </button>
+              )}
+            </div>
+            <p className="text-[10px] text-slate-400 leading-snug">
+              Aplica ajustes relativos a cada capa usando su propio pivote (independiente de la jerarquía padre–hijo).
+            </p>
+            <div className="grid grid-cols-4 gap-1">
+              <button
+                type="button"
+                onClick={() => onApplyRelativeMultiDelta({ dx: -2 })}
+                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                title="Mover -2px en X"
+              >
+                ΔX −2
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyRelativeMultiDelta({ dx: 2 })}
+                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                title="Mover +2px en X"
+              >
+                ΔX +2
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyRelativeMultiDelta({ dy: -2 })}
+                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                title="Mover -2px en Y"
+              >
+                ΔY −2
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyRelativeMultiDelta({ dy: 2 })}
+                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                title="Mover +2px en Y"
+              >
+                ΔY +2
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyRelativeMultiDelta({ scaleDelta: -0.02 })}
+                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                title="Reducir escala 2%"
+              >
+                Esc −2%
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyRelativeMultiDelta({ scaleDelta: 0.02 })}
+                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                title="Aumentar escala 2%"
+              >
+                Esc +2%
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1 })}
+                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                title="Rotar -1 grado"
+              >
+                Rot −1°
+              </button>
+              <button
+                type="button"
+                onClick={() => onApplyRelativeMultiDelta({ rotDelta: 1 })}
+                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                title="Rotar +1 grado"
+              >
+                Rot +1°
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
           <button
@@ -422,10 +545,19 @@ export function PoseInspector({
               <button
                 type="button"
                 onClick={() => onSuggestFullPose(axis, extreme)}
-                title="Calcula todas las capas de esta pose clave usando el radio del cráneo/torso y paralaje cilíndrico"
+                title={
+                  selectedSlots && selectedSlots.length > 1
+                    ? 'Aplica Auto-rig solo a las capas seleccionadas (respeta ediciones manuales)'
+                    : 'Calcula todas las capas de esta pose clave usando el radio del cráneo/torso (respeta ediciones manuales)'
+                }
                 className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
               >
-                Auto-rig pose {extreme === 'plus1' ? '+1' : '−1'}
+                Auto-rig {extreme === 'plus1' ? '+1' : '−1'} ·{' '}
+                {selectedSlots && selectedSlots.length > 1
+                  ? `selección (${selectedSlots.length})`
+                  : axis === 'body'
+                    ? 'todo el cuerpo'
+                    : `toda la cabeza (${HEAD_ANGLE_LABELS[ang]})`}
               </button>
 
               <button
@@ -440,6 +572,27 @@ export function PoseInspector({
             </>
           )}
         </div>
+
+        {!isBodyAxis && onToggleHairArcRotation && (
+          <label
+            title="Por defecto desactivado para no inclinar el cabello en personajes nuevos. Actívalo solo si quieres rotación de arco en pelo frontal y mechón central."
+            className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none pt-0.5"
+          >
+            <input
+              type="checkbox"
+              checked={includeHairArcRotation}
+              onChange={(e) => onToggleHairArcRotation(e.target.checked)}
+              className="rounded border-slate-600 bg-slate-900 text-blue-500 focus:ring-0"
+            />
+            <span>Arco de cabello (rotación opcional en Auto-rig)</span>
+          </label>
+        )}
+
+        {autoRigNotice && (
+          <div className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1.5 leading-snug">
+            {autoRigNotice}
+          </div>
+        )}
       </div>
 
       {/* Simplified Deterministic Arm Rules:

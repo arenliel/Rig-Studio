@@ -1,0 +1,296 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import JSZip from 'jszip';
+import { createNeutralPoseProfile } from '../defaultProfiles';
+import {
+  buildProjectArchiveBytes,
+  parseProjectArchiveInput,
+  resolveLibraryForImportMode,
+} from '../projectArchive';
+import { classifyEmptyPsdError, collectAssignedRawPaths } from '../psdImporter';
+import { buildOfficialPsdTemplateDocument } from '../psdTemplateGenerator';
+import {
+  buildRigBundleFromRaw,
+  createFlexibleRigDefinition,
+  type RawLayerEntry,
+} from '../rigLoader';
+import {
+  createDefaultSceneProject,
+  DEFAULT_GESTURES,
+  type GestureAction,
+  type SceneProject,
+} from '../sceneDirector';
+
+const fakeImage = {} as unknown as HTMLCanvasElement;
+
+function makeLayer(path: string, x = 100, y = 100, w = 80, h = 120, zIndex = 1): RawLayerEntry {
+  const name = path.split('/').pop() || path;
+  return { path, name, x, y, w, h, zIndex };
+}
+
+test('PSD Importer: collectAssignedRawPaths elimina falsos "Sin asignar" en hermanas, vistas 3Q, cuello compartido y Ref-*', () => {
+  const rawPaths = [
+    // Triplete Head-Base en View-Front (solo Color está en slotMap; Shadow y Line los monta attachTripletSiblings)
+    'View-Front/Head/Color',
+    'View-Front/Head/Shadow',
+    'View-Front/Head/Line',
+    'View-3Q/Head/Color',
+    // Eye-Far auto-detectado en View-3Q (fuera de variantFolders compartido)
+    'View-3Q/Eye-Far/Open',
+    'View-3Q/Brow-Far/Neutral',
+    // Shared/Eye-Left y Mouth en variantFolders
+    'Shared/Eye-Left/Open',
+    'Shared/Brow-Left/Neutral',
+    'Shared/Mouth/Resting/Neutral',
+    'Shared/Mouth/Chart-Neutral/A',
+    // Cuello compartido heredado automáticamente
+    'Shared/Neck/Color',
+    'Shared/Neck/Shadow',
+    'Shared/Neck/Line',
+    // Locator Ref-* de View-3Q
+    'View-3Q/Ref-Mouth',
+    // Brazos y combinación personalizada
+    'Shared/Arm-Left-Over/Upper-Arm/0°',
+    'Shared/Arm-Left-Over/Fore-Arm/Palm-Up-75°',
+    // Única capa genuinamente huérfana
+    'Extras/Boceto-Sin-Usar',
+  ];
+
+  const rawLayers: Record<string, RawLayerEntry> = {};
+  const rawImages: Record<string, HTMLImageElement | HTMLCanvasElement> = {};
+  rawPaths.forEach((p, i) => {
+    rawLayers[p] = makeLayer(p, 100, 100, 64, 64, i + 1);
+    rawImages[p] = fakeImage;
+  });
+
+  const rigDef = createFlexibleRigDefinition(
+    'psd_diag_test',
+    'Diag Test',
+    {
+      eyesLeftFolder: 'Shared/Eye-Left',
+      browsLeftFolder: 'Shared/Brow-Left',
+      mouthFolder: 'Shared/Mouth',
+      armsLeftFrontFolder: 'Shared/Arm-Left-Over',
+    },
+    []
+  );
+
+  const bundle = buildRigBundleFromRaw(
+    'diag_test.psd',
+    true,
+    1200,
+    1200,
+    rawLayers,
+    rawImages,
+    {
+      'Frt/Head-Base': 'View-Front/Head/Color',
+      'Aren/Head-Base': 'View-3Q/Head/Color',
+    },
+    rigDef
+  );
+
+  const assigned = collectAssignedRawPaths(bundle);
+  const unassigned = rawPaths.filter((p) => !assigned.has(p));
+
+  assert.equal(assigned.has('View-Front/Head/Shadow'), true, 'Shadow hermana debe estar asignada');
+  assert.equal(assigned.has('View-Front/Head/Line'), true, 'Line hermana debe estar asignada');
+  assert.equal(assigned.has('View-3Q/Eye-Far/Open'), true, 'Eye-Far de 3Q debe estar asignado');
+  assert.equal(assigned.has('View-3Q/Brow-Far/Neutral'), true, 'Brow-Far de 3Q debe estar asignado');
+  assert.equal(assigned.has('Shared/Neck/Shadow'), true, 'Cuello Shadow compartido debe estar asignado');
+  assert.equal(assigned.has('Shared/Neck/Line'), true, 'Cuello Line compartido debe estar asignado');
+  assert.equal(assigned.has('View-3Q/Ref-Mouth'), true, 'Ref-* locator debe considerarse asignado');
+  assert.deepEqual(unassigned, ['Extras/Boceto-Sin-Usar']);
+});
+
+test('PSD Importer: classifyEmptyPsdError distingue la plantilla oficial vacía de otros PSD sin píxeles', () => {
+  const officialTemplate = buildOfficialPsdTemplateDocument();
+  const templateMsg = classifyEmptyPsdError(officialTemplate.children);
+  assert.match(templateMsg, /plantilla oficial/i);
+  assert.match(templateMsg, /0 píxeles dibujados/i);
+
+  const genericEmptyMsg = classifyEmptyPsdError([
+    { name: 'FondoVector' },
+    { name: 'ObjetoInteligente' },
+  ]);
+  assert.match(genericEmptyMsg, /2 capas o carpetas/i);
+  assert.match(genericEmptyMsg, /Maximizar compatibilidad/i);
+
+  const completelyEmptyMsg = classifyEmptyPsdError([]);
+  assert.match(completelyEmptyMsg, /vacío/i);
+});
+
+test('Proyecto portátil (.rigproj.zip): exporta e importa personaje, escena, transcripción, biblioteca y medios sin pérdida', async () => {
+  const fakePngA = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  const fakePngB = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 4, 5, 6]);
+  const fakeBg = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7, 8, 9]);
+  const fakeAudio = new Uint8Array([73, 68, 51, 3, 0, 0, 0, 0, 10, 20]);
+
+  const rawLayers: Record<string, RawLayerEntry> = {
+    'View-Front/Head-Base': makeLayer('View-Front/Head-Base', 100, 80, 200, 220, 1),
+    'Shared/Torso/Color': makeLayer('Shared/Torso/Color', 90, 300, 220, 300, 2),
+  };
+
+  const rigDef = createFlexibleRigDefinition('char_orig', 'Aren Test', {}, []);
+  const profile = createNeutralPoseProfile('Aren Test');
+
+  const customExpr: GestureAction = {
+    ...DEFAULT_GESTURES[0],
+    id: 'custom_furious_1',
+    name: 'Furia Escena',
+    isBuiltIn: false,
+    patch: {
+      ...DEFAULT_GESTURES[0].patch,
+      headYaw: -0.35,
+      mouthChart: 'Smirk',
+      restMouth: 'Smirk',
+    },
+  };
+
+  const scene: SceneProject = {
+    ...createDefaultSceneProject(),
+    name: 'Escena Pilot 01',
+    durationSec: 8.5,
+    audioName: 'linea_voz.mp3',
+    transcriptName: 'linea_voz.json',
+    transcript: {
+      sourceFormat: 'plain_text',
+      languageCode: 'es',
+      durationSec: 8.5,
+      segments: [
+        {
+          id: 'seg_0',
+          text: 'Hola mundo',
+          startSec: 0.2,
+          endSec: 1.2,
+          speakerName: 'Aren',
+          wordIndices: [0, 1],
+        },
+      ],
+      words: [
+        {
+          id: 'w_0',
+          index: 0,
+          text: 'Hola',
+          cleanText: 'hola',
+          isAmbientTag: false,
+          isWhitespace: false,
+          startSec: 0.2,
+          endSec: 0.6,
+          punctuation: '',
+          phonemes: [
+            { id: 'ph_0', wordIndex: 0, v: 'C', txt: 'o', startSec: 0.2, endSec: 0.4 },
+            { id: 'ph_1', wordIndex: 0, v: 'A', txt: 'a', startSec: 0.4, endSec: 0.6 },
+          ],
+        },
+        {
+          id: 'w_1',
+          index: 1,
+          text: 'mundo',
+          cleanText: 'mundo',
+          isAmbientTag: false,
+          isWhitespace: false,
+          startSec: 0.65,
+          endSec: 1.2,
+          punctuation: '',
+          phonemes: [],
+        },
+      ],
+      phonemes: [
+        { id: 'ph_0', wordIndex: 0, v: 'C', txt: 'o', startSec: 0.2, endSec: 0.4 },
+        { id: 'ph_1', wordIndex: 0, v: 'A', txt: 'a', startSec: 0.4, endSec: 0.6 },
+      ],
+    },
+    gestureBeats: [
+      { id: 'gb_0', startSec: 0, endSec: 8.5, gestureId: 'custom_furious_1' },
+    ],
+    pinnedCastIds: ['custom_furious_1'],
+  };
+
+  const built = await buildProjectArchiveBytes({
+    character: {
+      id: 'char_orig',
+      name: 'Aren Test',
+      sourceName: 'aren.psd',
+      updatedAt: '2026-12-19T10:00:00.000Z',
+      canvasWidth: 1274,
+      canvasHeight: 1274,
+      rawLayers,
+      layerBlobs: {
+        'View-Front/Head-Base': fakePngA,
+        'Shared/Torso/Color': fakePngB,
+      },
+      slotMap: {
+        'Frt/Head-Base': 'View-Front/Head-Base',
+        'Body/Torso/Base': 'Shared/Torso/Color',
+      },
+      rigDefinition: rigDef,
+      profile,
+    },
+    scene,
+    expressionLibrary: [...DEFAULT_GESTURES, customExpr],
+    backgroundImage: { data: fakeBg, mimeType: 'image/png' },
+    audio: { data: fakeAudio, mimeType: 'audio/mpeg' },
+  });
+
+  assert.match(built.filename, /^Aren_Test_Escena_Pilot_01_.*\.rigproj\.zip$/);
+  assert.equal(built.spriteCount, 2);
+  assert.equal(built.includesBackground, true);
+  assert.equal(built.includesAudio, true);
+
+  const parsed = await parseProjectArchiveInput(built.bytes);
+  assert.equal(parsed.summary.characterName, 'Aren Test');
+  assert.equal(parsed.summary.spriteCount, 2);
+  assert.equal(parsed.summary.sceneName, 'Escena Pilot 01');
+  assert.equal(parsed.summary.hasTranscript, true);
+  assert.equal(parsed.summary.transcriptWordCount, 2);
+  assert.equal(parsed.summary.customExpressionCount, 1);
+  assert.equal(parsed.summary.hasBackgroundImage, true);
+  assert.equal(parsed.summary.hasAudio, true);
+  assert.deepEqual(parsed.spriteData['View-Front/Head-Base'], fakePngA);
+  assert.deepEqual(parsed.spriteData['Shared/Torso/Color'], fakePngB);
+  assert.deepEqual(parsed.backgroundImageData, fakeBg);
+  assert.deepEqual(parsed.audioData, fakeAudio);
+  assert.equal(parsed.manifest.scene.transcript?.words.length, 2);
+
+  // Conflicto: Crear copia nueva fusiona expresiones personalizadas y remapea IDs si colisionan
+  const existingCustomCollision: GestureAction = {
+    ...customExpr,
+    name: 'Versión local previa',
+    patch: { ...customExpr.patch, headYaw: 0.4 },
+  };
+  const copyResolution = resolveLibraryForImportMode(
+    'create_copy',
+    [...DEFAULT_GESTURES, existingCustomCollision],
+    parsed.manifest.expressionLibrary,
+    parsed.manifest.scene
+  );
+  const preservedLocal = copyResolution.nextLibrary.find((g) => g.id === 'custom_furious_1');
+  const importedVariant = copyResolution.nextLibrary.find((g) => g.id === 'custom_furious_1_imp');
+  assert.equal(preservedLocal?.name, 'Versión local previa');
+  assert.ok(importedVariant, 'Debe crear una variante importada sin sobrescribir la existente');
+  assert.equal(copyResolution.nextScene.gestureBeats[0]?.gestureId, 'custom_furious_1_imp');
+  assert.deepEqual(copyResolution.nextScene.pinnedCastIds, ['custom_furious_1_imp']);
+
+  // Conflicto: Actualizar actual reemplaza la biblioteca con la importada
+  const overwriteResolution = resolveLibraryForImportMode(
+    'update_current',
+    [...DEFAULT_GESTURES, existingCustomCollision],
+    parsed.manifest.expressionLibrary,
+    parsed.manifest.scene
+  );
+  assert.equal(
+    overwriteResolution.nextLibrary.find((g) => g.id === 'custom_furious_1')?.name,
+    'Furia Escena'
+  );
+});
+
+test('Proyecto portátil: rechaza archivos ZIP sin project.json con error legible', async () => {
+  const invalidZip = new JSZip();
+  invalidZip.file('otra_cosa.txt', 'hola');
+  const bytes = await invalidZip.generateAsync({ type: 'uint8array' });
+
+  await assert.rejects(
+    () => parseProjectArchiveInput(bytes),
+    /no contiene "project\.json"/i
+  );
+});

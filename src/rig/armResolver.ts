@@ -76,15 +76,44 @@ export function resolveSplitArmPoseId(
   );
 }
 
+function getPreferredPassForView(
+  side: 'Right' | 'Left',
+  legacyCanonicalId: string,
+  view?: CharacterView
+): 'Behind' | 'Front' {
+  if (view === 'fr') return 'Behind';
+  if (view === 'q3') return side === 'Left' ? 'Front' : 'Behind';
+  if (view === 'back34') return side === 'Right' ? 'Front' : 'Behind';
+  return legacyCanonicalId.startsWith('B.') ? 'Behind' : 'Front';
+}
+
+/**
+ * Infers the canonical Studio BodyPosePreset ID from legacy gesture arm codes
+ * so Estudio -> Guía -> IA stays the single source of truth for arm behavior per view.
+ */
+export function inferBodyPoseIdFromLegacyArms(
+  armR?: string,
+  armL?: string
+): string {
+  const r = (armR || '').toLowerCase();
+  const l = (armL || '').toLowerCase();
+  if (r.includes('point') || l.includes('point')) return 'pose_point_assertive';
+  if (r.includes('waist') || l.includes('waist')) return 'pose_waist_confident';
+  if (r.includes('palm') || l.includes('palm')) return 'pose_palm_up_present';
+  return 'pose_idle_neutral';
+}
+
 /**
  * Resolves a semantic arm intent ('rest' | 'palm' | 'point' | 'waist' | 'split')
- * against the active rig's real discovered poses (canonical, ext:*, or split:*).
+ * against the active rig's real discovered poses (canonical, ext:*, or split:*),
+ * respecting view depth conventions when `view` is provided.
  */
 export function resolveArmPoseForIntent(
   caps: RigCapabilities | undefined,
   side: 'Right' | 'Left',
   intent: ArmSemanticIntent,
-  fallbackId?: string
+  fallbackId?: string,
+  view?: CharacterView
 ): string {
   const list = getArmList(caps, side);
   const legacyDefault =
@@ -94,72 +123,83 @@ export function resolveArmPoseForIntent(
     return fallbackId || legacyDefault;
   }
 
+  const canonicalId = INTENT_LEGACY_ID[side][intent === 'split' ? 'rest' : intent];
+  const preferredPass = getPreferredPassForView(side, canonicalId, view);
+
   if (intent === 'split') {
-    return resolveSplitArmPoseId(caps, side, fallbackId) || list[0].id;
+    return resolveSplitArmPoseId(caps, side, fallbackId, preferredPass) || list[0].id;
   }
 
-  // 1. Exact canonical legacy ID if present in this rig
-  const canonicalId = INTENT_LEGACY_ID[side][intent];
-  if (list.some((p) => p.id === canonicalId)) {
+  // 1. Exact canonical legacy ID only when no view conflict forces Under/Over
+  if (!view && list.some((p) => p.id === canonicalId)) {
     return canonicalId;
+  }
+  if (view) {
+    const exact = list.find((p) => p.id === canonicalId);
+    if (exact && exact.pass === preferredPass) return exact.id;
   }
 
   // 2. Semantic match across unified Full/ext/split pose IDs & labels
-  const preferredPass: 'Behind' | 'Front' =
-    canonicalId.startsWith('B.') ? 'Behind' : 'Front';
   const rx = INTENT_KEYWORDS[intent];
+  const viewPool = view ? filterArmPosesForView(caps, side, view) : list;
 
-  const byPassAndKeyword = list.find(
+  const byPassAndKeyword = viewPool.find(
     (p) => p.pass === preferredPass && rx.test(`${p.id} ${p.label}`)
   );
   if (byPassAndKeyword) return byPassAndKeyword.id;
 
-  const byKeyword = list.find((p) => rx.test(`${p.id} ${p.label}`));
+  const byKeyword = viewPool.find((p) => rx.test(`${p.id} ${p.label}`));
   if (byKeyword) return byKeyword.id;
 
-  // 3. Fallback to any pose on the preferred pass, then first available pose
-  const byPass = list.find((p) => p.pass === preferredPass);
+  // 3. Fallback to any pose on the preferred pass, then first available pose in view
+  const byPass = viewPool.find((p) => p.pass === preferredPass);
   if (byPass) return byPass.id;
 
-  return list[0].id;
+  return viewPool[0]?.id || list[0].id;
 }
 
 /**
  * Resolves any requested arm pose ID (exact or legacy B.rest/F.palm/B.point/F.waist/split:Front)
  * to a pose ID that actually exists in the rig's capabilities.
+ * When `view` is supplied, legacy codes respect view depth rules (e.g. Frontal defaults to Under/Behind).
  */
 export function resolveArmPoseId(
   caps: RigCapabilities | undefined,
   side: 'Right' | 'Left',
-  requestedId: string | undefined
+  requestedId: string | undefined,
+  view?: CharacterView
 ): string {
   const list = getArmList(caps, side);
   if (!requestedId) {
+    if (view) return resolveArmPoseForIntent(caps, side, 'rest', undefined, view);
     return list[0]?.id || (side === 'Right' ? 'B.rest' : 'F.rest');
   }
   if (list.length === 0) return requestedId;
   if (list.some((p) => p.id === requestedId)) return requestedId;
 
   if (requestedId === 'split:Front' || requestedId.startsWith('split:')) {
-    const preferredPass = requestedId.startsWith('split:Behind') ? 'Behind' : 'Front';
+    const legacyPass = requestedId.startsWith('split:Behind') ? 'Behind' : 'Front';
+    const preferredPass = view
+      ? getPreferredPassForView(side, legacyPass === 'Behind' ? 'B.rest' : 'F.rest', view)
+      : legacyPass;
     return resolveSplitArmPoseId(caps, side, undefined, preferredPass) || list[0].id;
   }
 
   const lower = requestedId.toLowerCase();
   if (lower.endsWith('.rest') || lower.includes('rest')) {
-    return resolveArmPoseForIntent(caps, side, 'rest', requestedId);
+    return resolveArmPoseForIntent(caps, side, 'rest', requestedId, view);
   }
   if (lower.endsWith('.palm') || lower.includes('palm')) {
-    return resolveArmPoseForIntent(caps, side, 'palm', requestedId);
+    return resolveArmPoseForIntent(caps, side, 'palm', requestedId, view);
   }
   if (lower.endsWith('.point') || lower.includes('point')) {
-    return resolveArmPoseForIntent(caps, side, 'point', requestedId);
+    return resolveArmPoseForIntent(caps, side, 'point', requestedId, view);
   }
   if (lower.endsWith('.waist') || lower.includes('waist')) {
-    return resolveArmPoseForIntent(caps, side, 'waist', requestedId);
+    return resolveArmPoseForIntent(caps, side, 'waist', requestedId, view);
   }
 
-  return list[0].id;
+  return (view ? filterArmPosesForView(caps, side, view)[0]?.id : undefined) || list[0].id;
 }
 
 export function resolveEyeForBundle(
@@ -660,13 +700,29 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
       name: 'Palma Abierta / Explicar',
       category: 'open',
       isBuiltIn: true,
-      armR: resolveArmPoseForIntent(caps, 'Right', 'palm'),
-      armL: resolveArmPoseForIntent(caps, 'Left', 'palm'),
+      armR: resolveArmPoseForIntent(caps, 'Right', 'palm', undefined, 'q3'),
+      armL: resolveArmPoseForIntent(caps, 'Left', 'palm', undefined, 'q3'),
       handR: findHand('Right', /(open|palm|present)/i),
       handL: findHand('Left', /(open|palm|present)/i),
       forearmRotR: -8,
       forearmRotL: 8,
       bodyTurn: 0.15,
+      byView: {
+        fr: {
+          armR: findUnderPose('Right', INTENT_KEYWORDS.palm),
+          armL: findUnderPose('Left', INTENT_KEYWORDS.palm),
+          forearmRotR: -8,
+          forearmRotL: 8,
+          bodyTurn: 0,
+        },
+        q3: {
+          armR: findUnderPose('Right', INTENT_KEYWORDS.palm),
+          armL: findOverPose('Left', INTENT_KEYWORDS.palm),
+          forearmRotR: -8,
+          forearmRotL: 8,
+          bodyTurn: 0.15,
+        },
+      },
       allowedViews: safeViews,
       aiUsageHint: 'Explicar una idea, ofrecer un argumento o responder con apertura.',
     },
@@ -675,12 +731,28 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
       name: 'Mano en Cintura',
       category: 'confident',
       isBuiltIn: true,
-      armR: resolveArmPoseForIntent(caps, 'Right', 'waist'),
-      armL: resolveArmPoseForIntent(caps, 'Left', 'rest'),
+      armR: resolveArmPoseForIntent(caps, 'Right', 'waist', undefined, 'q3'),
+      armL: resolveArmPoseForIntent(caps, 'Left', 'rest', undefined, 'q3'),
       handR: findHand('Right', /(fist|hip|waist|closed)/i),
       forearmRotR: 0,
       forearmRotL: 0,
       bodyTurn: 0.25,
+      byView: {
+        fr: {
+          armR: findUnderPose('Right', INTENT_KEYWORDS.waist),
+          armL: findUnderPose('Left', INTENT_KEYWORDS.rest),
+          forearmRotR: 0,
+          forearmRotL: 0,
+          bodyTurn: 0,
+        },
+        q3: {
+          armR: findUnderPose('Right', INTENT_KEYWORDS.waist),
+          armL: findOverPose('Left', INTENT_KEYWORDS.rest),
+          forearmRotR: 0,
+          forearmRotL: 0,
+          bodyTurn: 0.25,
+        },
+      },
       allowedViews: safeViews,
       aiUsageHint: 'Actitud segura, desafío elegante, orgullo o pausa con carácter.',
     },
@@ -689,12 +761,28 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
       name: 'Señalar / Énfasis',
       category: 'assertive',
       isBuiltIn: true,
-      armR: resolveArmPoseForIntent(caps, 'Right', 'point'),
-      armL: resolveArmPoseForIntent(caps, 'Left', 'palm'),
+      armR: resolveArmPoseForIntent(caps, 'Right', 'point', undefined, 'q3'),
+      armL: resolveArmPoseForIntent(caps, 'Left', 'palm', undefined, 'q3'),
       handR: findHand('Right', /(point|index|finger)/i),
       forearmRotR: -12,
       forearmRotL: 0,
       bodyTurn: 0.35,
+      byView: {
+        fr: {
+          armR: findUnderPose('Right', INTENT_KEYWORDS.point),
+          armL: findUnderPose('Left', INTENT_KEYWORDS.rest),
+          forearmRotR: -12,
+          forearmRotL: 0,
+          bodyTurn: 0,
+        },
+        q3: {
+          armR: findUnderPose('Right', INTENT_KEYWORDS.point),
+          armL: findOverPose('Left', INTENT_KEYWORDS.palm),
+          forearmRotR: -12,
+          forearmRotL: 0,
+          bodyTurn: 0.35,
+        },
+      },
       allowedViews: safeViews,
       aiUsageHint: 'Remarcar una acusación, dato clave o clímax verbal.',
     },
@@ -705,10 +793,10 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
       isBuiltIn: true,
       armR:
         caps?.armPosesRight.find((p) => /(cross|chest|pecho)/i.test(`${p.id} ${p.label}`))?.id ||
-        resolveArmPoseForIntent(caps, 'Right', 'waist'),
+        resolveArmPoseForIntent(caps, 'Right', 'waist', undefined, 'q3'),
       armL:
         caps?.armPosesLeft.find((p) => /(cross|chest|pecho)/i.test(`${p.id} ${p.label}`))?.id ||
-        resolveArmPoseForIntent(caps, 'Left', 'waist'),
+        resolveArmPoseForIntent(caps, 'Left', 'waist', undefined, 'q3'),
       bodyTurn: -0.15,
       allowedViews: safeViews.filter((v) => v !== 'profile'),
       aiUsageHint: 'Desacuerdo, sospecha, cierre emocional o sarcasmo contenido.',
@@ -720,10 +808,10 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
       isBuiltIn: true,
       armR:
         caps?.armPosesRight.find((p) => /(behind-back|espalda|under)/i.test(`${p.id} ${p.label}`))
-          ?.id || resolveArmPoseForIntent(caps, 'Right', 'rest'),
+          ?.id || resolveArmPoseForIntent(caps, 'Right', 'rest', undefined, 'fr'),
       armL:
         caps?.armPosesLeft.find((p) => /(behind-back|espalda|under)/i.test(`${p.id} ${p.label}`))
-          ?.id || resolveArmPoseForIntent(caps, 'Left', 'rest'),
+          ?.id || resolveArmPoseForIntent(caps, 'Left', 'rest', undefined, 'fr'),
       bodyTurn: 0,
       allowedViews: allViews,
       aiUsageHint: 'Calma formal, caminata tranquila, ocultamiento o escucha atenta.',
@@ -794,8 +882,8 @@ export function bodyPoseToExpressionPatch(
   view: CharacterView = 'q3'
 ): Partial<ExpressionState> {
   const resolved = resolveBodyPoseForView(pose, view);
-  let armR = resolveArmPoseId(caps, 'Right', resolved.armR);
-  let armL = resolveArmPoseId(caps, 'Left', resolved.armL);
+  let armR = resolveArmPoseId(caps, 'Right', resolved.armR, view);
+  let armL = resolveArmPoseId(caps, 'Left', resolved.armL, view);
 
   // Regla determinista #3: en 3/4 y back34 respetar estrictamente Brazo Lejano (Under) y Cercano (Over)
   const roleR = getArmPerspectiveRole(view, 'Right');

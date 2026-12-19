@@ -725,6 +725,7 @@ export function scanEyeFolder(
     .sort((a, b) => a.zIndex - b.zIndex);
 
   const byState = new Map<string, RawLayerMeta[]>();
+  const closedContainerStates = new Set<string>();
   for (const layer of entries) {
     const rel = layer.path.slice(prefix.length);
     const parts = rel.split('/');
@@ -752,9 +753,13 @@ export function scanEyeFolder(
       const subRole = classifyEyeChildRole(subName);
       if (subRole === 'other') {
         const subKey = subName;
+        closedContainerStates.add(subKey);
         byState.set(subKey, [...(byState.get(subKey) || []), layer]);
         continue;
       }
+      closedContainerStates.add(top);
+    } else if (isClosedContainer) {
+      closedContainerStates.add(top);
     }
 
     byState.set(top, [...(byState.get(top) || []), layer]);
@@ -762,6 +767,7 @@ export function scanEyeFolder(
 
   const variants: DiscoveredEyeVariant[] = [];
   for (const [stateName, layers] of byState.entries()) {
+    const fromClosedContainer = closedContainerStates.has(stateName);
     const directFlatMatch =
       layers.length === 1 &&
       (layers[0].path === `${prefix}${stateName}` ||
@@ -769,7 +775,7 @@ export function scanEyeFolder(
     if (directFlatMatch) {
       variants.push({
         stateName,
-        isClosed: isClosedEyeStateName(stateName),
+        isClosed: fromClosedContainer || isClosedEyeStateName(stateName),
         previewPath: layers[0].path,
         flatPath: layers[0].path,
         pupilPaths: [],
@@ -800,7 +806,7 @@ export function scanEyeFolder(
       const flat = layers[layers.length - 1];
       variants.push({
         stateName,
-        isClosed: isClosedEyeStateName(stateName),
+        isClosed: fromClosedContainer || isClosedEyeStateName(stateName),
         previewPath: flat.path,
         flatPath: flat.path,
         pupilPaths: [],
@@ -808,10 +814,21 @@ export function scanEyeFolder(
       continue;
     }
 
+    const nState = normalizeToken(stateName);
+    const isSemiClosed =
+      nState.includes('upper-closed') ||
+      nState.includes('upperclosed') ||
+      nState.includes('semi-closed') ||
+      nState.includes('half-closed') ||
+      nState.includes('lower-lifted') ||
+      nState.includes('entrecerrad');
     const previewPath = eyelidsPath || basePath || pupilPaths[0]?.rawPath || layers[0].path;
     variants.push({
       stateName,
-      isClosed: isClosedEyeStateName(stateName) || (!basePath && !pupilPaths.length && Boolean(eyelidsPath)),
+      isClosed:
+        fromClosedContainer ||
+        isClosedEyeStateName(stateName) ||
+        (!isSemiClosed && !basePath && !pupilPaths.length && Boolean(eyelidsPath)),
       previewPath,
       basePath,
       eyelidsPath,

@@ -999,19 +999,23 @@ export function AnimationSimView({ bundle, profile, baseExpr }: AnimationSimView
     });
   }, [bundle, profile, evaluated.expr, view]);
 
+  const paintArgsRef = useRef({ bundle, expr: evaluated.expr, profile, view });
+  paintArgsRef.current = { bundle, expr: evaluated.expr, profile, view };
+
   useEffect(() => {
     const cv = stageCvRef.current;
     if (!cv || typeof ResizeObserver === 'undefined') return;
     const obs = new ResizeObserver(() => {
-      paintRigStage(cv, bundle, evaluated.expr, profile, {
-        view,
+      const latest = paintArgsRef.current;
+      paintRigStage(cv, latest.bundle, latest.expr, latest.profile, {
+        view: latest.view,
         onionSkinZero: false,
         showGizmo: false,
       });
     });
     obs.observe(cv);
     return () => obs.disconnect();
-  }, [bundle, profile, evaluated.expr, view]);
+  }, []);
 
   const quickMarkers = useMemo(() => {
     if (simId === 'breathing') {
