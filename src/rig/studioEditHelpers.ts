@@ -13,27 +13,30 @@ export interface RelativeMultiDelta {
   rotDelta?: number;
 }
 
-export type OutlinerQuickGroup = 'head' | 'hair' | 'features' | 'ears';
+export type OutlinerQuickGroup = 'head' | 'headFull' | 'hair' | 'features' | 'ears';
+
+const HEAD_BASE_GROUP: HeadSlotId[] = [
+  'headBase',
+  'backHair',
+  'frontHair',
+  'middleLock',
+  'sideHairRight',
+  'sideHairLeft',
+  'farEar',
+  'nearEar',
+  'faceGroup',
+  'mole',
+  'faceHair',
+  'nose',
+  'farEye',
+  'nearEye',
+  'farBrow',
+  'nearBrow',
+];
 
 const QUICK_GROUP_SLOTS: Record<OutlinerQuickGroup, HeadSlotId[]> = {
-  head: [
-    'headBase',
-    'backHair',
-    'frontHair',
-    'middleLock',
-    'sideHairRight',
-    'sideHairLeft',
-    'farEar',
-    'nearEar',
-    'faceGroup',
-    'mole',
-    'faceHair',
-    'nose',
-    'farEye',
-    'nearEye',
-    'farBrow',
-    'nearBrow',
-  ],
+  head: HEAD_BASE_GROUP,
+  headFull: [...HEAD_BASE_GROUP, 'neck', 'neckShadow'],
   hair: ['backHair', 'frontHair', 'middleLock', 'sideHairRight', 'sideHairLeft'],
   features: ['faceGroup', 'mole', 'faceHair', 'nose', 'farEye', 'nearEye', 'farBrow', 'nearBrow'],
   ears: ['farEar', 'nearEar'],

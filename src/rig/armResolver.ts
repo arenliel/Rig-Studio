@@ -11,9 +11,31 @@ import type {
   HeadAngle,
   RigCapabilities,
   RigDefinition,
+  StandardArmIntent,
 } from '../types/rig';
 
-export type ArmSemanticIntent = 'rest' | 'palm' | 'point' | 'waist' | 'split';
+export type ArmSemanticIntent = StandardArmIntent | 'split';
+
+export const STANDARD_ARM_INTENTS: readonly StandardArmIntent[] = [
+  'rest',
+  'palm',
+  'point',
+  'waist',
+] as const;
+
+export const ARM_INTENT_LABELS: Record<StandardArmIntent, string> = {
+  rest: 'Reposo',
+  palm: 'Palma arriba',
+  point: 'Señalar',
+  waist: 'Mano en cintura',
+};
+
+export const ARM_INTENT_FALLBACK_CHAIN: Record<StandardArmIntent, StandardArmIntent[]> = {
+  rest: ['palm', 'point', 'waist'],
+  palm: ['rest', 'point', 'waist'],
+  point: ['palm', 'rest', 'waist'],
+  waist: ['rest', 'palm', 'point'],
+};
 
 const INTENT_LEGACY_ID: Record<'Right' | 'Left', Record<Exclude<ArmSemanticIntent, 'split'>, string>> = {
   Right: {
@@ -40,6 +62,168 @@ const INTENT_KEYWORDS: Record<Exclude<ArmSemanticIntent, 'split'>, RegExp> = {
 function getArmList(caps: RigCapabilities | undefined, side: 'Right' | 'Left'): DiscoveredArmPose[] {
   if (!caps) return [];
   return side === 'Right' ? caps.armPosesRight : caps.armPosesLeft;
+}
+
+/**
+ * Infers the standard semantic arm intent ('rest' | 'palm' | 'point' | 'waist')
+ * for a discovered arm pose, honoring explicit user assignment first.
+ */
+export function detectArmPoseIntent(
+  pose: Pick<DiscoveredArmPose, 'id' | 'label' | 'layerPaths' | 'intent'>
+): StandardArmIntent | undefined {
+  if (pose.intent && STANDARD_ARM_INTENTS.includes(pose.intent)) {
+    return pose.intent;
+  }
+  const idLower = pose.id.toLowerCase();
+  if (idLower === 'b.rest' || idLower === 'f.rest') return 'rest';
+  if (idLower === 'b.palm' || idLower === 'f.palm') return 'palm';
+  if (idLower === 'b.point' || idLower === 'f.point') return 'point';
+  if (idLower === 'f.waist' || idLower === 'b.waist') return 'waist';
+
+  const haystack = `${pose.id} ${pose.label} ${(pose.layerPaths || []).join(' ')}`;
+  if (INTENT_KEYWORDS.waist.test(haystack)) return 'waist';
+  if (INTENT_KEYWORDS.point.test(haystack)) return 'point';
+  if (INTENT_KEYWORDS.palm.test(haystack)) return 'palm';
+  if (INTENT_KEYWORDS.rest.test(haystack)) return 'rest';
+  return undefined;
+}
+
+/**
+ * Returns the editable display label for a pose's intent, falling back to ARM_INTENT_LABELS.
+ */
+export function getArmPoseIntentLabel(
+  pose: Pick<DiscoveredArmPose, 'id' | 'side' | 'label' | 'layerPaths' | 'intent' | 'intentLabel'>,
+  rigDef?: RigDefinition
+): string | undefined {
+  const key = getArmPoseRuleKey(pose.side, pose.id);
+  const override = rigDef?.armPoseIntents?.[key];
+  if (override?.label?.trim()) return override.label.trim();
+  if (pose.intentLabel?.trim()) return pose.intentLabel.trim();
+  const intent = override?.intent ?? detectArmPoseIntent(pose);
+  return intent ? ARM_INTENT_LABELS[intent] : undefined;
+}
+
+/**
+ * Infers a StandardArmIntent from a legacy code like 'B.rest', 'F.palm', 'B.point', 'F.waist'.
+ */
+export function inferArmIntentFromCode(code: string | undefined): StandardArmIntent | undefined {
+  if (!code) return undefined;
+  const lower = code.toLowerCase();
+  if (lower.endsWith('.waist') || lower.includes('waist')) return 'waist';
+  if (lower.endsWith('.point') || lower.includes('point')) return 'point';
+  if (lower.endsWith('.palm') || lower.includes('palm')) return 'palm';
+  if (lower.endsWith('.rest') || lower.includes('rest')) return 'rest';
+  return undefined;
+}
+
+export interface StandardArmIntentAudit {
+  side: 'Right' | 'Left';
+  present: StandardArmIntent[];
+  missing: StandardArmIntent[];
+  byIntent: Record<StandardArmIntent, string[]>;
+}
+
+/**
+ * Non-blocking audit of which recommended standard arm intents exist on each side.
+ */
+export function auditStandardArmIntents(
+  caps: RigCapabilities | undefined
+): StandardArmIntentAudit[] {
+  return (['Right', 'Left'] as const).map((side) => {
+    const list = getArmList(caps, side);
+    const byIntent: Record<StandardArmIntent, string[]> = {
+      rest: [],
+      palm: [],
+      point: [],
+      waist: [],
+    };
+    for (const pose of list) {
+      const intent = detectArmPoseIntent(pose);
+      if (intent) byIntent[intent].push(pose.id);
+    }
+    const present = STANDARD_ARM_INTENTS.filter((i) => byIntent[i].length > 0);
+    const missing = STANDARD_ARM_INTENTS.filter((i) => byIntent[i].length === 0);
+    return { side, present, missing, byIntent };
+  });
+}
+
+export interface ResolvedArmIntentResult {
+  poseId: string;
+  requestedIntent: StandardArmIntent;
+  resolvedIntent: StandardArmIntent | null;
+  usedFallback: boolean;
+  warning?: string;
+}
+
+/**
+ * Resolves a standard arm intent with explicit fallback chain (e.g., waist -> rest)
+ * and a human-readable warning when the requested intent is missing on the character.
+ */
+export function resolveArmPoseForIntentWithFallback(
+  caps: RigCapabilities | undefined,
+  side: 'Right' | 'Left',
+  intent: StandardArmIntent,
+  view?: CharacterView
+): ResolvedArmIntentResult {
+  const list = getArmList(caps, side);
+  const legacyDefault = INTENT_LEGACY_ID[side][intent];
+  if (list.length === 0) {
+    return {
+      poseId: legacyDefault,
+      requestedIntent: intent,
+      resolvedIntent: null,
+      usedFallback: true,
+      warning: `Sin poses de brazo ${side === 'Right' ? 'derecho' : 'izquierdo'} para «${ARM_INTENT_LABELS[intent]}».`,
+    };
+  }
+
+  const preferredPass = getPreferredPassForView(side, legacyDefault, view);
+  const viewPool = view ? filterArmPosesForView(caps, side, view) : list;
+
+  const findForIntent = (target: StandardArmIntent): DiscoveredArmPose | undefined => {
+    const rx = INTENT_KEYWORDS[target];
+    const matchesPool = (pool: DiscoveredArmPose[]) =>
+      pool.find((p) => p.pass === preferredPass && detectArmPoseIntent(p) === target) ||
+      pool.find((p) => detectArmPoseIntent(p) === target) ||
+      pool.find((p) => p.pass === preferredPass && rx.test(`${p.id} ${p.label}`)) ||
+      pool.find((p) => rx.test(`${p.id} ${p.label}`));
+    return matchesPool(viewPool) || matchesPool(list);
+  };
+
+  const direct = findForIntent(intent);
+  if (direct) {
+    return {
+      poseId: direct.id,
+      requestedIntent: intent,
+      resolvedIntent: intent,
+      usedFallback: false,
+    };
+  }
+
+  for (const fbIntent of ARM_INTENT_FALLBACK_CHAIN[intent]) {
+    const fb = findForIntent(fbIntent);
+    if (fb) {
+      return {
+        poseId: fb.id,
+        requestedIntent: intent,
+        resolvedIntent: fbIntent,
+        usedFallback: true,
+        warning: `Falta la intención «${ARM_INTENT_LABELS[intent]}» en brazo ${side === 'Right' ? 'derecho' : 'izquierdo'}; usando respaldo «${ARM_INTENT_LABELS[fbIntent]}».`,
+      };
+    }
+  }
+
+  const anyPose =
+    viewPool.find((p) => p.pass === preferredPass) ||
+    viewPool[0] ||
+    list[0];
+  return {
+    poseId: anyPose.id,
+    requestedIntent: intent,
+    resolvedIntent: detectArmPoseIntent(anyPose) ?? null,
+    usedFallback: true,
+    warning: `Falta la intención «${ARM_INTENT_LABELS[intent]}» en brazo ${side === 'Right' ? 'derecho' : 'izquierdo'}; usando pose disponible «${formatArmPoseLabelClean(anyPose)}».`,
+  };
 }
 
 export function isSplitArmPose(
@@ -130,7 +314,14 @@ export function resolveArmPoseForIntent(
     return resolveSplitArmPoseId(caps, side, fallbackId, preferredPass) || list[0].id;
   }
 
-  // 1. Exact canonical legacy ID only when no view conflict forces Under/Over
+  // 1. Explicit semantic intent tag assigned by user or loader (respecting view preferred pass)
+  const viewPool = view ? filterArmPosesForView(caps, side, view) : list;
+  const byExplicitPass = viewPool.find((p) => p.pass === preferredPass && p.intent === intent);
+  if (byExplicitPass) return byExplicitPass.id;
+  const byExplicit = viewPool.find((p) => p.intent === intent);
+  if (byExplicit) return byExplicit.id;
+
+  // 2. Exact canonical legacy ID only when no view conflict forces Under/Over
   if (!view && list.some((p) => p.id === canonicalId)) {
     return canonicalId;
   }
@@ -139,9 +330,8 @@ export function resolveArmPoseForIntent(
     if (exact && exact.pass === preferredPass) return exact.id;
   }
 
-  // 2. Semantic match across unified Full/ext/split pose IDs & labels
+  // 3. Semantic match across unified Full/ext/split pose IDs & labels
   const rx = INTENT_KEYWORDS[intent];
-  const viewPool = view ? filterArmPosesForView(caps, side, view) : list;
 
   const byPassAndKeyword = viewPool.find(
     (p) => p.pass === preferredPass && rx.test(`${p.id} ${p.label}`)
@@ -151,7 +341,16 @@ export function resolveArmPoseForIntent(
   const byKeyword = viewPool.find((p) => rx.test(`${p.id} ${p.label}`));
   if (byKeyword) return byKeyword.id;
 
-  // 3. Fallback to any pose on the preferred pass, then first available pose in view
+  // 4. Fallback chain (e.g., waist -> rest) before falling back to arbitrary pose
+  for (const fbIntent of ARM_INTENT_FALLBACK_CHAIN[intent]) {
+    const fbRx = INTENT_KEYWORDS[fbIntent];
+    const fbMatch =
+      viewPool.find((p) => p.pass === preferredPass && (p.intent === fbIntent || fbRx.test(`${p.id} ${p.label}`))) ||
+      viewPool.find((p) => p.intent === fbIntent || fbRx.test(`${p.id} ${p.label}`));
+    if (fbMatch) return fbMatch.id;
+  }
+
+  // 5. Fallback to any pose on the preferred pass, then first available pose in view
   const byPass = viewPool.find((p) => p.pass === preferredPass);
   if (byPass) return byPass.id;
 

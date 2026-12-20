@@ -1845,6 +1845,36 @@ export default function App() {
     [bundle, applyViewOverrideAndRebuild]
   );
 
+  const handleUpdateArmIntent = useCallback(
+    (
+      side: 'Right' | 'Left',
+      poseId: string,
+      intent: 'rest' | 'palm' | 'point' | 'waist' | undefined,
+      label?: string
+    ) => {
+      if (!bundle) return;
+      const key = `${side}:${poseId}`;
+      const nextIntents = { ...(bundle.rigDefinition.armPoseIntents || {}) };
+      if (!intent && !label?.trim()) {
+        delete nextIntents[key];
+      } else {
+        nextIntents[key] = {
+          ...(intent ? { intent } : {}),
+          ...(label !== undefined && label.trim() ? { label: label.trim() } : {}),
+        };
+      }
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          armPoseIntents: nextIntents,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
   const handleUpdateArmConfig = useCallback(
     (armRigConfig: ArmRigConfig) => {
       if (!bundle) return;
@@ -2218,12 +2248,12 @@ export default function App() {
       const rebuilt = rebuildBundleWithDefinition(bundle, bundle.slotMap, nextDef);
       applyViewOverrideAndRebuild(rebuilt);
       if (side === 'Right' && expr.armR === comboId) {
-        updateExpr({ armR: resolveArmPoseId(rebuilt.capabilities, 'Right', undefined) as ArmPoseCode });
+        updateExpr({ armR: resolveArmPoseId(rebuilt.capabilities, 'Right', undefined, expr.ang) as ArmPoseCode });
       } else if (side === 'Left' && expr.armL === comboId) {
-        updateExpr({ armL: resolveArmPoseId(rebuilt.capabilities, 'Left', undefined) as ArmPoseCode });
+        updateExpr({ armL: resolveArmPoseId(rebuilt.capabilities, 'Left', undefined, expr.ang) as ArmPoseCode });
       }
     },
-    [bundle, applyViewOverrideAndRebuild, expr.armR, expr.armL, updateExpr]
+    [bundle, applyViewOverrideAndRebuild, expr.armR, expr.armL, expr.ang, updateExpr]
   );
 
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -2913,6 +2943,34 @@ export default function App() {
                         </button>
                       )}
                     </div>
+                    {(() => {
+                      const fullHeadSlots = getOutlinerQuickGroupSlots(
+                        'headFull',
+                        bundle.capabilities.availableHeadSlots,
+                        expr.ang
+                      );
+                      if (fullHeadSlots.length === 0) return null;
+                      const allHeadSelected =
+                        fullHeadSlots.length > 1 &&
+                        fullHeadSlots.every((s) => selectedSlots.includes(s));
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => handleSelectQuickGroup('headFull')}
+                          className={`mt-1 w-full px-2 py-1 flex items-center justify-between text-[10px] font-medium rounded border cursor-pointer transition-colors ${
+                            allHeadSelected
+                              ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-100'
+                              : 'border-slate-800/80 bg-[#0F172A]/70 text-slate-300 hover:bg-slate-800/60 hover:text-slate-100'
+                          }`}
+                          title="Seleccionar cráneo, cabello, orejas, rasgos faciales y cuello con un clic"
+                        >
+                          <span>Cabeza completa</span>
+                          <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                            {fullHeadSlots.length}
+                          </span>
+                        </button>
+                      );
+                    })()}
 
                 {effectiveHeadStackTopFirst.map((dSlot) => {
                   const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
@@ -2931,25 +2989,42 @@ export default function App() {
                     const faceCollapsed = Boolean(collapsedGroups.face);
                     return (
                       <div key="faceBlock" className="pt-1 pb-1 space-y-0.5">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCollapsedGroups((prev) => ({ ...prev, face: !prev.face }))
-                          }
-                          className="w-full px-2 py-1 flex items-center justify-between text-[10px] font-medium text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800/50 cursor-pointer"
-                        >
-                          <span className="flex items-center gap-1">
-                            {faceCollapsed ? (
-                              <ChevronRight className="w-3 h-3 text-slate-500" />
-                            ) : (
-                              <ChevronDown className="w-3 h-3 text-slate-500" />
-                            )}
-                            {expr.ang === 'profile' ? 'Rasgos de Perfil (1 lado)' : 'Rasgos Faciales'}
-                          </span>
-                          <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                        <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                          <div className="flex items-center gap-0.5 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCollapsedGroups((prev) => ({ ...prev, face: !prev.face }))
+                              }
+                              className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                              aria-label={faceCollapsed ? 'Desplegar rasgos faciales' : 'Plegar rasgos faciales'}
+                              title={faceCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
+                            >
+                              {faceCollapsed ? (
+                                <ChevronRight className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditAxis((cur) => (cur === 'body' ? 'yaw' : cur));
+                                setSelectedSlots(visibleFaceSubs);
+                                setSelectedSlot(visibleFaceSubs[0]);
+                                setAutoRigNotice(null);
+                                setInspectorTab('poses');
+                              }}
+                              className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                              title="Seleccionar todas las piezas de este grupo"
+                            >
+                              {expr.ang === 'profile' ? 'Rasgos de Perfil (1 lado)' : 'Rasgos Faciales'}
+                            </button>
+                          </div>
+                          <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
                             {visibleFaceSubs.length}
                           </span>
-                        </button>
+                        </div>
                         {!faceCollapsed && visibleFaceSubs.map((slot) => {
                           const isSel = selectedSlot === slot;
                           const isMultiSel = !isSel && selectedSlots.includes(slot);
@@ -3309,25 +3384,43 @@ export default function App() {
                   const bodyCollapsed = Boolean(collapsedGroups.body);
                   return (
                     <>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCollapsedGroups((prev) => ({ ...prev, body: !prev.body }))
-                        }
-                        className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800/50 cursor-pointer"
-                      >
-                        <span className="flex items-center gap-1">
-                          {bodyCollapsed ? (
-                            <ChevronRight className="w-3 h-3 text-slate-500" />
-                          ) : (
-                            <ChevronDown className="w-3 h-3 text-slate-500" />
-                          )}
-                          Cuerpo
-                        </span>
-                        <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                      <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                        <div className="flex items-center gap-0.5 min-w-0 flex-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCollapsedGroups((prev) => ({ ...prev, body: !prev.body }))
+                            }
+                            className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                            aria-label={bodyCollapsed ? 'Desplegar cuerpo' : 'Plegar cuerpo'}
+                            title={bodyCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
+                          >
+                            {bodyCollapsed ? (
+                              <ChevronRight className="w-3 h-3" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (visibleBodySlots.length === 0) return;
+                              setEditAxis('body');
+                              setSelectedSlots(visibleBodySlots);
+                              setSelectedSlot(visibleBodySlots[0]);
+                              setAutoRigNotice(null);
+                              setInspectorTab('poses');
+                            }}
+                            className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                            title="Seleccionar todas las piezas del cuerpo"
+                          >
+                            Cuerpo
+                          </button>
+                        </div>
+                        <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
                           {visibleBodySlots.length}
                         </span>
-                      </button>
+                      </div>
                       {!bodyCollapsed && visibleBodySlots.map((slot) => {
                   const isSel = selectedSlot === slot;
                   const isMultiSel = !isSel && selectedSlots.includes(slot);
@@ -4790,14 +4883,16 @@ export default function App() {
                   onApplyPreset={(patch) => setExpr((prev) => ({ ...prev, ...patch }))}
                   onSaveToLibrary={handleUpsertLibraryItem}
                   onSaveBodyPose={handleSaveBodyPose}
+                  onUpdateArmIntent={handleUpdateArmIntent}
                   onOpenShowcase={() => navigateSection('matrix')}
                   onRandomize={handleRandomizeExpr}
                   onResetExpression={() =>
                     setExpr((prev) => {
+                      const targetAng = sceneGestureSession ? prev.ang : DEFAULT_EXPRESSION.ang;
                       const nextBase: ExpressionState = {
                         ...DEFAULT_EXPRESSION,
-                        armR: resolveArmPoseId(bundle.capabilities, 'Right', DEFAULT_EXPRESSION.armR),
-                        armL: resolveArmPoseId(bundle.capabilities, 'Left', DEFAULT_EXPRESSION.armL),
+                        armR: resolveArmPoseId(bundle.capabilities, 'Right', DEFAULT_EXPRESSION.armR, targetAng),
+                        armL: resolveArmPoseId(bundle.capabilities, 'Left', DEFAULT_EXPRESSION.armL, targetAng),
                         ...(sceneGestureSession
                           ? {
                               ang: prev.ang,

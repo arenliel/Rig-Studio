@@ -11,6 +11,7 @@ import {
   Film,
   Grid,
   Image as ImageIcon,
+  Lock,
   Move,
   Pause,
   Pencil,
@@ -21,12 +22,19 @@ import {
   Sparkles,
   Trash2,
   Undo2,
+  Unlock,
   Upload,
   Wand2,
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { resolveBodyPosesForRig } from '../rig/armResolver';
+import {
+  formatArmPoseLabelClean,
+  getArmPoseIntentLabel,
+  inferArmIntentFromCode,
+  resolveArmPoseForIntentWithFallback,
+  resolveBodyPosesForRig,
+} from '../rig/armResolver';
 import { formatMouthLabel, HEAD_ANGLE_LABELS, RIG_CONSTANTS } from '../rig/defaultProfiles';
 import {
   buildSpeechEnvelopeBars,
@@ -587,6 +595,8 @@ export function SceneDirectorView({
       cancelled = true;
     };
   }, [externalSceneLoad]);
+
+  const [sceneBrowsUnlocked, setSceneBrowsUnlocked] = useState(false);
 
   const effectiveGestures = useMemo(
     () => resolveEffectiveSceneGestures(library, scene),
@@ -3519,63 +3529,264 @@ export function SceneDirectorView({
                     </select>
                   </label>
 
-                  {bundle.capabilities.hasBrows && (
-                    <>
-                      <label className="space-y-1">
-                        <span className="text-[11px] text-slate-400">Ceja Derecha</span>
-                        <select
-                          value={
-                            activeGestureBeat.overrides?.browR ??
-                            activeBaseGesture?.patch.browR ??
-                            bundle.capabilities.browStates[0] ??
-                            'Neutral'
-                          }
-                          onChange={(e) =>
-                            updateGestureBeat(activeGestureBeat.id, {
-                              overrides: {
-                                ...activeGestureBeat.overrides,
-                                browR: e.target.value as BrowState,
-                              },
-                            })
-                          }
-                          className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
-                        >
-                          {bundle.capabilities.browStates.map((br) => (
-                            <option key={br} value={br}>
-                              {br}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                  {bundle.capabilities.hasBrows && (() => {
+                    const browRyVal =
+                      activeGestureBeat.overrides?.browRy ?? activeBaseGesture?.patch.browRy ?? 0;
+                    const browLyVal =
+                      activeGestureBeat.overrides?.browLy ?? activeBaseGesture?.patch.browLy ?? 0;
+                    const browRrVal =
+                      activeGestureBeat.overrides?.browRr ?? activeBaseGesture?.patch.browRr ?? 0;
+                    const browLrVal =
+                      activeGestureBeat.overrides?.browLr ?? activeBaseGesture?.patch.browLr ?? 0;
+                    const isAsym = browRyVal !== browLyVal || browRrVal !== browLrVal;
+                    const unlocked = sceneBrowsUnlocked || isAsym;
 
-                      <label className="space-y-1">
-                        <span className="text-[11px] text-slate-400">Ceja Izquierda</span>
-                        <select
-                          value={
-                            activeGestureBeat.overrides?.browL ??
-                            activeBaseGesture?.patch.browL ??
-                            bundle.capabilities.browStates[0] ??
-                            'Neutral'
-                          }
-                          onChange={(e) =>
-                            updateGestureBeat(activeGestureBeat.id, {
-                              overrides: {
-                                ...activeGestureBeat.overrides,
-                                browL: e.target.value as BrowState,
-                              },
-                            })
-                          }
-                          className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
-                        >
-                          {bundle.capabilities.browStates.map((br) => (
-                            <option key={br} value={br}>
-                              {br}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </>
-                  )}
+                    return (
+                      <>
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-slate-400">Ceja Derecha</span>
+                          <select
+                            value={
+                              activeGestureBeat.overrides?.browR ??
+                              activeBaseGesture?.patch.browR ??
+                              bundle.capabilities.browStates[0] ??
+                              'Neutral'
+                            }
+                            onChange={(e) =>
+                              updateGestureBeat(activeGestureBeat.id, {
+                                overrides: {
+                                  ...activeGestureBeat.overrides,
+                                  browR: e.target.value as BrowState,
+                                },
+                              })
+                            }
+                            className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          >
+                            {bundle.capabilities.browStates.map((br) => (
+                              <option key={br} value={br}>
+                                {br}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-slate-400">Ceja Izquierda</span>
+                          <select
+                            value={
+                              activeGestureBeat.overrides?.browL ??
+                              activeBaseGesture?.patch.browL ??
+                              bundle.capabilities.browStates[0] ??
+                              'Neutral'
+                            }
+                            onChange={(e) =>
+                              updateGestureBeat(activeGestureBeat.id, {
+                                overrides: {
+                                  ...activeGestureBeat.overrides,
+                                  browL: e.target.value as BrowState,
+                                },
+                              })
+                            }
+                            className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          >
+                            {bundle.capabilities.browStates.map((br) => (
+                              <option key={br} value={br}>
+                                {br}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <div className="col-span-2 pt-1.5 border-t border-slate-800/80 space-y-2">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-slate-400">
+                              {unlocked
+                                ? 'Cejas independientes (altura y ángulo)'
+                                : 'Altura y ángulo de cejas (vinculadas)'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (unlocked) {
+                                  setSceneBrowsUnlocked(false);
+                                  updateGestureBeat(activeGestureBeat.id, {
+                                    overrides: {
+                                      ...activeGestureBeat.overrides,
+                                      browLy: browRyVal,
+                                      browLr: browRrVal,
+                                    },
+                                  });
+                                } else {
+                                  setSceneBrowsUnlocked(true);
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border cursor-pointer transition-colors ${
+                                unlocked
+                                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                                  : 'border-slate-700 bg-[#0F172A] text-slate-300 hover:text-slate-100'
+                              }`}
+                            >
+                              {unlocked ? (
+                                <>
+                                  <Unlock className="w-3 h-3" />
+                                  Separadas
+                                </>
+                              ) : (
+                                <>
+                                  <Lock className="w-3 h-3" />
+                                  Vinculadas
+                                </>
+                              )}
+                            </button>
+                          </div>
+
+                          {unlocked ? (
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="space-y-0.5">
+                                <div className="flex justify-between text-[10px]">
+                                  <span className="text-slate-400">Altura Der</span>
+                                  <span className="font-mono tabular-nums text-slate-300">{browRyVal}px</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={-16}
+                                  max={16}
+                                  step={1}
+                                  value={browRyVal}
+                                  onChange={(e) =>
+                                    updateGestureBeat(activeGestureBeat.id, {
+                                      overrides: {
+                                        ...activeGestureBeat.overrides,
+                                        browRy: parseFloat(e.target.value),
+                                      },
+                                    })
+                                  }
+                                  className="studio-slider"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <div className="flex justify-between text-[10px]">
+                                  <span className="text-slate-400">Altura Izq</span>
+                                  <span className="font-mono tabular-nums text-slate-300">{browLyVal}px</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={-16}
+                                  max={16}
+                                  step={1}
+                                  value={browLyVal}
+                                  onChange={(e) =>
+                                    updateGestureBeat(activeGestureBeat.id, {
+                                      overrides: {
+                                        ...activeGestureBeat.overrides,
+                                        browLy: parseFloat(e.target.value),
+                                      },
+                                    })
+                                  }
+                                  className="studio-slider"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <div className="flex justify-between text-[10px]">
+                                  <span className="text-slate-400">Ángulo Der</span>
+                                  <span className="font-mono tabular-nums text-slate-300">{browRrVal}°</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={-28}
+                                  max={28}
+                                  step={1}
+                                  value={browRrVal}
+                                  onChange={(e) =>
+                                    updateGestureBeat(activeGestureBeat.id, {
+                                      overrides: {
+                                        ...activeGestureBeat.overrides,
+                                        browRr: parseFloat(e.target.value),
+                                      },
+                                    })
+                                  }
+                                  className="studio-slider"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <div className="flex justify-between text-[10px]">
+                                  <span className="text-slate-400">Ángulo Izq</span>
+                                  <span className="font-mono tabular-nums text-slate-300">{browLrVal}°</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={-28}
+                                  max={28}
+                                  step={1}
+                                  value={browLrVal}
+                                  onChange={(e) =>
+                                    updateGestureBeat(activeGestureBeat.id, {
+                                      overrides: {
+                                        ...activeGestureBeat.overrides,
+                                        browLr: parseFloat(e.target.value),
+                                      },
+                                    })
+                                  }
+                                  className="studio-slider"
+                                />
+                              </label>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-2 gap-2">
+                              <label className="space-y-0.5">
+                                <div className="flex justify-between text-[10px]">
+                                  <span className="text-slate-400">Altura Der / Izq</span>
+                                  <span className="font-mono tabular-nums text-slate-300">{browRyVal}px</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={-16}
+                                  max={16}
+                                  step={1}
+                                  value={browRyVal}
+                                  onChange={(e) => {
+                                    const v = parseFloat(e.target.value);
+                                    updateGestureBeat(activeGestureBeat.id, {
+                                      overrides: {
+                                        ...activeGestureBeat.overrides,
+                                        browRy: v,
+                                        browLy: v,
+                                      },
+                                    });
+                                  }}
+                                  className="studio-slider"
+                                />
+                              </label>
+                              <label className="space-y-0.5">
+                                <div className="flex justify-between text-[10px]">
+                                  <span className="text-slate-400">Ángulo Der / Izq</span>
+                                  <span className="font-mono tabular-nums text-slate-300">{browRrVal}°</span>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={-28}
+                                  max={28}
+                                  step={1}
+                                  value={browRrVal}
+                                  onChange={(e) => {
+                                    const v = parseFloat(e.target.value);
+                                    updateGestureBeat(activeGestureBeat.id, {
+                                      overrides: {
+                                        ...activeGestureBeat.overrides,
+                                        browRr: v,
+                                        browLr: v,
+                                      },
+                                    });
+                                  }}
+                                  className="studio-slider"
+                                />
+                              </label>
+                            </div>
+                          )}
+                        </div>
+                      </>
+                    );
+                  })()}
 
                   <label className="space-y-1">
                     <span className="text-[11px] text-slate-400">Brazo Derecho</span>
@@ -3596,11 +3807,17 @@ export function SceneDirectorView({
                       }
                       className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
                     >
-                      {bundle.capabilities.armPosesRight.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.label}
-                        </option>
-                      ))}
+                      {bundle.capabilities.armPosesRight.map((a) => {
+                        const clean = formatArmPoseLabelClean(a);
+                        const il = getArmPoseIntentLabel(a, bundle.rigDefinition);
+                        return (
+                          <option key={a.id} value={a.id}>
+                            {il && !clean.toLowerCase().includes(il.toLowerCase())
+                              ? `${clean} · [${il}]`
+                              : clean}
+                          </option>
+                        );
+                      })}
                     </select>
                   </label>
 
@@ -3623,13 +3840,43 @@ export function SceneDirectorView({
                       }
                       className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
                     >
-                      {bundle.capabilities.armPosesLeft.map((a) => (
-                        <option key={a.id} value={a.id}>
-                          {a.label}
-                        </option>
-                      ))}
+                      {bundle.capabilities.armPosesLeft.map((a) => {
+                        const clean = formatArmPoseLabelClean(a);
+                        const il = getArmPoseIntentLabel(a, bundle.rigDefinition);
+                        return (
+                          <option key={a.id} value={a.id}>
+                            {il && !clean.toLowerCase().includes(il.toLowerCase())
+                              ? `${clean} · [${il}]`
+                              : clean}
+                          </option>
+                        );
+                      })}
                     </select>
                   </label>
+
+                  {(() => {
+                    const reqIntentR =
+                      activeBaseGesture?.patch.armIntentR ??
+                      inferArmIntentFromCode(activeGestureBeat.overrides?.armR ?? activeBaseGesture?.patch.armR);
+                    const reqIntentL =
+                      activeBaseGesture?.patch.armIntentL ??
+                      inferArmIntentFromCode(activeGestureBeat.overrides?.armL ?? activeBaseGesture?.patch.armL);
+                    const warnings: string[] = [];
+                    if (reqIntentR) {
+                      const res = resolveArmPoseForIntentWithFallback(bundle.capabilities, 'Right', reqIntentR);
+                      if (res.usedFallback && res.warning) warnings.push(res.warning);
+                    }
+                    if (reqIntentL) {
+                      const res = resolveArmPoseForIntentWithFallback(bundle.capabilities, 'Left', reqIntentL);
+                      if (res.usedFallback && res.warning) warnings.push(res.warning);
+                    }
+                    if (warnings.length === 0) return null;
+                    return (
+                      <div className="col-span-2 px-2 py-1 rounded border border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-200/90">
+                        {warnings.join(' · ')}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Phoneme Overrides for Active / Selected Word */}

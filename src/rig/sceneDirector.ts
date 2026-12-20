@@ -4,6 +4,7 @@ import {
   getAvailableAnglesFromCapabilities,
   inferBodyPoseIdFromLegacyArms,
   resolveArmEffectiveRule,
+  resolveArmPoseForIntentWithFallback,
   resolveArmPoseId,
   resolveBodyPosesForRig,
   resolveBrowForBundle,
@@ -29,6 +30,7 @@ import type {
   ReactionFlag,
   RigCapabilities,
   RigDefinition,
+  StandardArmIntent,
   TearLevel,
 } from '../types/rig';
 
@@ -96,6 +98,9 @@ export interface GestureRigPatch {
   tears: TearLevel;
   armR: ArmPoseCode;
   armL: ArmPoseCode;
+  /** Optional standard semantic intents ('rest' | 'palm' | 'point' | 'waist'); legacy armR/armL stay supported. */
+  armIntentR?: StandardArmIntent;
+  armIntentL?: StandardArmIntent;
   handR?: string;
   handL?: string;
   forearmRotR?: number;
@@ -2432,8 +2437,16 @@ export function gestureToExpressionPatch(
     mouthMode: 'rest',
     rest: resolveAvailableRestMouth(p.restMouth, caps),
     tears: p.tears,
-    armR: bpPatch?.armR ?? resolveAvailableArm(p.armR, caps, 'Right', view),
-    armL: bpPatch?.armL ?? resolveAvailableArm(p.armL, caps, 'Left', view),
+    armR:
+      bpPatch?.armR ??
+      (p.armIntentR
+        ? resolveArmPoseForIntentWithFallback(caps, 'Right', p.armIntentR, view).poseId
+        : resolveAvailableArm(p.armR, caps, 'Right', view)),
+    armL:
+      bpPatch?.armL ??
+      (p.armIntentL
+        ? resolveArmPoseForIntentWithFallback(caps, 'Left', p.armIntentL, view).poseId
+        : resolveAvailableArm(p.armL, caps, 'Left', view)),
     handR: p.handR ?? bpPatch?.handR,
     handL: p.handL ?? bpPatch?.handL,
     forearmRotR: p.forearmRotR ?? bpPatch?.forearmRotR,
@@ -3449,7 +3462,7 @@ export function evaluateSceneFrame(
     const bpPatch = bp
       ? bodyPoseToExpressionPatch(bp, capabilities, rigDefinition, activeView)
       : undefined;
-    return {
+    const rawPatch: GestureRigPatch & { armIntentR?: StandardArmIntent; armIntentL?: StandardArmIntent } = {
       ...g.patch,
       ...(bpPatch
         ? {
@@ -3464,6 +3477,23 @@ export function evaluateSceneFrame(
         : {}),
       ...(beat?.overrides || {}),
     };
+    if (!beat?.overrides?.armR && !bpPatch?.armR && g.patch.armIntentR) {
+      rawPatch.armR = resolveArmPoseForIntentWithFallback(
+        capabilities,
+        'Right',
+        g.patch.armIntentR,
+        activeView
+      ).poseId;
+    }
+    if (!beat?.overrides?.armL && !bpPatch?.armL && g.patch.armIntentL) {
+      rawPatch.armL = resolveArmPoseForIntentWithFallback(
+        capabilities,
+        'Left',
+        g.patch.armIntentL,
+        activeView
+      ).poseId;
+    }
+    return rawPatch;
   };
 
   const curPatch = mergePatch(activeGesture, activeGestureBeat);

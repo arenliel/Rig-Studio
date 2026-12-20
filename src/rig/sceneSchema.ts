@@ -1,11 +1,19 @@
 import {
+  auditStandardArmIntents,
   describeArmRuleShort,
   getAvailableAnglesFromCapabilities,
+  getArmPoseIntentLabel,
+  detectArmPoseIntent,
   resolveArmEffectiveRule,
   resolveBodyPosesForRig,
 } from './armResolver';
 import { HEAD_ANGLE_LABELS } from './defaultProfiles';
 import { buildMorphologyGuidanceForAi } from './morphologySemantics';
+import {
+  getRigReferenceProportions,
+  summarizeTurnCoefficientsForAi,
+  type RigReferenceProportions,
+} from './rigSuggestions';
 import {
   resolveMatchingRestMouthForChart,
   type CameraMotionMode,
@@ -288,6 +296,9 @@ export interface AiSceneContextPackage {
   fps: 12 | 24;
   rules: string[];
   morphologyGuidance: ReturnType<typeof buildMorphologyGuidanceForAi>;
+  rigDimensions: RigReferenceProportions;
+  standardArmIntents: ReturnType<typeof auditStandardArmIntents>;
+  turnCoefficientsSummary: ReturnType<typeof summarizeTurnCoefficientsForAi>;
   rigCapabilities: {
     rigMode: 'aren_legacy' | 'flexible_standard';
     availableViews: Array<{ id: HeadAngle; label: string }>;
@@ -307,6 +318,8 @@ export interface AiSceneContextPackage {
       isCustomCombination?: boolean;
       matchAngle?: string;
       availableViews?: HeadAngle[];
+      intent?: string;
+      intentLabel?: string;
     }>;
     armPosesLeft: Array<{
       id: string;
@@ -317,6 +330,8 @@ export interface AiSceneContextPackage {
       isCustomCombination?: boolean;
       matchAngle?: string;
       availableViews?: HeadAngle[];
+      intent?: string;
+      intentLabel?: string;
     }>;
     hasSplitArmsRight: boolean;
     hasSplitArmsLeft: boolean;
@@ -456,16 +471,45 @@ export function buildAiContextPackage(
     }
   }
 
-  const sanitizeArmPose = (a: RigCapabilities['armPosesRight'][number]) => ({
-    id: a.id,
-    label: a.label,
-    pass: a.pass,
-    isSplit: Boolean(a.isSplit),
-    isExtra: Boolean(a.isExtra),
-    ...(a.id.startsWith('custom_arm:') ? { isCustomCombination: true } : {}),
-    ...(a.matchAngle ? { matchAngle: a.matchAngle } : {}),
-    ...(a.availableViews ? { availableViews: a.availableViews } : {}),
-  });
+  if (armCfg?.forearmTransformsByView) {
+    for (const [v, map] of Object.entries(armCfg.forearmTransformsByView)) {
+      if (!map) continue;
+      for (const [key, link] of Object.entries(map)) {
+        if (!link) continue;
+        const xform =
+          link.offsetX || link.offsetY || link.rotDeg || (link.scaleX && link.scaleX !== 1) || (link.scaleY && link.scaleY !== 1)
+            ? `Δ(${link.offsetX ?? 0},${link.offsetY ?? 0}) ${link.rotDeg ?? 0}° esc(${Math.round((link.scaleX ?? 1) * 100)}%,${Math.round((link.scaleY ?? 1) * 100)}%)`
+            : 'neutro';
+        armDepthRulesSummary.push({
+          scope: `vista:${v}:transform`,
+          target: key,
+          rule: `Ajuste hijo Forearm (${xform})`,
+        });
+      }
+    }
+  }
+
+  const refView = availableViews[0]?.id || 'q3';
+  const rigDimensions = getRigReferenceProportions(bundle, refView);
+  const standardArmIntents = auditStandardArmIntents(caps);
+  const turnCoefficientsSummary = summarizeTurnCoefficientsForAi();
+
+  const sanitizeArmPose = (a: RigCapabilities['armPosesRight'][number]) => {
+    const intent = detectArmPoseIntent(a);
+    const intentLabel = getArmPoseIntentLabel(a, bundle.rigDefinition);
+    return {
+      id: a.id,
+      label: a.label,
+      pass: a.pass,
+      isSplit: Boolean(a.isSplit),
+      isExtra: Boolean(a.isExtra),
+      ...(a.id.startsWith('custom_arm:') ? { isCustomCombination: true } : {}),
+      ...(a.matchAngle ? { matchAngle: a.matchAngle } : {}),
+      ...(a.availableViews ? { availableViews: a.availableViews } : {}),
+      ...(intent ? { intent } : {}),
+      ...(intentLabel ? { intentLabel } : {}),
+    };
+  };
 
   return {
     schemaVersion: SCENE_SCHEMA_VERSION,
@@ -485,10 +529,14 @@ export function buildAiContextPackage(
       'Respeta la convención Over/Under (profundidad respecto al torso) frente a Near/Far (perspectiva respecto a cámara). Solo usa handR/handL como override cuando existan manos en handsRight/handsLeft (si están vacíos, asume manos pegadas al Forearm).',
       'El rig hereda capas desde Shared/ y soporta tripletes dinámicos [Color, Shadow, Line] (C/S/L) y overrides por vista (View-*). No pidas duplicar capas en otras vistas si ya están en Shared/.',
       'Nunca inventes IDs no soportados dentro de viewBeats o gestureBeats. Si una vista, gesto o recurso faltante mejoraría la escena, repórtalo dentro del array suggestions.',
+      'Respeta las proporciones reales (rigDimensions), los límites relativos de giro (turnCoefficientsSummary) y las intenciones estándar de brazo (standardArmIntents). Si falta una intención estándar de brazo en algún lado, no inventes IDs: elige una pose existente o repórtalo en suggestions.',
       'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
       'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
     ],
     morphologyGuidance: buildMorphologyGuidanceForAi(caps),
+    rigDimensions,
+    standardArmIntents,
+    turnCoefficientsSummary,
     rigCapabilities: {
       rigMode: bundle.rigDefinition.rigMode,
       availableViews,

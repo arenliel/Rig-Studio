@@ -317,6 +317,8 @@ export interface RigLayerAsset {
   isMirroredX?: boolean;
 }
 
+export type StandardArmIntent = 'rest' | 'palm' | 'point' | 'waist';
+
 export interface DiscoveredArmPose {
   id: string;
   side: 'Left' | 'Right';
@@ -330,6 +332,10 @@ export interface DiscoveredArmPose {
   matchAngle?: string;
   /** Views where this exact arm pose actually exists (undefined = shared across all views). */
   availableViews?: CharacterView[];
+  /** Standard semantic arm intent ('rest' | 'palm' | 'point' | 'waist') detected or edited by the user. */
+  intent?: StandardArmIntent;
+  /** Editable display label for the pose's intent (defaults to ARM_INTENT_LABELS[intent]). */
+  intentLabel?: string;
 }
 
 export type CustomSlotParent =
@@ -546,6 +552,8 @@ export interface RigDefinition {
   customArmCombinations?: CustomArmCombination[];
   /** Elenco de poses corporales base configurado en Estudio */
   bodyPoses?: BodyPosePreset[];
+  /** Etiquetas e intenciones estándar editables por pose de brazo (clave: `${side}:${poseId}`) */
+  armPoseIntents?: Record<string, { intent?: StandardArmIntent; label?: string }>;
 }
 
 export interface DiscoveredUpperArm {

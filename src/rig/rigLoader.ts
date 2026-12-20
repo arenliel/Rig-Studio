@@ -1,3 +1,8 @@
+import {
+  ARM_INTENT_LABELS,
+  detectArmPoseIntent,
+  getArmPoseRuleKey,
+} from './armResolver';
 import { HEAD_ANGLE_LABELS, RIG_CONSTANTS } from './defaultProfiles';
 import {
   detectViewsFromRawLayers,
@@ -1645,8 +1650,20 @@ export function buildRigBundleFromRaw(
     handsLeft,
     rigDefinition.customArmCombinations || []
   );
-  const armPosesRight = discoveredRight.poses;
-  const armPosesLeft = discoveredLeft.poses;
+  const hydrateArmPoseIntents = (poses: DiscoveredArmPose[]): DiscoveredArmPose[] =>
+    poses.map((p) => {
+      const override = rigDefinition.armPoseIntents?.[getArmPoseRuleKey(p.side, p.id)];
+      const intent = override?.intent ?? detectArmPoseIntent(p);
+      const intentLabel =
+        override?.label?.trim() || (intent ? ARM_INTENT_LABELS[intent] : undefined);
+      return {
+        ...p,
+        ...(intent ? { intent } : {}),
+        ...(intentLabel ? { intentLabel } : {}),
+      };
+    });
+  const armPosesRight = hydrateArmPoseIntents(discoveredRight.poses);
+  const armPosesLeft = hydrateArmPoseIntents(discoveredLeft.poses);
   const availableUpperArmsRight = discoveredRight.upperArms;
   const availableUpperArmsLeft = discoveredLeft.upperArms;
   const effectiveSplitArmsRight = hasSplitArmsRight || armPosesRight.some((p) => Boolean(p.isSplit));

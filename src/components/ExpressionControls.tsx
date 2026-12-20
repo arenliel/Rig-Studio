@@ -1,17 +1,23 @@
-import { BookmarkPlus, ExternalLink } from 'lucide-react';
+import { BookmarkPlus, ExternalLink, Lock, Unlock } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
+  ARM_INTENT_LABELS,
+  auditStandardArmIntents,
   BODY_POSE_CATEGORY_LABEL,
   bodyPoseToExpressionPatch,
   describeArmRuleShort,
+  detectArmPoseIntent,
   filterArmPosesForView,
   formatArmPoseLabelClean,
   getArmPerspectiveRole,
+  getArmPoseIntentLabel,
+  getArmPoseRuleKey,
   isSplitArmPose,
   resolveArmEffectiveRule,
   resolveBodyPoseForView,
   resolveBodyPosesForRig,
   resolveSplitArmPoseId,
+  STANDARD_ARM_INTENTS,
 } from '../rig/armResolver';
 import { formatMouthLabel, HEAD_ANGLE_LABELS, RIG_CONSTANTS } from '../rig/defaultProfiles';
 import {
@@ -36,6 +42,7 @@ import type {
   PupilChoice,
   ReactionFlag,
   RigAssetBundle,
+  StandardArmIntent,
   TearLevel,
 } from '../types/rig';
 
@@ -48,6 +55,12 @@ interface ExpressionControlsProps {
   onApplyPreset: (patch: Partial<ExpressionState>) => void;
   onSaveToLibrary: (item: GestureAction) => void;
   onSaveBodyPose?: (pose: BodyPosePreset) => void;
+  onUpdateArmIntent?: (
+    side: 'Right' | 'Left',
+    poseId: string,
+    intent: StandardArmIntent | undefined,
+    label?: string
+  ) => void;
   onOpenShowcase: () => void;
   onRandomize: () => void;
   onResetExpression: () => void;
@@ -70,6 +83,7 @@ export function ExpressionControls({
   onApplyPreset,
   onSaveToLibrary,
   onSaveBodyPose,
+  onUpdateArmIntent,
   onOpenShowcase,
   onRandomize,
   onResetExpression,
@@ -91,6 +105,7 @@ export function ExpressionControls({
   const [bodyPoseHint, setBodyPoseHint] = useState('');
   const [bodyPoseSavedMsg, setBodyPoseSavedMsg] = useState<string | null>(null);
   const [selectedBodyPoseId, setSelectedBodyPoseId] = useState<string>('pose_idle_neutral');
+  const [browsUnlocked, setBrowsUnlocked] = useState(false);
 
   const activeCategories = useMemo(() => {
     const present = new Set(expressionLibrary.map((g) => g.category));
@@ -138,8 +153,16 @@ export function ExpressionControls({
   const roleR = getArmPerspectiveRole(expr.ang, 'Right');
   const roleL = getArmPerspectiveRole(expr.ang, 'Left');
 
+  const formatArmOptionWithIntent = (a: (typeof caps.armPosesRight)[number]) => {
+    const clean = formatArmPoseLabelClean(a);
+    const intentLabel = getArmPoseIntentLabel(a, bundle.rigDefinition);
+    return intentLabel && !clean.toLowerCase().includes(intentLabel.toLowerCase())
+      ? `${clean} · [${intentLabel}]`
+      : clean;
+  };
+
   const formatArmOptionLabel = (a: (typeof caps.armPosesRight)[number]) =>
-    `${a.pass === 'Behind' ? 'Detrás (Under)' : 'Delante (Over)'} · ${formatArmPoseLabelClean(a)}`;
+    `${a.pass === 'Behind' ? 'Detrás (Under)' : 'Delante (Over)'} · ${formatArmOptionWithIntent(a)}`;
 
   const rightArmList = filterArmPosesForView(caps, 'Right', expr.ang);
   const leftArmList = filterArmPosesForView(caps, 'Left', expr.ang);
@@ -158,7 +181,7 @@ export function ExpressionControls({
     if (passFilter) {
       return list.map((a) => (
         <option key={a.id} value={a.id}>
-          {formatArmPoseLabelClean(a)}
+          {formatArmOptionWithIntent(a)}
         </option>
       ));
     }
@@ -170,7 +193,7 @@ export function ExpressionControls({
           <optgroup label="Detrás del torso (Under)">
             {underList.map((a) => (
               <option key={a.id} value={a.id}>
-                {formatArmPoseLabelClean(a)}
+                {formatArmOptionWithIntent(a)}
               </option>
             ))}
           </optgroup>
@@ -179,7 +202,7 @@ export function ExpressionControls({
           <optgroup label="Delante del torso (Over · Apoyo)">
             {overList.map((a) => (
               <option key={a.id} value={a.id}>
-                {formatArmPoseLabelClean(a)}
+                {formatArmOptionWithIntent(a)}
               </option>
             ))}
           </optgroup>
@@ -519,6 +542,63 @@ export function ExpressionControls({
                         {renderArmOptions(arm.list, arm.role.passFilter)}
                       </select>
                     </label>
+
+                    {onUpdateArmIntent && (() => {
+                      const activePose = (isRight ? caps.armPosesRight : caps.armPosesLeft).find(
+                        (a) => a.id === arm.code
+                      );
+                      if (!activePose) return null;
+                      const override =
+                        bundle.rigDefinition.armPoseIntents?.[getArmPoseRuleKey(arm.side, activePose.id)];
+                      const currentIntent = override?.intent ?? detectArmPoseIntent(activePose);
+                      const sideAudit = auditStandardArmIntents(caps).find((a) => a.side === arm.side);
+                      return (
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1.5 text-[10px]">
+                            <span className="text-slate-400 shrink-0">Intención:</span>
+                            <select
+                              value={currentIntent || ''}
+                              onChange={(e) => {
+                                const nextIntent = (e.target.value || undefined) as
+                                  | StandardArmIntent
+                                  | undefined;
+                                onUpdateArmIntent(arm.side, activePose.id, nextIntent, override?.label);
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                            >
+                              <option value="">Sin etiqueta</option>
+                              {STANDARD_ARM_INTENTS.map((i) => (
+                                <option key={i} value={i}>
+                                  {ARM_INTENT_LABELS[i]}
+                                </option>
+                              ))}
+                            </select>
+                            {currentIntent && (
+                              <input
+                                type="text"
+                                value={override?.label ?? ''}
+                                placeholder={ARM_INTENT_LABELS[currentIntent]}
+                                onChange={(e) =>
+                                  onUpdateArmIntent(
+                                    arm.side,
+                                    activePose.id,
+                                    currentIntent,
+                                    e.target.value
+                                  )
+                                }
+                                title="Etiqueta editable para esta intención en este personaje"
+                                className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                              />
+                            )}
+                          </div>
+                          {sideAudit && sideAudit.missing.length > 0 && (
+                            <div className="text-[10px] text-amber-300/80">
+                              Faltan estándar: {sideAudit.missing.map((m) => ARM_INTENT_LABELS[m]).join(', ')} (respaldo automático).
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     {(arm.hasSplit || arm.hands.length > 0) && (
                       <div className="p-2 rounded border border-slate-800 bg-[#0F172A]/60 space-y-2">
@@ -1288,44 +1368,160 @@ export function ExpressionControls({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-3">
-                <label className="space-y-1">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-400">Altura {expr.ang === 'profile' ? 'Perfil' : 'Der / Izq'}</span>
-                    <span className="font-mono tabular-nums text-slate-300">{expr.browRy}px</span>
+              {(() => {
+                const isAsymmetric = expr.browRy !== expr.browLy || expr.browRr !== expr.browLr;
+                const isProfile = expr.ang === 'profile';
+                const effectiveUnlocked = !isProfile && (browsUnlocked || isAsymmetric);
+
+                return (
+                  <div className="space-y-2">
+                    {!isProfile && (
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="text-slate-500">
+                          {effectiveUnlocked ? 'Cejas independientes (4 controles)' : 'Cejas vinculadas (simétricas)'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (effectiveUnlocked) {
+                              setBrowsUnlocked(false);
+                              onChange({ browLy: expr.browRy, browLr: expr.browRr });
+                            } else {
+                              setBrowsUnlocked(true);
+                            }
+                          }}
+                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border cursor-pointer transition-colors ${
+                            effectiveUnlocked
+                              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                              : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-slate-100'
+                          }`}
+                          title={
+                            effectiveUnlocked
+                              ? 'Vincular cejas (igualar izquierda con derecha)'
+                              : 'Separar cejas para controlar altura y ángulo por separado'
+                          }
+                        >
+                          {effectiveUnlocked ? (
+                            <>
+                              <Unlock className="w-3 h-3" />
+                              Separadas
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3 h-3" />
+                              Vinculadas
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+
+                    {effectiveUnlocked ? (
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">Altura Der</span>
+                            <span className="font-mono tabular-nums text-slate-300">{expr.browRy}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-16}
+                            max={16}
+                            step={1}
+                            value={expr.browRy}
+                            onChange={(e) => onChange({ browRy: parseFloat(e.target.value) })}
+                            className="studio-slider"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">Altura Izq</span>
+                            <span className="font-mono tabular-nums text-slate-300">{expr.browLy}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-16}
+                            max={16}
+                            step={1}
+                            value={expr.browLy}
+                            onChange={(e) => onChange({ browLy: parseFloat(e.target.value) })}
+                            className="studio-slider"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">Ángulo Der</span>
+                            <span className="font-mono tabular-nums text-slate-300">{expr.browRr}°</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-28}
+                            max={28}
+                            step={1}
+                            value={expr.browRr}
+                            onChange={(e) => onChange({ browRr: parseFloat(e.target.value) })}
+                            className="studio-slider"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">Ángulo Izq</span>
+                            <span className="font-mono tabular-nums text-slate-300">{expr.browLr}°</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-28}
+                            max={28}
+                            step={1}
+                            value={expr.browLr}
+                            onChange={(e) => onChange({ browLr: parseFloat(e.target.value) })}
+                            className="studio-slider"
+                          />
+                        </label>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-3">
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">Altura {isProfile ? 'Perfil' : 'Der / Izq'}</span>
+                            <span className="font-mono tabular-nums text-slate-300">{expr.browRy}px</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-16}
+                            max={16}
+                            step={1}
+                            value={expr.browRy}
+                            onChange={(e) => {
+                              const v = parseFloat(e.target.value);
+                              onChange({ browRy: v, browLy: v });
+                            }}
+                            className="studio-slider"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-slate-400">Ángulo {isProfile ? 'Perfil' : 'Der / Izq'}</span>
+                            <span className="font-mono tabular-nums text-slate-300">{expr.browRr}°</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-28}
+                            max={28}
+                            step={1}
+                            value={expr.browRr}
+                            onChange={(e) => {
+                              const v = parseFloat(e.target.value);
+                              onChange({ browRr: v, browLr: v });
+                            }}
+                            className="studio-slider"
+                          />
+                        </label>
+                      </div>
+                    )}
                   </div>
-                  <input
-                    type="range"
-                    min={-16}
-                    max={16}
-                    step={1}
-                    value={expr.browRy}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      onChange({ browRy: v, browLy: v });
-                    }}
-                    className="studio-slider"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-400">Ángulo {expr.ang === 'profile' ? 'Perfil' : 'Der / Izq'}</span>
-                    <span className="font-mono tabular-nums text-slate-300">{expr.browRr}°</span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-28}
-                    max={28}
-                    step={1}
-                    value={expr.browRr}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      onChange({ browRr: v, browLr: v });
-                    }}
-                    className="studio-slider"
-                  />
-                </label>
-              </div>
+                );
+              })()}
             </div>
           )}
 

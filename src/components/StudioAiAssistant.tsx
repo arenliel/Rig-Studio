@@ -12,9 +12,13 @@ import {
   Wand2,
 } from 'lucide-react';
 import {
+  auditStandardArmIntents,
+  detectArmPoseIntent,
+  getArmPoseIntentLabel,
   resolveArmPoseForIntent,
 } from '../rig/armResolver';
 import { HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
+import { getRigReferenceProportions } from '../rig/rigSuggestions';
 import {
   inferMouthChartForCategory,
   resolveAvailableMouthChart,
@@ -141,6 +145,8 @@ export function StudioAiAssistant({
       pass: p.pass,
       isSplit: Boolean(p.isSplit),
       isCustomCombination: p.id.startsWith('custom_arm:'),
+      intent: detectArmPoseIntent(p),
+      intentLabel: getArmPoseIntentLabel(p, bundle.rigDefinition),
       ...(p.availableViews ? { availableViews: p.availableViews } : {}),
     }));
     const allArmL = caps.armPosesLeft.map((p) => ({
@@ -149,6 +155,8 @@ export function StudioAiAssistant({
       pass: p.pass,
       isSplit: Boolean(p.isSplit),
       isCustomCombination: p.id.startsWith('custom_arm:'),
+      intent: detectArmPoseIntent(p),
+      intentLabel: getArmPoseIntentLabel(p, bundle.rigDefinition),
       ...(p.availableViews ? { availableViews: p.availableViews } : {}),
     }));
 
@@ -156,6 +164,8 @@ export function StudioAiAssistant({
       characterName: bundle.rigDefinition.name,
       currentView: expr.ang,
       currentViewLabel: HEAD_ANGLE_LABELS[expr.ang],
+      rigDimensions: getRigReferenceProportions(bundle, expr.ang),
+      standardArmIntents: auditStandardArmIntents(caps),
       eyeStates: caps.eyeStates,
       closedEyeStates: caps.closedEyeStates,
       browStates: caps.browStates,

@@ -15,34 +15,179 @@ import type {
 } from '../types/rig';
 
 /**
- * Computes real 2D animation & cylindrical rigging transforms based on actual
- * layer dimensions (width, height, center) in the active RigAssetBundle.
+ * Computes real 2D animation & cylindrical rigging transforms strictly relative to
+ * each layer's actual dimensions and the character's head/torso proportions.
  *
  * Core 2D Rigging Principles Applied:
- * 1. Cylinder Radius (R): Derived from Head-Base width (R = w / 2).
- * 2. Depth Z-Ratio: Features further forward on the cylinder (Nose, Middle-Lock, Face)
- *    travel further horizontally (dx = Z * sin(theta)); Back-Hair sits behind the pivot
- *    axis (negative Z) and moves in counter-direction (-X when face moves +X).
- * 3. Directional Edge-Pivoted Foreshortening: Large masses (Head-Base, Front-Hair,
- *    Near-Ear) shrink along X anchored on the silhouette edge toward the turn, while
- *    Back-Hair shrinks anchored on its outer fleeing edge.
- * 4. Far-Eye Projection: In 3/4 view the far eye starts compressed (~35 deg).
- *    Turning toward +1 opens it toward camera (widening W%); turning toward -1
- *    rotates it further toward profile (compressing W%).
+ * 1. Scale Invariance: All displacements are derived from head radius (R = headW / 2,
+ *    Rv = headH * 0.45), torso dimensions (torsoW, torsoH), and piece geometry — never
+ *    hardcoded pixel shifts or Aren-specific denominators.
+ * 2. Single Coefficient Table: TURN_ROLE_COEFFICIENTS centralizes all yaw/pitch/body
+ *    movement ratios per role so rigging stays coherent across proportions.
+ * 3. Cylinder Depth Z-Ratio: Features protruding forward (Nose, Middle-Lock, Face)
+ *    travel further horizontally; Back-Hair sits behind the pivot axis and shifts in
+ *    counter-direction.
+ * 4. Directional Edge-Pivoted Foreshortening & Far-Eye Projection.
  */
+
+export const TURN_ROLE_COEFFICIENTS = {
+  yaw: {
+    angleDegFront: 8.5,
+    angleDegQ3Plus: 13.5,
+    angleDegQ3Minus: 10.5,
+    backHairShiftZ: 0.28,
+    backHairWidthRatioMin: 0.8,
+    backHairWidthRatioMax: 1.25,
+    backHairCompressFactor: 1.15,
+    farEarFrontalFrac: 0.026,
+    farEarQ3ShiftZ: 0.34,
+    headBaseShiftZ: 0.22,
+    headBaseCompressFactor: 1.35,
+    frontHairShiftZ: 0.38,
+    frontHairCompressFactor: 0.85,
+    middleLockShiftZ: 0.88,
+    middleLockHeightRefRatio: 0.46,
+    middleLockFactorMin: 0.8,
+    middleLockFactorMax: 1.25,
+    middleLockCompressFactor: 1.1,
+    nearEarQ3PlusZ: 0.3,
+    nearEarQ3MinusZ: 0.62,
+    nearEarDefaultZ: 0.28,
+    nearEarCompressFactor: 1.65,
+    faceGroupShiftZ: 0.78,
+    faceGroupCompressFactor: 0.65,
+    noseShiftZ: 0.86,
+    noseTipOffsetFrac: 0.08,
+    farEyeFrontalShiftZ: 0.74,
+    farEyeQ3PlusZ: 0.66,
+    farEyeQ3MinusZ: 0.45,
+    nearEyeShiftZ: 0.78,
+    nearEyeCompressFactor: 0.7,
+    neckShiftFrac: 0.01,
+  },
+  pitch: {
+    angleDegFront: 11,
+    angleDegOther: 12,
+    headRadiusVFrac: 0.45,
+    backHairShiftZ: 0.25,
+    earShiftZ: 0.22,
+    earCompressFactor: 0.8,
+    headBaseShiftZ: 0.12,
+    hairShiftZ: 0.46,
+    noseShiftZ: 0.74,
+    faceGroupShiftZ: 0.62,
+    faceGroupCompressFactor: 1.4,
+    eyeBrowShiftZ: 0.56,
+    eyeBrowCompressFactor: 1.5,
+    neckShiftFrac: 0.026,
+  },
+  body: {
+    angleDeg: 7.5,
+    torsoShiftZ: 0.28,
+    torsoDyFracH: 0.0042,
+    torsoCompressFactor: 2.2,
+    torsoRotDeg: 2.4,
+    torsoShadowShiftZ: 0.95,
+    armShiftZ: 0.42,
+    armRecedeDyFracH: 0.0042,
+    armAdvanceDyFracH: -0.0021,
+    armRotDeg: 1.8,
+    legsShiftFracW: 0.015,
+    neckBodyShiftFracW: 0.02,
+    neckBodyDyFracH: 0.0021,
+    neckBodyRotDeg: 1.2,
+    shirtBackShiftFracW: 0.01,
+    cloakShiftFracW: 0.03,
+    cloakRotDeg: 1.5,
+  },
+  /** Safe validation bounds for AI-suggested or automated relative transforms. */
+  aiClampBounds: {
+    maxDxFracHeadW: 0.35,
+    maxDyFracHeadH: 0.3,
+    minScale: 0.65,
+    maxScale: 1.35,
+    maxRotationDeg: 18,
+  },
+} as const;
+
+export interface RigReferenceProportions {
+  view: HeadAngle;
+  canvasWidth: number;
+  canvasHeight: number;
+  headW: number;
+  headH: number;
+  headAspect: number;
+  /** Horizontal cylinder radius (headW * 0.5) */
+  R: number;
+  /** Vertical cylinder radius (headH * 0.45) */
+  Rv: number;
+  torsoW: number;
+  torsoH: number;
+  torsoAspect: number;
+  torsoR: number;
+  headToCanvasHeightRatio: number;
+  torsoToHeadHeightRatio: number;
+  hasMeasuredHead: boolean;
+  hasMeasuredTorso: boolean;
+}
+
+export interface PieceBoundsRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface RelativeTransformClampResult {
+  transform: Pick<LayerKeyTransform, 'dx' | 'dy' | 'scaleX' | 'scaleY' | 'rotation'>;
+  relative: {
+    dxFracHeadW: number;
+    dyFracHeadH: number;
+    dxFracPieceW: number;
+    dyFracPieceH: number;
+    scaleX: number;
+    scaleY: number;
+    rotation: number;
+  };
+  clampedFields: Array<'dx' | 'dy' | 'scaleX' | 'scaleY' | 'rotation'>;
+}
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-function getBoundsOrFallback(
+function round4(n: number): number {
+  return Math.round(n * 10000) / 10000;
+}
+
+function getViewPrefix(ang: HeadAngle): string {
+  return ang === 'fr'
+    ? 'Frt'
+    : ang === 'profile'
+      ? 'Prof'
+      : ang === 'back34'
+        ? 'Back34'
+        : ang === 'back0'
+          ? 'Back0'
+          : 'Aren';
+}
+
+function getBoundsOrProportionalFallback(
   bundle: RigAssetBundle,
   path: string,
   fallbackW: number,
   fallbackH: number
-) {
+): PieceBoundsRect {
   const n = bundle.nodes[path];
-  return n ? { w: n.w, h: n.h, x: n.x, y: n.y } : { w: fallbackW, h: fallbackH, x: 500, y: 300 };
+  if (n && n.w > 0 && n.h > 0) {
+    return { w: n.w, h: n.h, x: n.x, y: n.y };
+  }
+  return {
+    w: fallbackW,
+    h: fallbackH,
+    x: bundle.canvasWidth * 0.5 - fallbackW * 0.5,
+    y: bundle.canvasHeight * 0.25,
+  };
 }
 
 function getEyeBoundsOrFallback(
@@ -51,7 +196,7 @@ function getEyeBoundsOrFallback(
   side: 'Right' | 'Left',
   fallbackW: number,
   fallbackH: number
-) {
+): PieceBoundsRect {
   const candidates = [
     `${pfx}/Face/Eyes/Open/${side}/Base`,
     `${pfx}/Face/Eyes/Open/${side}`,
@@ -61,18 +206,159 @@ function getEyeBoundsOrFallback(
   }
   for (const c of candidates) {
     const n = bundle.nodes[c];
-    if (n) return { w: n.w, h: n.h, x: n.x, y: n.y };
+    if (n && n.w > 0 && n.h > 0) return { w: n.w, h: n.h, x: n.x, y: n.y };
   }
   const anyEye = Object.values(bundle.nodes).find(
     (n) =>
       n.path.startsWith(`${pfx}/Face/Eyes/`) &&
       (n.path.includes(`/${side}/`) || n.path.endsWith(`/${side}`)) &&
       !n.path.endsWith('__Shadow') &&
-      !n.path.endsWith('__Line')
+      !n.path.endsWith('__Line') &&
+      n.w > 0 &&
+      n.h > 0
   );
   return anyEye
     ? { w: anyEye.w, h: anyEye.h, x: anyEye.x, y: anyEye.y }
-    : { w: fallbackW, h: fallbackH, x: 500, y: 300 };
+    : {
+        w: fallbackW,
+        h: fallbackH,
+        x: bundle.canvasWidth * 0.5 - fallbackW * 0.5,
+        y: bundle.canvasHeight * 0.28,
+      };
+}
+
+/**
+ * Returns real measured proportions of head, torso, and canvas for any character size
+ * or aspect ratio. All fallbacks are proportional to canvas dimensions.
+ */
+export function getRigReferenceProportions(
+  bundle: RigAssetBundle,
+  ang: HeadAngle = 'q3'
+): RigReferenceProportions {
+  const pfx = getViewPrefix(ang);
+  const cw = Math.max(1, bundle.canvasWidth);
+  const ch = Math.max(1, bundle.canvasHeight);
+
+  const headNode =
+    bundle.nodes[`${pfx}/Head-Base`] ||
+    bundle.nodes['Aren/Head-Base'] ||
+    bundle.nodes['Frt/Head-Base'];
+  const torsoNode =
+    bundle.nodes[`${pfx}/Body/Torso/Base`] ||
+    bundle.nodes['Body/Torso/Base'];
+
+  const fallbackHeadW = ang === 'fr' ? cw * 0.187 : cw * 0.243;
+  const fallbackHeadH = ch * 0.2;
+  const headW = headNode && headNode.w > 0 ? headNode.w : fallbackHeadW;
+  const headH = headNode && headNode.h > 0 ? headNode.h : fallbackHeadH;
+
+  const fallbackTorsoW = cw * 0.308;
+  const fallbackTorsoH = ch * 0.37;
+  const torsoW = torsoNode && torsoNode.w > 0 ? torsoNode.w : fallbackTorsoW;
+  const torsoH = torsoNode && torsoNode.h > 0 ? torsoNode.h : fallbackTorsoH;
+
+  return {
+    view: ang,
+    canvasWidth: cw,
+    canvasHeight: ch,
+    headW: round2(headW),
+    headH: round2(headH),
+    headAspect: round4(headW / Math.max(1, headH)),
+    R: Math.max(1, headW * 0.5),
+    Rv: Math.max(1, headH * TURN_ROLE_COEFFICIENTS.pitch.headRadiusVFrac),
+    torsoW: round2(torsoW),
+    torsoH: round2(torsoH),
+    torsoAspect: round4(torsoW / Math.max(1, torsoH)),
+    torsoR: Math.max(1, torsoW * 0.5),
+    headToCanvasHeightRatio: round4(headH / ch),
+    torsoToHeadHeightRatio: round4(torsoH / Math.max(1, headH)),
+    hasMeasuredHead: Boolean(headNode && headNode.w > 0 && headNode.h > 0),
+    hasMeasuredTorso: Boolean(torsoNode && torsoNode.w > 0 && torsoNode.h > 0),
+  };
+}
+
+/**
+ * Validates and clamps any automated/AI-suggested transform relative to actual piece
+ * and head proportions, returning both clamped pixel values and relative fractions.
+ */
+export function clampRelativeTransformToPiece(
+  delta: Partial<Pick<LayerKeyTransform, 'dx' | 'dy' | 'scaleX' | 'scaleY' | 'rotation'>>,
+  pieceBounds: Pick<PieceBoundsRect, 'w' | 'h'>,
+  refDims: Pick<RigReferenceProportions, 'headW' | 'headH'>
+): RelativeTransformClampResult {
+  const bounds = TURN_ROLE_COEFFICIENTS.aiClampBounds;
+  const maxDx = Math.max(1, refDims.headW * bounds.maxDxFracHeadW);
+  const maxDy = Math.max(1, refDims.headH * bounds.maxDyFracHeadH);
+  const clampedFields: Array<'dx' | 'dy' | 'scaleX' | 'scaleY' | 'rotation'> = [];
+
+  const clampAxis = (
+    raw: number | undefined,
+    min: number,
+    max: number,
+    def: number,
+    field: 'dx' | 'dy' | 'scaleX' | 'scaleY' | 'rotation'
+  ) => {
+    const val = typeof raw === 'number' && Number.isFinite(raw) ? raw : def;
+    const clamped = Math.max(min, Math.min(max, val));
+    if (Math.abs(clamped - val) > 1e-6) clampedFields.push(field);
+    return round2(clamped);
+  };
+
+  const dx = clampAxis(delta.dx, -maxDx, maxDx, 0, 'dx');
+  const dy = clampAxis(delta.dy, -maxDy, maxDy, 0, 'dy');
+  const scaleX = clampAxis(delta.scaleX, bounds.minScale, bounds.maxScale, 1, 'scaleX');
+  const scaleY = clampAxis(delta.scaleY, bounds.minScale, bounds.maxScale, 1, 'scaleY');
+  const rotation = clampAxis(
+    delta.rotation,
+    -bounds.maxRotationDeg,
+    bounds.maxRotationDeg,
+    0,
+    'rotation'
+  );
+
+  return {
+    transform: { dx, dy, scaleX, scaleY, rotation },
+    relative: {
+      dxFracHeadW: round4(dx / Math.max(1, refDims.headW)),
+      dyFracHeadH: round4(dy / Math.max(1, refDims.headH)),
+      dxFracPieceW: round4(dx / Math.max(1, pieceBounds.w)),
+      dyFracPieceH: round4(dy / Math.max(1, pieceBounds.h)),
+      scaleX,
+      scaleY,
+      rotation,
+    },
+    clampedFields,
+  };
+}
+
+/**
+ * Concise summary of relative turn rules for AI context packages so Scenes/Studio AI
+ * stay synchronized with rig proportions and scale-invariant constraints.
+ */
+export function summarizeTurnCoefficientsForAi() {
+  return {
+    units: 'relative_to_head_and_torso_dimensions',
+    yawShiftZByRole: {
+      backHair: -TURN_ROLE_COEFFICIENTS.yaw.backHairShiftZ,
+      headBase: TURN_ROLE_COEFFICIENTS.yaw.headBaseShiftZ,
+      frontHair: TURN_ROLE_COEFFICIENTS.yaw.frontHairShiftZ,
+      middleLock: TURN_ROLE_COEFFICIENTS.yaw.middleLockShiftZ,
+      faceGroup: TURN_ROLE_COEFFICIENTS.yaw.faceGroupShiftZ,
+      nose: TURN_ROLE_COEFFICIENTS.yaw.noseShiftZ,
+      nearEye: TURN_ROLE_COEFFICIENTS.yaw.nearEyeShiftZ,
+      farEye: TURN_ROLE_COEFFICIENTS.yaw.farEyeQ3PlusZ,
+    },
+    pitchShiftZByRole: {
+      backHair: -TURN_ROLE_COEFFICIENTS.pitch.backHairShiftZ,
+      ears: -TURN_ROLE_COEFFICIENTS.pitch.earShiftZ,
+      headBase: TURN_ROLE_COEFFICIENTS.pitch.headBaseShiftZ,
+      hair: TURN_ROLE_COEFFICIENTS.pitch.hairShiftZ,
+      faceGroup: TURN_ROLE_COEFFICIENTS.pitch.faceGroupShiftZ,
+      nose: TURN_ROLE_COEFFICIENTS.pitch.noseShiftZ,
+      eyesAndBrows: TURN_ROLE_COEFFICIENTS.pitch.eyeBrowShiftZ,
+    },
+    aiClampBounds: { ...TURN_ROLE_COEFFICIENTS.aiClampBounds },
+  };
 }
 
 export interface SuggestHeadOptions {
@@ -95,48 +381,64 @@ export function suggestHeadLayerTransform(
       note: 'Pose neutra (0): posición base de descanso entre −1 y +1.',
     };
   }
-  const pfx =
-    ang === 'fr'
-      ? 'Frt'
-      : ang === 'profile'
-        ? 'Prof'
-        : ang === 'back34'
-          ? 'Back34'
-          : ang === 'back0'
-            ? 'Back0'
-            : 'Aren';
+  const pfx = getViewPrefix(ang);
   const sign = extreme === 'plus1' ? 1 : -1;
+  const props = getRigReferenceProportions(bundle, ang);
+  const headBox = getBoundsOrProportionalFallback(bundle, `${pfx}/Head-Base`, props.headW, props.headH);
+  const backHairBox = getBoundsOrProportionalFallback(
+    bundle,
+    `${pfx}/Back-Hair`,
+    headBox.w * 1.2,
+    headBox.h * 1.35
+  );
+  const frontHairBox = getBoundsOrProportionalFallback(
+    bundle,
+    `${pfx}/Front-Hair`,
+    headBox.w * 1.11,
+    headBox.h * 0.69
+  );
+  const midLockBox = getBoundsOrProportionalFallback(
+    bundle,
+    `${pfx}/Middle-Lock`,
+    headBox.w * 0.27,
+    headBox.h * TURN_ROLE_COEFFICIENTS.yaw.middleLockHeightRefRatio
+  );
+  const noseBox = getBoundsOrProportionalFallback(
+    bundle,
+    `${pfx}/Face/Nose`,
+    headBox.w * 0.14,
+    headBox.h * 0.14
+  );
+  const farEyeBox = getEyeBoundsOrFallback(bundle, pfx, 'Right', headBox.w * 0.13, headBox.h * 0.17);
+  const nearEyeBox = getEyeBoundsOrFallback(bundle, pfx, 'Left', headBox.w * 0.17, headBox.h * 0.17);
 
-  const headBox = getBoundsOrFallback(bundle, `${pfx}/Head-Base`, ang === 'fr' ? 238 : 310, 254);
-  const backHairBox = getBoundsOrFallback(bundle, `${pfx}/Back-Hair`, 371, 342);
-  const frontHairBox = getBoundsOrFallback(bundle, `${pfx}/Front-Hair`, 345, 175);
-  const midLockBox = getBoundsOrFallback(bundle, `${pfx}/Middle-Lock`, 84, 117);
-  const noseBox = getBoundsOrFallback(bundle, `${pfx}/Face/Nose`, 44, 36);
-  const farEyeBox = getEyeBoundsOrFallback(bundle, pfx, 'Right', 41, 44);
-  const nearEyeBox = getEyeBoundsOrFallback(bundle, pfx, 'Left', 54, 44);
-
-  // Cylinder radius from actual Head-Base width
-  const R = Math.max(80, headBox.w * 0.5);
+  // Strict scale-invariant cylinder radii from actual Head-Base size
+  const R = Math.max(1, headBox.w * 0.5);
+  const Rv = Math.max(1, headBox.h * TURN_ROLE_COEFFICIENTS.pitch.headRadiusVFrac);
+  const cYaw = TURN_ROLE_COEFFICIENTS.yaw;
+  const cPitch = TURN_ROLE_COEFFICIENTS.pitch;
 
   if (axis === 'yaw') {
-    // Angle delta: 3/4 uses ~13 deg toward front (+1) or ~11 deg toward profile (-1);
-    // Front uses symmetrical ~8 deg turn
-    const thetaDeg = ang === 'fr' ? 8.5 : extreme === 'plus1' ? 13.5 : 10.5;
+    const thetaDeg =
+      ang === 'fr'
+        ? cYaw.angleDegFront
+        : extreme === 'plus1'
+          ? cYaw.angleDegQ3Plus
+          : cYaw.angleDegQ3Minus;
     const rad = (thetaDeg * Math.PI) / 180;
     const sinT = Math.sin(rad);
     const cosT = Math.cos(rad);
 
-    // Base parallax amplitude scaled by cylinder radius
-    const parallaxScale = R / 155; // 1.0 at Aren's 310px 3/4 head
-
     switch (slot) {
       case 'backHair': {
-        // Moves opposite to face turn; wider back hair has stronger silhouette counter-shift
-        const widthFactor = Math.min(1.25, Math.max(0.8, backHairBox.w / 360));
-        const dx = round2(-sign * 0.28 * R * sinT * widthFactor);
-        // Shrinks anchored on the outer edge toward which it shifts
+        const widthRatioToHead = backHairBox.w / Math.max(1, headBox.w * 1.16);
+        const widthFactor = Math.min(
+          cYaw.backHairWidthRatioMax,
+          Math.max(cYaw.backHairWidthRatioMin, widthRatioToHead)
+        );
+        const dx = round2(-sign * cYaw.backHairShiftZ * R * sinT * widthFactor);
         const pivot9: Pivot9 = dx <= 0 ? 'middle-right' : 'middle-left';
-        const scaleX = round2(1 - (1 - cosT) * 1.15);
+        const scaleX = round2(1 - (1 - cosT) * cYaw.backHairCompressFactor);
         return {
           dx,
           dy: 0,
@@ -146,7 +448,7 @@ export function suggestHeadLayerTransform(
           pivot9,
           curve: 'smoothstep',
           midRatio: 0.5,
-          note: `Contramovimiento proporcional al radio craneal (R=${Math.round(R)}px); encoge desde su borde exterior de fuga.`,
+          note: `Contramovimiento relativo al radio craneal (R=${Math.round(R)}px, ancho/cabeza=${round2(backHairBox.w / Math.max(1, headBox.w))}); encoge desde su borde exterior de fuga.`,
         };
       }
 
@@ -154,7 +456,7 @@ export function suggestHeadLayerTransform(
         if (ang === 'fr') {
           const isTurnTowardThisEar = sign < 0;
           return {
-            dx: round2(-sign * 4 * parallaxScale),
+            dx: round2(-sign * cYaw.farEarFrontalFrac * R),
             dy: 0,
             scaleX: isTurnTowardThisEar ? 0.88 : 0.94,
             scaleY: 1,
@@ -162,10 +464,10 @@ export function suggestHeadLayerTransform(
             pivot9: 'middle-right',
             curve: 'smoothstep',
             midRatio: 0.5,
-            note: 'Oreja derecha proyectada alrededor del borde lateral del cráneo.',
+            note: 'Oreja derecha proyectada proporcionalmente alrededor del borde lateral del cráneo.',
           };
         }
-        const dx = round2(-sign * 0.34 * R * sinT);
+        const dx = round2(-sign * cYaw.farEarQ3ShiftZ * R * sinT);
         const scaleX = extreme === 'plus1' ? 1.05 : 0.8;
         return {
           dx,
@@ -184,8 +486,8 @@ export function suggestHeadLayerTransform(
       }
 
       case 'headBase': {
-        const dx = round2(sign * 0.22 * R * sinT);
-        const scaleX = round2(1 - (1 - cosT) * 1.35);
+        const dx = round2(sign * cYaw.headBaseShiftZ * R * sinT);
+        const scaleX = round2(1 - (1 - cosT) * cYaw.headBaseCompressFactor);
         const pivot9: Pivot9 =
           ang === 'q3'
             ? extreme === 'plus1'
@@ -203,15 +505,14 @@ export function suggestHeadLayerTransform(
           pivot9,
           curve: 'smoothstep',
           midRatio: 0.5,
-          note: `Desplazamiento sutil (${dx}px) con compresión cilíndrica (${round2(scaleX * 100)}%) desde el borde de giro.`,
+          note: `Desplazamiento proporcional (${dx}px, ${round2((dx / Math.max(1, headBox.w)) * 100)}% del ancho craneal) con compresión cilíndrica (${round2(scaleX * 100)}%).`,
         };
       }
 
       case 'frontHair': {
-        // Large frontal volume: moves forward along cylinder, compresses from turn-direction edge; arc rotation optional
-        const dx = round2(sign * 0.38 * R * sinT);
-        const hairAspect = frontHairBox.w / Math.max(80, frontHairBox.h);
-        const scaleX = round2(1 - (1 - cosT) * 0.85);
+        const dx = round2(sign * cYaw.frontHairShiftZ * R * sinT);
+        const hairAspect = frontHairBox.w / Math.max(1, frontHairBox.h);
+        const scaleX = round2(1 - (1 - cosT) * cYaw.frontHairCompressFactor);
         const rotation = options.includeHairArcRotation
           ? round2(sign * Math.min(3.5, 1.4 * hairAspect))
           : 0;
@@ -227,16 +528,20 @@ export function suggestHeadLayerTransform(
           curve: 'smoothstep',
           midRatio: 0.5,
           note: options.includeHairArcRotation
-            ? `Cabello frontal (${frontHairBox.w}px): pivote fijo en borde de giro y rotación de arco (${rotation}°).`
-            : `Cabello frontal (${frontHairBox.w}px): pivote fijo en borde de giro sin rotación automática.`,
+            ? `Cabello frontal (relación=${round2(hairAspect)}): pivote fijo en borde de giro y rotación de arco (${rotation}°).`
+            : `Cabello frontal (relación=${round2(hairAspect)}): pivote fijo en borde de giro sin rotación automática.`,
         };
       }
 
       case 'middleLock': {
-        // Protruding central lock: highest hair parallax, subtle tip compression; arc rotation optional
-        const lockFactor = Math.min(1.15, Math.max(0.85, midLockBox.h / 115));
-        const dx = round2(sign * 0.88 * R * sinT * lockFactor);
-        const scaleX = round2(1 - (1 - cosT) * 1.1);
+        const lockHeightRatio =
+          midLockBox.h / Math.max(1, headBox.h * cYaw.middleLockHeightRefRatio);
+        const lockFactor = Math.min(
+          cYaw.middleLockFactorMax,
+          Math.max(cYaw.middleLockFactorMin, lockHeightRatio)
+        );
+        const dx = round2(sign * cYaw.middleLockShiftZ * R * sinT * lockFactor);
+        const scaleX = round2(1 - (1 - cosT) * cYaw.middleLockCompressFactor);
         const rotation = options.includeHairArcRotation ? round2(sign * 1.3) : 0;
         const pivot9: Pivot9 =
           ang === 'q3' ? 'middle-left' : sign > 0 ? 'middle-left' : 'middle-right';
@@ -249,13 +554,19 @@ export function suggestHeadLayerTransform(
           pivot9,
           curve: 'smoothstep',
           midRatio: 0.5,
-          note: 'Mechón frontal saliente: mayor paralaje horizontal para marcar la línea central del rostro.',
+          note: 'Mechón frontal saliente: paralaje proporcional a su altura respecto a la cabeza.',
         };
       }
 
       case 'nearEar': {
-        const dx = round2(sign * (ang === 'q3' ? (extreme === 'plus1' ? 0.3 : 0.62) : 0.28) * R * sinT);
-        const scaleX = round2(1 - (1 - cosT) * 1.65);
+        const zFactor =
+          ang === 'q3'
+            ? extreme === 'plus1'
+              ? cYaw.nearEarQ3PlusZ
+              : cYaw.nearEarQ3MinusZ
+            : cYaw.nearEarDefaultZ;
+        const dx = round2(sign * zFactor * R * sinT);
+        const scaleX = round2(1 - (1 - cosT) * cYaw.nearEarCompressFactor);
         const pivot9: Pivot9 =
           ang === 'q3'
             ? extreme === 'plus1'
@@ -278,8 +589,8 @@ export function suggestHeadLayerTransform(
       }
 
       case 'faceGroup': {
-        const dx = round2(sign * 0.78 * R * sinT);
-        const scaleX = round2(1 - (1 - cosT) * 0.65);
+        const dx = round2(sign * cYaw.faceGroupShiftZ * R * sinT);
+        const scaleX = round2(1 - (1 - cosT) * cYaw.faceGroupCompressFactor);
         const pivot9: Pivot9 = sign > 0 ? 'middle-left' : 'middle-right';
         return {
           dx,
@@ -310,9 +621,8 @@ export function suggestHeadLayerTransform(
         };
 
       case 'nose': {
-        // Nose protrudes furthest in Z: slightly larger displacement than faceGroup
-        const noseOffset = Math.max(1, noseBox.w * 0.08);
-        const dx = round2(sign * (0.86 * R * sinT + noseOffset));
+        const noseOffset = noseBox.w * cYaw.noseTipOffsetFrac;
+        const dx = round2(sign * (cYaw.noseShiftZ * R * sinT + noseOffset));
         const scaleX = ang === 'q3' && extreme === 'minus1' ? 1.04 : 1;
         return {
           dx,
@@ -323,13 +633,13 @@ export function suggestHeadLayerTransform(
           pivot9: ang === 'q3' && extreme === 'minus1' ? 'middle-right' : 'middle-center',
           curve: 'smoothstep',
           midRatio: 0.5,
-          note: 'Nariz con mayor radio Z: supera el recorrido del plano facial para acentuar el volumen.',
+          note: 'Nariz con mayor radio Z: supera el recorrido del plano facial en proporción al ancho nasal.',
         };
       }
 
       case 'farEye': {
         if (ang === 'fr') {
-          const dx = round2(sign * 0.74 * R * sinT);
+          const dx = round2(sign * cYaw.farEyeFrontalShiftZ * R * sinT);
           const compressing = sign < 0;
           return {
             dx,
@@ -343,9 +653,13 @@ export function suggestHeadLayerTransform(
             note: 'Escorzo simétrico del ojo derecho según dirección del giro frontal.',
           };
         }
-        // In 3/4, far eye starts compressed relative to near eye (ratio ~ nearEye.w / farEye.w)
-        const baseRatio = Math.min(1.32, Math.max(1.12, nearEyeBox.w / Math.max(24, farEyeBox.w)));
-        const dx = round2(sign * (extreme === 'plus1' ? 0.66 : 0.45) * R * sinT);
+        const baseRatio = Math.min(
+          1.32,
+          Math.max(1.12, nearEyeBox.w / Math.max(1, farEyeBox.w))
+        );
+        const dx = round2(
+          sign * (extreme === 'plus1' ? cYaw.farEyeQ3PlusZ : cYaw.farEyeQ3MinusZ) * R * sinT
+        );
         const scaleX =
           extreme === 'plus1'
             ? round2(Math.min(1.25, 1 + (baseRatio - 1) * 0.68))
@@ -362,15 +676,19 @@ export function suggestHeadLayerTransform(
           midRatio: 0.5,
           note:
             extreme === 'plus1'
-              ? `Ensancha (${round2(scaleX * 100)}%) proporcionalmente a su compresión inicial (${farEyeBox.w}px vs ${nearEyeBox.w}px) al mirar hacia el frente.`
+              ? `Ensancha (${round2(scaleX * 100)}%) proporcionalmente a la relación ocular (${round2(baseRatio)}×).`
               : 'Se comprime al girar hacia perfil manteniendo el borde externo como ancla.',
         };
       }
 
       case 'nearEye': {
-        const dx = round2(sign * 0.78 * R * sinT);
+        const dx = round2(sign * cYaw.nearEyeShiftZ * R * sinT);
         const scaleX =
-          ang === 'fr' ? (sign > 0 ? 0.87 : 1.03) : round2(1 - (1 - cosT) * 0.7);
+          ang === 'fr'
+            ? sign > 0
+              ? 0.87
+              : 1.03
+            : round2(1 - (1 - cosT) * cYaw.nearEyeCompressFactor);
         return {
           dx,
           dy: 0,
@@ -404,7 +722,7 @@ export function suggestHeadLayerTransform(
 
       case 'neck': {
         return {
-          dx: round2(sign * 1.5 * parallaxScale),
+          dx: round2(sign * cYaw.neckShiftFrac * R),
           dy: 0,
           scaleX: 1,
           scaleY: 1,
@@ -412,24 +730,24 @@ export function suggestHeadLayerTransform(
           pivot9: 'bottom-center',
           curve: 'linear',
           midRatio: 0.5,
-          note: 'Eje cervical estable con traslación mínima.',
+          note: 'Eje cervical estable con traslación proporcional mínima.',
         };
       }
     }
   }
 
   // Vertical Pitch (-1 = up, +1 = down)
-  const pitchRad = ((ang === 'fr' ? 11 : 12) * Math.PI) / 180;
+  const pitchRad =
+    ((ang === 'fr' ? cPitch.angleDegFront : cPitch.angleDegOther) * Math.PI) / 180;
   const sinP = Math.sin(pitchRad);
   const cosP = Math.cos(pitchRad);
-  const Rv = Math.max(80, headBox.h * 0.45);
   const up = extreme === 'minus1';
 
   switch (slot) {
     case 'backHair':
       return {
         dx: 0,
-        dy: round2(-sign * 0.25 * Rv * sinP),
+        dy: round2(-sign * cPitch.backHairShiftZ * Rv * sinP),
         scaleX: 1,
         scaleY: round2(cosP),
         rotation: 0,
@@ -442,9 +760,9 @@ export function suggestHeadLayerTransform(
     case 'nearEar':
       return {
         dx: 0,
-        dy: round2(-sign * 0.22 * Rv * sinP),
+        dy: round2(-sign * cPitch.earShiftZ * Rv * sinP),
         scaleX: 1,
-        scaleY: round2(1 - (1 - cosP) * 0.8),
+        scaleY: round2(1 - (1 - cosP) * cPitch.earCompressFactor),
         rotation: 0,
         pivot9: 'middle-center',
         curve: 'smoothstep',
@@ -454,7 +772,7 @@ export function suggestHeadLayerTransform(
     case 'headBase':
       return {
         dx: 0,
-        dy: round2(sign * 0.12 * Rv * sinP),
+        dy: round2(sign * cPitch.headBaseShiftZ * Rv * sinP),
         scaleX: 1,
         scaleY: round2(cosP),
         rotation: 0,
@@ -467,7 +785,7 @@ export function suggestHeadLayerTransform(
     case 'middleLock':
       return {
         dx: 0,
-        dy: round2(sign * 0.46 * Rv * sinP),
+        dy: round2(sign * cPitch.hairShiftZ * Rv * sinP),
         scaleX: 1,
         scaleY: up ? round2(cosP * 0.97) : 1.03,
         rotation: 0,
@@ -479,7 +797,7 @@ export function suggestHeadLayerTransform(
     case 'nose':
       return {
         dx: 0,
-        dy: round2(sign * 0.74 * Rv * sinP),
+        dy: round2(sign * cPitch.noseShiftZ * Rv * sinP),
         scaleX: 1,
         scaleY: up ? 0.95 : 1.04,
         rotation: 0,
@@ -491,9 +809,9 @@ export function suggestHeadLayerTransform(
     case 'faceGroup':
       return {
         dx: 0,
-        dy: round2(sign * 0.62 * Rv * sinP),
+        dy: round2(sign * cPitch.faceGroupShiftZ * Rv * sinP),
         scaleX: 1,
-        scaleY: round2(1 - (1 - cosP) * 1.4),
+        scaleY: round2(1 - (1 - cosP) * cPitch.faceGroupCompressFactor),
         rotation: 0,
         pivot9: up ? 'top-center' : 'bottom-center',
         curve: 'smoothstep',
@@ -506,9 +824,9 @@ export function suggestHeadLayerTransform(
     case 'nearBrow':
       return {
         dx: 0,
-        dy: round2(sign * 0.56 * Rv * sinP),
+        dy: round2(sign * cPitch.eyeBrowShiftZ * Rv * sinP),
         scaleX: 1,
-        scaleY: round2(1 - (1 - cosP) * 1.5),
+        scaleY: round2(1 - (1 - cosP) * cPitch.eyeBrowCompressFactor),
         rotation: 0,
         pivot9: up ? 'top-center' : 'bottom-center',
         curve: 'smoothstep',
@@ -518,14 +836,14 @@ export function suggestHeadLayerTransform(
     case 'neck':
       return {
         dx: 0,
-        dy: round2(sign * 3),
+        dy: round2(sign * cPitch.neckShiftFrac * Rv),
         scaleX: 1,
         scaleY: up ? 1.02 : 0.97,
         rotation: 0,
         pivot9: 'bottom-center',
         curve: 'linear',
         midRatio: 0.5,
-        note: 'Compresión o estiramiento sutil del cuello.',
+        note: 'Compresión o estiramiento sutil proporcional al tamaño craneal.',
       };
     default:
       return {
@@ -559,41 +877,30 @@ export function suggestBodyLayerTransform(
     };
   }
   const sign = extreme === 'plus1' ? 1 : -1;
-  const pfx =
-    ang === 'fr'
-      ? 'Frt'
-      : ang === 'profile'
-        ? 'Prof'
-        : ang === 'back34'
-          ? 'Back34'
-          : ang === 'back0'
-            ? 'Back0'
-            : 'Aren';
-  const torsoNode = bundle.nodes[`${pfx}/Body/Torso/Base`] || bundle.nodes['Body/Torso/Base'];
-  const torsoBox = torsoNode
-    ? { w: torsoNode.w, h: torsoNode.h, x: torsoNode.x, y: torsoNode.y }
-    : getBoundsOrFallback(bundle, 'Body/Torso/Base', 392, 471);
-  const torsoR = torsoBox.w * 0.5;
-  const rad = (7.5 * Math.PI) / 180;
+  const props = getRigReferenceProportions(bundle, ang);
+  const torsoR = props.torsoR;
+  const torsoH = Math.max(1, props.torsoH);
+  const cBody = TURN_ROLE_COEFFICIENTS.body;
+  const rad = (cBody.angleDeg * Math.PI) / 180;
   const sinT = Math.sin(rad);
   const cosT = Math.cos(rad);
 
   switch (slot) {
     case 'torso':
       return {
-        dx: round2(sign * 0.28 * torsoR * sinT),
-        dy: 2,
-        scaleX: round2(1 - (1 - cosT) * 2.2),
+        dx: round2(sign * cBody.torsoShiftZ * torsoR * sinT),
+        dy: round2(cBody.torsoDyFracH * torsoH),
+        scaleX: round2(1 - (1 - cosT) * cBody.torsoCompressFactor),
         scaleY: 1,
-        rotation: round2(sign * 2.4),
+        rotation: round2(sign * cBody.torsoRotDeg),
         pivot9: 'bottom-center',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Torso rota desde la cintura con leve compresión lateral de hombros.',
+        note: 'Torso rota desde la cintura con leve compresión lateral proporcional a los hombros.',
       };
     case 'torsoShadow':
       return {
-        dx: round2(sign * 0.95 * torsoR * sinT),
+        dx: round2(sign * cBody.torsoShadowShiftZ * torsoR * sinT),
         dy: 0,
         scaleX: 1,
         scaleY: 1,
@@ -606,11 +913,11 @@ export function suggestBodyLayerTransform(
     case 'armRight': {
       const recedes = sign > 0 ? false : true;
       return {
-        dx: round2(-sign * 0.42 * torsoR * sinT),
-        dy: recedes ? 2 : -1,
+        dx: round2(-sign * cBody.armShiftZ * torsoR * sinT),
+        dy: round2((recedes ? cBody.armRecedeDyFracH : cBody.armAdvanceDyFracH) * torsoH),
         scaleX: recedes ? 0.93 : 1.02,
         scaleY: 1,
-        rotation: round2(-sign * 1.8),
+        rotation: round2(-sign * cBody.armRotDeg),
         pivot9: 'top-right',
         curve: 'smoothstep',
         midRatio: 0.5,
@@ -620,11 +927,11 @@ export function suggestBodyLayerTransform(
     case 'armLeft': {
       const recedes = sign > 0 ? true : false;
       return {
-        dx: round2(sign * 0.42 * torsoR * sinT),
-        dy: recedes ? 2 : -1,
+        dx: round2(sign * cBody.armShiftZ * torsoR * sinT),
+        dy: round2((recedes ? cBody.armRecedeDyFracH : cBody.armAdvanceDyFracH) * torsoH),
         scaleX: recedes ? 0.93 : 1.02,
         scaleY: 1,
-        rotation: round2(sign * 1.8),
+        rotation: round2(sign * cBody.armRotDeg),
         pivot9: 'top-left',
         curve: 'smoothstep',
         midRatio: 0.5,
@@ -633,7 +940,7 @@ export function suggestBodyLayerTransform(
     }
     case 'legs':
       return {
-        dx: round2(sign * 3),
+        dx: round2(sign * cBody.legsShiftFracW * torsoR),
         dy: 0,
         scaleX: 0.98,
         scaleY: 1,
@@ -641,15 +948,15 @@ export function suggestBodyLayerTransform(
         pivot9: 'top-center',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Estabilidad de cadera con leve traslado de peso.',
+        note: 'Estabilidad de cadera con traslado de peso proporcional al torso.',
       };
     case 'neckBody':
       return {
-        dx: round2(sign * 4),
-        dy: 1,
+        dx: round2(sign * cBody.neckBodyShiftFracW * torsoR),
+        dy: round2(cBody.neckBodyDyFracH * torsoH),
         scaleX: 0.98,
         scaleY: 1,
-        rotation: round2(sign * 1.2),
+        rotation: round2(sign * cBody.neckBodyRotDeg),
         pivot9: 'bottom-center',
         curve: 'smoothstep',
         midRatio: 0.5,
@@ -657,7 +964,7 @@ export function suggestBodyLayerTransform(
       };
     case 'shirtBack':
       return {
-        dx: round2(sign * 2),
+        dx: round2(sign * cBody.shirtBackShiftFracW * torsoR),
         dy: 0,
         scaleX: 1,
         scaleY: 1,
@@ -669,15 +976,15 @@ export function suggestBodyLayerTransform(
       };
     case 'cloak':
       return {
-        dx: round2(-sign * 6),
+        dx: round2(-sign * cBody.cloakShiftFracW * torsoR),
         dy: 0,
         scaleX: 1,
         scaleY: 1,
-        rotation: round2(-sign * 1.5),
+        rotation: round2(-sign * cBody.cloakRotDeg),
         pivot9: 'top-center',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Capa/chaqueta trasera reacciona en leve contramovimiento al giro del torso.',
+        note: 'Capa/chaqueta trasera reacciona en leve contramovimiento proporcional al giro del torso.',
       };
   }
 }

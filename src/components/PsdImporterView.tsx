@@ -27,7 +27,12 @@ import {
   LayerPickerModal,
   type LayerPickerFilterHint,
 } from './LayerPickerModal';
-import { getAvailableAnglesFromCapabilities, resolveArmPoseForIntent } from '../rig/armResolver';
+import {
+  ARM_INTENT_LABELS,
+  auditStandardArmIntents,
+  getAvailableAnglesFromCapabilities,
+  resolveArmPoseForIntent,
+} from '../rig/armResolver';
 import { DEFAULT_EXPRESSION, HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
 import {
   autoDetectVariantFoldersByView,
@@ -469,13 +474,13 @@ export function PsdImporterView({
           : 'rest',
       armR:
         caps.armPosesRight.length > 0
-          ? resolveArmPoseForIntent(caps, 'Right', previewAng === 'fr' ? 'rest' : 'point')
+          ? resolveArmPoseForIntent(caps, 'Right', previewAng === 'fr' ? 'rest' : 'point', undefined, previewAng)
           : bundle.rigDefinition.rigMode === 'aren_legacy'
             ? 'B.rest'
             : '',
       armL:
         caps.armPosesLeft.length > 0
-          ? resolveArmPoseForIntent(caps, 'Left', previewAng === 'fr' ? 'rest' : 'palm')
+          ? resolveArmPoseForIntent(caps, 'Left', previewAng === 'fr' ? 'rest' : 'palm', undefined, previewAng)
           : bundle.rigDefinition.rigMode === 'aren_legacy'
             ? 'F.rest'
             : '',
@@ -1445,6 +1450,65 @@ export function PsdImporterView({
                       </div>
                     </div>
                   )}
+                </div>
+              );
+            })()}
+
+            {(() => {
+              const armAudits = auditStandardArmIntents(bundle.capabilities);
+              const anyMissing = armAudits.some((a) => a.missing.length > 0);
+              const anyArmPose =
+                bundle.capabilities.armPosesRight.length > 0 ||
+                bundle.capabilities.armPosesLeft.length > 0;
+              if (!anyArmPose) return null;
+              return (
+                <div className="pt-2.5 border-t border-slate-800 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-medium text-slate-200">
+                      Intenciones estándar de brazo
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      {anyMissing
+                        ? 'Opcional · los gestos usan respaldo automático'
+                        : 'Set completo detectado'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    {armAudits.map((audit) => (
+                      <div
+                        key={audit.side}
+                        className="px-2 py-1.5 rounded border border-slate-800 bg-[#0F172A]/80 space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-[10px] text-slate-400">
+                          <span className="font-medium text-slate-300">
+                            {audit.side === 'Right' ? 'Brazo Derecho' : 'Brazo Izquierdo'}
+                          </span>
+                          <span>
+                            {audit.present.length}/4 estándar
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {audit.present.map((intent) => (
+                            <span
+                              key={intent}
+                              className="px-1.5 py-0.5 rounded text-[10px] border border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                            >
+                              {ARM_INTENT_LABELS[intent]}
+                            </span>
+                          ))}
+                          {audit.missing.map((intent) => (
+                            <span
+                              key={intent}
+                              title={`Falta intención «${ARM_INTENT_LABELS[intent]}» (no bloqueante): si un gesto la pide, usará respaldo automático.`}
+                              className="px-1.5 py-0.5 rounded text-[10px] border border-amber-500/30 bg-amber-500/10 text-amber-200/90"
+                            >
+                              Falta: {ARM_INTENT_LABELS[intent]}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               );
             })()}

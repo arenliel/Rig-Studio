@@ -580,7 +580,8 @@ function applyNeckGlobal(
 function resolveArmLayerPaths(
   bundle: RigAssetBundle,
   side: 'Left' | 'Right',
-  code: string
+  code: string,
+  view?: HeadAngle
 ): {
   pass: 'Behind' | 'Front';
   paths: string[];
@@ -629,9 +630,9 @@ function resolveArmLayerPaths(
       Boolean(bundle.nodes[`Back0/${p}`])
   );
   if (!hasAnyNode && bundle.rigDefinition.rigMode !== 'aren_legacy') {
-    const fallbackId = resolveArmPoseId(bundle.capabilities, side, code);
+    const fallbackId = resolveArmPoseId(bundle.capabilities, side, code, view);
     if (fallbackId && fallbackId !== code) {
-      return resolveArmLayerPaths(bundle, side, fallbackId);
+      return resolveArmLayerPaths(bundle, side, fallbackId, view);
     }
   }
   return {
@@ -645,9 +646,10 @@ function computeArmGroupBounds(
   bundle: RigAssetBundle,
   pfx: string,
   side: 'Left' | 'Right',
-  poseCode: string
+  poseCode: string,
+  view?: HeadAngle
 ): LayerBounds {
-  const { paths } = resolveArmLayerPaths(bundle, side, poseCode);
+  const { paths } = resolveArmLayerPaths(bundle, side, poseCode, view);
   let minX = Infinity,
     minY = Infinity,
     maxX = -Infinity,
@@ -928,8 +930,8 @@ function drawRigScene(
     }
   };
 
-  const armRBounds = computeArmGroupBounds(bundle, pfx, 'Right', s.armR);
-  const armLBounds = computeArmGroupBounds(bundle, pfx, 'Left', s.armL);
+  const armRBounds = computeArmGroupBounds(bundle, pfx, 'Right', s.armR, s.ang);
+  const armLBounds = computeArmGroupBounds(bundle, pfx, 'Left', s.armL, s.ang);
   const backHairNode = bundle.nodes[`${pfx}/Back-Hair`];
   const farEarNode = bundle.nodes[`${pfx}/Right-Ear`];
   const headBaseNode = bundle.nodes[`${pfx}/Head-Base`];
@@ -1432,7 +1434,7 @@ function drawRigScene(
   // Body Behind Arms + Legs + Torso + Front Arms resolved through Parent-Child worldMatrix & ArmRigConfig
   const drawArmPass = (side: 'Left' | 'Right', pass: 'Behind' | 'Front') => {
     const code = side === 'Left' ? s.armL : s.armR;
-    const resolved = resolveArmLayerPaths(bundle, side, code);
+    const resolved = resolveArmLayerPaths(bundle, side, code, s.ang);
     const hasOwnBehind =
       resolved.pass === 'Behind' &&
       resolved.paths.some((p) => bundle.nodes[`${pfx}/${p}`]?.provenance === 'own');
@@ -1500,7 +1502,7 @@ function drawRigScene(
     const armT = side === 'Right' ? tArmR : tArmL;
 
     if (ov?.ghostPose && ov.ghostAlpha && ov.ghostAlpha > 0.01 && (drawUpperHere || drawNonSplitHere)) {
-      const ghostRes = resolveArmLayerPaths(bundle, side, ov.ghostPose);
+      const ghostRes = resolveArmLayerPaths(bundle, side, ov.ghostPose, s.ang);
       ctx.save();
       ctx.globalAlpha = ov.ghostAlpha;
       if (solvedArm) {
@@ -2733,7 +2735,7 @@ export function paintSlotCroppedPreview(
   if (slotId === 'armRight' || slotId === 'armLeft') {
     const side = slotId === 'armRight' ? 'Right' : 'Left';
     const code = side === 'Right' ? s.armR : s.armL;
-    const resolved = resolveArmLayerPaths(bundle, side, code);
+    const resolved = resolveArmLayerPaths(bundle, side, code, s.ang);
     if (resolved.isSplit) {
       const upperNode = getBodyNode(
         bundle,

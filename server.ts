@@ -440,7 +440,7 @@ function runFfmpeg(args: string[], timeoutMs = FFMPEG_TIMEOUT_MS): Promise<void>
   });
 }
 
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
 
 class EmptyGeminiOutputError extends Error {
   constructor() {
@@ -502,6 +502,16 @@ function sendGeminiError(res: Response, err: unknown): void {
   }
   if (rawMsg.includes('429') || rawMsg.includes('RESOURCE_EXHAUSTED')) {
     res.status(429).json({ error: 'Se alcanzó el límite temporal del servicio de IA. Intenta de nuevo en unos segundos.' });
+    return;
+  }
+  if (
+    rawMsg.includes('404') ||
+    rawMsg.includes('NOT_FOUND') ||
+    /model.*(not found|invalid|unsupported|does not exist|deprecated)/i.test(rawMsg)
+  ) {
+    res.status(400).json({
+      error: `El modelo de IA configurado ("${GEMINI_MODEL}") no está disponible o no es válido en tu cuenta. Revisa la variable de entorno GEMINI_MODEL.`,
+    });
     return;
   }
   res.status(500).json({ error: 'No se pudo completar la solicitud de IA en este momento.' });
