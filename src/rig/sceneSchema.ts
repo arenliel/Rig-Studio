@@ -15,6 +15,7 @@ import {
   type RigReferenceProportions,
 } from './rigSuggestions';
 import {
+  resolveEffectiveAnimatedGestures,
   resolveMatchingRestMouthForChart,
   type CameraMotionMode,
   type CameraZoomMode,
@@ -39,11 +40,13 @@ import {
   DEFAULT_ANIMATED_GESTURES,
   filterSupportedAnimatedGestures,
   getAnimatedGestureDurationSec,
+  isAnimatedGestureSupportedByRig,
 } from './animatedGestures';
 import type {
   AnimatedGesturePreset,
   AnimationCadenceTable,
   AnimationStyle,
+  BrowState,
   CameraViewId,
   EyeState,
   HeadAngle,
@@ -164,6 +167,34 @@ export function buildAiDirectionJsonSchema(
         'Optional left-eye shape override from rigCapabilities.eyeStates (match morphologyGuidance.eyeStates).',
     };
   }
+  if (caps.browStates.length > 0) {
+    overridesProps.browR = {
+      type: 'string',
+      enum: caps.browStates,
+      description: 'Optional right eyebrow shape override from rigCapabilities.browStates.',
+    };
+    overridesProps.browL = {
+      type: 'string',
+      enum: caps.browStates,
+      description: 'Optional left eyebrow shape override from rigCapabilities.browStates (can differ from browR for skepticism or raised single brow).',
+    };
+  }
+  overridesProps.browRy = {
+    type: 'number',
+    description: 'Optional right eyebrow vertical offset in px (-16 raise .. +16 lower).',
+  };
+  overridesProps.browLy = {
+    type: 'number',
+    description: 'Optional left eyebrow vertical offset in px (-16 raise .. +16 lower).',
+  };
+  overridesProps.browRr = {
+    type: 'number',
+    description: 'Optional right eyebrow tilt angle in degrees (-28 .. +28).',
+  };
+  overridesProps.browLr = {
+    type: 'number',
+    description: 'Optional left eyebrow tilt angle in degrees (-28 .. +28).',
+  };
   if (armRIds.length > 0) {
     overridesProps.armR = {
       type: 'string',
@@ -202,12 +233,12 @@ export function buildAiDirectionJsonSchema(
   overridesProps.headRoll = {
     type: 'number',
     description:
-      'Optional rigid lateral head tilt / Z-rotation (-1 left .. 0 neutral .. +1 right). Ideal for curious tilts in Frontal and natural nods in 3/4. Zero conflict with yaw/pitch.',
+      'Optional rigid lateral head tilt / Z-rotation (-1 character left .. 0 neutral .. +1 character right, mirrored with flipX). Ideal for curious tilts in Frontal and natural nods in 3/4. Zero conflict with yaw/pitch.',
   };
   overridesProps.bodyRoll = {
     type: 'number',
     description:
-      'Optional rigid lateral torso tilt / Z-rotation around the waist (-1 left .. 0 neutral .. +1 right). Legs stay strictly planted on the ground.',
+      'Optional rigid lateral torso tilt / Z-rotation around the waist (-1 character left .. 0 neutral .. +1 character right, mirrored with flipX). Legs stay strictly planted on the ground.',
   };
 
   return {
@@ -570,6 +601,7 @@ export function buildAiContextPackage(
     };
   };
 
+  const effectiveAnimated = resolveEffectiveAnimatedGestures(animatedGestures, scene);
   return {
     schemaVersion: SCENE_SCHEMA_VERSION,
     rigSource: bundle.sourceName,
@@ -582,7 +614,7 @@ export function buildAiContextPackage(
     armAngleLadder: buildArmAngleLadderSummary(caps),
     actionTimingTables: ACTION_TIMING_TABLES,
     animatedGesturesCatalog: filterSupportedAnimatedGestures(
-      animatedGestures,
+      effectiveAnimated,
       caps,
       bundle.nodes
     ).map((ag) => ({
@@ -599,7 +631,7 @@ export function buildAiContextPackage(
       'Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats controla actuación reutilizable independiente de la vista.',
       'Usa ÚNICAMENTE los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft), gestureCatalog y opcionalmente bodyPoseId de bodyPosesCatalog.',
       'Animación limitada: elige presets y cadencias opcionales por beat (gestureBeats[].cadence: 1=golpe, 2=gesto, 3=reposo) sin inventar fórmulas matemáticas ni curvas. Respeta animationStyle, channelCadence, bridgePoses y armAngleLadder (solo 45° cuando hasMid45Smear=true).',
-      'Coherencia y versatilidad morfológica de bocas y ojos: usa UN SOLO mouthChart y UN SOLO mood/restMouth coherente por cada gesto o beat. Interpreta los nombres NEUTROS/ANATÓMICOS usando morphologyGuidance (ej: Wide Open sirve para enojo, grito o sorpresa; Downward sirve para asco, conformidad/"ok", aburrimiento, indiferencia o tristeza; Teeth sirve para rabia contenida, tensión, incomodidad, esfuerzo o ironía; Lower Lifted para sonrisa/malicia/complicidad; Upper Closed para aburrimiento/indiferencia/calma/resignación; Thin Narrowed para shock helado/rabia fría; Tight Closed para grito/esfuerzo/cringe; Softly Closed para alivio/tristeza serena). Puedes usar overrides.{ eyeR, eyeL } con los IDs exactos de eyeStates.',
+      'Coherencia y versatilidad morfológica de bocas, ojos y cejas: usa UN SOLO mouthChart y UN SOLO mood/restMouth coherente por cada gesto o beat. Interpreta los nombres NEUTROS/ANATÓMICOS usando morphologyGuidance (ej: Wide Open sirve para enojo, grito o sorpresa; Downward sirve para asco, conformidad/"ok", aburrimiento, indiferencia o tristeza; Teeth sirve para rabia contenida, tensión, incomodidad, esfuerzo o ironía; Lower Lifted para sonrisa/malicia/complicidad; Upper Closed para aburrimiento/indiferencia/calma/resignación; Thin Narrowed para shock helado/rabia fría; Tight Closed para grito/esfuerzo/cringe; Softly Closed para alivio/tristeza serena). Puedes usar overrides.{ eyeR, eyeL } con eyeStates y overrides.{ browR, browL, browRy, browLy, browRr, browLr } (-16..16 px altura, -28..28° inclinación, incluso asimétricas para duda o sarcasmo).',
       'Lenguaje de cámara cinematográfico: además de framing (bust, face, head, full), alterna ocasionalmente planos cerrados (face), zoom-ins sutiles o punch-ins (zoomMode: slow_zoom_in | punch_in | slow_zoom_out, zoomAmount: 1.04..1.35) y cámara inquieta estilo documental/reality show (cameraMotion: static | handheld | handheld_intense) según la energía del diálogo. No abuses: los planos cerrados y zooms destacan mejor cuando se dosifican.',
       'Límites estrictos sobre brazos (armRigConfig): recibes en rigCapabilities.armPosesRight y rigCapabilities.armPosesLeft todas las combinaciones ya resueltas por el usuario (incluidas combinaciones personalizadas custom_arm:*). Elige únicamente entre esas combinaciones pre-resueltas (o bodyPoseId) según la vista actual (availableViews) y armDepthRulesSummary. NUNCA elijas el ángulo del brazo superior (Upper-Arm) por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso (pass Front vs Behind) ni muevas, rotes o escales el antebrazo (Forearm).',
       'Reglas deterministas de Estudio (solo lectura): (1) Over (Front) siempre dibuja delante del torso y Under (Behind) detrás; (2) cada Forearm hereda su vínculo 1:1 con Upper-Arm y orden de codo configurados en armRigConfig (armDepthRulesSummary); (3) en 3/4 (q3) el brazo cercano (Left) es Over y el lejano (Right) es Under (inverso en back34); en Frontal 0 (fr) la postura neutra inicia con ambos brazos Under.',
@@ -609,7 +641,7 @@ export function buildAiContextPackage(
       'Nunca inventes IDs no soportados dentro de viewBeats o gestureBeats. Si una vista, gesto o recurso faltante mejoraría la escena, repórtalo dentro del array suggestions.',
       'Respeta las proporciones reales (rigDimensions), los límites relativos de giro (turnCoefficientsSummary) y las intenciones estándar de brazo (standardArmIntents). Si falta una intención estándar de brazo en algún lado, no inventes IDs: elige una pose existente o repórtalo en suggestions.',
       'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
-      'Inclinación y ladeo lateral (overrides opcionales en gestureBeats): puedes usar headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 ladeo izq..+1 der, ideal para duda en Frontal o asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 ladeo izq..+1 der del torso alrededor de la cintura). Las piernas permanecen firmes y el motor aplica automáticamente la perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
+      'Inclinación y ladeo lateral (overrides opcionales en gestureBeats): puedes usar headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, espejado con flipX, ideal para duda en Frontal o asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura, espejado con flipX). Las piernas permanecen firmes y el motor aplica automáticamente la perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
       'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
     ],
     morphologyGuidance: buildMorphologyGuidanceForAi(caps),
@@ -720,10 +752,12 @@ export function validateSceneAgainstRig(
     viewBeats?: unknown;
     gestureBeats?: unknown;
     accents?: unknown;
+    sceneAnimatedGestures?: unknown;
   },
   bundle: RigAssetBundle,
   gestures: GestureAction[],
-  expectedDurationSec?: number
+  expectedDurationSec?: number,
+  animatedGestures: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES
 ): SceneValidationReport {
   const errors: SceneValidationIssue[] = [];
   const warnings: SceneValidationIssue[] = [];
@@ -762,6 +796,7 @@ export function validateSceneAgainstRig(
   const mouthSet = new Set<string>(caps.mouthCharts);
   const restMouthSet = new Set<string>(caps.restingMouths);
   const eyeSet = new Set<string>(caps.eyeStates);
+  const browSet = new Set<string>(caps.browStates);
   const armRSet = new Set(caps.armPosesRight.map((a) => a.id));
   const armLSet = new Set(caps.armPosesLeft.map((a) => a.id));
   const handRSet = new Set(caps.handsRight);
@@ -961,6 +996,41 @@ export function validateSceneAgainstRig(
             suggestion: `Usar "${caps.eyeStates[0] ?? 'Open'}".`,
           });
         }
+        if (ov.browR && browSet.size > 0 && !browSet.has(ov.browR)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_brow_r',
+            path: `${path}.overrides.browR`,
+            message: `Ceja derecha "${ov.browR}" no existe en este rig.`,
+            suggestion: `Usar "${caps.browStates[0] ?? 'Neutral'}".`,
+          });
+        }
+        if (ov.browL && browSet.size > 0 && !browSet.has(ov.browL)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_brow_l',
+            path: `${path}.overrides.browL`,
+            message: `Ceja izquierda "${ov.browL}" no existe en este rig.`,
+            suggestion: `Usar "${caps.browStates[0] ?? 'Neutral'}".`,
+          });
+        }
+        for (const [k, min, max] of [
+          ['browRy', -16, 16],
+          ['browLy', -16, 16],
+          ['browRr', -28, 28],
+          ['browLr', -28, 28],
+        ] as const) {
+          const val = ov[k];
+          if (val !== undefined && (typeof val !== 'number' || !Number.isFinite(val) || val < min || val > max)) {
+            warnings.push({
+              severity: 'warning',
+              code: 'brow_override_out_of_range',
+              path: `${path}.overrides.${k}`,
+              message: `El valor de ${k} (${String(val)}) debe estar entre ${min} y ${max}; se ajustará automáticamente.`,
+              suggestion: `Usar un número entre ${min} y ${max}.`,
+            });
+          }
+        }
         if (ov.armR && armRSet.size > 0 && !armRSet.has(ov.armR)) {
           warnings.push({
             severity: 'warning',
@@ -1023,6 +1093,15 @@ export function validateSceneAgainstRig(
     });
   }
 
+  const candidateSceneAnimated = Array.isArray(candidate.sceneAnimatedGestures)
+    ? (candidate.sceneAnimatedGestures as AnimatedGesturePreset[])
+    : [];
+  const effectiveAnimatedMap = new Map(
+    resolveEffectiveAnimatedGestures(animatedGestures, {
+      sceneAnimatedGestures: candidateSceneAnimated,
+    }).map((ag) => [ag.id, ag])
+  );
+
   if (Array.isArray(candidate.accents)) {
     candidate.accents.forEach((acRaw, i) => {
       const ac = acRaw as Partial<SceneAccentMarker>;
@@ -1041,6 +1120,35 @@ export function validateSceneAgainstRig(
           path: `accents[${i}].timeSec`,
           message: `Acento fuera de rango (${ac.timeSec}s).`,
         });
+      }
+      if (ac.kind === 'animated_gesture') {
+        if (!ac.gesturePresetId) {
+          warnings.push({
+            severity: 'warning',
+            code: 'missing_animated_gesture',
+            path: `accents[${i}].gesturePresetId`,
+            message: 'Acento de acción animada sin gesturePresetId.',
+          });
+        } else {
+          const preset = effectiveAnimatedMap.get(ac.gesturePresetId);
+          if (!preset) {
+            warnings.push({
+              severity: 'warning',
+              code: 'missing_animated_gesture',
+              path: `accents[${i}].gesturePresetId`,
+              message: `La acción animada "${ac.gesturePresetId}" no existe en el catálogo actual (puede faltar un gesto propio del proyecto).`,
+              suggestion: 'Importar el gesto propio en el taller o quitar el acento.',
+            });
+          } else if (!isAnimatedGestureSupportedByRig(preset, caps, bundle.nodes)) {
+            warnings.push({
+              severity: 'warning',
+              code: 'unsupported_animated_gesture',
+              path: `accents[${i}].gesturePresetId`,
+              message: `La acción animada "${preset.name}" requiere canales o piezas no disponibles en el rig activo.`,
+              suggestion: 'Reemplazar por una acción compatible o adaptar el rig.',
+            });
+          }
+        }
       }
     });
   }
@@ -1082,6 +1190,7 @@ export function normalizeDirectionForRig(
   const maxDur = Math.max(0.5, durationSec);
 
   const eyeSet = new Set<string>(caps.eyeStates);
+  const browSet = new Set<string>(caps.browStates);
   const safeViewBeats: ViewBeat[] = Array.isArray(raw.viewBeats)
     ? raw.viewBeats
         .filter((v) => v && typeof v.startSec === 'number' && typeof v.endSec === 'number')
@@ -1180,6 +1289,31 @@ export function normalizeDirectionForRig(
             } else if (ov.eyeL) {
               ov.eyeL = ov.eyeL as EyeState;
             }
+            if (ov.browR && browSet.size > 0 && !browSet.has(ov.browR)) {
+              delete ov.browR;
+            } else if (ov.browR) {
+              ov.browR = ov.browR as BrowState;
+            }
+            if (ov.browL && browSet.size > 0 && !browSet.has(ov.browL)) {
+              delete ov.browL;
+            } else if (ov.browL) {
+              ov.browL = ov.browL as BrowState;
+            }
+            for (const [bKey, min, max] of [
+              ['browRy', -16, 16],
+              ['browLy', -16, 16],
+              ['browRr', -28, 28],
+              ['browLr', -28, 28],
+            ] as const) {
+              const val = ov[bKey];
+              if (val !== undefined) {
+                if (typeof val === 'number' && Number.isFinite(val)) {
+                  ov[bKey] = Number(Math.max(min, Math.min(max, val)).toFixed(2));
+                } else {
+                  delete ov[bKey];
+                }
+              }
+            }
             // Task 7: La IA nunca mueve ni rota el antebrazo por su cuenta
             delete ov.forearmRotR;
             delete ov.forearmRotL;
@@ -1227,15 +1361,25 @@ export function normalizeDirectionForRig(
   const safeAccents: SceneAccentMarker[] = Array.isArray(raw.accents)
     ? raw.accents
         .filter((a) => a && typeof a.timeSec === 'number' && VALID_ACCENT_KINDS.includes(a.kind))
-        .map((a, i) => ({
-          id: typeof a.id === 'string' && a.id ? a.id : `ac_ai_${i}`,
-          timeSec: Math.max(0, Math.min(maxDur, Number(a.timeSec.toFixed(3)))),
-          kind: a.kind,
-          durationSec: Math.max(
-            0.08,
-            Math.min(0.6, typeof a.durationSec === 'number' ? a.durationSec : 0.16)
-          ),
-        }))
+        .map((a, i) => {
+          const isAnim = a.kind === 'animated_gesture';
+          const maxAccentDur = isAnim ? 15 : 0.6;
+          return {
+            id: typeof a.id === 'string' && a.id ? a.id : `ac_ai_${i}`,
+            timeSec: Math.max(0, Math.min(maxDur, Number(a.timeSec.toFixed(3)))),
+            kind: a.kind,
+            durationSec: Math.max(
+              0.08,
+              Math.min(maxAccentDur, typeof a.durationSec === 'number' ? a.durationSec : 0.16)
+            ),
+            ...(isAnim && typeof a.gesturePresetId === 'string' && a.gesturePresetId
+              ? { gesturePresetId: a.gesturePresetId }
+              : {}),
+            ...(isAnim && typeof a.repeatCount === 'number' && Number.isFinite(a.repeatCount)
+              ? { repeatCount: Math.max(1, Math.min(6, Math.round(a.repeatCount))) }
+              : {}),
+          };
+        })
     : [];
 
   const safeSuggestions: AiRigSuggestion[] = Array.isArray(raw.suggestions)

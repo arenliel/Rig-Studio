@@ -563,10 +563,22 @@ export interface ChannelCadenceConfig {
 export type AnimationCadenceTable = Record<AnimationChannelId, ChannelCadenceConfig>;
 
 export interface BridgePoseConfig {
-  /** auto deduces extreme turn (-1 unflipped, +1 flipped); custom overrides sign; off cuts directly */
+  /** auto deduces extreme turn (-1 unflipped, +1 flipped); custom overrides yaw/bodyTurn in -1..1; off cuts directly */
   mode: 'auto' | 'custom' | 'off';
-  yaw?: -1 | 1;
-  bodyTurn?: -1 | 1;
+  yaw?: number;
+  bodyTurn?: number;
+}
+
+export type TurnCalibrationGroupId = 'hair' | 'ears' | 'faceFeatures' | 'eyes';
+
+export interface TurnCalibrationProfile {
+  version: 1;
+  /** Multiplicador global de intensidad de giro de cabeza (0.4..1.6; 1.0 = base) */
+  globalIntensity: number;
+  /** Multiplicadores por grupo anatómico (0.4..1.6; 1.0 = base) */
+  groups: Record<TurnCalibrationGroupId, number>;
+  /** Nota breve opcional (por ej. justificación de una propuesta IA) */
+  rationale?: string;
 }
 
 export interface RigDefinition {
@@ -601,6 +613,8 @@ export interface RigDefinition {
   armPoseIntents?: Record<string, { intent?: StandardArmIntent; label?: string }>;
   /** Poses puente opcionales por par de vistas (ej. "q3->fr", "fr->q3") para animación limitada */
   bridgePoses?: Record<string, BridgePoseConfig>;
+  /** Calibración relativa de giro por personaje (global y por grupo anatómico) */
+  turnCalibrationProfile?: TurnCalibrationProfile;
   /** Máscara de recorte contra la silueta de headBase (por defecto faceHair: true, mole: false) */
   clipToHeadBase?: Partial<Record<'faceHair' | 'mole', boolean>>;
 }

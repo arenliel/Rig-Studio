@@ -122,6 +122,15 @@ export function ProjectImportModal({
                   </span>
                 </div>
 
+                <div className="px-3 py-2 flex items-center justify-between gap-4">
+                  <span className="text-slate-400">Acciones animadas propias</span>
+                  <span className="font-mono tabular-nums text-slate-200">
+                    {summary.customAnimatedGestureCount > 0
+                      ? `${summary.customAnimatedGestureCount} incluida${summary.customAnimatedGestureCount === 1 ? '' : 's'}`
+                      : 'Ninguna'}
+                  </span>
+                </div>
+
                 {(summary.hasBackgroundImage || summary.hasAudio) && (
                   <div className="px-3 py-2 flex items-center justify-between gap-4">
                     <span className="text-slate-400">Medios adjuntos</span>

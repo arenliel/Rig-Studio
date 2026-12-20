@@ -19,21 +19,24 @@ import {
   type DramaticContext,
 } from './morphologySemantics';
 import {
+  accumulateHairSecondaryEvents,
   BASE_SCENE_FPS,
   computeArmSmearOverride,
   computeChannelTimes,
   evaluateDiscreteBlinkState,
-  evaluateHairSecondaryEvent,
   evaluateSteppedBreathing,
   findIntermediateArmPose,
   normalizePhonemesForLimited,
   resolveBridgePoseForTransition,
   resolveChannelCadenceTable,
   resolveSceneAnimationStyle,
+  resolveViewTransitionTiming,
+  type HairSecondaryEventInput,
 } from './limitedAnimation';
 import {
   DEFAULT_ANIMATED_GESTURES,
   evaluateAnimatedGestureFrame,
+  getAnimatedGestureDurationSec,
   isAnimatedGestureSupportedByRig,
 } from './animatedGestures';
 import type {
@@ -418,6 +421,8 @@ export interface SceneProject {
   accents: SceneAccentMarker[];
   /** Scene-only gestures or local overrides of Master Library expressions (isolated to this scene). */
   sceneGestures?: GestureAction[];
+  /** Animated gestures specific to this scene (e.g. imported from .scene.json). */
+  sceneAnimatedGestures?: AnimatedGesturePreset[];
   /** Master Library expression IDs explicitly added to this scene's active cast. */
   pinnedCastIds?: string[];
   output?: SceneOutputConfig;
@@ -2516,6 +2521,94 @@ export function resolveEffectiveSceneGestures(
   return merged;
 }
 
+export function resolveEffectiveAnimatedGestures(
+  masterLibrary: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES,
+  scene?: Pick<SceneProject, 'sceneAnimatedGestures'> | null
+): AnimatedGesturePreset[] {
+  const baseList =
+    masterLibrary.length > 0 ? masterLibrary : [...DEFAULT_ANIMATED_GESTURES];
+  const sceneMap = new Map<string, AnimatedGesturePreset>();
+  for (const ag of scene?.sceneAnimatedGestures || []) {
+    sceneMap.set(ag.id, ag);
+  }
+  const merged = baseList.map((ag) => sceneMap.get(ag.id) ?? ag);
+  const baseIds = new Set(baseList.map((ag) => ag.id));
+  for (const ag of scene?.sceneAnimatedGestures || []) {
+    if (!baseIds.has(ag.id)) merged.push(ag);
+  }
+  return merged;
+}
+
+export function updateAnimatedGestureAccent(
+  accents: SceneAccentMarker[],
+  accentId: string,
+  patch: { timeSec?: number; repeatCount?: number },
+  maxDurationSec: number,
+  effectivePresets: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES
+): SceneAccentMarker[] {
+  return accents.map((ac) => {
+    if (ac.id !== accentId || ac.kind !== 'animated_gesture') return ac;
+    const nextTime =
+      typeof patch.timeSec === 'number' && Number.isFinite(patch.timeSec)
+        ? Number(Math.max(0, Math.min(maxDurationSec, patch.timeSec)).toFixed(3))
+        : ac.timeSec;
+    const nextReps =
+      typeof patch.repeatCount === 'number' && Number.isFinite(patch.repeatCount)
+        ? Math.max(1, Math.min(6, Math.round(patch.repeatCount)))
+        : ac.repeatCount ?? 1;
+    const preset = effectivePresets.find((p) => p.id === ac.gesturePresetId);
+    const nextDur =
+      preset && typeof patch.repeatCount === 'number'
+        ? Number(getAnimatedGestureDurationSec(preset, nextReps).toFixed(3))
+        : ac.durationSec;
+    return {
+      ...ac,
+      timeSec: nextTime,
+      repeatCount: nextReps,
+      durationSec: nextDur,
+    };
+  });
+}
+
+export interface AnimatedGestureSceneIssue {
+  accentId: string;
+  gesturePresetId: string;
+  reason: 'missing' | 'unsupported';
+  presetName?: string;
+  timeSec: number;
+}
+
+export function auditSceneAnimatedGestures(
+  scene: SceneProject,
+  capabilities: RigCapabilities | undefined,
+  animatedGestures: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES
+): AnimatedGestureSceneIssue[] {
+  const effective = resolveEffectiveAnimatedGestures(animatedGestures, scene);
+  const byId = new Map(effective.map((p) => [p.id, p]));
+  const issues: AnimatedGestureSceneIssue[] = [];
+  for (const ac of scene.accents || []) {
+    if (ac.kind !== 'animated_gesture' || !ac.gesturePresetId) continue;
+    const preset = byId.get(ac.gesturePresetId);
+    if (!preset) {
+      issues.push({
+        accentId: ac.id,
+        gesturePresetId: ac.gesturePresetId,
+        reason: 'missing',
+        timeSec: ac.timeSec,
+      });
+    } else if (!isAnimatedGestureSupportedByRig(preset, capabilities)) {
+      issues.push({
+        accentId: ac.id,
+        gesturePresetId: ac.gesturePresetId,
+        reason: 'unsupported',
+        presetName: preset.name,
+        timeSec: ac.timeSec,
+      });
+    }
+  }
+  return issues;
+}
+
 export interface SceneCastEntry {
   gesture: GestureAction;
   isSceneOverride: boolean;
@@ -3460,6 +3553,8 @@ export interface EvaluatedSceneFrame {
   activeWord: ParsedWord | null;
   activePhoneme: TimedPhoneme | null;
   transitionNote: string;
+  missingAnimatedGestureIds: string[];
+  unsupportedAnimatedGestureIds: string[];
 }
 
 function easeOutBackSubtle(t: number): number {
@@ -3487,7 +3582,24 @@ export function evaluateSceneFrame(
     : clampedRaw;
 
   // 1. Find Active View Beat & previous View Beat for entry transition dynamics
-  const vIdx = scene.viewBeats.findIndex((v) => tRef >= v.startSec && tRef < v.endSec);
+  // Keep continuous framing inside active non-cut transition windows so 1-frame phases (overshoot/lead/extreme) are never skipped on odd frames or 2s.
+  const vIdxQuant = scene.viewBeats.findIndex((v) => tRef >= v.startSec && tRef < v.endSec);
+  const vIdxCont = scene.viewBeats.findIndex((v) => clampedRaw >= v.startSec && clampedRaw < v.endSec);
+  let vIdx = vIdxQuant;
+  if (isLimited && vIdxCont > 0 && vIdxCont !== vIdxQuant) {
+    const candidateVb = scene.viewBeats[vIdxCont];
+    if (candidateVb && candidateVb.transition !== 'cut') {
+      const candidateTiming = resolveViewTransitionTiming(
+        candidateVb.transition,
+        candidateVb.transitionFrames
+      );
+      const candidateDur = Math.max(0.06, candidateTiming.totalFrames / BASE_SCENE_FPS);
+      const elCont = clampedRaw - candidateVb.startSec;
+      if (elCont >= 0 && elCont < candidateDur) {
+        vIdx = vIdxCont;
+      }
+    }
+  }
   const activeViewBeat =
     (vIdx >= 0 ? scene.viewBeats[vIdx] : scene.viewBeats[scene.viewBeats.length - 1]) ?? null;
   const prevViewBeat = vIdx > 0 ? scene.viewBeats[vIdx - 1] : null;
@@ -3506,6 +3618,15 @@ export function evaluateSceneFrame(
     cadenceTable,
     isLimited ? activeGestureBeat?.cadence : undefined
   );
+  const effectiveHeadCadence = isLimited
+    ? {
+        cadence: activeGestureBeat?.cadence ?? cadenceTable.cabeza.cadence,
+        phase: Math.min(
+          cadenceTable.cabeza.phase,
+          Math.max(0, (activeGestureBeat?.cadence ?? cadenceTable.cabeza.cadence) - 1)
+        ),
+      }
+    : { cadence: 1, phase: 0 };
   const t = isLimited ? channels.tCabeza : clampedRaw;
   const tBody = isLimited ? channels.tCuerpo : clampedRaw;
   const tHair = isLimited ? channels.tCabello : clampedRaw;
@@ -3610,16 +3731,12 @@ export function evaluateSceneFrame(
   let camShakeY = 0;
   let transitionNote = '';
 
-  // Track hair event impulses for 'limitada' mode (secondary action only on real events)
-  let hairEventAgeFrames = -1;
-  let hairEventImpulseYaw = 0;
-  let hairEventImpulseDy = 0;
+  // Track hair event impulses for 'limitada' mode (secondary action only on real events, accumulated with amplitude clamp)
+  const hairEvents: HairSecondaryEventInput[] = [];
   const pushHairEvent = (ageSec: number, impYaw: number, impDy: number) => {
     const ageF = Math.floor(ageSec * BASE_SCENE_FPS);
-    if (ageF >= 0 && (hairEventAgeFrames < 0 || ageF < hairEventAgeFrames)) {
-      hairEventAgeFrames = ageF;
-      hairEventImpulseYaw = impYaw;
-      hairEventImpulseDy = impDy;
+    if (ageF >= 0) {
+      hairEvents.push({ ageFrames: ageF, impulseYaw: impYaw, impulseDy: impDy });
     }
   };
 
@@ -3679,12 +3796,14 @@ export function evaluateSceneFrame(
   const framing: CameraViewId = activeViewBeat?.framing ?? 'bust';
 
   if (activeViewBeat && prevViewBeat && activeViewBeat.transition !== 'cut') {
-    const vElapsedRaw = Math.max(0, t - activeViewBeat.startSec);
-    const vFrames = Math.max(
-      isLimited && activeViewBeat.transition === 'smear_turn' ? 5 : 2,
-      Math.min(isLimited && activeViewBeat.transition === 'smear_turn' ? 8 : 12, activeViewBeat.transitionFrames || 6)
-    );
+    const limTiming = isLimited
+      ? resolveViewTransitionTiming(activeViewBeat.transition, activeViewBeat.transitionFrames)
+      : null;
+    const vFrames = limTiming
+      ? limTiming.totalFrames
+      : Math.max(2, Math.min(12, activeViewBeat.transitionFrames || 6));
     const vDur = Math.max(0.06, vFrames / BASE_SCENE_FPS);
+    const vElapsedRaw = Math.max(0, (isLimited ? clampedRaw : t) - activeViewBeat.startSec);
 
     if (vElapsedRaw < vDur) {
       const bridge = isLimited
@@ -3698,13 +3817,16 @@ export function evaluateSceneFrame(
           )
         : null;
 
-      if (isLimited) {
+      if (isLimited && limTiming) {
         const relF = Math.floor(vElapsedRaw * BASE_SCENE_FPS + 1e-6);
         const vHairElapsed = Math.max(0, tHair - activeViewBeat.startSec);
 
-        if (activeViewBeat.transition === 'anticipate_squash') {
-          // Table: anticipation (1-2f) -> bridge/extreme (1-2f) -> rebound (1-2f) -> hold
-          if (relF < 2) {
+        if (limTiming.transition === 'anticipate_squash') {
+          const { anticipation, extreme, rebound } = limTiming.phases;
+          const p1 = anticipation;
+          const p2 = p1 + extreme;
+          const p3 = p2 + rebound;
+          if (relF < p1) {
             ang = prevViewBeat.ang;
             flipX = prevViewBeat.flipX;
             if (scene.enableSquashStretch) {
@@ -3714,14 +3836,23 @@ export function evaluateSceneFrame(
             bodyDy += 5;
             yaw -= flipX ? -0.2 : 0.2;
             transitionNote = 'Anticipación (tabla)';
-          } else if (relF < 4 && bridge) {
-            ang = bridge.ang;
-            flipX = bridge.flipX;
-            yaw = bridge.yaw;
-            bodyTurn = bridge.bodyTurn;
-            pushHairEvent(vHairElapsed, bridge.flipX ? -0.35 : 0.35, 3);
-            transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
-          } else if (relF < Math.max(5, vFrames - 1)) {
+          } else if (relF < p2) {
+            if (bridge) {
+              ang = bridge.ang;
+              flipX = bridge.flipX;
+              yaw = bridge.yaw;
+              bodyTurn = bridge.bodyTurn;
+              pushHairEvent(vHairElapsed, bridge.flipX ? -0.35 : 0.35, 3);
+              transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
+            } else {
+              if (scene.enableSquashStretch) {
+                headSquashX = 1.07;
+                headSquashY = 0.93;
+              }
+              bodyDy += 2;
+              transitionNote = 'Extremo de vista';
+            }
+          } else if (relF < p3) {
             if (scene.enableSquashStretch) {
               headSquashX = 0.95;
               headSquashY = 1.06;
@@ -3732,26 +3863,39 @@ export function evaluateSceneFrame(
           } else {
             transitionNote = 'Hold asentado';
           }
-        } else if (activeViewBeat.transition === 'smear_turn') {
-          // Table (5-8f): anticipation (1f) -> bridge extreme (2f) -> overshoot (1f) -> settle (1-2f)
-          if (relF < 1) {
+        } else if (limTiming.transition === 'smear_turn') {
+          const { anticipation, bridgeOrSmear, overshoot } = limTiming.phases;
+          const p1 = anticipation;
+          const p2 = p1 + bridgeOrSmear;
+          const p3 = p2 + overshoot;
+          if (relF < p1) {
             ang = prevViewBeat.ang;
             flipX = prevViewBeat.flipX;
             yaw -= flipX ? -0.22 : 0.22;
             bodyTurn -= flipX ? -0.15 : 0.15;
             transitionNote = 'Anticipación giro';
-          } else if (relF < 3 && bridge) {
-            ang = bridge.ang;
-            flipX = bridge.flipX;
-            yaw = bridge.yaw;
-            bodyTurn = bridge.bodyTurn;
-            if (scene.enableSquashStretch) {
-              headSquashX = 1.1;
-              headSquashY = 0.92;
+          } else if (relF < p2) {
+            if (bridge) {
+              ang = bridge.ang;
+              flipX = bridge.flipX;
+              yaw = bridge.yaw;
+              bodyTurn = bridge.bodyTurn;
+              if (scene.enableSquashStretch) {
+                headSquashX = 1.1;
+                headSquashY = 0.92;
+              }
+              pushHairEvent(vHairElapsed, bridge.flipX ? -0.5 : 0.5, 4);
+              transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
+            } else {
+              if (scene.enableSquashStretch) {
+                headSquashX = 1.1;
+                headSquashY = 0.92;
+              }
+              yaw += flipX ? 0.35 : -0.35;
+              pushHairEvent(vHairElapsed, flipX ? -0.45 : 0.45, 3);
+              transitionNote = 'Smear giro';
             }
-            pushHairEvent(vHairElapsed, bridge.flipX ? -0.5 : 0.5, 4);
-            transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
-          } else if (relF < 4) {
+          } else if (relF < p3) {
             yaw += ang === 'fr' ? -0.24 : 0.24;
             bodyTurn += ang === 'fr' ? -0.14 : 0.14;
             if (scene.enableSquashStretch) {
@@ -3764,17 +3908,32 @@ export function evaluateSceneFrame(
             yaw += ang === 'fr' ? -0.08 : 0.08;
             transitionNote = 'Asentamiento giro';
           }
-        } else if (activeViewBeat.transition === 'soft_ease') {
-          if (relF < 2 && bridge) {
-            ang = bridge.ang;
-            flipX = bridge.flipX;
-            yaw = bridge.yaw;
-            bodyTurn = bridge.bodyTurn;
-            pushHairEvent(vHairElapsed, bridge.flipX ? -0.26 : 0.26, 2);
-            transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
-          } else if (relF < 4) {
-            yaw += ang === 'fr' ? 0.18 : -0.18;
-            bodyTurn += ang === 'fr' ? 0.1 : -0.1;
+        } else if (limTiming.transition === 'soft_ease') {
+          const { lead, bridge: bridgeFrames } = limTiming.phases;
+          const p1 = lead;
+          const p2 = p1 + bridgeFrames;
+          if (relF < p1) {
+            ang = prevViewBeat.ang;
+            flipX = prevViewBeat.flipX;
+            yaw -= flipX ? -0.14 : 0.14;
+            bodyTurn -= flipX ? -0.08 : 0.08;
+            transitionNote = 'Inicio suave (lead)';
+          } else if (relF < p2) {
+            if (bridge) {
+              ang = bridge.ang;
+              flipX = bridge.flipX;
+              yaw = bridge.yaw;
+              bodyTurn = bridge.bodyTurn;
+              pushHairEvent(vHairElapsed, bridge.flipX ? -0.26 : 0.26, 2);
+              transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
+            } else {
+              yaw += ang === 'fr' ? 0.24 : -0.24;
+              bodyTurn += ang === 'fr' ? 0.12 : -0.12;
+              transitionNote = 'Puente suave';
+            }
+          } else {
+            yaw += ang === 'fr' ? 0.16 : -0.16;
+            bodyTurn += ang === 'fr' ? 0.08 : -0.08;
             transitionNote = 'Asentamiento suave';
           }
         }
@@ -3835,11 +3994,7 @@ export function evaluateSceneFrame(
     bodyDy += breathLevel * 1.8;
     // Hair ONLY moves on real events with lag, settling in 2-3 discrete steps (hold otherwise)
     if (scene.enableHairLag) {
-      const ev = evaluateHairSecondaryEvent(
-        hairEventAgeFrames,
-        hairEventImpulseYaw,
-        hairEventImpulseDy
-      );
+      const ev = accumulateHairSecondaryEvents(hairEvents);
       hairX += ev.hairX;
       hairDy += ev.hairDy;
     }
@@ -3923,13 +4078,32 @@ export function evaluateSceneFrame(
   let animArmOverrideL: ArmMotionOverride | undefined;
   const isSpeakingNow = chosenLetter !== 'X';
 
+  const missingAnimatedGestureIds: string[] = [];
+  const unsupportedAnimatedGestureIds: string[] = [];
+  const effectiveAnimatedGestures = resolveEffectiveAnimatedGestures(animatedGestures, scene);
+
   // Pass 5a: evaluate animated_gesture markers first so we know if eyes/mouth are claimed
   for (const ac of scene.accents) {
     if (ac.kind !== 'animated_gesture' || !ac.gesturePresetId) continue;
-    const preset = animatedGestures.find((p) => p.id === ac.gesturePresetId);
-    if (!preset || !isAnimatedGestureSupportedByRig(preset, capabilities)) continue;
     const dt = t - ac.timeSec;
     if (dt < 0 || dt > ac.durationSec + 0.05) continue;
+    const preset = effectiveAnimatedGestures.find((p) => p.id === ac.gesturePresetId);
+    if (!preset) {
+      if (!missingAnimatedGestureIds.includes(ac.gesturePresetId)) {
+        missingAnimatedGestureIds.push(ac.gesturePresetId);
+      }
+      transitionNote =
+        transitionNote || `⚠ Acción no encontrada: ${ac.gesturePresetId}`;
+      continue;
+    }
+    if (!isAnimatedGestureSupportedByRig(preset, capabilities)) {
+      if (!unsupportedAnimatedGestureIds.includes(ac.gesturePresetId)) {
+        unsupportedAnimatedGestureIds.push(ac.gesturePresetId);
+      }
+      transitionNote =
+        transitionNote || `⚠ "${preset.name}" incompatible con este rig`;
+      continue;
+    }
 
     const agRes = evaluateAnimatedGestureFrame({
       preset,
@@ -3957,6 +4131,8 @@ export function evaluateSceneFrame(
       repeatCount: ac.repeatCount ?? preset.defaultRepeats ?? 1,
       view: ang,
       flipX,
+      cadenceConfig: effectiveHeadCadence,
+      clockPreQuantized: isLimited,
     });
     if (!agRes.active) continue;
 
@@ -4190,5 +4366,7 @@ export function evaluateSceneFrame(
     activeWord,
     activePhoneme,
     transitionNote,
+    missingAnimatedGestureIds,
+    unsupportedAnimatedGestureIds,
   };
 }

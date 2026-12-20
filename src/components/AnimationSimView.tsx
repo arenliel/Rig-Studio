@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Copy,
   Pause,
+  Pencil,
   Play,
   RotateCcw,
   Trash2,
@@ -583,6 +584,7 @@ export function AnimationSimView({
   const [preserveMoleSide, setPreserveMoleSide] = useState(true);
 
   const [animationStyle, setAnimationStyle] = useState<AnimationStyle>('limitada');
+  const [limitedCadence, setLimitedCadence] = useState<1 | 2 | 3>(2);
   const [previewMood, setPreviewMood] = useState<PreviewBaseMood>('neutral');
   const [view, setView] = useState<CameraViewId>('bust');
   const [previewAng, setPreviewAng] = useState<HeadAngle>(
@@ -594,6 +596,10 @@ export function AnimationSimView({
   const [loop, setLoop] = useState(true);
   const [frameFloat, setFrameFloat] = useState(0);
   const [draft, setDraft] = useState<AnimatedGesturePreset>(() => createEmptyGestureDraft());
+  const [creatorSubModeSignal, setCreatorSubModeSignal] = useState<{ mode: 'ai' | 'manual'; seq: number }>({
+    mode: 'ai',
+    seq: 0,
+  });
   const [notice, setNotice] = useState<string | null>(null);
 
   const allPresets = animatedGestures ?? DEFAULT_ANIMATED_GESTURES;
@@ -662,7 +668,10 @@ export function AnimationSimView({
   }, [playing, loop, totalFrames]);
 
   const currentFrame = Math.min(totalFrames - 1, Math.max(0, Math.floor(frameFloat)));
-  const currentTimeSec = currentFrame / BASE_SCENE_FPS;
+  const currentTimeSec =
+    animationStyle === 'fluida' && playing
+      ? frameFloat / BASE_SCENE_FPS
+      : currentFrame / BASE_SCENE_FPS;
 
   // Build simulated base expression (Neutral / Smile / Speaking lip-sync)
   const effectiveBaseExpr = useMemo<ExpressionState>(() => {
@@ -749,6 +758,7 @@ export function AnimationSimView({
       loop,
       view: effectiveBaseExpr.ang,
       flipX: previewFlipX,
+      cadenceConfig: { cadence: limitedCadence, phase: 0 },
     });
     const exprOut = applyAnimatedGestureToExpression(effectiveBaseExpr, res, currentTimeSec);
     return {
@@ -771,6 +781,7 @@ export function AnimationSimView({
     bundle.capabilities,
     bundle.nodes,
     animationStyle,
+    limitedCadence,
     previewMood,
     loop,
     previewFlipX,
@@ -862,6 +873,22 @@ export function AnimationSimView({
         id: `kf_${Date.now()}_${i}`,
       })),
     });
+    setCreatorSubModeSignal((s) => ({ mode: 'manual', seq: s.seq + 1 }));
+    setTab('create');
+    setFrameFloat(0);
+    setPlaying(true);
+  };
+
+  const handleEditExisting = (preset: AnimatedGesturePreset) => {
+    if (preset.isBuiltIn) {
+      handleEditCopy(preset);
+      return;
+    }
+    setDraft({
+      ...preset,
+      keyframes: preset.keyframes.map((kf) => ({ ...kf })),
+    });
+    setCreatorSubModeSignal((s) => ({ mode: 'manual', seq: s.seq + 1 }));
     setTab('create');
     setFrameFloat(0);
     setPlaying(true);
@@ -992,6 +1019,19 @@ export function AnimationSimView({
                               </div>
                             </div>
                             <div className="flex items-center gap-0.5 shrink-0">
+                              {!preset.isBuiltIn && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleEditExisting(preset);
+                                  }}
+                                  title="Editar gesto manteniendo su ID"
+                                  className="p-1 text-slate-400 hover:text-amber-300 cursor-pointer"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -1199,6 +1239,13 @@ export function AnimationSimView({
               bundle={bundle}
               draft={draft}
               onChangeDraft={setDraft}
+              isEditingExisting={!draft.isBuiltIn && allPresets.some((p) => p.id === draft.id)}
+              onStartNewDraft={() => {
+                setDraft(createEmptyGestureDraft());
+                setFrameFloat(0);
+              }}
+              subModeSignal={creatorSubModeSignal}
+              currentStudioExpr={baseExpr}
               previewAng={previewAng}
               previewFlipX={previewFlipX}
               onChangePreviewAng={setPreviewAng}
@@ -1245,6 +1292,25 @@ export function AnimationSimView({
                     </button>
                   ))}
                 </div>
+                {animationStyle !== 'fluida' && (
+                  <div className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                    {([1, 2, 3] as const).map((cad) => (
+                      <button
+                        key={cad}
+                        type="button"
+                        onClick={() => setLimitedCadence(cad)}
+                        className={`px-2 py-1 text-[11px] font-mono tabular-nums rounded cursor-pointer ${
+                          limitedCadence === cad
+                            ? 'bg-slate-700 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                        title={`Cadencia On ${cad}s`}
+                      >
+                        {cad}s
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-2 text-xs">

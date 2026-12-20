@@ -142,9 +142,11 @@ import {
 } from './rig/renderer';
 import { buildRigBundleFromRaw } from './rig/rigLoader';
 import {
+  isDefaultTurnCalibrationProfile,
+  sanitizeTurnCalibrationProfile,
   suggestFullBodyPitchPose,
   suggestFullBodyPose,
-  suggestFullHeadPose,
+  suggestFullHeadPoseWithValidation,
 } from './rig/rigSuggestions';
 import {
   captureExpressionAsGesture,
@@ -196,6 +198,7 @@ import type {
   ArmRigConfig,
   BodyPosePreset,
   BodySlotId,
+  BridgePoseConfig,
   CameraViewId,
   CharacterLibraryEntry,
   CustomArmCombination,
@@ -213,6 +216,7 @@ import type {
   RigPoseProfile,
   RigSlotId,
   SlotParentRule,
+  TurnCalibrationProfile,
 } from './types/rig';
 
 interface SceneGestureSession {
@@ -768,6 +772,7 @@ export default function App() {
         bundle?.rigDefinition.name ||
         'Personaje';
 
+      const customAnimated = animatedGestures.filter((g) => !g.isBuiltIn);
       const res = await exportProjectToZipBlob({
         bundle,
         profile,
@@ -775,6 +780,7 @@ export default function App() {
         characterName: charName,
         scene: liveSnapshot.scene,
         expressionLibrary,
+        customAnimatedGestures: customAnimated,
         backgroundImageBlob: liveSnapshot.backgroundImageBlob,
         audioBlob: liveSnapshot.audioBlob,
       });
@@ -790,6 +796,7 @@ export default function App() {
         res.spriteCount > 0 ? `${res.spriteCount} capas` : 'sin personaje',
         `escena "${liveSnapshot.scene.name}"`,
         `${expressionLibrary.length} expresiones`,
+        customAnimated.length > 0 ? `${customAnimated.length} acciones propias` : null,
         res.includesBackground ? 'fondo' : null,
         res.includesAudio ? 'audio' : null,
       ]
@@ -818,6 +825,7 @@ export default function App() {
     bundle,
     profile,
     expressionLibrary,
+    animatedGestures,
   ]);
 
   const handleSelectProjectImportFile = useCallback(
@@ -856,11 +864,14 @@ export default function App() {
           mode,
           currentActiveCharacterId: activeCharacterId,
           existingLibrary: expressionLibrary,
+          existingAnimatedLibrary: animatedGestures,
         });
 
         saveStoredSceneProject(hydrated.scene);
         saveGestureLibrary(hydrated.expressionLibrary);
+        saveAnimatedGestureLibrary(hydrated.animatedGestures);
         setExpressionLibrary(hydrated.expressionLibrary);
+        setAnimatedGestures(hydrated.animatedGestures);
         setCharacterList(hydrated.characterList);
         setHistoryPast([]);
         setHistoryFuture([]);
@@ -907,7 +918,7 @@ export default function App() {
         setProjectImportBusy(false);
       }
     },
-    [pendingProjectImport, projectImportBusy, activeCharacterId, expressionLibrary]
+    [pendingProjectImport, projectImportBusy, activeCharacterId, expressionLibrary, animatedGestures]
   );
 
   const handleUpsertLibraryItem = useCallback((item: GestureAction) => {
@@ -2040,6 +2051,7 @@ export default function App() {
 
     const appliedSlots = new Set<string>();
     const skippedSlots = new Set<string>();
+    const clampedSlots = new Set<string>();
     const extremesToFill: Array<'minus1' | 'plus1'> = ['minus1', 'plus1'];
 
     const collectDiffStats = (
@@ -2093,9 +2105,16 @@ export default function App() {
           };
           const updatedMap = { ...curMap };
           for (const ex of extremesToFill) {
-            const suggested = suggestFullHeadPose(bundle, expr.ang, linkedHeadAxis, ex);
-            const merged = applyAutoRigWithProtection(curMap[ex], suggested, scopedHeadTargets);
-            collectDiffStats(curMap[ex], suggested, merged.next, scopedHeadTargets);
+            const validated = suggestFullHeadPoseWithValidation(
+              bundle,
+              expr.ang,
+              linkedHeadAxis,
+              ex,
+              curMap[ex]
+            );
+            validated.clampedSlots.forEach((s) => clampedSlots.add(s));
+            const merged = applyAutoRigWithProtection(curMap[ex], validated.pose, scopedHeadTargets);
+            collectDiffStats(curMap[ex], validated.pose, merged.next, scopedHeadTargets);
             updatedMap[ex] = merged.next;
           }
           next[mapKey] = updatedMap;
@@ -2111,9 +2130,16 @@ export default function App() {
       };
       const updatedMap = { ...curMap };
       for (const ex of extremesToFill) {
-        const suggested = suggestFullHeadPose(bundle, expr.ang, axis, ex);
-        const merged = applyAutoRigWithProtection(curMap[ex], suggested, scopedHeadTargets);
-        collectDiffStats(curMap[ex], suggested, merged.next, scopedHeadTargets);
+        const validated = suggestFullHeadPoseWithValidation(
+          bundle,
+          expr.ang,
+          axis,
+          ex,
+          curMap[ex]
+        );
+        validated.clampedSlots.forEach((s) => clampedSlots.add(s));
+        const merged = applyAutoRigWithProtection(curMap[ex], validated.pose, scopedHeadTargets);
+        collectDiffStats(curMap[ex], validated.pose, merged.next, scopedHeadTargets);
         updatedMap[ex] = merged.next;
       }
       next[mapKey] = updatedMap;
@@ -2122,19 +2148,24 @@ export default function App() {
 
     const appliedCount = appliedSlots.size;
     const skippedCount = skippedSlots.size;
+    const clampedCount = clampedSlots.size;
     const viewLabel = HEAD_ANGLE_LABELS[expr.ang];
     const zeroHint = extreme === 'zero' ? ' (cambia a −1 o +1 para verlo)' : '';
+    const clampHint =
+      clampedCount > 0
+        ? ` ${clampedCount} capa(s) limitada(s) automáticamente para respetar pose 0.`
+        : '';
 
     if (skippedCount > 0) {
       setAutoRigNotice(
-        `Auto-rig −1 y +1 aplicado a ${appliedCount} capa(s) en ${viewLabel}. Se conservaron ${skippedCount} editada(s) manualmente.${zeroHint}`
+        `Auto-rig −1 y +1 aplicado a ${appliedCount} capa(s) en ${viewLabel}. Se conservaron ${skippedCount} editada(s) manualmente.${clampHint}${zeroHint}`
       );
     } else if (hasMulti) {
       setAutoRigNotice(
-        `Auto-rig −1 y +1 aplicado a la selección (${appliedCount} capa(s)) en ${viewLabel}.${zeroHint}`
+        `Auto-rig −1 y +1 aplicado a la selección (${appliedCount} capa(s)) en ${viewLabel}.${clampHint}${zeroHint}`
       );
     } else {
-      setAutoRigNotice(`Auto-rig −1 y +1 aplicado en ${viewLabel}.${zeroHint}`);
+      setAutoRigNotice(`Auto-rig −1 y +1 aplicado en ${viewLabel}.${clampHint}${zeroHint}`);
     }
   };
 
@@ -2572,6 +2603,47 @@ export default function App() {
         rigDefinition: {
           ...bundle.rigDefinition,
           armRigConfig,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleUpdateBridgePoses = useCallback(
+    (bridgePoses: Record<string, BridgePoseConfig>) => {
+      if (!bundle) return;
+      const cleaned: Record<string, BridgePoseConfig> = {};
+      for (const [key, cfg] of Object.entries(bridgePoses)) {
+        if (cfg && cfg.mode !== 'auto') {
+          cleaned[key] = cfg;
+        }
+      }
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          bridgePoses: Object.keys(cleaned).length > 0 ? cleaned : undefined,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleUpdateTurnCalibrationProfile = useCallback(
+    (turnCalibrationProfile: TurnCalibrationProfile | undefined) => {
+      if (!bundle) return;
+      const sanitized = turnCalibrationProfile
+        ? sanitizeTurnCalibrationProfile(turnCalibrationProfile)
+        : undefined;
+      const nextProfile =
+        sanitized && !isDefaultTurnCalibrationProfile(sanitized) ? sanitized : undefined;
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          turnCalibrationProfile: nextProfile,
         },
       };
       applyViewOverrideAndRebuild(nextBundle);
@@ -7214,6 +7286,8 @@ export default function App() {
                   onUpdateHierarchyMode={handleUpdateHierarchyMode}
                   onUpdateClipToHeadBase={handleUpdateClipToHeadBase}
                   onUpdateArmConfig={handleUpdateArmConfig}
+                  onUpdateBridgePoses={handleUpdateBridgePoses}
+                  onUpdateTurnCalibrationProfile={handleUpdateTurnCalibrationProfile}
                   onChangeExpr={updateExpr}
                   onUpdateArmIntent={handleUpdateArmIntent}
                   armEditTarget={armEditTarget}

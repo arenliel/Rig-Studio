@@ -156,6 +156,7 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
   const mouthCharts = sanitizeIdList(caps.mouthCharts, 80, ['Neutral']);
   const restingMouths = sanitizeIdList(caps.restingMouths, 120);
   const eyeStates = sanitizeIdList(caps.eyeStates, 120);
+  const browStates = sanitizeIdList(caps.browStates, 80);
   const armRIds = sanitizeIdList(caps.armPosesRight, 160);
   const armLIds = sanitizeIdList(caps.armPosesLeft, 160);
   const handsRight = sanitizeIdList(caps.handsRight, 80);
@@ -171,6 +172,14 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
     overridesProps.eyeR = { type: 'string', enum: eyeStates };
     overridesProps.eyeL = { type: 'string', enum: eyeStates };
   }
+  if (browStates.length > 0) {
+    overridesProps.browR = { type: 'string', enum: browStates };
+    overridesProps.browL = { type: 'string', enum: browStates };
+  }
+  overridesProps.browRy = { type: 'number' };
+  overridesProps.browLy = { type: 'number' };
+  overridesProps.browRr = { type: 'number' };
+  overridesProps.browLr = { type: 'number' };
   if (armRIds.length > 0) overridesProps.armR = { type: 'string', enum: armRIds };
   if (armLIds.length > 0) overridesProps.armL = { type: 'string', enum: armLIds };
   if (handsRight.length > 0) overridesProps.handR = { type: 'string', enum: handsRight };
@@ -599,7 +608,7 @@ async function startServer(): Promise<void> {
       '1. Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats solo controla actuación reutilizable independiente de la vista.',
       '2. Trabaja ESTRICTAMENTE con los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft) y gestureCatalog. Los brazos ya vienen pre-resueltos como combinaciones finales en armPosesRight/armPosesLeft (IDs ext:*, split:* o custom_arm:*); nunca asumas códigos legacy (B.rest, F.palm, B.point, F.waist) si no están listados.',
       '3. Límites estrictos de la IA sobre brazos (armRigConfig): elige únicamente entre las combinaciones de brazo ya resueltas según la vista actual y armDepthRulesSummary, respetando Over/Under (profundidad Front/Behind con el torso) vs Near/Far (perspectiva de cámara). NUNCA elijas el ángulo del Upper-Arm por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso ni muevas o rotes el antebrazo (Forearm). Usa handR/handL solo cuando exista en handsRight/handsLeft.',
-      '4. Morfología versátil de bocas y ojos (morphologyGuidance): usa UN SOLO mouthChart y UN SOLO restMouth coherente por beat. No encasilles los nombres neutros en una sola emoción: interpreta su forma física (ej: Wide Open sirve para enojo, grito o sorpresa; Downward sirve para asco, conformidad/"ok", aburrimiento, indiferencia o tristeza; Teeth sirve para rabia contenida, tensión, incomodidad, esfuerzo o ironía; Lower Lifted para sonrisa/malicia/complicidad; Upper Closed para aburrimiento/indiferencia/calma/resignación; Thin Narrowed para shock helado/rabia fría; Tight Closed para grito/esfuerzo/cringe; Softly Closed para alivio/tristeza serena). Usa overrides.{ eyeR, eyeL } cuando mejore la actuación con IDs exactos de rigCapabilities.eyeStates.',
+      '4. Morfología versátil de bocas, ojos y cejas (morphologyGuidance): usa UN SOLO mouthChart y UN SOLO restMouth coherente por beat. No encasilles los nombres neutros en una sola emoción: interpreta su forma física (ej: Wide Open sirve para enojo, grito o sorpresa; Downward sirve para asco, conformidad/"ok", aburrimiento, indiferencia o tristeza; Teeth sirve para rabia contenida, tensión, incomodidad, esfuerzo o ironía; Lower Lifted para sonrisa/malicia/complicidad; Upper Closed para aburrimiento/indiferencia/calma/resignación; Thin Narrowed para shock helado/rabia fría; Tight Closed para grito/esfuerzo/cringe; Softly Closed para alivio/tristeza serena). Usa overrides.{ eyeR, eyeL } con rigCapabilities.eyeStates y overrides.{ browR, browL, browRy, browLy, browRr, browLr } (-16..16 px altura, -28..28° inclinación, incluso asimétricas para duda o énfasis).',
       '5. Nunca inventes IDs inexistentes en viewBeats ni gestureBeats. Si una vista, gesto, brazo, mano o reacción que falta mejoraría la actuación, añádela al arreglo suggestions con un título claro, motivo en español y timeSec aproximado.',
       '6. En vistas traseras (back34, back0) no uses expresiones que dependan de ojos, cejas o boca visibles.',
       '7. Cubre de forma continua desde 0 hasta durationSec sin huecos ni solapamientos en viewBeats y gestureBeats.',
@@ -609,7 +618,7 @@ async function startServer(): Promise<void> {
         ? '10. Estás REFINANDO una escena ya creada por el usuario (currentScene): mejora lo que pide la instrucción conservando los buenos cortes y tiempos existentes.'
         : '10. Estás creando la PRIMERA VERSIÓN dirigida por IA de la escena para que el usuario luego la edite manualmente en la línea de tiempo.',
       '11. Animación limitada: puedes asignar cadence (3=reposo, 2=gesto normal, 1=golpe/impacto) en gestureBeats usando los presets y tablas del contexto (animationStyle, channelCadence, bridgePoses, armAngleLadder, actionTimingTables). NUNCA inventes fórmulas ni cadencias fuera de 1..3.',
-      '12. Desplazamientos expresivos de torso y cabeza: puedes usar opcionalmente en gestureBeats.overrides los ejes continuos headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 ladeo izq..+1 der, ideal para curiosidad en Frontal y asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 ladeo izq..+1 der desde la cintura). Las piernas se mantienen fijas y el motor aplica automáticamente la perspectiva del torso, brazos, solapas de cuello y arco cervical.',
+      '12. Desplazamientos expresivos de torso y cabeza: puedes usar opcionalmente en gestureBeats.overrides los ejes continuos headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, espejado con flipX, ideal para curiosidad en Frontal y asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura, espejado con flipX). Las piernas se mantienen fijas y el motor aplica automáticamente la perspectiva del torso, brazos, solapas de cuello y arco cervical.',
     ].join('\n');
 
     const promptContext = { ...pkg };
@@ -895,6 +904,8 @@ async function startServer(): Promise<void> {
               browLrDelta: { type: 'number' },
               eyeR: { type: 'string' },
               eyeL: { type: 'string' },
+              pupR: { type: 'string', enum: ['auto', 'Pupils', 'Thin-Pupils-2', 'Thin-Pupils'] },
+              pupL: { type: 'string', enum: ['auto', 'Pupils', 'Thin-Pupils-2', 'Thin-Pupils'] },
               browR: { type: 'string' },
               browL: { type: 'string' },
               mouthChart: { type: 'string' },
@@ -921,7 +932,7 @@ async function startServer(): Promise<void> {
       'Reglas estrictas:',
       '1. Declara únicamente los canales que este gesto realmente controla (ej. risa: headBody, eyes, mouth, effects; saludo: arms, headBody).',
       '2. Para la boca usa mouthMode: "none" si no la necesita, "silence_only" para muletillas en pausa, o "override" si pisa el habla (ej. carcajada).',
-      '3. Todos los valores continuos son deltas relativos (headYawDelta/headPitchDelta/headRollDelta/bodyTurnDelta/bodyPitchDelta/bodyRollDelta entre -1 y 1; en bodyPitchDelta: -1 inclina el torso atrás y +1 adelante/reverencia; en headRollDelta/bodyRollDelta: rotación lateral rígida, -1 izquierda y +1 derecha, con piernas fijas; headDy/bodyDy en px; gxDelta/gyDelta solo si hasSeparatePupils=true).',
+      '3. Todos los valores continuos son deltas relativos (headYawDelta/headPitchDelta/headRollDelta/bodyTurnDelta/bodyPitchDelta/bodyRollDelta entre -1 y 1; en bodyPitchDelta: -1 inclina el torso atrás y +1 adelante/reverencia; en headRollDelta/bodyRollDelta: rotación lateral rígida, -1 izquierda del personaje y +1 derecha del personaje espejado con flipX, con piernas fijas; headDy/bodyDy en px; browRyDelta/browLyDelta en -16..16 px y browRrDelta/browLrDelta en -28..28°; gxDelta/gyDelta/pupR/pupL solo si hasSeparatePupils=true).',
       '4. Para brazos usa SOLO intenciones semánticas ("rest", "palm", "point", "waist"), nunca nombres de capas ni códigos de vista.',
       '5. Si es un gesto repetible como risa o respiración, marca loopable=true y defaultRepeats=2.',
       '6. Usa SOLO nombres exactos de eyeStates, browStates, mouthCharts y restingMouths que aparezcan en el snapshot.',
@@ -942,6 +953,113 @@ async function startServer(): Promise<void> {
         schema: gestureSchema as Record<string, unknown>,
       });
       res.json({ result: parsed, model: GEMINI_MODEL });
+    } catch (err) {
+      sendGeminiError(res, err);
+    }
+  });
+
+  app.post('/api/studio/suggest-turn-calibration', aiRateLimiter, express.json({ limit: '128kb' }), async (req: Request, res: Response) => {
+    const apiKey = getGeminiApiKeyOrRespond(
+      res,
+      'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets para proponer calibración de giro con IA.'
+    );
+    if (!apiKey) return;
+
+    const body = (isPlainObject(req.body) ? req.body : {}) as {
+      characterName?: unknown;
+      view?: unknown;
+      proportions?: unknown;
+      auditReport?: unknown;
+      currentProfile?: unknown;
+    };
+
+    const allowedViews = new Set(['fr', 'q3', 'profile', 'back34', 'back0']);
+    const view = typeof body.view === 'string' && allowedViews.has(body.view) ? body.view : 'q3';
+    const characterName =
+      typeof body.characterName === 'string' ? body.characterName.trim().slice(0, 80) : 'Personaje';
+
+    const propCheck = validateJsonObjectPayload(body.proportions, 32 * 1024);
+    if (!propCheck.ok) {
+      res.status(400).json({ error: `Proporciones inválidas: ${propCheck.error}` });
+      return;
+    }
+
+    const auditObj = isPlainObject(body.auditReport) ? body.auditReport : {};
+    const curObj = isPlainObject(body.currentProfile) ? body.currentProfile : {};
+
+    const calibrationSchema = {
+      type: 'object',
+      properties: {
+        globalIntensity: { type: 'number' },
+        groups: {
+          type: 'object',
+          properties: {
+            hair: { type: 'number' },
+            ears: { type: 'number' },
+            faceFeatures: { type: 'number' },
+            eyes: { type: 'number' },
+          },
+          required: ['hair', 'ears', 'faceFeatures', 'eyes'],
+        },
+        rationale: { type: 'string' },
+      },
+      required: ['globalIntensity', 'groups', 'rationale'],
+    };
+
+    const systemInstruction = [
+      'Eres un supervisor senior de rigging 2D para Aren Rig Studio.',
+      'Recibes las proporciones geométricas reales de un personaje (cabeza, torso, relación aspecto, piezas medidas vs medidas de reserva) y debes proponer ÚNICAMENTE multiplicadores relativos de intensidad de giro de cabeza.',
+      'Reglas estrictas:',
+      '1. globalIntensity y cada grupo (hair, ears, faceFeatures, eyes) deben estar entre 0.4 y 1.6 (1.0 = base estándar).',
+      '2. Cabezas anchas suelen beneficiarse de menor hair/ears y eyes moderado (0.85–1.0) para no salirse del contorno; cabezas altas o estilizadas toleran algo más de hair/faceFeatures (1.0–1.2).',
+      '3. Si varias piezas usan medidas de reserva (fallbackCount > 0), sé conservador (cerca de 0.85–1.05).',
+      '4. NUNCA devuelvas desplazamientos en píxeles ni ángulos absolutos.',
+      '5. rationale: 1 frase concisa en español explicando la razón geométrica.',
+    ].join('\n');
+
+    const userPrompt = JSON.stringify({
+      characterName,
+      view,
+      proportions: propCheck.obj,
+      auditSummary: {
+        measuredCount: typeof auditObj.measuredCount === 'number' ? auditObj.measuredCount : 0,
+        fallbackCount: typeof auditObj.fallbackCount === 'number' ? auditObj.fallbackCount : 0,
+        usesFallbacks: Boolean(auditObj.usesFallbacks),
+      },
+      currentProfile: curObj,
+    });
+
+    const clampMult = (v: unknown): number => {
+      if (typeof v !== 'number' || !Number.isFinite(v)) return 1;
+      return Math.round(Math.max(0.4, Math.min(1.6, v)) * 100) / 100;
+    };
+
+    try {
+      const parsed = (await runStructuredGeminiJson({
+        apiKey,
+        systemInstruction,
+        userPrompt,
+        schema: calibrationSchema as Record<string, unknown>,
+      })) as Record<string, unknown>;
+      const rawGroups = isPlainObject(parsed.groups) ? parsed.groups : {};
+      const rationale =
+        typeof parsed.rationale === 'string'
+          ? parsed.rationale.trim().slice(0, 240)
+          : '';
+      res.json({
+        result: {
+          version: 1,
+          globalIntensity: clampMult(parsed.globalIntensity),
+          groups: {
+            hair: clampMult(rawGroups.hair),
+            ears: clampMult(rawGroups.ears),
+            faceFeatures: clampMult(rawGroups.faceFeatures),
+            eyes: clampMult(rawGroups.eyes),
+          },
+          ...(rationale ? { rationale } : {}),
+        },
+        model: GEMINI_MODEL,
+      });
     } catch (err) {
       sendGeminiError(res, err);
     }

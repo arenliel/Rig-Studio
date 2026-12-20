@@ -1,6 +1,7 @@
 import {
   ArrowDown,
   ArrowUp,
+  Camera,
   Copy,
   Plus,
   Save,
@@ -8,13 +9,14 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ANIMATED_GESTURE_CATEGORIES,
   ANIMATED_GESTURE_CHANNEL_LABELS,
   ANIMATED_GESTURE_EXIT_LABELS,
   ANIMATED_GESTURE_MOUTH_MODE_LABELS,
   ANIMATED_GESTURE_TRANSITION_LABELS,
+  buildAnimatedGestureKeyframeFromExpression,
   getAnimatedGestureDurationSec,
   hasSeparatePupils,
   MAX_ANIMATED_GESTURE_KEYFRAMES,
@@ -30,6 +32,7 @@ import type {
   AnimatedGestureMouthMode,
   AnimatedGesturePreset,
   AnimatedGestureTransition,
+  ExpressionState,
   HeadAngle,
   RigAssetBundle,
   StandardArmIntent,
@@ -39,6 +42,10 @@ interface GestureWorkshopCreatorProps {
   bundle: RigAssetBundle;
   draft: AnimatedGesturePreset;
   onChangeDraft: (next: AnimatedGesturePreset) => void;
+  isEditingExisting?: boolean;
+  onStartNewDraft?: () => void;
+  subModeSignal?: { mode: 'ai' | 'manual'; seq: number };
+  currentStudioExpr?: ExpressionState;
   previewAng: HeadAngle;
   previewFlipX: boolean;
   onChangePreviewAng: (ang: HeadAngle) => void;
@@ -105,6 +112,10 @@ export function GestureWorkshopCreator({
   bundle,
   draft,
   onChangeDraft,
+  isEditingExisting = false,
+  onStartNewDraft,
+  subModeSignal,
+  currentStudioExpr,
   previewAng,
   previewFlipX,
   onChangePreviewAng,
@@ -118,6 +129,15 @@ export function GestureWorkshopCreator({
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiNotices, setAiNotices] = useState<string[]>([]);
+  const [captureDurationFrames, setCaptureDurationFrames] = useState(6);
+  const [captureTransition, setCaptureTransition] = useState<AnimatedGestureTransition>('smear');
+  const [captureNotice, setCaptureNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (subModeSignal && subModeSignal.seq > 0) {
+      setSubMode(subModeSignal.mode);
+    }
+  }, [subModeSignal?.seq, subModeSignal?.mode]);
 
   const caps = bundle.capabilities;
   const pupilsOk = hasSeparatePupils(caps, bundle.nodes);
@@ -195,6 +215,45 @@ export function GestureWorkshopCreator({
     onJumpToKeyframe(target);
   };
 
+  const handleCaptureCurrentPose = () => {
+    if (!currentStudioExpr || draft.keyframes.length >= MAX_ANIMATED_GESTURE_KEYFRAMES) return;
+    const cap = buildAnimatedGestureKeyframeFromExpression(
+      currentStudioExpr,
+      caps,
+      bundle.nodes,
+      {
+        label: `Pose ${draft.keyframes.length + 1}`,
+        durationFrames: captureDurationFrames,
+        transition: captureTransition,
+        rigDefinition: bundle.rigDefinition,
+      }
+    );
+    const mergedChannels = Array.from(
+      new Set<AnimatedGestureChannel>([...draft.channels, ...cap.suggestedChannels])
+    );
+    const nextMouthMode =
+      mergedChannels.includes('mouth') && draft.mouthMode === 'none'
+        ? 'silence_only'
+        : draft.mouthMode;
+    const nextKeyframes = [...draft.keyframes, cap.keyframe];
+    updateDraft({
+      keyframes: nextKeyframes,
+      channels: mergedChannels,
+      mouthMode: nextMouthMode,
+    });
+    if (availableAngles.includes(cap.previewAng) && cap.previewAng !== previewAng) {
+      onChangePreviewAng(cap.previewAng);
+    }
+    if (cap.previewFlipX !== previewFlipX) {
+      onTogglePreviewFlipX();
+    }
+    onJumpToKeyframe(nextKeyframes.length - 1);
+    setCaptureNotice(
+      `Pose #${nextKeyframes.length} capturada (${HEAD_ANGLE_LABELS[cap.previewAng]}, ${cap.keyframe.durationFrames}f, ${cap.keyframe.transition}).`
+    );
+    setTimeout(() => setCaptureNotice(null), 3500);
+  };
+
   const handleGenerateWithAi = async () => {
     const text = aiPrompt.trim();
     if (!text) return;
@@ -247,7 +306,11 @@ export function GestureWorkshopCreator({
     const usesPupils =
       draft.channels.includes('eyes') &&
       draft.keyframes.some(
-        (kf) => Math.abs(kf.gxDelta ?? 0) > 0.1 || Math.abs(kf.gyDelta ?? 0) > 0.1
+        (kf) =>
+          Math.abs(kf.gxDelta ?? 0) > 0.1 ||
+          Math.abs(kf.gyDelta ?? 0) > 0.1 ||
+          (kf.pupR && kf.pupR !== 'auto') ||
+          (kf.pupL && kf.pupL !== 'auto')
       );
     const toSave: AnimatedGesturePreset = {
       ...draft,
@@ -276,6 +339,20 @@ export function GestureWorkshopCreator({
 
   return (
     <div className="space-y-4">
+      {isEditingExisting && (
+        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-100">
+          <span className="truncate">Editando gesto existente (se conserva su ID).</span>
+          {onStartNewDraft && (
+            <button
+              type="button"
+              onClick={onStartNewDraft}
+              className="px-2 py-0.5 rounded border border-amber-400/50 bg-[#0F172A] hover:bg-slate-800 text-amber-100 cursor-pointer shrink-0"
+            >
+              Nuevo
+            </button>
+          )}
+        </div>
+      )}
       {/* Sub-mode switch: AI vs Poses clave */}
       <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
         <button
@@ -502,10 +579,12 @@ export function GestureWorkshopCreator({
       {/* Keyframe cards (compact vertical strip, max 8) */}
       {subMode === 'manual' && (
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-200">
               Poses clave ({draft.keyframes.length}/{MAX_ANIMATED_GESTURE_KEYFRAMES}) ·{' '}
-              {getAnimatedGestureDurationSec(draft, 1).toFixed(2)}s
+              <span className="font-mono tabular-nums">
+                {getAnimatedGestureDurationSec(draft, 1).toFixed(2)}s
+              </span>
             </span>
             <button
               type="button"
@@ -514,9 +593,68 @@ export function GestureWorkshopCreator({
               className="px-2 py-1 text-[11px] rounded border border-blue-500/50 bg-blue-600/15 hover:bg-blue-600/25 disabled:opacity-40 text-blue-100 flex items-center gap-1 cursor-pointer"
             >
               <Plus className="w-3 h-3" />
-              Añadir pose clave
+              Vacía
             </button>
           </div>
+
+          {currentStudioExpr && (
+            <div className="p-2 rounded-lg bg-[#0F172A] border border-slate-800 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                <span>
+                  Estudio: <strong className="text-slate-200">{HEAD_ANGLE_LABELS[currentStudioExpr.ang]}</strong>
+                  {currentStudioExpr.flipX ? ' (volteada)' : ''} · Ojos {currentStudioExpr.eyeR}
+                </span>
+              </div>
+              <div className="grid grid-cols-[64px_1fr_auto] gap-1.5 items-end">
+                <label className="space-y-0.5">
+                  <span className="text-[9px] text-slate-400 block">Dur. (f)</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={48}
+                    value={captureDurationFrames}
+                    onChange={(e) =>
+                      setCaptureDurationFrames(Math.max(1, Math.min(48, Number(e.target.value) || 6)))
+                    }
+                    className="w-full px-1.5 py-1 text-[11px] font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="text-[9px] text-slate-400 block">Transición</span>
+                  <select
+                    value={captureTransition}
+                    onChange={(e) =>
+                      setCaptureTransition(e.target.value as AnimatedGestureTransition)
+                    }
+                    className="w-full px-1.5 py-1 text-[11px] bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                  >
+                    {(
+                      Object.keys(
+                        ANIMATED_GESTURE_TRANSITION_LABELS
+                      ) as AnimatedGestureTransition[]
+                    ).map((tr) => (
+                      <option key={tr} value={tr}>
+                        {ANIMATED_GESTURE_TRANSITION_LABELS[tr]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  disabled={draft.keyframes.length >= MAX_ANIMATED_GESTURE_KEYFRAMES}
+                  onClick={handleCaptureCurrentPose}
+                  title="Captura el estado actual de Estudio (ojos, cejas, boca, brazos, giros) como nueva pose clave"
+                  className="px-2.5 py-1 text-[11px] font-medium rounded bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Camera className="w-3 h-3" />
+                  Capturar pose actual
+                </button>
+              </div>
+              {captureNotice && (
+                <div className="text-[10px] text-cyan-300">{captureNotice}</div>
+              )}
+            </div>
+          )}
 
           <div className="space-y-2 max-h-[340px] overflow-y-auto studio-scroll pr-1">
             {draft.keyframes.map((kf, idx) => {
@@ -785,76 +923,172 @@ export function GestureWorkshopCreator({
                         </label>
                       </div>
                       {pupilsOk && (
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="text-[10px] text-slate-400">
-                            Pupila X {Math.round(kf.gxDelta ?? 0)}
-                            <input
-                              type="range"
-                              min={-12}
-                              max={12}
-                              step={1}
-                              value={kf.gxDelta ?? 0}
-                              onChange={(e) =>
-                                updateKeyframe(idx, { gxDelta: Number(e.target.value) })
-                              }
-                              className="studio-slider"
-                            />
-                          </label>
-                          <label className="text-[10px] text-slate-400">
-                            Pupila Y {Math.round(kf.gyDelta ?? 0)}
-                            <input
-                              type="range"
-                              min={-12}
-                              max={12}
-                              step={1}
-                              value={kf.gyDelta ?? 0}
-                              onChange={(e) =>
-                                updateKeyframe(idx, { gyDelta: Number(e.target.value) })
-                              }
-                              className="studio-slider"
-                            />
-                          </label>
+                        <div className="space-y-1.5">
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="text-[10px] text-slate-400">
+                              Pupila X {Math.round(kf.gxDelta ?? 0)}
+                              <input
+                                type="range"
+                                min={-12}
+                                max={12}
+                                step={1}
+                                value={kf.gxDelta ?? 0}
+                                onChange={(e) =>
+                                  updateKeyframe(idx, { gxDelta: Number(e.target.value) })
+                                }
+                                className="studio-slider"
+                              />
+                            </label>
+                            <label className="text-[10px] text-slate-400">
+                              Pupila Y {Math.round(kf.gyDelta ?? 0)}
+                              <input
+                                type="range"
+                                min={-12}
+                                max={12}
+                                step={1}
+                                value={kf.gyDelta ?? 0}
+                                onChange={(e) =>
+                                  updateKeyframe(idx, { gyDelta: Number(e.target.value) })
+                                }
+                                className="studio-slider"
+                              />
+                            </label>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <label className="space-y-0.5">
+                              <span className="text-[10px] text-slate-400">Pupila Der</span>
+                              <select
+                                value={kf.pupR ?? ''}
+                                onChange={(e) =>
+                                  updateKeyframe(idx, { pupR: e.target.value || undefined })
+                                }
+                                className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                              >
+                                <option value="">(Base)</option>
+                                <option value="auto">Automática</option>
+                                <option value="Pupils">Normal</option>
+                                <option value="Thin-Pupils">Estrecha</option>
+                                <option value="Thin-Pupils-2">Muy estrecha</option>
+                              </select>
+                            </label>
+                            <label className="space-y-0.5">
+                              <span className="text-[10px] text-slate-400">Pupila Izq</span>
+                              <select
+                                value={kf.pupL ?? ''}
+                                onChange={(e) =>
+                                  updateKeyframe(idx, { pupL: e.target.value || undefined })
+                                }
+                                className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                              >
+                                <option value="">(Base)</option>
+                                <option value="auto">Automática</option>
+                                <option value="Pupils">Normal</option>
+                                <option value="Thin-Pupils">Estrecha</option>
+                                <option value="Thin-Pupils-2">Muy estrecha</option>
+                              </select>
+                            </label>
+                          </div>
                         </div>
                       )}
                     </div>
                   )}
 
                   {draft.channels.includes('brows') && hasBrows && (
-                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/70">
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">Ceja Der</span>
-                        <select
-                          value={kf.browR ?? ''}
-                          onChange={(e) =>
-                            updateKeyframe(idx, { browR: e.target.value || undefined })
-                          }
-                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
-                        >
-                          <option value="">(Base)</option>
-                          {caps.browStates.map((st) => (
-                            <option key={st} value={st}>
-                              {st}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">Ceja Izq</span>
-                        <select
-                          value={kf.browL ?? ''}
-                          onChange={(e) =>
-                            updateKeyframe(idx, { browL: e.target.value || undefined })
-                          }
-                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
-                        >
-                          <option value="">(Base)</option>
-                          {caps.browStates.map((st) => (
-                            <option key={st} value={st}>
-                              {st}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800/70">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Ceja Der</span>
+                          <select
+                            value={kf.browR ?? ''}
+                            onChange={(e) =>
+                              updateKeyframe(idx, { browR: e.target.value || undefined })
+                            }
+                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          >
+                            <option value="">(Base)</option>
+                            {caps.browStates.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Ceja Izq</span>
+                          <select
+                            value={kf.browL ?? ''}
+                            onChange={(e) =>
+                              updateKeyframe(idx, { browL: e.target.value || undefined })
+                            }
+                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          >
+                            <option value="">(Base)</option>
+                            {caps.browStates.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-2 gap-x-2 gap-y-1">
+                        <label className="text-[10px] text-slate-400">
+                          Δ Altura Der {Math.round(kf.browRyDelta ?? 0)}px
+                          <input
+                            type="range"
+                            min={-16}
+                            max={16}
+                            step={1}
+                            value={kf.browRyDelta ?? 0}
+                            onChange={(e) =>
+                              updateKeyframe(idx, { browRyDelta: Number(e.target.value) })
+                            }
+                            className="studio-slider"
+                          />
+                        </label>
+                        <label className="text-[10px] text-slate-400">
+                          Δ Altura Izq {Math.round(kf.browLyDelta ?? 0)}px
+                          <input
+                            type="range"
+                            min={-16}
+                            max={16}
+                            step={1}
+                            value={kf.browLyDelta ?? 0}
+                            onChange={(e) =>
+                              updateKeyframe(idx, { browLyDelta: Number(e.target.value) })
+                            }
+                            className="studio-slider"
+                          />
+                        </label>
+                        <label className="text-[10px] text-slate-400">
+                          Δ Ángulo Der {Math.round(kf.browRrDelta ?? 0)}°
+                          <input
+                            type="range"
+                            min={-28}
+                            max={28}
+                            step={1}
+                            value={kf.browRrDelta ?? 0}
+                            onChange={(e) =>
+                              updateKeyframe(idx, { browRrDelta: Number(e.target.value) })
+                            }
+                            className="studio-slider"
+                          />
+                        </label>
+                        <label className="text-[10px] text-slate-400">
+                          Δ Ángulo Izq {Math.round(kf.browLrDelta ?? 0)}°
+                          <input
+                            type="range"
+                            min={-28}
+                            max={28}
+                            step={1}
+                            value={kf.browLrDelta ?? 0}
+                            onChange={(e) =>
+                              updateKeyframe(idx, { browLrDelta: Number(e.target.value) })
+                            }
+                            className="studio-slider"
+                          />
+                        </label>
+                      </div>
                     </div>
                   )}
 
@@ -945,34 +1179,70 @@ export function GestureWorkshopCreator({
                   )}
 
                   {draft.channels.includes('effects') && (
-                    <div className="flex items-center gap-3 pt-1 border-t border-slate-800/70 text-[10px] text-slate-300">
-                      <label className="flex items-center gap-1 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(kf.impactInvert)}
-                          onChange={(e) => updateKeyframe(idx, { impactInvert: e.target.checked })}
-                          className="accent-rose-500"
-                        />
-                        Impacto B/N
-                      </label>
-                      <label className="flex-1 text-[10px] text-slate-400">
-                        Squash X {(kf.headSquashX ?? 1).toFixed(2)}
-                        <input
-                          type="range"
-                          min={0.85}
-                          max={1.15}
-                          step={0.01}
-                          value={kf.headSquashX ?? 1}
-                          onChange={(e) => {
-                            const sx = Number(e.target.value);
-                            updateKeyframe(idx, {
-                              headSquashX: sx,
-                              headSquashY: Number((2 - sx).toFixed(2)),
-                            });
-                          }}
-                          className="studio-slider"
-                        />
-                      </label>
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800/70 text-[10px] text-slate-300">
+                      <div className="grid grid-cols-2 gap-x-2 gap-y-1">
+                        <label className="text-[10px] text-slate-400">
+                          Squash Cabeza X {(kf.headSquashX ?? 1).toFixed(2)}
+                          <input
+                            type="range"
+                            min={0.85}
+                            max={1.15}
+                            step={0.01}
+                            value={kf.headSquashX ?? 1}
+                            onChange={(e) => {
+                              const sx = Number(e.target.value);
+                              updateKeyframe(idx, {
+                                headSquashX: sx,
+                                headSquashY: Number((2 - sx).toFixed(2)),
+                              });
+                            }}
+                            className="studio-slider"
+                          />
+                        </label>
+                        <label className="text-[10px] text-slate-400">
+                          Squash Cuerpo X {(kf.bodySquashX ?? 1).toFixed(2)}
+                          <input
+                            type="range"
+                            min={0.85}
+                            max={1.15}
+                            step={0.01}
+                            value={kf.bodySquashX ?? 1}
+                            onChange={(e) => {
+                              const sx = Number(e.target.value);
+                              updateKeyframe(idx, {
+                                bodySquashX: sx,
+                                bodySquashY: Number((2 - sx).toFixed(2)),
+                              });
+                            }}
+                            className="studio-slider"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <label className="flex items-center gap-1 cursor-pointer shrink-0">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(kf.impactInvert)}
+                            onChange={(e) => updateKeyframe(idx, { impactInvert: e.target.checked })}
+                            className="accent-rose-500"
+                          />
+                          Impacto B/N
+                        </label>
+                        <label className="flex-1 text-[10px] text-slate-400">
+                          Sacudida cámara {(kf.camShake ?? 0).toFixed(1)}px
+                          <input
+                            type="range"
+                            min={0}
+                            max={12}
+                            step={0.5}
+                            value={kf.camShake ?? 0}
+                            onChange={(e) =>
+                              updateKeyframe(idx, { camShake: Number(e.target.value) })
+                            }
+                            className="studio-slider"
+                          />
+                        </label>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -988,7 +1258,7 @@ export function GestureWorkshopCreator({
         className="w-full py-2 text-xs font-medium rounded-md bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center gap-1.5 cursor-pointer"
       >
         <Save className="w-3.5 h-3.5" />
-        Guardar en Biblioteca
+        {isEditingExisting ? 'Actualizar gesto' : 'Guardar en Biblioteca'}
       </button>
     </div>
   );

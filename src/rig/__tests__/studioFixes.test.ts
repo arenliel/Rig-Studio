@@ -25,8 +25,14 @@ import {
   buildDualAxisMat2D,
   DEFAULT_PARENT_HIERARCHY,
   evaluateHierarchyChain,
+  IDENTITY_MAT2D,
 } from '../parentHierarchy';
-import { getEffectiveHeadZOrder } from '../renderer';
+import {
+  applyLateralRollToHierarchy,
+  getEffectiveHeadZOrder,
+  getLateralRollLimitsDeg,
+  paintRigStage,
+} from '../renderer';
 import {
   applyAnimatedGestureToExpression,
   DEFAULT_ANIMATED_GESTURES,
@@ -41,7 +47,11 @@ import {
   summarizeTurnCoefficientsForAi,
 } from '../rigSuggestions';
 import { DEFAULT_GESTURES, evaluateSceneFrame, gestureToExpressionPatch } from '../sceneDirector';
-import { buildAiDirectionJsonSchema, normalizeDirectionForRig } from '../sceneSchema';
+import {
+  buildAiDirectionJsonSchema,
+  normalizeDirectionForRig,
+  validateSceneAgainstRig,
+} from '../sceneSchema';
 import {
   applyAutoRigWithProtection,
   applyRelativeTransformDelta,
@@ -1256,4 +1266,324 @@ test('animated gestures validate, evaluate, and compose bodyPitchDelta including
   );
 });
 
+test('Task 6: AI direction schema, validator and normalizer expose and clamp browR/L/y/r and workshop preserves pupR/L & brow deltas', () => {
+  const rawPaths = [
+    'Aren/Torso/Base',
+    'Aren/Face/Eyes/Open/Right',
+    'Aren/Face/Eyes/Open/Left',
+    'Aren/Face/Brows/Neutral/Right',
+    'Aren/Face/Brows/Neutral/Left',
+    'Aren/Face/Mouth/Neutral/A',
+    'Aren/Face/Mouth/Rest/Neutral',
+  ];
+  const rawLayers: Record<string, RawLayerEntry> = {};
+  const rawImages: Record<string, HTMLImageElement | HTMLCanvasElement> = {};
+  const slotMap: Record<string, string> = {};
+  rawPaths.forEach((p, idx) => {
+    rawLayers[p] = makeLayer(p, 200, 200, 120, 160, idx + 1);
+    rawImages[p] = fakeImage;
+    slotMap[p] = p;
+  });
+  const rigDef = createFlexibleRigDefinition('t6_rig', 'T6 Rig', {});
+  const bundle = buildRigBundleFromRaw('t6_rig.psd', true, 600, 800, rawLayers, rawImages, slotMap, rigDef);
+  bundle.capabilities.hasBrows = true;
+  bundle.capabilities.browStates = ['Neutral', 'Raised', 'Downward'];
+  bundle.capabilities.hasSeparatePupils = true;
+
+  const schema = buildAiDirectionJsonSchema(
+    bundle.capabilities,
+    DEFAULT_GESTURES.map((g) => g.id),
+    bundle.rigDefinition
+  ) as {
+    properties: {
+      gestureBeats: {
+        items: { properties: { overrides: { properties: Record<string, unknown> } } };
+      };
+    };
+  };
+  const ovProps = schema.properties.gestureBeats.items.properties.overrides.properties;
+  assert.ok(ovProps.browR);
+  assert.ok(ovProps.browL);
+  assert.ok(ovProps.browRy);
+  assert.ok(ovProps.browLy);
+  assert.ok(ovProps.browRr);
+  assert.ok(ovProps.browLr);
+
+  const report = validateSceneAgainstRig(
+    {
+      durationSec: 2,
+      viewBeats: [
+        {
+          id: 'vb1',
+          startSec: 0,
+          endSec: 2,
+          ang: 'q3',
+          flipX: false,
+          framing: 'bust',
+          transition: 'cut',
+          transitionFrames: 4,
+        },
+      ],
+      gestureBeats: [
+        {
+          id: 'gb1',
+          startSec: 0,
+          endSec: 2,
+          gestureId: DEFAULT_GESTURES[0].id,
+          overrides: {
+            browR: 'NoExiste' as never,
+            browRy: 40,
+            browRr: -60,
+          },
+        },
+      ],
+    },
+    bundle,
+    DEFAULT_GESTURES
+  );
+  assert.ok(report.warnings.some((w) => w.code === 'unsupported_brow_r'));
+  assert.ok(report.warnings.some((w) => w.code === 'brow_override_out_of_range'));
+
+  const normDir = normalizeDirectionForRig(
+    {
+      viewBeats: [
+        {
+          id: 'vb1',
+          startSec: 0,
+          endSec: 2,
+          ang: 'q3',
+          flipX: false,
+          framing: 'bust',
+          transition: 'cut',
+          transitionFrames: 4,
+        },
+      ],
+      gestureBeats: [
+        {
+          id: 'gb1',
+          startSec: 0,
+          endSec: 2,
+          gestureId: DEFAULT_GESTURES[0].id,
+          overrides: {
+            browR: 'Raised',
+            browL: 'NoExiste' as never,
+            browRy: -30,
+            browLy: 25,
+            browRr: -45,
+            browLr: 45,
+          },
+        },
+      ],
+    },
+    bundle,
+    DEFAULT_GESTURES,
+    2
+  );
+  assert.equal(normDir.gestureBeats[0].overrides?.browR, 'Raised');
+  assert.equal(normDir.gestureBeats[0].overrides?.browL, undefined);
+  assert.equal(normDir.gestureBeats[0].overrides?.browRy, -16);
+  assert.equal(normDir.gestureBeats[0].overrides?.browLy, 16);
+  assert.equal(normDir.gestureBeats[0].overrides?.browRr, -28);
+  assert.equal(normDir.gestureBeats[0].overrides?.browLr, 28);
+
+  const agNorm = validateAndNormalizeAnimatedGesture(
+    {
+      name: 'Ceja y pupila',
+      category: 'Personalizado',
+      channels: ['eyes', 'brows', 'effects'],
+      mouthMode: 'none',
+      exitMode: 'return_to_base',
+      loopable: false,
+      keyframes: [
+        {
+          label: 'Pose',
+          durationFrames: 4,
+          transition: 'hold',
+          pupR: 'Thin-Pupils',
+          pupL: 'Thin-Pupils-2',
+          browRyDelta: -10,
+          browRrDelta: 25,
+          bodySquashX: 1.08,
+          camShake: 4,
+        },
+      ],
+    },
+    bundle
+  );
+  assert.equal(agNorm.ok, true);
+  if (!agNorm.ok) return;
+  assert.equal(agNorm.preset.keyframes[0].pupR, 'Thin-Pupils');
+  assert.equal(agNorm.preset.keyframes[0].pupL, 'Thin-Pupils-2');
+  assert.equal(agNorm.preset.keyframes[0].browRrDelta, 25);
+  assert.equal(agNorm.preset.keyframes[0].bodySquashX, 1.08);
+  assert.equal(agNorm.preset.keyframes[0].camShake, 4);
+});
+
+test('Task 10: roll (+1 = character right, mirrored with flipX), limits ±14°/±11°, 25/75/-16% splits, fixed legs, AI clamp, and mirrored onionSkinZero', () => {
+  const degFromMat = (m: readonly number[]) => (Math.atan2(m[1], m[0]) * 180) / Math.PI;
+
+  // 1. Angle limits: body ±14° (non-profile) / ±11° (profile); head ±22° / ±20°
+  assert.deepEqual(getLateralRollLimitsDeg('q3'), { bodyMaxDeg: 14, headMaxDeg: 22 });
+  assert.deepEqual(getLateralRollLimitsDeg('fr'), { bodyMaxDeg: 14, headMaxDeg: 22 });
+  assert.deepEqual(getLateralRollLimitsDeg('profile'), { bodyMaxDeg: 11, headMaxDeg: 20 });
+
+  // 2. Hierarchy roll splits: legs pinned (0°), torso ±14° (±11° profile), neck 25% of headRoll, skull 75% extra (100% total), backHair -16% gravity counter-roll
+  const mkSolved = () =>
+    ({
+      legs: { slotId: 'legs', worldMatrix: [...IDENTITY_MAT2D], localMatrix: [...IDENTITY_MAT2D], netDx: 0, netDy: 0 },
+      torso: { slotId: 'torso', worldMatrix: [...IDENTITY_MAT2D], localMatrix: [...IDENTITY_MAT2D], netDx: 0, netDy: 0 },
+      neck: { slotId: 'neck', worldMatrix: [...IDENTITY_MAT2D], localMatrix: [...IDENTITY_MAT2D], netDx: 0, netDy: 0 },
+      headBase: { slotId: 'headBase', worldMatrix: [...IDENTITY_MAT2D], localMatrix: [...IDENTITY_MAT2D], netDx: 0, netDy: 0 },
+      backHair: { slotId: 'backHair', worldMatrix: [...IDENTITY_MAT2D], localMatrix: [...IDENTITY_MAT2D], netDx: 0, netDy: 0 },
+    }) as unknown as Record<string, import('../parentHierarchy').SolvedSlotTransform>;
+
+  // Body roll only in q3 (+1 -> +14°), legs stay 0°
+  const bodySolved = mkSolved();
+  applyLateralRollToHierarchy({
+    solvedHierarchy: bodySolved,
+    ang: 'q3',
+    bodyRoll: 1.5, // clamped to +1
+    headRoll: 0,
+    waistPivot: { x: 400, y: 650 },
+    neckJointLocal: { x: 400, y: 380 },
+  });
+  assert.ok(Math.abs(degFromMat(bodySolved.legs.worldMatrix)) < 1e-6, 'legs must NEVER rotate on bodyRoll');
+  assert.ok(Math.abs(degFromMat(bodySolved.torso.worldMatrix) - 14) < 1e-4);
+
+  // Body roll in profile (-1 -> -11°)
+  const profileBodySolved = mkSolved();
+  applyLateralRollToHierarchy({
+    solvedHierarchy: profileBodySolved,
+    ang: 'profile',
+    bodyRoll: -2, // clamped to -1
+    headRoll: 0,
+    waistPivot: { x: 400, y: 650 },
+    neckJointLocal: { x: 400, y: 380 },
+  });
+  assert.ok(Math.abs(degFromMat(profileBodySolved.legs.worldMatrix)) < 1e-6);
+  assert.ok(Math.abs(degFromMat(profileBodySolved.torso.worldMatrix) - -11) < 1e-4);
+
+  // Head roll split (+1 -> 22° total in q3): neck 25% (5.5°), headBase 100% (22°), backHair -16% gravity counter-roll (22 * 0.84 = 18.48°)
+  const headSolved = mkSolved();
+  applyLateralRollToHierarchy({
+    solvedHierarchy: headSolved,
+    ang: 'q3',
+    bodyRoll: 0,
+    headRoll: 1,
+    waistPivot: { x: 400, y: 650 },
+    neckJointLocal: { x: 400, y: 380 },
+    skullJointLocalFromNeck: { x: 400, y: 340 },
+    backHairBounds: { x: 320, y: 150, w: 160, h: 240 },
+  });
+  assert.ok(Math.abs(degFromMat(headSolved.legs.worldMatrix)) < 1e-6);
+  assert.ok(Math.abs(degFromMat(headSolved.torso.worldMatrix)) < 1e-6);
+  assert.ok(Math.abs(degFromMat(headSolved.neck.worldMatrix) - 5.5) < 1e-4);
+  assert.ok(Math.abs(degFromMat(headSolved.headBase.worldMatrix) - 22) < 1e-4);
+  assert.ok(Math.abs(degFromMat(headSolved.backHair.worldMatrix) - 22 * (1 - 0.16)) < 1e-4);
+
+  // 3. Gesture roll matches static roll sign (+1 = character right, NOT inverted by flipSign when flipX=true)
+  const rawPaths = [
+    'Aren/Torso/Base',
+    'Aren/Head/Head-Base',
+    'Aren/Face/Eyes/Open/Right',
+    'Aren/Face/Eyes/Open/Left',
+    'Aren/Face/Mouth/Neutral/A',
+    'Aren/Face/Mouth/Rest/Neutral',
+  ];
+  const rawLayers: Record<string, RawLayerEntry> = {};
+  const rawImages: Record<string, HTMLImageElement | HTMLCanvasElement> = {};
+  const slotMap: Record<string, string> = {};
+  rawPaths.forEach((p, idx) => {
+    rawLayers[p] = makeLayer(p, 200, 200, 120, 160, idx + 1);
+    rawImages[p] = fakeImage;
+    slotMap[p] = p;
+  });
+  const rigDef = createFlexibleRigDefinition('t10_rig', 'T10 Rig', {});
+  const bundle = buildRigBundleFromRaw('t10_rig.psd', true, 600, 800, rawLayers, rawImages, slotMap, rigDef);
+  const duda = DEFAULT_ANIMATED_GESTURES.find((g) => g.id === 'duda_ladeo')!;
+  assert.ok(duda);
+  const rollNormal = evaluateAnimatedGestureFrame({
+    preset: duda,
+    elapsedSec: 5 / 24,
+    baseExpr: { ...DEFAULT_EXPRESSION, ang: 'fr', flipX: false },
+    capabilities: bundle.capabilities,
+    animationStyle: 'limitada',
+    view: 'fr',
+    flipX: false,
+  });
+  const rollFlipped = evaluateAnimatedGestureFrame({
+    preset: duda,
+    elapsedSec: 5 / 24,
+    baseExpr: { ...DEFAULT_EXPRESSION, ang: 'fr', flipX: true },
+    capabilities: bundle.capabilities,
+    animationStyle: 'limitada',
+    view: 'fr',
+    flipX: true,
+  });
+  assert.ok(rollNormal.deltas.headRoll > 0);
+  assert.ok(rollNormal.deltas.bodyRoll > 0);
+  assert.equal(rollFlipped.deltas.headRoll, rollNormal.deltas.headRoll);
+  assert.equal(rollFlipped.deltas.bodyRoll, rollNormal.deltas.bodyRoll);
+
+  // 4. AI clamping on headRoll / bodyRoll outside [-1, 1]
+  const aiOut = normalizeDirectionForRig(
+    {
+      viewBeats: [{ id: 'vb1', startSec: 0, endSec: 2, ang: 'fr', flipX: false, framing: 'bust', transition: 'cut', transitionFrames: 4 }],
+      gestureBeats: [{ id: 'gb1', startSec: 0, endSec: 2, gestureId: DEFAULT_GESTURES[0].id, overrides: { headRoll: 3.5, bodyRoll: -2.2 } }],
+    },
+    bundle,
+    DEFAULT_GESTURES,
+    2
+  );
+  assert.equal(aiOut.gestureBeats[0].overrides?.headRoll, 1);
+  assert.equal(aiOut.gestureBeats[0].overrides?.bodyRoll, -1);
+
+  // 5. onionSkinZero mirrors canvas with scale(-1, 1) when flipX is active
+  const scaleCalls: Array<[number, number]> = [];
+  const fakeCtx = {
+    setTransform: () => {},
+    transform: () => {},
+    rotate: () => {},
+    clearRect: () => {},
+    save: () => {},
+    restore: () => {},
+    translate: () => {},
+    scale: (sx: number, sy: number) => {
+      scaleCalls.push([sx, sy]);
+    },
+    drawImage: () => {},
+    beginPath: () => {},
+    rect: () => {},
+    clip: () => {},
+    fillRect: () => {},
+    globalAlpha: 1,
+    filter: 'none',
+  };
+  const fakeCanvas = {
+    clientWidth: 400,
+    clientHeight: 400,
+    width: 400,
+    height: 400,
+    getContext: () => fakeCtx,
+  } as unknown as HTMLCanvasElement;
+  const g = globalThis as unknown as { window?: { devicePixelRatio?: number } };
+  const prevWindow = g.window;
+  g.window = { devicePixelRatio: 1 };
+  try {
+    paintRigStage(
+      fakeCanvas,
+      bundle,
+      { ...DEFAULT_EXPRESSION, ang: 'fr', flipX: true, yaw: 0.5 },
+      createNeutralPoseProfile('t10'),
+      { view: 'full', onionSkinZero: true, showGizmo: false }
+    );
+  } finally {
+    g.window = prevWindow;
+  }
+  const flipMirrorCount = scaleCalls.filter(([sx, sy]) => sx === -1 && sy === 1).length;
+  assert.ok(
+    flipMirrorCount >= 2,
+    `Expected scale(-1, 1) to be applied to both onionSkinZero ghost and active pose, got ${flipMirrorCount}`
+  );
+});
 

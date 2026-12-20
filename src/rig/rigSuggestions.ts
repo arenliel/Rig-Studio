@@ -1,5 +1,5 @@
 import { BODY_SLOT_META, HEAD_SLOT_META } from './defaultProfiles';
-import { evaluateCurve, NEUTRAL_TRANSFORM } from './interpolation';
+import { evaluateCurve, getPivotPointPx, NEUTRAL_TRANSFORM } from './interpolation';
 import type {
   BodyKeyMap,
   BodySlotId,
@@ -11,7 +11,10 @@ import type {
   Pivot9,
   PoseAxis,
   RigAssetBundle,
+  RigDefinition,
   RigSlotId,
+  TurnCalibrationGroupId,
+  TurnCalibrationProfile,
 } from '../types/rig';
 
 /**
@@ -368,7 +371,147 @@ export function summarizeTurnCoefficientsForAi() {
   };
 }
 
+export const TURN_CALIBRATION_BOUNDS = {
+  min: 0.4,
+  max: 1.6,
+  default: 1.0,
+} as const;
+
+export const TURN_CALIBRATION_GROUP_LABELS: Record<TurnCalibrationGroupId, string> = {
+  hair: 'Cabello',
+  ears: 'Orejas',
+  faceFeatures: 'Rasgos faciales',
+  eyes: 'Ojos',
+};
+
+export const DEFAULT_TURN_CALIBRATION_PROFILE: TurnCalibrationProfile = {
+  version: 1,
+  globalIntensity: 1,
+  groups: {
+    hair: 1,
+    ears: 1,
+    faceFeatures: 1,
+    eyes: 1,
+  },
+};
+
+function clampTurnMultiplier(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return TURN_CALIBRATION_BOUNDS.default;
+  const clamped = Math.max(TURN_CALIBRATION_BOUNDS.min, Math.min(TURN_CALIBRATION_BOUNDS.max, raw));
+  return round2(clamped);
+}
+
+/**
+ * Sanitizes and clamps any user- or AI-provided turn calibration profile into safe bounds.
+ */
+export function sanitizeTurnCalibrationProfile(raw: unknown): TurnCalibrationProfile {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const g = src.groups && typeof src.groups === 'object' ? (src.groups as Record<string, unknown>) : {};
+  const rationale =
+    typeof src.rationale === 'string' && src.rationale.trim()
+      ? src.rationale.trim().slice(0, 240)
+      : undefined;
+  return {
+    version: 1,
+    globalIntensity: clampTurnMultiplier(src.globalIntensity),
+    groups: {
+      hair: clampTurnMultiplier(g.hair),
+      ears: clampTurnMultiplier(g.ears),
+      faceFeatures: clampTurnMultiplier(g.faceFeatures),
+      eyes: clampTurnMultiplier(g.eyes),
+    },
+    ...(rationale ? { rationale } : {}),
+  };
+}
+
+export function resolveTurnCalibrationProfile(
+  rigDef?: Pick<RigDefinition, 'turnCalibrationProfile'> | null
+): TurnCalibrationProfile {
+  if (!rigDef?.turnCalibrationProfile) return DEFAULT_TURN_CALIBRATION_PROFILE;
+  return sanitizeTurnCalibrationProfile(rigDef.turnCalibrationProfile);
+}
+
+export function isDefaultTurnCalibrationProfile(profile?: TurnCalibrationProfile | null): boolean {
+  if (!profile) return true;
+  return (
+    Math.abs(profile.globalIntensity - 1) <= 1e-4 &&
+    Math.abs(profile.groups.hair - 1) <= 1e-4 &&
+    Math.abs(profile.groups.ears - 1) <= 1e-4 &&
+    Math.abs(profile.groups.faceFeatures - 1) <= 1e-4 &&
+    Math.abs(profile.groups.eyes - 1) <= 1e-4
+  );
+}
+
+export function getSlotTurnGroup(slot: RigSlotId): TurnCalibrationGroupId | null {
+  switch (slot) {
+    case 'backHair':
+    case 'frontHair':
+    case 'middleLock':
+    case 'sideHairRight':
+    case 'sideHairLeft':
+    case 'foreheadShadow':
+      return 'hair';
+    case 'farEar':
+    case 'nearEar':
+      return 'ears';
+    case 'faceGroup':
+    case 'faceHair':
+    case 'mole':
+    case 'nose':
+      return 'faceFeatures';
+    case 'farEye':
+    case 'nearEye':
+    case 'farBrow':
+    case 'nearBrow':
+      return 'eyes';
+    default:
+      return null;
+  }
+}
+
+function getEffectiveHeadSlotMultiplier(
+  slot: HeadSlotId,
+  profile: TurnCalibrationProfile
+): number {
+  const group = getSlotTurnGroup(slot);
+  const groupMult = group ? profile.groups[group] : 1;
+  return profile.globalIntensity * groupMult;
+}
+
+function applyTurnMultiplierToTransform(
+  t: LayerKeyTransform,
+  multiplier: number
+): LayerKeyTransform {
+  if (Math.abs(multiplier - 1) <= 1e-6) return t;
+  return {
+    ...t,
+    dx: round2(t.dx * multiplier),
+    dy: round2(t.dy * multiplier),
+    scaleX: round2(1 + (t.scaleX - 1) * multiplier),
+    scaleY: round2(1 + (t.scaleY - 1) * multiplier),
+    rotation: round2(t.rotation * multiplier),
+  };
+}
+
 export function suggestHeadLayerTransform(
+  bundle: RigAssetBundle,
+  ang: HeadAngle,
+  axis: 'yaw' | 'pitch',
+  extreme: KeyExtreme,
+  slot: HeadSlotId,
+  profileOverride?: TurnCalibrationProfile
+): LayerKeyTransform {
+  const base = suggestHeadLayerTransformBase(bundle, ang, axis, extreme, slot);
+  if (extreme === 'zero') return base;
+  const profile = profileOverride
+    ? sanitizeTurnCalibrationProfile(profileOverride)
+    : resolveTurnCalibrationProfile(bundle.rigDefinition);
+  if (isDefaultTurnCalibrationProfile(profile)) return base;
+  const mult = getEffectiveHeadSlotMultiplier(slot, profile);
+  return applyTurnMultiplierToTransform(base, mult);
+}
+
+function suggestHeadLayerTransformBase(
   bundle: RigAssetBundle,
   ang: HeadAngle,
   axis: 'yaw' | 'pitch',
@@ -772,7 +915,7 @@ export function suggestHeadLayerTransform(
       }
 
       case 'farBrow': {
-        const eyeT = suggestHeadLayerTransform(bundle, ang, 'yaw', extreme, 'farEye');
+        const eyeT = suggestHeadLayerTransformBase(bundle, ang, 'yaw', extreme, 'farEye');
         return {
           ...eyeT,
           scaleX: round2(1 + (eyeT.scaleX - 1) * 0.8),
@@ -782,7 +925,7 @@ export function suggestHeadLayerTransform(
       }
 
       case 'nearBrow': {
-        const eyeT = suggestHeadLayerTransform(bundle, ang, 'yaw', extreme, 'nearEye');
+        const eyeT = suggestHeadLayerTransformBase(bundle, ang, 'yaw', extreme, 'nearEye');
         return {
           ...eyeT,
           note: 'Ceja cercana acompaña la curvatura superior de la frente.',
@@ -1457,11 +1600,598 @@ export function suggestSingleSlotTransform(
   return suggestHeadLayerTransform(bundle, ang, axis, extreme, slot as HeadSlotId);
 }
 
+export interface TurnCalibrationPieceStatus {
+  key: string;
+  label: string;
+  source: 'measured' | 'fallback';
+  w: number;
+  h: number;
+  nodePath?: string;
+  fallbackReason?: string;
+}
+
+export interface TurnCalibrationAuditReport {
+  view: HeadAngle;
+  canvasWidth: number;
+  canvasHeight: number;
+  measuredCount: number;
+  fallbackCount: number;
+  usesFallbacks: boolean;
+  pieces: TurnCalibrationPieceStatus[];
+}
+
+function findMeasuredNode(
+  bundle: RigAssetBundle,
+  paths: string[]
+): { path: string; x: number; y: number; w: number; h: number } | null {
+  for (const p of paths) {
+    const n = bundle.nodes[p];
+    if (n && n.w > 0 && n.h > 0) {
+      return { path: n.path || p, x: n.x, y: n.y, w: n.w, h: n.h };
+    }
+  }
+  return null;
+}
+
+function findMeasuredEyeNode(
+  bundle: RigAssetBundle,
+  pfx: string,
+  side: 'Right' | 'Left'
+): { path: string; x: number; y: number; w: number; h: number } | null {
+  const candidates = [
+    `${pfx}/Face/Eyes/Open/${side}/Base`,
+    `${pfx}/Face/Eyes/Open/${side}`,
+  ];
+  for (const st of bundle.capabilities.eyeStates) {
+    candidates.push(`${pfx}/Face/Eyes/${st}/${side}/Base`, `${pfx}/Face/Eyes/${st}/${side}`);
+  }
+  const direct = findMeasuredNode(bundle, candidates);
+  if (direct) return direct;
+  const anyEye = Object.values(bundle.nodes).find(
+    (n) =>
+      n.path.startsWith(`${pfx}/Face/Eyes/`) &&
+      (n.path.includes(`/${side}/`) || n.path.endsWith(`/${side}`)) &&
+      !n.path.endsWith('__Shadow') &&
+      !n.path.endsWith('__Line') &&
+      n.w > 0 &&
+      n.h > 0
+  );
+  return anyEye ? { path: anyEye.path, x: anyEye.x, y: anyEye.y, w: anyEye.w, h: anyEye.h } : null;
+}
+
+/**
+ * Generates a load-time audit of which anatomical pieces used measured node bounds
+ * versus proportional canvas/head fallbacks for the active view.
+ */
+export function buildTurnCalibrationReport(
+  bundle: RigAssetBundle,
+  ang: HeadAngle = 'q3'
+): TurnCalibrationAuditReport {
+  const pfx = getViewPrefix(ang);
+  const props = getRigReferenceProportions(bundle, ang);
+  const cw = Math.max(1, bundle.canvasWidth);
+  const ch = Math.max(1, bundle.canvasHeight);
+
+  const pieces: TurnCalibrationPieceStatus[] = [];
+  const pushPiece = (
+    key: string,
+    label: string,
+    node: { path: string; w: number; h: number } | null,
+    fallbackW: number,
+    fallbackH: number,
+    fallbackReason: string
+  ) => {
+    if (node) {
+      pieces.push({
+        key,
+        label,
+        source: 'measured',
+        w: round2(node.w),
+        h: round2(node.h),
+        nodePath: node.path,
+      });
+    } else {
+      pieces.push({
+        key,
+        label,
+        source: 'fallback',
+        w: round2(fallbackW),
+        h: round2(fallbackH),
+        fallbackReason,
+      });
+    }
+  };
+
+  const headNode = findMeasuredNode(bundle, [`${pfx}/Head-Base`, 'Aren/Head-Base', 'Frt/Head-Base']);
+  const headW = headNode ? headNode.w : props.headW;
+  const headH = headNode ? headNode.h : props.headH;
+  pushPiece(
+    'headBase',
+    'Cabeza base',
+    headNode,
+    props.headW,
+    props.headH,
+    `Sin ${pfx}/Head-Base; reserva proporcional al lienzo (${cw}×${ch}).`
+  );
+
+  const torsoNode = findMeasuredNode(bundle, [
+    `${pfx}/Body/Torso/Base`,
+    'Body/Torso/Base',
+    'Shared/Body/Torso/Base',
+  ]);
+  pushPiece(
+    'torso',
+    'Torso base',
+    torsoNode,
+    props.torsoW,
+    props.torsoH,
+    `Sin ${pfx}/Body/Torso/Base; reserva proporcional al lienzo.`
+  );
+
+  pushPiece(
+    'backHair',
+    'Cabello trasero',
+    findMeasuredNode(bundle, [`${pfx}/Back-Hair`]),
+    headW * 1.2,
+    headH * 1.35,
+    `Sin ${pfx}/Back-Hair; escala proporcional a cabeza.`
+  );
+  pushPiece(
+    'frontHair',
+    'Cabello frontal',
+    findMeasuredNode(bundle, [`${pfx}/Front-Hair`]),
+    headW * 1.11,
+    headH * 0.69,
+    `Sin ${pfx}/Front-Hair; escala proporcional a cabeza.`
+  );
+  pushPiece(
+    'middleLock',
+    'Mechón central',
+    findMeasuredNode(bundle, [`${pfx}/Middle-Lock`]),
+    headW * 0.27,
+    headH * TURN_ROLE_COEFFICIENTS.yaw.middleLockHeightRefRatio,
+    `Sin ${pfx}/Middle-Lock; escala proporcional a cabeza.`
+  );
+  pushPiece(
+    'nose',
+    'Nariz',
+    findMeasuredNode(bundle, [`${pfx}/Face/Nose`]),
+    headW * 0.14,
+    headH * 0.14,
+    `Sin ${pfx}/Face/Nose; escala proporcional a cabeza.`
+  );
+  pushPiece(
+    'farEye',
+    'Ojo derecho',
+    findMeasuredEyeNode(bundle, pfx, 'Right'),
+    headW * 0.13,
+    headH * 0.17,
+    `Sin ojo derecho en ${pfx}/Face/Eyes; reserva proporcional a cabeza.`
+  );
+  pushPiece(
+    'nearEye',
+    'Ojo izquierdo',
+    findMeasuredEyeNode(bundle, pfx, 'Left'),
+    headW * 0.17,
+    headH * 0.17,
+    `Sin ojo izquierdo en ${pfx}/Face/Eyes; reserva proporcional a cabeza.`
+  );
+  pushPiece(
+    'farEar',
+    'Oreja derecha',
+    findMeasuredNode(bundle, [`${pfx}/Right-Ear`]),
+    headW * 0.14,
+    headH * 0.26,
+    `Sin ${pfx}/Right-Ear; solo se valida si existe capa real.`
+  );
+  pushPiece(
+    'nearEar',
+    'Oreja izquierda',
+    findMeasuredNode(bundle, [`${pfx}/Left-Ear`]),
+    headW * 0.14,
+    headH * 0.26,
+    `Sin ${pfx}/Left-Ear; solo se valida si existe capa real.`
+  );
+  pushPiece(
+    'neck',
+    'Cuello',
+    findMeasuredNode(bundle, [
+      `${pfx}/Neck/Base/Color`,
+      `${pfx}/Neck/Base/Line`,
+      'Shared/Neck/Base/Color',
+      'Shared/Neck/Base/Line',
+      'Aren/Neck/Base/Color',
+    ]),
+    headW * 0.42,
+    headH * 0.35,
+    'Sin capa de cuello; sin compensación cervical por centro medido.'
+  );
+
+  const measuredCount = pieces.filter((p) => p.source === 'measured').length;
+  const fallbackCount = pieces.length - measuredCount;
+  return {
+    view: ang,
+    canvasWidth: cw,
+    canvasHeight: ch,
+    measuredCount,
+    fallbackCount,
+    usesFallbacks: fallbackCount > 0,
+    pieces,
+  };
+}
+
+export type TurnInvariantWarningCode =
+  | 'excessive_relative_delta'
+  | 'eye_outside_head_contour'
+  | 'eye_order_inverted'
+  | 'ear_eye_inverted';
+
+export interface TurnInvariantWarning {
+  code: TurnInvariantWarningCode;
+  slot: HeadSlotId;
+  axis: 'yaw' | 'pitch';
+  extreme: 'minus1' | 'plus1';
+  message: string;
+  clamped: boolean;
+  respectedManual: boolean;
+}
+
+export interface TurnInvariantValidationResult {
+  sanitizedMap: HeadKeyMap;
+  warnings: TurnInvariantWarning[];
+  clampedSlots: HeadSlotId[];
+}
+
+function projectRectWithTransform(
+  box: PieceBoundsRect,
+  t: LayerKeyTransform,
+  parentShiftX = 0,
+  parentShiftY = 0
+): PieceBoundsRect {
+  const pv = getPivotPointPx(box, t.pivot9);
+  const left = pv.x + (box.x - pv.x) * t.scaleX + t.dx + parentShiftX;
+  const right = pv.x + (box.x + box.w - pv.x) * t.scaleX + t.dx + parentShiftX;
+  const top = pv.y + (box.y - pv.y) * t.scaleY + t.dy + parentShiftY;
+  const bottom = pv.y + (box.y + box.h - pv.y) * t.scaleY + t.dy + parentShiftY;
+  return {
+    x: Math.min(left, right),
+    y: Math.min(top, bottom),
+    w: Math.abs(right - left),
+    h: Math.abs(bottom - top),
+  };
+}
+
+function getSlotMeasuredBoundsForValidation(
+  bundle: RigAssetBundle,
+  pfx: string,
+  slot: HeadSlotId
+): PieceBoundsRect | null {
+  switch (slot) {
+    case 'headBase':
+      return findMeasuredNode(bundle, [`${pfx}/Head-Base`, 'Aren/Head-Base', 'Frt/Head-Base']);
+    case 'backHair':
+      return findMeasuredNode(bundle, [`${pfx}/Back-Hair`]);
+    case 'frontHair':
+      return findMeasuredNode(bundle, [`${pfx}/Front-Hair`]);
+    case 'middleLock':
+      return findMeasuredNode(bundle, [`${pfx}/Middle-Lock`]);
+    case 'nose':
+      return findMeasuredNode(bundle, [`${pfx}/Face/Nose`]);
+    case 'farEye':
+      return findMeasuredEyeNode(bundle, pfx, 'Right');
+    case 'nearEye':
+      return findMeasuredEyeNode(bundle, pfx, 'Left');
+    case 'farEar':
+      return findMeasuredNode(bundle, [`${pfx}/Right-Ear`]);
+    case 'nearEar':
+      return findMeasuredNode(bundle, [`${pfx}/Left-Ear`]);
+    default:
+      return null;
+  }
+}
+
+/**
+ * Validates a head turn keyframe against Pose-0 geometric invariants (relative bounds,
+ * eye-to-head contour containment, eye-to-eye order, and ear-to-eye separation).
+ * Automated transforms are clamped safely; transforms with `editedManually: true`
+ * are warned only and NEVER modified.
+ */
+export function validateTurnPose0Invariants(
+  bundle: RigAssetBundle,
+  ang: HeadAngle,
+  axis: 'yaw' | 'pitch',
+  extreme: KeyExtreme,
+  poseMap: HeadKeyMap
+): TurnInvariantValidationResult {
+  const sanitizedMap = { ...poseMap } as HeadKeyMap;
+  const warnings: TurnInvariantWarning[] = [];
+  const clampedSet = new Set<HeadSlotId>();
+
+  if (extreme === 'zero') {
+    return { sanitizedMap, warnings, clampedSlots: [] };
+  }
+
+  const pfx = getViewPrefix(ang);
+  const props = getRigReferenceProportions(bundle, ang);
+  const headBox = findMeasuredNode(bundle, [`${pfx}/Head-Base`, 'Aren/Head-Base', 'Frt/Head-Base']);
+  const refHeadW = Math.max(1, headBox?.w ?? props.headW);
+  const refHeadH = Math.max(1, headBox?.h ?? props.headH);
+
+  // 1. Relative delta clamping against TURN_ROLE_COEFFICIENTS.aiClampBounds
+  for (const slot of Object.keys(sanitizedMap) as HeadSlotId[]) {
+    const t = sanitizedMap[slot];
+    if (!t) continue;
+    const slotBox = getSlotMeasuredBoundsForValidation(bundle, pfx, slot) ?? {
+      x: 0,
+      y: 0,
+      w: refHeadW,
+      h: refHeadH,
+    };
+    const res = clampRelativeTransformToPiece(t, slotBox, { headW: refHeadW, headH: refHeadH });
+    if (res.clampedFields.length > 0) {
+      if (t.editedManually) {
+        warnings.push({
+          code: 'excessive_relative_delta',
+          slot,
+          axis,
+          extreme,
+          message: `«${slot}» supera los límites relativos seguros (${res.clampedFields.join(', ')}), respetado por edición manual.`,
+          clamped: false,
+          respectedManual: true,
+        });
+      } else {
+        sanitizedMap[slot] = { ...t, ...res.transform };
+        clampedSet.add(slot);
+        warnings.push({
+          code: 'excessive_relative_delta',
+          slot,
+          axis,
+          extreme,
+          message: `«${slot}» fue limitado automáticamente (${res.clampedFields.join(', ')}) según proporciones de cabeza.`,
+          clamped: true,
+          respectedManual: false,
+        });
+      }
+    }
+  }
+
+  // Geometric invariants require measured headBase bounds
+  if (!headBox) {
+    return { sanitizedMap, warnings, clampedSlots: Array.from(clampedSet) };
+  }
+
+  const headT = sanitizedMap.headBase ?? NEUTRAL_TRANSFORM;
+  const projHead = projectRectWithTransform(headBox, headT);
+  const headShiftX = projHead.x + projHead.w * 0.5 - (headBox.x + headBox.w * 0.5);
+  const headShiftY = projHead.y + projHead.h * 0.5 - (headBox.y + headBox.h * 0.5);
+
+  const farEyeBox = findMeasuredEyeNode(bundle, pfx, 'Right');
+  const nearEyeBox = findMeasuredEyeNode(bundle, pfx, 'Left');
+  const farEarBox = findMeasuredNode(bundle, [`${pfx}/Right-Ear`]);
+  const nearEarBox = findMeasuredNode(bundle, [`${pfx}/Left-Ear`]);
+
+  // Helper to apply safe horizontal/vertical center clamp to a child slot
+  const clampChildCenterX = (slot: HeadSlotId, box: PieceBoundsRect, minCx: number, maxCx: number): boolean => {
+    const t = sanitizedMap[slot];
+    if (!t) return false;
+    const proj = projectRectWithTransform(box, t, headShiftX, headShiftY);
+    const cx = proj.x + proj.w * 0.5;
+    if (cx >= minCx - 1e-3 && cx <= maxCx + 1e-3) return false;
+    if (t.editedManually) return true;
+    const targetCx = Math.max(minCx, Math.min(maxCx, cx));
+    sanitizedMap[slot] = { ...t, dx: round2(t.dx + (targetCx - cx)) };
+    clampedSet.add(slot);
+    return true;
+  };
+
+  const clampChildCenterY = (slot: HeadSlotId, box: PieceBoundsRect, minCy: number, maxCy: number): boolean => {
+    const t = sanitizedMap[slot];
+    if (!t) return false;
+    const proj = projectRectWithTransform(box, t, headShiftX, headShiftY);
+    const cy = proj.y + proj.h * 0.5;
+    if (cy >= minCy - 1e-3 && cy <= maxCy + 1e-3) return false;
+    if (t.editedManually) return true;
+    const targetCy = Math.max(minCy, Math.min(maxCy, cy));
+    sanitizedMap[slot] = { ...t, dy: round2(t.dy + (targetCy - cy)) };
+    clampedSet.add(slot);
+    return true;
+  };
+
+  // 2. Eye inside head contour
+  const marginX = refHeadW * 0.04;
+  const marginY = refHeadH * 0.04;
+  const eyeEntries: Array<{ slot: 'farEye' | 'nearEye'; box: PieceBoundsRect; label: string }> = [];
+  if (farEyeBox) eyeEntries.push({ slot: 'farEye', box: farEyeBox, label: 'Ojo derecho' });
+  if (nearEyeBox) eyeEntries.push({ slot: 'nearEye', box: nearEyeBox, label: 'Ojo izquierdo' });
+
+  for (const { slot, box, label } of eyeEntries) {
+    const t = sanitizedMap[slot];
+    if (!t) continue;
+    if (axis === 'yaw') {
+      const p0Cx = box.x + box.w * 0.5;
+      if (p0Cx < headBox.x || p0Cx > headBox.x + headBox.w) continue;
+      const minCx = projHead.x + marginX;
+      const maxCx = projHead.x + projHead.w - marginX;
+      const proj = projectRectWithTransform(box, t, headShiftX, headShiftY);
+      const cx = proj.x + proj.w * 0.5;
+      if (cx < minCx || cx > maxCx) {
+        const hit = clampChildCenterX(slot, box, minCx, maxCx);
+        if (hit) {
+          warnings.push({
+            code: 'eye_outside_head_contour',
+            slot,
+            axis,
+            extreme,
+            message: t.editedManually
+              ? `${label} sale del contorno craneal en ${extreme === 'plus1' ? '+1' : '−1'} (edición manual respetada).`
+              : `${label} se limitó para no salir del contorno de la cabeza.`,
+            clamped: !t.editedManually,
+            respectedManual: Boolean(t.editedManually),
+          });
+        }
+      }
+    } else {
+      const p0Cy = box.y + box.h * 0.5;
+      if (p0Cy < headBox.y || p0Cy > headBox.y + headBox.h) continue;
+      const minCy = projHead.y + marginY;
+      const maxCy = projHead.y + projHead.h - marginY;
+      const proj = projectRectWithTransform(box, t, headShiftX, headShiftY);
+      const cy = proj.y + proj.h * 0.5;
+      if (cy < minCy || cy > maxCy) {
+        const hit = clampChildCenterY(slot, box, minCy, maxCy);
+        if (hit) {
+          warnings.push({
+            code: 'eye_outside_head_contour',
+            slot,
+            axis,
+            extreme,
+            message: t.editedManually
+              ? `${label} sale del límite vertical craneal en ${extreme === 'plus1' ? '+1' : '−1'} (edición manual respetada).`
+              : `${label} se limitó para mantenerse dentro de la silueta vertical.`,
+            clamped: !t.editedManually,
+            respectedManual: Boolean(t.editedManually),
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Eye-to-eye order & minimum separation (yaw only)
+  if (axis === 'yaw' && farEyeBox && nearEyeBox) {
+    const p0FarCx = farEyeBox.x + farEyeBox.w * 0.5;
+    const p0NearCx = nearEyeBox.x + nearEyeBox.w * 0.5;
+    const p0Dist = Math.abs(p0NearCx - p0FarCx);
+    const p0Sign = Math.sign(p0NearCx - p0FarCx);
+    if (p0Sign !== 0 && p0Dist > Math.max(4, refHeadW * 0.05)) {
+      const minSep = p0Dist * 0.3;
+      const fT = sanitizedMap.farEye ?? NEUTRAL_TRANSFORM;
+      const nT = sanitizedMap.nearEye ?? NEUTRAL_TRANSFORM;
+      const fProj = projectRectWithTransform(farEyeBox, fT, headShiftX, headShiftY);
+      const nProj = projectRectWithTransform(nearEyeBox, nT, headShiftX, headShiftY);
+      const curSigned = (nProj.x + nProj.w * 0.5 - (fProj.x + fProj.w * 0.5)) * p0Sign;
+      if (curSigned < minSep) {
+        const deficit = minSep - curSigned;
+        const canMoveFar = !fT.editedManually;
+        const canMoveNear = !nT.editedManually;
+        if (canMoveFar && canMoveNear) {
+          sanitizedMap.farEye = { ...fT, dx: round2(fT.dx - p0Sign * deficit * 0.5) };
+          sanitizedMap.nearEye = { ...nT, dx: round2(nT.dx + p0Sign * deficit * 0.5) };
+          clampedSet.add('farEye');
+          clampedSet.add('nearEye');
+          warnings.push({
+            code: 'eye_order_inverted',
+            slot: 'farEye',
+            axis,
+            extreme,
+            message: 'Separación entre ojos ajustada automáticamente para evitar cruce o colapso respecto a pose 0.',
+            clamped: true,
+            respectedManual: false,
+          });
+        } else if (canMoveFar) {
+          sanitizedMap.farEye = { ...fT, dx: round2(fT.dx - p0Sign * deficit) };
+          clampedSet.add('farEye');
+          warnings.push({
+            code: 'eye_order_inverted',
+            slot: 'farEye',
+            axis,
+            extreme,
+            message: 'Ojo derecho ajustado para mantener separación mínima respecto al ojo izquierdo (manual).',
+            clamped: true,
+            respectedManual: true,
+          });
+        } else if (canMoveNear) {
+          sanitizedMap.nearEye = { ...nT, dx: round2(nT.dx + p0Sign * deficit) };
+          clampedSet.add('nearEye');
+          warnings.push({
+            code: 'eye_order_inverted',
+            slot: 'nearEye',
+            axis,
+            extreme,
+            message: 'Ojo izquierdo ajustado para mantener separación mínima respecto al ojo derecho (manual).',
+            clamped: true,
+            respectedManual: true,
+          });
+        } else {
+          warnings.push({
+            code: 'eye_order_inverted',
+            slot: 'farEye',
+            axis,
+            extreme,
+            message: 'Los ojos se cruzan o comprimen bajo el mínimo de pose 0 (edición manual respetada).',
+            clamped: false,
+            respectedManual: true,
+          });
+        }
+      }
+    }
+  }
+
+  // 4. Ear-to-eye relative side preservation (yaw only)
+  if (axis === 'yaw') {
+    const earPairs: Array<{
+      earSlot: 'farEar' | 'nearEar';
+      earLabel: string;
+      earBox: PieceBoundsRect | null;
+      eyeSlot: 'farEye' | 'nearEye';
+      eyeBox: PieceBoundsRect | null;
+    }> = [
+      { earSlot: 'farEar', earLabel: 'Oreja derecha', earBox: farEarBox, eyeSlot: 'farEye', eyeBox: farEyeBox },
+      { earSlot: 'nearEar', earLabel: 'Oreja izquierda', earBox: nearEarBox, eyeSlot: 'nearEye', eyeBox: nearEyeBox },
+    ];
+    for (const pair of earPairs) {
+      if (!pair.earBox || !pair.eyeBox) continue;
+      const p0EarCx = pair.earBox.x + pair.earBox.w * 0.5;
+      const p0EyeCx = pair.eyeBox.x + pair.eyeBox.w * 0.5;
+      const p0Diff = p0EarCx - p0EyeCx;
+      const p0Sign = Math.sign(p0Diff);
+      const p0Dist = Math.abs(p0Diff);
+      if (p0Sign === 0 || p0Dist < Math.max(6, pair.eyeBox.w * 0.25)) continue;
+
+      const earT = sanitizedMap[pair.earSlot];
+      const eyeT = sanitizedMap[pair.eyeSlot];
+      if (!earT || !eyeT) continue;
+      const earProj = projectRectWithTransform(pair.earBox, earT, headShiftX, headShiftY);
+      const eyeProj = projectRectWithTransform(pair.eyeBox, eyeT, headShiftX, headShiftY);
+      const minGap = p0Dist * 0.1;
+      const curSigned = (earProj.x + earProj.w * 0.5 - (eyeProj.x + eyeProj.w * 0.5)) * p0Sign;
+      if (curSigned < minGap) {
+        if (earT.editedManually) {
+          warnings.push({
+            code: 'ear_eye_inverted',
+            slot: pair.earSlot,
+            axis,
+            extreme,
+            message: `${pair.earLabel} cruza la posición de su ojo respecto a pose 0 (edición manual respetada).`,
+            clamped: false,
+            respectedManual: true,
+          });
+        } else {
+          const shift = (minGap - curSigned) * p0Sign;
+          sanitizedMap[pair.earSlot] = { ...earT, dx: round2(earT.dx + shift) };
+          clampedSet.add(pair.earSlot);
+          warnings.push({
+            code: 'ear_eye_inverted',
+            slot: pair.earSlot,
+            axis,
+            extreme,
+            message: `${pair.earLabel} limitada automáticamente para no cruzar la posición de su ojo.`,
+            clamped: true,
+            respectedManual: false,
+          });
+        }
+      }
+    }
+  }
+
+  return { sanitizedMap, warnings, clampedSlots: Array.from(clampedSet) };
+}
+
 export function suggestFullHeadPose(
   bundle: RigAssetBundle,
   ang: HeadAngle,
   axis: 'yaw' | 'pitch',
-  extreme: KeyExtreme
+  extreme: KeyExtreme,
+  profileOverride?: TurnCalibrationProfile
 ): HeadKeyMap {
   const slots: HeadSlotId[] = [
     'backHair',
@@ -1489,9 +2219,42 @@ export function suggestFullHeadPose(
   ];
   const result = {} as HeadKeyMap;
   for (const s of slots) {
-    result[s] = suggestHeadLayerTransform(bundle, ang, axis, extreme, s);
+    result[s] = suggestHeadLayerTransform(bundle, ang, axis, extreme, s, profileOverride);
   }
   return result;
+}
+
+/**
+ * Generates a full head turn pose using the rig's calibration profile and validates/auto-clamps
+ * Pose-0 geometric invariants while preserving any manually edited layers in `existingMap`.
+ */
+export function suggestFullHeadPoseWithValidation(
+  bundle: RigAssetBundle,
+  ang: HeadAngle,
+  axis: 'yaw' | 'pitch',
+  extreme: KeyExtreme,
+  existingMap?: Partial<HeadKeyMap>,
+  profileOverride?: TurnCalibrationProfile
+): {
+  pose: HeadKeyMap;
+  warnings: TurnInvariantWarning[];
+  clampedSlots: HeadSlotId[];
+} {
+  const suggested = suggestFullHeadPose(bundle, ang, axis, extreme, profileOverride);
+  if (existingMap) {
+    for (const slot of Object.keys(existingMap) as HeadSlotId[]) {
+      const prev = existingMap[slot];
+      if (prev?.editedManually) {
+        suggested[slot] = prev;
+      }
+    }
+  }
+  const checked = validateTurnPose0Invariants(bundle, ang, axis, extreme, suggested);
+  return {
+    pose: checked.sanitizedMap,
+    warnings: checked.warnings,
+    clampedSlots: checked.clampedSlots,
+  };
 }
 
 export function suggestFullBodyPose(

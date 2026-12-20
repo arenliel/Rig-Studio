@@ -745,6 +745,7 @@ export async function importPsdFile(
         customArmCombinations: prevDef.customArmCombinations,
         bodyPoses: prevDef.bodyPoses,
         bridgePoses: prevDef.bridgePoses,
+        turnCalibrationProfile: prevDef.turnCalibrationProfile,
         clipToHeadBase: prevDef.clipToHeadBase,
       }
     );
@@ -760,6 +761,8 @@ export async function importPsdFile(
       armRigConfig: options.previousBundle?.rigDefinition.armRigConfig,
       customArmCombinations: options.previousBundle?.rigDefinition.customArmCombinations,
       bodyPoses: options.previousBundle?.rigDefinition.bodyPoses,
+      bridgePoses: options.previousBundle?.rigDefinition.bridgePoses,
+      turnCalibrationProfile: options.previousBundle?.rigDefinition.turnCalibrationProfile,
     });
   }
 

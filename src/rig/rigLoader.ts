@@ -138,6 +138,7 @@ export function createDefaultArenRigDefinition(
     ...(overrides?.customArmCombinations ? { customArmCombinations: overrides.customArmCombinations } : {}),
     ...(overrides?.bodyPoses ? { bodyPoses: overrides.bodyPoses } : {}),
     ...(overrides?.bridgePoses ? { bridgePoses: overrides.bridgePoses } : {}),
+    ...(overrides?.turnCalibrationProfile ? { turnCalibrationProfile: overrides.turnCalibrationProfile } : {}),
     ...(overrides?.clipToHeadBase ? { clipToHeadBase: overrides.clipToHeadBase } : {}),
   };
 }
@@ -176,6 +177,7 @@ export function createFlexibleRigDefinition(
     ...(overrides?.customArmCombinations ? { customArmCombinations: overrides.customArmCombinations } : {}),
     ...(overrides?.bodyPoses ? { bodyPoses: overrides.bodyPoses } : {}),
     ...(overrides?.bridgePoses ? { bridgePoses: overrides.bridgePoses } : {}),
+    ...(overrides?.turnCalibrationProfile ? { turnCalibrationProfile: overrides.turnCalibrationProfile } : {}),
     ...(overrides?.clipToHeadBase ? { clipToHeadBase: overrides.clipToHeadBase } : {}),
   };
 }
@@ -815,6 +817,9 @@ export function buildRigBundleFromRaw(
   }
   if (rigDefInput?.bridgePoses) {
     rigDefinition.bridgePoses = rigDefInput.bridgePoses;
+  }
+  if (rigDefInput?.turnCalibrationProfile) {
+    rigDefinition.turnCalibrationProfile = rigDefInput.turnCalibrationProfile;
   }
   if (rigDefInput?.clipToHeadBase) {
     rigDefinition.clipToHeadBase = rigDefInput.clipToHeadBase;

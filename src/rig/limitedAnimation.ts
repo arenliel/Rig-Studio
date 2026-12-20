@@ -94,6 +94,131 @@ export const ACTION_TIMING_TABLES = {
   hairSettleSteps: [1, -0.42, 0.16, 0] as const,
 };
 
+/**
+ * Scales sub-phase frame weights proportionally to `totalFrames` using largest-remainder
+ * rounding while guaranteeing at least 1 frame per sub-phase.
+ */
+export function resolveScaledTransitionPhases<T extends string>(
+  weights: Record<T, number>,
+  totalFrames: number
+): Record<T, number> {
+  const keys = Object.keys(weights) as T[];
+  const out = {} as Record<T, number>;
+  if (keys.length === 0) return out;
+
+  const targetTotal = Math.max(keys.length, Math.round(totalFrames));
+  const weightSum = keys.reduce((acc, k) => acc + Math.max(1, weights[k]), 0);
+
+  // Start with 1 frame minimum per phase, then distribute remaining frames proportionally.
+  const remainders: Array<{ key: T; rem: number; idx: number }> = [];
+  let assigned = 0;
+  keys.forEach((key, idx) => {
+    const exact = (Math.max(1, weights[key]) / weightSum) * targetTotal;
+    const base = Math.max(1, Math.floor(exact));
+    out[key] = base;
+    assigned += base;
+    remainders.push({ key, rem: exact - Math.floor(exact), idx });
+  });
+
+  if (assigned < targetTotal) {
+    remainders.sort((a, b) => (b.rem !== a.rem ? b.rem - a.rem : a.idx - b.idx));
+    let i = 0;
+    while (assigned < targetTotal) {
+      const pick = remainders[i % remainders.length];
+      out[pick.key] += 1;
+      assigned += 1;
+      i += 1;
+    }
+  } else if (assigned > targetTotal) {
+    remainders.sort((a, b) => (a.rem !== b.rem ? a.rem - b.rem : b.idx - a.idx));
+    let guard = 0;
+    while (assigned > targetTotal && guard < keys.length * 4) {
+      const pick = remainders[guard % remainders.length];
+      if (out[pick.key] > 1) {
+        out[pick.key] -= 1;
+        assigned -= 1;
+      }
+      guard += 1;
+    }
+  }
+
+  return out;
+}
+
+export type ResolvedViewTransitionTiming =
+  | {
+      transition: 'anticipate_squash';
+      totalFrames: number;
+      phases: { anticipation: number; extreme: number; rebound: number; hold: number };
+    }
+  | {
+      transition: 'smear_turn';
+      totalFrames: number;
+      phases: { anticipation: number; bridgeOrSmear: number; overshoot: number; settle: number };
+    }
+  | {
+      transition: 'soft_ease';
+      totalFrames: number;
+      phases: { lead: number; bridge: number; settle: number };
+    };
+
+export function resolveViewTransitionTiming(
+  transition: 'anticipate_squash' | 'smear_turn' | 'soft_ease',
+  requestedFrames?: number
+): ResolvedViewTransitionTiming {
+  if (transition === 'smear_turn') {
+    const tbl = ACTION_TIMING_TABLES.smearTurnFrames;
+    const totalFrames = Math.max(
+      tbl.minFrames,
+      Math.min(tbl.maxFrames, Math.round(requestedFrames || 6))
+    );
+    return {
+      transition: 'smear_turn',
+      totalFrames,
+      phases: resolveScaledTransitionPhases(
+        {
+          anticipation: tbl.anticipation,
+          bridgeOrSmear: tbl.bridgeOrSmear,
+          overshoot: tbl.overshoot,
+          settle: tbl.settle,
+        },
+        totalFrames
+      ),
+    };
+  }
+  if (transition === 'anticipate_squash') {
+    const tbl = ACTION_TIMING_TABLES.anticipateSquashFrames;
+    const totalFrames = Math.max(4, Math.min(12, Math.round(requestedFrames || 6)));
+    return {
+      transition: 'anticipate_squash',
+      totalFrames,
+      phases: resolveScaledTransitionPhases(
+        {
+          anticipation: tbl.anticipation,
+          extreme: tbl.extreme,
+          rebound: tbl.rebound,
+          hold: tbl.hold,
+        },
+        totalFrames
+      ),
+    };
+  }
+  const tbl = ACTION_TIMING_TABLES.softEaseFrames;
+  const totalFrames = Math.max(3, Math.min(12, Math.round(requestedFrames || 5)));
+  return {
+    transition: 'soft_ease',
+    totalFrames,
+    phases: resolveScaledTransitionPhases(
+      {
+        lead: tbl.lead,
+        bridge: tbl.bridge,
+        settle: tbl.settle,
+      },
+      totalFrames
+    ),
+  };
+}
+
 export function sanitizeChannelCadenceEntry(
   raw: Partial<ChannelCadenceConfig> | undefined,
   fallback: ChannelCadenceConfig
@@ -293,6 +418,40 @@ export function evaluateHairSecondaryEvent(
   return { hairX, hairDy };
 }
 
+export const MAX_HAIR_IMPULSE_YAW = 0.85;
+export const MAX_HAIR_IMPULSE_DY = 14;
+
+export interface HairSecondaryEventInput {
+  ageFrames: number;
+  impulseYaw: number;
+  impulseDy: number;
+}
+
+/**
+ * Accumulates multiple simultaneous or overlapping hair secondary events in 'limitada' mode
+ * and clamps total amplitude so concurrent transitions + accents add naturally without exploding.
+ */
+export function accumulateHairSecondaryEvents(
+  events: HairSecondaryEventInput[],
+  maxAbsYaw = MAX_HAIR_IMPULSE_YAW,
+  maxAbsDy = MAX_HAIR_IMPULSE_DY
+): { hairX: number; hairDy: number } {
+  if (events.length === 0) return { hairX: 0, hairDy: 0 };
+  let sumX = 0;
+  let sumDy = 0;
+  for (const ev of events) {
+    const contrib = evaluateHairSecondaryEvent(ev.ageFrames, ev.impulseYaw, ev.impulseDy);
+    sumX += contrib.hairX;
+    sumDy += contrib.hairDy;
+  }
+  const hairX = Math.max(-maxAbsYaw, Math.min(maxAbsYaw, sumX));
+  const hairDy = Math.max(-maxAbsDy, Math.min(maxAbsDy, sumDy));
+  if (Math.abs(hairX) < ACTION_TIMING_TABLES.hairMinAmplitude && Math.abs(hairDy) < 0.8) {
+    return { hairX: 0, hairDy: 0 };
+  }
+  return { hairX, hairDy };
+}
+
 /** Frame-table blink evaluator (3–4 frames, discrete steps). */
 export function evaluateDiscreteBlinkState(
   frameOjos: number,
@@ -445,11 +604,15 @@ export function resolveBridgePoseForTransition(
   const autoBodyTurn: -1 | 1 = bridgeFlipX ? 1 : -1;
 
   if (override?.mode === 'custom') {
+    const clampTurn = (v: number | undefined, fallback: number) =>
+      typeof v === 'number' && Number.isFinite(v)
+        ? Math.max(-1, Math.min(1, v))
+        : fallback;
     return {
       ang: bridgeAng,
       flipX: bridgeFlipX,
-      yaw: override.yaw ?? autoYaw,
-      bodyTurn: override.bodyTurn ?? autoBodyTurn,
+      yaw: clampTurn(override.yaw, autoYaw),
+      bodyTurn: clampTurn(override.bodyTurn, autoBodyTurn),
       pairKey,
       source: 'custom',
     };
@@ -465,6 +628,25 @@ export function resolveBridgePoseForTransition(
   };
 }
 
+export function listBridgePosePairsForCapabilities(
+  capabilities: RigCapabilities | undefined
+): Array<{ from: HeadAngle; to: HeadAngle; pairKey: string }> {
+  const views = getAvailableAnglesFromCapabilities(capabilities);
+  const pairs: Array<{ from: HeadAngle; to: HeadAngle; pairKey: string }> = [];
+  for (const from of views) {
+    for (const to of views) {
+      if (from === to) continue;
+      if (from !== 'fr' && to !== 'fr') continue;
+      pairs.push({
+        from,
+        to,
+        pairKey: getBridgePosePairKey(from, to),
+      });
+    }
+  }
+  return pairs;
+}
+
 export function buildBridgePosesSummaryForAi(
   rigDefinition: RigDefinition | undefined,
   capabilities: RigCapabilities | undefined
@@ -477,43 +659,27 @@ export function buildBridgePosesSummaryForAi(
   extremeYaw: number | null;
   mode: 'auto' | 'custom' | 'off';
 }> {
-  const views = getAvailableAnglesFromCapabilities(capabilities);
-  const summary: Array<{
-    from: HeadAngle;
-    to: HeadAngle;
-    pairKey: string;
-    enabled: boolean;
-    bridgeAng: HeadAngle | null;
-    extremeYaw: number | null;
-    mode: 'auto' | 'custom' | 'off';
-  }> = [];
-
-  for (const from of views) {
-    for (const to of views) {
-      if (from === to) continue;
-      if (from !== 'fr' && to !== 'fr') continue;
-      const pairKey = getBridgePosePairKey(from, to);
-      const override = rigDefinition?.bridgePoses?.[pairKey];
-      const resolved = resolveBridgePoseForTransition(
-        from,
-        false,
-        to,
-        false,
-        rigDefinition,
-        capabilities
-      );
-      summary.push({
-        from,
-        to,
-        pairKey,
-        enabled: Boolean(resolved),
-        bridgeAng: resolved?.ang ?? null,
-        extremeYaw: resolved?.yaw ?? null,
-        mode: override?.mode ?? 'auto',
-      });
-    }
-  }
-  return summary;
+  const pairs = listBridgePosePairsForCapabilities(capabilities);
+  return pairs.map(({ from, to, pairKey }) => {
+    const override = rigDefinition?.bridgePoses?.[pairKey];
+    const resolved = resolveBridgePoseForTransition(
+      from,
+      false,
+      to,
+      false,
+      rigDefinition,
+      capabilities
+    );
+    return {
+      from,
+      to,
+      pairKey,
+      enabled: Boolean(resolved),
+      bridgeAng: resolved?.ang ?? null,
+      extremeYaw: resolved?.yaw ?? null,
+      mode: override?.mode ?? 'auto',
+    };
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -1,15 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  accumulateHairSecondaryEvents,
   BASE_SCENE_FPS,
   computeArmSmearOverride,
   computeChannelTimes,
   DEFAULT_LIMITED_CADENCE,
   findIntermediateArmPose,
+  listBridgePosePairsForCapabilities,
+  MAX_HAIR_IMPULSE_DY,
+  MAX_HAIR_IMPULSE_YAW,
   normalizePhonemesForLimited,
   resolveBridgePoseForTransition,
   resolveChannelCadenceTable,
   resolveSceneAnimationStyle,
+  resolveViewTransitionTiming,
 } from '../limitedAnimation';
 import {
   createDefaultSceneProject,
@@ -452,3 +457,198 @@ test('(f) AI context exposes limited animation metadata and validator rejects in
   );
   assert.ok(badBeatCadence.errors.some((e) => e.code === 'invalid_beat_cadence'));
 });
+
+test('(g) Task 3: ACTION_TIMING_TABLES scale with transitionFrames and 1f sub-phases never vanish on odd frames', () => {
+  const sm8 = resolveViewTransitionTiming('smear_turn', 8);
+  assert.equal(sm8.totalFrames, 8);
+  assert.deepEqual(sm8.phases, { anticipation: 1, bridgeOrSmear: 3, overshoot: 1, settle: 3 });
+
+  const soft5 = resolveViewTransitionTiming('soft_ease', 5);
+  assert.deepEqual(soft5.phases, { lead: 1, bridge: 2, settle: 2 });
+
+  const bundle = makeTestBundle();
+  // Start smear_turn on an ODD frame (25/24) -> relF 0..5 must execute all 4 phases on 1s
+  const startSec = 25 / BASE_SCENE_FPS;
+  const oddScene = makeBaseScene({
+    animationStyle: 'limitada',
+    viewBeats: [
+      {
+        id: 'vb1',
+        startSec: 0,
+        endSec: startSec,
+        ang: 'q3',
+        flipX: false,
+        framing: 'bust',
+        zoomMode: 'none',
+        cameraMotion: 'static',
+        transition: 'cut',
+        transitionFrames: 6,
+      },
+      {
+        id: 'vb2',
+        startSec,
+        endSec: 4,
+        ang: 'fr',
+        flipX: false,
+        framing: 'bust',
+        zoomMode: 'none',
+        cameraMotion: 'static',
+        transition: 'smear_turn',
+        transitionFrames: 6,
+      },
+    ],
+  });
+
+  const f0 = evaluateSceneFrame(oddScene, 25 / BASE_SCENE_FPS, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition);
+  const f1 = evaluateSceneFrame(oddScene, 26 / BASE_SCENE_FPS, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition);
+  const f3 = evaluateSceneFrame(oddScene, 28 / BASE_SCENE_FPS, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition);
+  const f4 = evaluateSceneFrame(oddScene, 29 / BASE_SCENE_FPS, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition);
+
+  assert.equal(f0.transitionNote, 'Anticipación giro');
+  assert.equal(f0.expr.ang, 'q3');
+  assert.ok(f1.transitionNote.includes('Pose puente'));
+  assert.equal(f1.expr.yaw, -1);
+  assert.equal(f3.transitionNote, 'Overshoot giro');
+  assert.equal(f3.expr.ang, 'fr');
+  assert.equal(f4.transitionNote, 'Asentamiento giro');
+});
+
+test('(h) Task 5: simultaneous hair impulses accumulate in limitada and clamp to max amplitude', () => {
+  const sum = accumulateHairSecondaryEvents([
+    { ageFrames: 0, impulseYaw: 0.35, impulseDy: 5 },
+    { ageFrames: 0, impulseYaw: 0.3, impulseDy: 4 },
+  ]);
+  assert.ok(Math.abs(sum.hairX - 0.65) < 1e-6);
+  assert.ok(Math.abs(sum.hairDy - 9) < 1e-6);
+
+  // Over-threshold impulses clamp to safe bounds
+  const capped = accumulateHairSecondaryEvents([
+    { ageFrames: 0, impulseYaw: 0.7, impulseDy: 10 },
+    { ageFrames: 0, impulseYaw: 0.7, impulseDy: 10 },
+  ]);
+  assert.equal(capped.hairX, MAX_HAIR_IMPULSE_YAW);
+  assert.equal(capped.hairDy, MAX_HAIR_IMPULSE_DY);
+
+  // SceneDirector integration: impact_shake + smear_turn colliding at f26 (tCabello = f26)
+  const bundle = makeTestBundle();
+  const comboScene = makeBaseScene({
+    animationStyle: 'limitada',
+    viewBeats: [
+      {
+        id: 'vb1',
+        startSec: 0,
+        endSec: 1,
+        ang: 'q3',
+        flipX: false,
+        framing: 'bust',
+        zoomMode: 'none',
+        cameraMotion: 'static',
+        transition: 'cut',
+        transitionFrames: 6,
+      },
+      {
+        id: 'vb2',
+        startSec: 1,
+        endSec: 4,
+        ang: 'fr',
+        flipX: false,
+        framing: 'bust',
+        zoomMode: 'none',
+        cameraMotion: 'static',
+        transition: 'smear_turn',
+        transitionFrames: 6,
+      },
+    ],
+    gestureBeats: [
+      {
+        id: 'gb1',
+        startSec: 0,
+        endSec: 1,
+        gestureId: DEFAULT_GESTURES[0].id,
+        entryDynamic: 'smooth',
+        overrides: { armR: 'B.0deg', armL: 'F.0deg' },
+      },
+      {
+        id: 'gb2',
+        startSec: 1,
+        endSec: 4,
+        gestureId: DEFAULT_GESTURES[0].id,
+        entryDynamic: 'impact_shake',
+        overrides: { armR: 'B.0deg', armL: 'F.0deg' },
+      },
+    ],
+  });
+
+  // At frame 26: tHair is quantized at frame 26 (on 3s phase 2: 26 = 3*8 + 2!), so vHairElapsed = gElapsedHair = 2/24 (ageF=2, step=0 -> weight=1).
+  // Both impact_shake (+0.24, +9) and smear_turn bridge (+0.5, +4) combine cleanly -> hairX = 0.74, hairDy = 13.
+  const ev = evaluateSceneFrame(comboScene, 26 / BASE_SCENE_FPS, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition);
+  assert.ok(Math.abs(ev.expr.hairX - 0.74) < 1e-6, `Expected accumulated hairX ~0.74, got ${ev.expr.hairX}`);
+  assert.ok(Math.abs((ev.expr.hairDy ?? 0) - 13) < 1e-6, `Expected accumulated hairDy ~13, got ${ev.expr.hairDy}`);
+});
+
+test('(i) Task 8: custom bridgePoses override yaw/bodyTurn (clamped to [-1,1]) in resolveBridgePoseForTransition and evaluateSceneFrame', () => {
+  const customBundle = makeTestBundle({
+    bridgePoses: {
+      'q3->fr': { mode: 'custom', yaw: 0.75, bodyTurn: -2.4 },
+    },
+  });
+
+  const pairs = listBridgePosePairsForCapabilities(customBundle.capabilities);
+  assert.ok(pairs.some((p) => p.pairKey === 'q3->fr'));
+  assert.ok(pairs.some((p) => p.pairKey === 'fr->q3'));
+
+  const resolved = resolveBridgePoseForTransition(
+    'q3',
+    false,
+    'fr',
+    false,
+    customBundle.rigDefinition,
+    customBundle.capabilities
+  );
+  assert.ok(resolved);
+  assert.equal(resolved.source, 'custom');
+  assert.equal(resolved.yaw, 0.75);
+  assert.equal(resolved.bodyTurn, -1);
+
+  const turnScene = makeBaseScene({
+    animationStyle: 'limitada',
+    viewBeats: [
+      {
+        id: 'vb1',
+        startSec: 0,
+        endSec: 1,
+        ang: 'q3',
+        flipX: false,
+        framing: 'bust',
+        zoomMode: 'none',
+        cameraMotion: 'static',
+        transition: 'cut',
+        transitionFrames: 6,
+      },
+      {
+        id: 'vb2',
+        startSec: 1,
+        endSec: 4,
+        ang: 'fr',
+        flipX: false,
+        framing: 'bust',
+        zoomMode: 'none',
+        cameraMotion: 'static',
+        transition: 'smear_turn',
+        transitionFrames: 6,
+      },
+    ],
+  });
+
+  const frame = evaluateSceneFrame(
+    turnScene,
+    (24 + 2) / BASE_SCENE_FPS,
+    DEFAULT_GESTURES,
+    customBundle.capabilities,
+    customBundle.rigDefinition
+  );
+  assert.equal(frame.expr.ang, 'q3');
+  assert.equal(frame.expr.yaw, 0.75);
+  assert.equal(frame.expr.bodyTurn, -1);
+});
+

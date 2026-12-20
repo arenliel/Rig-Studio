@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   BookOpen,
   Camera,
   Check,
@@ -48,6 +49,7 @@ import {
   paintRigThumbnail,
 } from '../rig/renderer';
 import {
+  auditSceneAnimatedGestures,
   autoDirectSceneFromTranscript,
   CAMERA_MOTION_LABELS,
   CAMERA_ZOOM_LABELS,
@@ -63,12 +65,14 @@ import {
   GESTURE_DYNAMIC_LABELS,
   getSceneCastEntries,
   loadStoredSceneProject,
+  resolveEffectiveAnimatedGestures,
   resolveEffectiveSceneGestures,
   resolveMatchingRestMouthForChart,
   resolveSceneBackground,
   resolveSceneOutput,
   saveStoredSceneProject,
   SCENE_OUTPUT_PRESETS,
+  updateAnimatedGestureAccent,
   VIEW_TRANSITION_LABELS,
   type CameraMotionMode,
   type CameraZoomMode,
@@ -337,6 +341,7 @@ export function SceneDirectorView({
   const [selectedGestureBeatId, setSelectedGestureBeatId] = useState<string>(
     scene.gestureBeats[0]?.id ?? 'gb_0'
   );
+  const [selectedAccentId, setSelectedAccentId] = useState<string | null>(null);
   const [selectedWordIdx, setSelectedWordIdx] = useState<number | null>(null);
 
   const [playing, setPlaying] = useState(false);
@@ -680,14 +685,33 @@ export function SceneDirectorView({
     }
   };
 
+  const effectiveAllAnimatedGestures = useMemo(
+    () =>
+      resolveEffectiveAnimatedGestures(
+        animatedGestures ?? DEFAULT_ANIMATED_GESTURES,
+        scene
+      ),
+    [animatedGestures, scene]
+  );
+
   const supportedAnimatedGestures = useMemo(
     () =>
       filterSupportedAnimatedGestures(
-        animatedGestures ?? DEFAULT_ANIMATED_GESTURES,
+        effectiveAllAnimatedGestures,
         bundle.capabilities,
         bundle.nodes
       ),
-    [animatedGestures, bundle.capabilities, bundle.nodes]
+    [effectiveAllAnimatedGestures, bundle.capabilities, bundle.nodes]
+  );
+
+  const animatedGestureAudit = useMemo(
+    () =>
+      auditSceneAnimatedGestures(
+        scene,
+        bundle.capabilities,
+        effectiveAllAnimatedGestures
+      ),
+    [scene, bundle.capabilities, effectiveAllAnimatedGestures]
   );
 
   const frameEval = useMemo(
@@ -698,9 +722,9 @@ export function SceneDirectorView({
         effectiveGestures,
         bundle.capabilities,
         bundle.rigDefinition,
-        supportedAnimatedGestures
+        effectiveAllAnimatedGestures
       ),
-    [scene, timeSec, effectiveGestures, bundle.capabilities, bundle.rigDefinition, supportedAnimatedGestures]
+    [scene, timeSec, effectiveGestures, bundle.capabilities, bundle.rigDefinition, effectiveAllAnimatedGestures]
   );
 
   // Paint exact aspect-ratio composition stage canvas
@@ -883,17 +907,45 @@ export function SceneDirectorView({
             }
           }
         }
+        const masterAnimatedMap = new Map(
+          (animatedGestures ?? DEFAULT_ANIMATED_GESTURES).map((ag) => [ag.id, ag])
+        );
+        const nextSceneAnimated = new Map<string, AnimatedGesturePreset>(
+          (importedScene.sceneAnimatedGestures || []).map((ag) => [ag.id, ag])
+        );
+        if (Array.isArray(parsedJson.animatedGestureLibrary)) {
+          for (const ag of parsedJson.animatedGestureLibrary as AnimatedGesturePreset[]) {
+            if (!ag || typeof ag.id !== 'string' || !Array.isArray(ag.keyframes)) continue;
+            const masterMatch = masterAnimatedMap.get(ag.id);
+            if (
+              !masterMatch ||
+              JSON.stringify(masterMatch.keyframes) !== JSON.stringify(ag.keyframes)
+            ) {
+              if (!nextSceneAnimated.has(ag.id)) {
+                nextSceneAnimated.set(ag.id, { ...ag, isBuiltIn: false });
+              }
+            }
+          }
+        }
         const normalizedScene: SceneProject = {
           ...importedScene,
           version: '1.0.0',
           sceneGestures: Array.from(nextSceneGestures.values()),
+          ...(nextSceneAnimated.size > 0
+            ? { sceneAnimatedGestures: Array.from(nextSceneAnimated.values()) }
+            : {}),
         };
         const mergedGestures = resolveEffectiveSceneGestures(library, normalizedScene);
+        const mergedAnimated = resolveEffectiveAnimatedGestures(
+          animatedGestures ?? DEFAULT_ANIMATED_GESTURES,
+          normalizedScene
+        );
         const report = validateSceneAgainstRig(
           normalizedScene,
           bundle,
           mergedGestures,
-          normalizedScene.durationSec
+          normalizedScene.durationSec,
+          mergedAnimated
         );
         setImportValidation(report.errors.length > 0 || report.warnings.length > 0 ? report : null);
         setScene(normalizedScene);
@@ -1350,11 +1402,28 @@ export function SceneDirectorView({
     setNotice(`Acción "${preset.name}" añadida en ${formatTimecode(timeSec)}.`);
   };
 
+  const handleUpdateAccent = (
+    id: string,
+    patch: { timeSec?: number; repeatCount?: number }
+  ) => {
+    setScene((prev) => ({
+      ...prev,
+      accents: updateAnimatedGestureAccent(
+        prev.accents,
+        id,
+        patch,
+        prev.durationSec,
+        effectiveAllAnimatedGestures
+      ),
+    }));
+  };
+
   const handleDeleteAccent = (id: string) => {
     setScene((prev) => ({
       ...prev,
       accents: prev.accents.filter((a) => a.id !== id),
     }));
+    setSelectedAccentId((cur) => (cur === id ? null : cur));
   };
 
   const handleTimelineScrub = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1367,7 +1436,12 @@ export function SceneDirectorView({
 
   // Exports (clean source-of-truth scene.json, separate baked AE/PS dump, unified AI Context Package)
   const handleDownloadSceneJson = () => {
-    const payload = buildSceneExportJson(scene, bundle, library);
+    const payload = buildSceneExportJson(
+      scene,
+      bundle,
+      library,
+      effectiveAllAnimatedGestures
+    );
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
     });
@@ -1375,7 +1449,13 @@ export function SceneDirectorView({
   };
 
   const handleDownloadBakedJson = () => {
-    const payload = buildBakedSceneExportJson(scene, bundle, profile, library);
+    const payload = buildBakedSceneExportJson(
+      scene,
+      bundle,
+      profile,
+      library,
+      effectiveAllAnimatedGestures
+    );
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: 'application/json',
     });
@@ -1384,19 +1464,37 @@ export function SceneDirectorView({
   };
 
   const handleDownloadAiPackage = () => {
-    const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine', supportedAnimatedGestures);
+    const pkg = buildAiContextPackage(
+      scene,
+      bundle,
+      effectiveGestures,
+      aiMode === 'refine',
+      effectiveAllAnimatedGestures
+    );
     const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
     downloadBlob(blob, `${scene.name.replace(/\s+/g, '_')}.ai_package.json`);
   };
 
   const handleDownloadAiRecipe = () => {
-    const md = buildAiSceneRecipeMarkdown(bundle, effectiveGestures, scene, aiInstruction);
+    const md = buildAiSceneRecipeMarkdown(
+      bundle,
+      effectiveGestures,
+      scene,
+      aiInstruction,
+      effectiveAllAnimatedGestures
+    );
     const blob = new Blob([md], { type: 'text/markdown' });
     downloadBlob(blob, 'PAQUETE_DIRECCION_IA.md');
   };
 
   const handleCopyAiPackage = async () => {
-    const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine', supportedAnimatedGestures);
+    const pkg = buildAiContextPackage(
+      scene,
+      bundle,
+      effectiveGestures,
+      aiMode === 'refine',
+      effectiveAllAnimatedGestures
+    );
     const text = buildDynamicAiPromptText(pkg, aiInstruction);
     try {
       await navigator.clipboard.writeText(text);
@@ -1416,7 +1514,13 @@ export function SceneDirectorView({
     setAiLoading(true);
     setAiError(null);
     try {
-      const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine', supportedAnimatedGestures);
+      const pkg = buildAiContextPackage(
+        scene,
+        bundle,
+        effectiveGestures,
+        aiMode === 'refine',
+        effectiveAllAnimatedGestures
+      );
       const res = await fetch('/api/scene/direct', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1438,7 +1542,8 @@ export function SceneDirectorView({
         data.direction,
         bundle,
         effectiveGestures,
-        scene.durationSec
+        scene.durationSec,
+        effectiveAllAnimatedGestures
       );
       const normalized = normalizeDirectionForRig(
         data.direction,
@@ -1466,7 +1571,13 @@ export function SceneDirectorView({
     }
     try {
       const raw = parseExternalAiDirectionJson(pasteJsonText);
-      const report = validateSceneAgainstRig(raw, bundle, effectiveGestures, scene.durationSec);
+      const report = validateSceneAgainstRig(
+        raw,
+        bundle,
+        effectiveGestures,
+        scene.durationSec,
+        effectiveAllAnimatedGestures
+      );
       const normalized = normalizeDirectionForRig(
         raw,
         bundle,
@@ -1582,6 +1693,7 @@ export function SceneDirectorView({
         bundle,
         profile,
         gestures: library,
+        animatedGestures: effectiveAllAnimatedGestures,
         framing: exportFraming,
         scale: exportScale,
         backgroundImage: bgImageEl,
@@ -1626,6 +1738,7 @@ export function SceneDirectorView({
         bundle,
         profile,
         gestures: library,
+        animatedGestures: effectiveAllAnimatedGestures,
         framing: exportFraming,
         scale: exportScale,
         backgroundImage: bgImageEl,
@@ -1665,6 +1778,7 @@ export function SceneDirectorView({
         bundle,
         profile,
         gestures: library,
+        animatedGestures: effectiveAllAnimatedGestures,
         framing: exportFraming,
         scale: exportScale,
         backgroundImage: bgImageEl,
@@ -2018,6 +2132,48 @@ export function SceneDirectorView({
             {[...importValidation.errors, ...importValidation.warnings].slice(0, 8).map((iss, idx) => (
               <li key={idx}>
                 <span className="font-mono text-amber-200">{iss.path}</span>: {iss.message}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Missing / Incompatible Animated Gesture Warning Banner */}
+      {animatedGestureAudit.length > 0 && (
+        <div className="px-3.5 py-2.5 rounded-md border border-amber-500/45 bg-amber-500/10 text-xs text-amber-100 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium inline-flex items-center gap-1.5 tabular-nums">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              {animatedGestureAudit.length} acción(es) animada(s) en la escena no están disponibles o son incompatibles con este rig
+            </span>
+            {animatedGestureAudit.some((it) => it.reason === 'missing') && (
+              <button
+                type="button"
+                onClick={() => {
+                  const missingIds = new Set(
+                    animatedGestureAudit
+                      .filter((it) => it.reason === 'missing')
+                      .map((it) => it.accentId)
+                  );
+                  setScene((prev) => ({
+                    ...prev,
+                    accents: prev.accents.filter((a) => !missingIds.has(a.id)),
+                  }));
+                  setNotice('Se limpiaron las acciones animadas faltantes de la línea de tiempo.');
+                }}
+                className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-400/50 hover:bg-amber-500/30 text-amber-100 cursor-pointer whitespace-nowrap"
+              >
+                Quitar faltantes
+              </button>
+            )}
+          </div>
+          <ul className="space-y-0.5 text-[11px] text-amber-100/90 max-h-20 overflow-y-auto studio-scroll">
+            {animatedGestureAudit.slice(0, 6).map((iss) => (
+              <li key={iss.accentId} className="tabular-nums">
+                <span className="font-mono text-amber-200">{formatTimecode(iss.timeSec)}</span>:{' '}
+                {iss.reason === 'missing'
+                  ? `Falta el gesto animado "${iss.gesturePresetId}" en este navegador.`
+                  : `"${iss.presetName ?? iss.gesturePresetId}" requiere piezas/canales no presentes en este rig.`}
               </li>
             ))}
           </ul>
@@ -4377,7 +4533,7 @@ export function SceneDirectorView({
             {/* Track 3: Unified Actions & Accents (Blinks, Squash, Impact, Animated Gestures) */}
             <div className="space-y-0.5">
               <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
-                <span>Pista 3 · Acciones y Acentos (clic en acción para eliminar)</span>
+                <span>Pista 3 · Acciones y Acentos (clic en acción para editar tiempo o repeticiones)</span>
                 <span className="text-slate-500">
                   {scene.accents.filter((a) => a.kind === 'animated_gesture').length} acciones
                 </span>
@@ -4390,23 +4546,46 @@ export function SceneDirectorView({
                       1.8,
                       (ac.durationSec / Math.max(0.1, scene.durationSec)) * 100
                     );
-                    const preset = supportedAnimatedGestures.find(
+                    const preset = effectiveAllAnimatedGestures.find(
                       (p) => p.id === ac.gesturePresetId
                     );
-                    const label = preset?.name ?? ac.gesturePresetId ?? 'Acción';
+                    const auditIssue = animatedGestureAudit.find(
+                      (iss) => iss.accentId === ac.id
+                    );
+                    const baseLabel = preset?.name ?? ac.gesturePresetId ?? 'Acción';
+                    const label = auditIssue
+                      ? auditIssue.reason === 'missing'
+                        ? `⚠ Falta: ${baseLabel}`
+                        : `⚠ Incomp.: ${baseLabel}`
+                      : baseLabel;
+                    const isSelected = selectedAccentId === ac.id;
                     return (
                       <button
                         key={ac.id}
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          handleDeleteAccent(ac.id);
+                          setSelectedAccentId(ac.id);
+                          seekTo(ac.timeSec);
                         }}
-                        title={`${label} (${ac.timeSec.toFixed(2)}s · ${ac.durationSec.toFixed(2)}s) — clic para quitar`}
+                        title={
+                          auditIssue
+                            ? `${auditIssue.reason === 'missing' ? 'Gesto animado no encontrado' : 'Incompatible con este rig'}: ${baseLabel} (${ac.timeSec.toFixed(2)}s)`
+                            : `${baseLabel} (${ac.timeSec.toFixed(2)}s · ${ac.durationSec.toFixed(2)}s · ${ac.repeatCount ?? 1}x) — clic para editar`
+                        }
                         style={{ left: `${leftPct}%`, width: `${Math.min(widthPct, 100 - leftPct)}%` }}
-                        className="absolute top-0.5 bottom-0.5 px-1 rounded bg-violet-600/80 hover:bg-rose-600/85 border border-violet-300/40 text-[9px] font-medium text-white truncate flex items-center cursor-pointer transition-colors"
+                        className={`absolute top-0.5 bottom-0.5 px-1 rounded text-[9px] font-medium text-white truncate flex items-center gap-0.5 cursor-pointer transition-colors border ${
+                          auditIssue
+                            ? isSelected
+                              ? 'bg-amber-600 border-amber-200 ring-1 ring-amber-300'
+                              : 'bg-amber-700/85 hover:bg-amber-600 border-amber-300/70'
+                            : isSelected
+                              ? 'bg-violet-500 border-violet-200 ring-1 ring-violet-300'
+                              : 'bg-violet-600/80 hover:bg-violet-500/90 border-violet-300/40'
+                        }`}
                       >
-                        {label}
+                        {auditIssue && <AlertTriangle className="w-2.5 h-2.5 shrink-0" />}
+                        <span className="truncate">{label}</span>
                       </button>
                     );
                   }
@@ -4428,6 +4607,86 @@ export function SceneDirectorView({
                   );
                 })}
               </div>
+              {(() => {
+                const selectedAccent = selectedAccentId
+                  ? scene.accents.find(
+                      (a) => a.id === selectedAccentId && a.kind === 'animated_gesture'
+                    )
+                  : undefined;
+                if (!selectedAccent) return null;
+                const selectedPreset = effectiveAllAnimatedGestures.find(
+                  (p) => p.id === selectedAccent.gesturePresetId
+                );
+                return (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="mt-1.5 px-2.5 py-1.5 rounded border border-violet-500/40 bg-[#141C2B] flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-medium text-violet-200 truncate">
+                        {selectedPreset?.name ?? selectedAccent.gesturePresetId}
+                      </span>
+                      <span className="font-mono tabular-nums text-[10px] text-slate-400">
+                        Duración {selectedAccent.durationSec.toFixed(2)}s
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                        Inicio (s)
+                        <input
+                          type="number"
+                          min={0}
+                          max={Number(scene.durationSec.toFixed(2))}
+                          step={0.04}
+                          value={selectedAccent.timeSec}
+                          onChange={(e) => {
+                            const val = parseFloat(e.target.value);
+                            if (Number.isFinite(val)) {
+                              handleUpdateAccent(selectedAccent.id, { timeSec: val });
+                              seekTo(Math.max(0, Math.min(scene.durationSec, val)));
+                            }
+                          }}
+                          className="w-16 px-1.5 py-0.5 rounded border border-slate-700 bg-[#0F172A] text-slate-100 font-mono tabular-nums"
+                        />
+                      </label>
+                      <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                        Repeticiones
+                        <input
+                          type="number"
+                          min={1}
+                          max={6}
+                          step={1}
+                          value={selectedAccent.repeatCount ?? 1}
+                          onChange={(e) => {
+                            const reps = parseInt(e.target.value, 10);
+                            if (Number.isFinite(reps)) {
+                              handleUpdateAccent(selectedAccent.id, { repeatCount: reps });
+                            }
+                          }}
+                          className="w-12 px-1.5 py-0.5 rounded border border-slate-700 bg-[#0F172A] text-slate-100 font-mono tabular-nums"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAccent(selectedAccent.id)}
+                        className="px-2 py-0.5 rounded border border-rose-500/40 bg-rose-600/15 hover:bg-rose-600/30 text-rose-200 flex items-center gap-1 cursor-pointer"
+                        title="Eliminar marcador de acción"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        Quitar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAccentId(null)}
+                        className="p-0.5 text-slate-400 hover:text-slate-100 cursor-pointer"
+                        title="Cerrar editor"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </div>
         </div>

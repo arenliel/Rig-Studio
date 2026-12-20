@@ -104,6 +104,159 @@ export interface RenderResult {
   hitOrder: RigSlotId[];
 }
 
+export function getLateralRollLimitsDeg(ang: HeadAngle): {
+  bodyMaxDeg: number;
+  headMaxDeg: number;
+} {
+  return {
+    bodyMaxDeg: ang === 'profile' ? 11 : 14,
+    headMaxDeg: ang === 'profile' ? 20 : 22,
+  };
+}
+
+/**
+ * Applies rigid lateral Z-roll (bodyRoll around waist with legs pinned; headRoll split 25% neck base / 75% skull
+ * + -16% gravity counter-roll on hanging backHair) post-hierarchy so dual-axis matrices remain pivot-stable.
+ */
+export function applyLateralRollToHierarchy(opts: {
+  solvedHierarchy: Record<string, SolvedSlotTransform>;
+  ang: HeadAngle;
+  bodyRoll: number;
+  headRoll: number;
+  shadowFollow?: boolean;
+  waistPivot: { x: number; y: number };
+  neckJointLocal: { x: number; y: number };
+  skullJointLocalFromNeck?: { x: number; y: number };
+  skullFallbackLocalFromHead?: { x: number; y: number };
+  backHairBounds?: LayerBounds;
+  customSlots?: Pick<CustomRigSlotDef, 'id' | 'axisGroup'>[];
+}): void {
+  const {
+    solvedHierarchy,
+    ang,
+    bodyRoll,
+    headRoll,
+    shadowFollow,
+    waistPivot,
+    neckJointLocal,
+    skullJointLocalFromNeck,
+    skullFallbackLocalFromHead,
+    backHairBounds,
+    customSlots = [],
+  } = opts;
+
+  const rawBodyRoll = Math.max(-1, Math.min(1, bodyRoll));
+  const rawHeadRoll = Math.max(-1, Math.min(1, headRoll));
+  const { bodyMaxDeg, headMaxDeg } = getLateralRollLimitsDeg(ang);
+  const bodyRollRad = (rawBodyRoll * bodyMaxDeg * Math.PI) / 180;
+  const headRollRad = (rawHeadRoll * headMaxDeg * Math.PI) / 180;
+
+  if (Math.abs(bodyRollRad) <= 1e-5 && Math.abs(headRollRad) <= 1e-5) return;
+
+  const bodyRollMat: Mat2D =
+    Math.abs(bodyRollRad) > 1e-5
+      ? buildCanvasPivotMat2D(waistPivot, 0, 0, bodyRollRad, 1, 1)
+      : IDENTITY_MAT2D;
+
+  const BODY_ROLL_SLOTS = new Set<string>([
+    'torso',
+    'torsoShadow',
+    'armRight',
+    'armLeft',
+    'neckBody',
+    'shirtBack',
+    'cloak',
+  ]);
+  const HEAD_ROLL_SLOTS = new Set<string>([
+    'headBase',
+    'faceGroup',
+    'mole',
+    'faceHair',
+    'nose',
+    'farEye',
+    'nearEye',
+    'farBrow',
+    'nearBrow',
+    'farEar',
+    'nearEar',
+    'frontHair',
+    'middleLock',
+    'sideHairRight',
+    'sideHairLeft',
+    'blush',
+    'foreheadShadow',
+    'sweatDrop',
+    'angerVein',
+    'backHair',
+  ]);
+  for (const cs of customSlots) {
+    if (cs.axisGroup === 'body') BODY_ROLL_SLOTS.add(cs.id);
+    else HEAD_ROLL_SLOTS.add(cs.id);
+  }
+
+  // 1. Rotate upper body around waist (legs NEVER receive bodyRoll!)
+  if (Math.abs(bodyRollRad) > 1e-5) {
+    for (const id of Object.keys(solvedHierarchy)) {
+      if (id === 'legs') continue;
+      if (BODY_ROLL_SLOTS.has(id) || HEAD_ROLL_SLOTS.has(id) || id === 'neck' || id === 'neckShadow') {
+        solvedHierarchy[id].worldMatrix = mulMat2D(bodyRollMat, solvedHierarchy[id].worldMatrix);
+      }
+    }
+  }
+
+  // 2. Split headRoll organically: 25% neck base, 75% skull joint, -16% gravity counter-roll on backHair
+  if (Math.abs(headRollRad) > 1e-5) {
+    const neckJointWorld = solvedHierarchy.neck
+      ? applyMat2DToPoint(solvedHierarchy.neck.worldMatrix, neckJointLocal)
+      : applyMat2DToPoint(bodyRollMat, neckJointLocal);
+    const neckRollMat: Mat2D = buildCanvasPivotMat2D(neckJointWorld, 0, 0, headRollRad * 0.25, 1, 1);
+
+    if (solvedHierarchy.neck) {
+      solvedHierarchy.neck.worldMatrix = mulMat2D(neckRollMat, solvedHierarchy.neck.worldMatrix);
+    }
+    if (solvedHierarchy.neckShadow && !shadowFollow) {
+      solvedHierarchy.neckShadow.worldMatrix = mulMat2D(neckRollMat, solvedHierarchy.neckShadow.worldMatrix);
+    }
+
+    const skullJointWorld =
+      skullJointLocalFromNeck && solvedHierarchy.neck
+        ? applyMat2DToPoint(solvedHierarchy.neck.worldMatrix, skullJointLocalFromNeck)
+        : skullFallbackLocalFromHead && solvedHierarchy.headBase
+          ? applyMat2DToPoint(
+              mulMat2D(neckRollMat, solvedHierarchy.headBase.worldMatrix),
+              skullFallbackLocalFromHead
+            )
+          : neckJointWorld;
+    const skullExtraMat: Mat2D = buildCanvasPivotMat2D(skullJointWorld, 0, 0, headRollRad * 0.75, 1, 1);
+    const fullHeadRollMat = mulMat2D(skullExtraMat, neckRollMat);
+
+    for (const id of HEAD_ROLL_SLOTS) {
+      if (solvedHierarchy[id]) {
+        solvedHierarchy[id].worldMatrix = mulMat2D(fullHeadRollMat, solvedHierarchy[id].worldMatrix);
+      }
+    }
+    if (solvedHierarchy.neckShadow && shadowFollow) {
+      solvedHierarchy.neckShadow.worldMatrix = mulMat2D(
+        fullHeadRollMat,
+        solvedHierarchy.neckShadow.worldMatrix
+      );
+    }
+
+    // Gravity counter-rotation on hanging backHair so tips keep hanging downward
+    if (backHairBounds && solvedHierarchy.backHair) {
+      const hairAnchorWorld = applyMat2DToPoint(solvedHierarchy.backHair.worldMatrix, {
+        x: backHairBounds.x + backHairBounds.w * 0.5,
+        y: backHairBounds.y + backHairBounds.h * 0.18,
+      });
+      const gravityMat = buildCanvasPivotMat2D(hairAnchorWorld, 0, 0, -headRollRad * 0.16, 1, 1);
+      solvedHierarchy.backHair.worldMatrix = mulMat2D(
+        gravityMat,
+        solvedHierarchy.backHair.worldMatrix
+      );
+    }
+  }
+}
+
 const ARM_POSE_FILES: Record<'Behind' | 'Front', Record<string, string[]>> = {
   Behind: {
     rest: ['Resting-Down-0°', '0°'],
@@ -1471,129 +1624,32 @@ function drawRigScene(
 
   const solvedHierarchy = evaluateHierarchyChain(hierarchyInputs, parentRules);
 
-  // Outer rigid lateral Z-roll (bodyRoll around waist with legs pinned; headRoll split across neck + skull + hair gravity).
-  // Applied strictly post-hierarchy so dual-axis yaw×pitch and bodyTurn×bodyPitch matrices have zero pivot jumps.
-  const rawBodyRoll = Math.max(-1, Math.min(1, s.bodyRoll ?? 0));
-  const rawHeadRoll = Math.max(-1, Math.min(1, s.headRoll ?? 0));
-  const bodyRollMaxDeg = s.ang === 'profile' ? 11 : 14;
-  const headRollMaxDeg = s.ang === 'profile' ? 20 : 22;
-  const bodyRollRad = (rawBodyRoll * bodyRollMaxDeg * Math.PI) / 180;
-  const headRollRad = (rawHeadRoll * headRollMaxDeg * Math.PI) / 180;
-
-  if (Math.abs(bodyRollRad) > 1e-5 || Math.abs(headRollRad) > 1e-5) {
-    const waistPivot = torsoBase
-      ? { x: torsoBase.x + torsoBase.w * 0.5, y: torsoBase.y + torsoBase.h + P.bd }
-      : legsNode
-        ? { x: legsNode.x + legsNode.w * 0.5, y: legsNode.y + P.bd }
-        : { x: pv.x, y: pv.y + 220 };
-    const bodyRollMat: Mat2D =
-      Math.abs(bodyRollRad) > 1e-5
-        ? buildCanvasPivotMat2D(waistPivot, 0, 0, bodyRollRad, 1, 1)
-        : IDENTITY_MAT2D;
-
-    const BODY_ROLL_SLOTS = new Set<string>([
-      'torso',
-      'torsoShadow',
-      'armRight',
-      'armLeft',
-      'neckBody',
-      'shirtBack',
-      'cloak',
-    ]);
-    const HEAD_ROLL_SLOTS = new Set<string>([
-      'headBase',
-      'faceGroup',
-      'mole',
-      'faceHair',
-      'nose',
-      'farEye',
-      'nearEye',
-      'farBrow',
-      'nearBrow',
-      'farEar',
-      'nearEar',
-      'frontHair',
-      'middleLock',
-      'sideHairRight',
-      'sideHairLeft',
-      'blush',
-      'foreheadShadow',
-      'sweatDrop',
-      'angerVein',
-      'backHair',
-    ]);
-    for (const cs of activeCustomSlots) {
-      if (cs.axisGroup === 'body') BODY_ROLL_SLOTS.add(cs.id);
-      else HEAD_ROLL_SLOTS.add(cs.id);
-    }
-
-    // 1. Rotate upper body around waist (legs NEVER receive bodyRoll!)
-    if (Math.abs(bodyRollRad) > 1e-5) {
-      for (const id of Object.keys(solvedHierarchy)) {
-        if (id === 'legs') continue;
-        if (BODY_ROLL_SLOTS.has(id) || HEAD_ROLL_SLOTS.has(id) || id === 'neck' || id === 'neckShadow') {
-          solvedHierarchy[id].worldMatrix = mulMat2D(bodyRollMat, solvedHierarchy[id].worldMatrix);
-        }
-      }
-    }
-
-    // 2. Split headRoll organically: 25% neck base, 75% skull joint, -16% gravity counter-roll on backHair
-    if (Math.abs(headRollRad) > 1e-5) {
-      const neckJointLocal = neckColor
-        ? { x: neckColor.x + neckColor.w * 0.5, y: neckColor.y + neckColor.h * 0.9 }
-        : np;
-      const neckJointWorld = solvedHierarchy.neck
-        ? applyMat2DToPoint(solvedHierarchy.neck.worldMatrix, neckJointLocal)
-        : applyMat2DToPoint(bodyRollMat, neckJointLocal);
-      const neckRollMat: Mat2D = buildCanvasPivotMat2D(neckJointWorld, 0, 0, headRollRad * 0.25, 1, 1);
-
-      if (solvedHierarchy.neck) {
-        solvedHierarchy.neck.worldMatrix = mulMat2D(neckRollMat, solvedHierarchy.neck.worldMatrix);
-      }
-      if (solvedHierarchy.neckShadow && !s.shadowFollow) {
-        solvedHierarchy.neckShadow.worldMatrix = mulMat2D(neckRollMat, solvedHierarchy.neckShadow.worldMatrix);
-      }
-
-      const skullJointWorld = neckColor && solvedHierarchy.neck
-        ? applyMat2DToPoint(solvedHierarchy.neck.worldMatrix, {
-            x: neckColor.x + neckColor.w * 0.5,
-            y: neckColor.y + neckColor.h * 0.12,
-          })
-        : headBaseNode && solvedHierarchy.headBase
-          ? applyMat2DToPoint(
-              mulMat2D(neckRollMat, solvedHierarchy.headBase.worldMatrix),
-              { x: headBaseNode.x + headBaseNode.w * 0.5, y: headBaseNode.y + headBaseNode.h * 0.92 }
-            )
-          : neckJointWorld;
-      const skullExtraMat: Mat2D = buildCanvasPivotMat2D(skullJointWorld, 0, 0, headRollRad * 0.75, 1, 1);
-      const fullHeadRollMat = mulMat2D(skullExtraMat, neckRollMat);
-
-      for (const id of HEAD_ROLL_SLOTS) {
-        if (solvedHierarchy[id]) {
-          solvedHierarchy[id].worldMatrix = mulMat2D(fullHeadRollMat, solvedHierarchy[id].worldMatrix);
-        }
-      }
-      if (solvedHierarchy.neckShadow && s.shadowFollow) {
-        solvedHierarchy.neckShadow.worldMatrix = mulMat2D(
-          fullHeadRollMat,
-          solvedHierarchy.neckShadow.worldMatrix
-        );
-      }
-
-      // Gravity counter-rotation on hanging backHair so tips keep hanging downward
-      if (backHairNode && solvedHierarchy.backHair) {
-        const hairAnchorWorld = applyMat2DToPoint(solvedHierarchy.backHair.worldMatrix, {
-          x: backHairNode.x + backHairNode.w * 0.5,
-          y: backHairNode.y + backHairNode.h * 0.18,
-        });
-        const gravityMat = buildCanvasPivotMat2D(hairAnchorWorld, 0, 0, -headRollRad * 0.16, 1, 1);
-        solvedHierarchy.backHair.worldMatrix = mulMat2D(
-          gravityMat,
-          solvedHierarchy.backHair.worldMatrix
-        );
-      }
-    }
-  }
+  const waistPivot = torsoBase
+    ? { x: torsoBase.x + torsoBase.w * 0.5, y: torsoBase.y + torsoBase.h + P.bd }
+    : legsNode
+      ? { x: legsNode.x + legsNode.w * 0.5, y: legsNode.y + P.bd }
+      : { x: pv.x, y: pv.y + 220 };
+  applyLateralRollToHierarchy({
+    solvedHierarchy,
+    ang: s.ang,
+    bodyRoll: s.bodyRoll ?? 0,
+    headRoll: s.headRoll ?? 0,
+    shadowFollow: s.shadowFollow,
+    waistPivot,
+    neckJointLocal: neckColor
+      ? { x: neckColor.x + neckColor.w * 0.5, y: neckColor.y + neckColor.h * 0.9 }
+      : np,
+    skullJointLocalFromNeck: neckColor
+      ? { x: neckColor.x + neckColor.w * 0.5, y: neckColor.y + neckColor.h * 0.12 }
+      : undefined,
+    skullFallbackLocalFromHead: headBaseNode
+      ? { x: headBaseNode.x + headBaseNode.w * 0.5, y: headBaseNode.y + headBaseNode.h * 0.92 }
+      : undefined,
+    backHairBounds: backHairNode
+      ? { x: backHairNode.x, y: backHairNode.y, w: backHairNode.w, h: backHairNode.h }
+      : undefined,
+    customSlots: activeCustomSlots,
+  });
 
   const headShadowShiftY = s.pitch * 4;
   const headDetailShadowShiftY = s.pitch * 3;
@@ -2992,18 +3048,41 @@ export function paintRigStage(
     bundle
   );
 
-  // Optional Onion-Skin Ghost at 0 Pose
+  const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
+
+  // Optional Onion-Skin Ghost at 0 Pose (mirrored identically with flipX)
   if (
     options.onionSkinZero &&
-    (Math.abs(s.yaw) > 0.01 || Math.abs(s.pitch) > 0.01 || Math.abs(s.bodyTurn) > 0.01)
+    (Math.abs(s.yaw) > 0.01 ||
+      Math.abs(s.pitch) > 0.01 ||
+      Math.abs(s.headRoll ?? 0) > 0.01 ||
+      Math.abs(s.bodyTurn) > 0.01 ||
+      Math.abs(s.bodyPitch ?? 0) > 0.01 ||
+      Math.abs(s.bodyRoll ?? 0) > 0.01)
   ) {
     ctx.save();
     ctx.setTransform(vt.scale, 0, 0, vt.scale, vt.offsetX, vt.offsetY);
+    if (s.flipX) {
+      ctx.translate(flipCenter, 0);
+      ctx.scale(-1, 1);
+      ctx.translate(-flipCenter, 0);
+    }
     ctx.globalAlpha = 0.25;
     drawRigScene(
       ctx,
       bundle,
-      { ...s, yaw: 0, pitch: 0, bodyTurn: 0, neck: 0, hairX: 0, hairY: 0 },
+      {
+        ...s,
+        yaw: 0,
+        pitch: 0,
+        headRoll: 0,
+        bodyTurn: 0,
+        bodyPitch: 0,
+        bodyRoll: 0,
+        neck: 0,
+        hairX: 0,
+        hairY: 0,
+      },
       profile,
       { hideHair: options.hideHair, hiddenSlots: options.hiddenSlots }
     );
@@ -3012,7 +3091,6 @@ export function paintRigStage(
 
   // Active Pose Render (supports Studio Trigger style impact frame invert & flash)
   const slotBoxes: Partial<Record<RigSlotId, RenderedSlotInfo>> = {};
-  const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
   ctx.save();
   ctx.setTransform(vt.scale, 0, 0, vt.scale, vt.offsetX, vt.offsetY);
   if (s.impactInvert) {

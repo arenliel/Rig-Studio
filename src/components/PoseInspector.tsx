@@ -1,5 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Copy, Crosshair, ImagePlus, Layers, Plus, RotateCcw } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Crosshair,
+  Eye,
+  ImagePlus,
+  Layers,
+  Plus,
+  RotateCcw,
+  Wand2,
+} from 'lucide-react';
 import {
   ARM_INTENT_LABELS,
   computeSmartDefaultElbowPivotNorm,
@@ -33,12 +46,27 @@ import {
   hasViewParentOverride,
   resolveEffectiveParentMap,
 } from '../rig/parentHierarchy';
+import {
+  listBridgePosePairsForCapabilities,
+  resolveBridgePoseForTransition,
+} from '../rig/limitedAnimation';
+import {
+  buildTurnCalibrationReport,
+  getRigReferenceProportions,
+  isDefaultTurnCalibrationProfile,
+  resolveTurnCalibrationProfile,
+  sanitizeTurnCalibrationProfile,
+  TURN_CALIBRATION_BOUNDS,
+  TURN_CALIBRATION_GROUP_LABELS,
+  validateTurnPose0Invariants,
+} from '../rig/rigSuggestions';
 import type { FrontBackPairInfo } from '../rig/slotMapping';
 import type {
   ArmForearmLinkRule,
   ArmPoseCode,
   ArmRigConfig,
   BodySlotId,
+  BridgePoseConfig,
   ExpressionState,
   HeadAngle,
   HeadSlotId,
@@ -56,6 +84,8 @@ import type {
   RigSlotId,
   SlotParentRule,
   StandardArmIntent,
+  TurnCalibrationGroupId,
+  TurnCalibrationProfile,
   ViewSlotOverride,
 } from '../types/rig';
 import { Pivot9Selector } from './Pivot9Selector';
@@ -117,6 +147,8 @@ interface PoseInspectorProps {
     scope?: 'global' | 'view'
   ) => void;
   onUpdateArmConfig?: (armRigConfig: ArmRigConfig) => void;
+  onUpdateBridgePoses?: (bridgePoses: Record<string, BridgePoseConfig>) => void;
+  onUpdateTurnCalibrationProfile?: (profile: TurnCalibrationProfile | undefined) => void;
   onChangeExpr?: (patch: Partial<ExpressionState>) => void;
   onUpdateArmIntent?: (
     side: 'Right' | 'Left',
@@ -232,6 +264,8 @@ export function PoseInspector({
   onUpdateTransform,
   onUpdateParentRule,
   onUpdateArmConfig,
+  onUpdateBridgePoses,
+  onUpdateTurnCalibrationProfile,
   onChangeExpr,
   onUpdateArmIntent,
   armEditTarget,
@@ -317,6 +351,10 @@ export function PoseInspector({
     hasViewOverrideForSlot ? 'view' : 'global'
   );
   const [armAdvancedOpen, setArmAdvancedOpen] = useState(false);
+  const [bridgePosesOpen, setBridgePosesOpen] = useState(false);
+  const [turnCalibOpen, setTurnCalibOpen] = useState(false);
+  const [turnCalibAiBusy, setTurnCalibAiBusy] = useState(false);
+  const [turnCalibAiNotice, setTurnCalibAiNotice] = useState<string | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
   const [confirmResetProfile, setConfirmResetProfile] = useState(false);
   const [localArmEditTarget, setLocalArmEditTarget] = useState<'upper' | 'forearm'>('upper');
@@ -2244,6 +2282,538 @@ export function PoseInspector({
           </div>
         </>
       )}
+
+      {/* Bridge Poses for Limited Animation View Transitions */}
+      {onUpdateBridgePoses && (() => {
+        const pairs = listBridgePosePairsForCapabilities(capabilities);
+        if (pairs.length === 0) return null;
+        const currentMap = rigDefinition?.bridgePoses || {};
+        const customCount = pairs.filter((p) => {
+          const m = currentMap[p.pairKey]?.mode;
+          return m === 'custom' || m === 'off';
+        }).length;
+
+        const updatePairConfig = (pairKey: string, cfg: BridgePoseConfig | null) => {
+          const next = { ...currentMap };
+          if (!cfg || cfg.mode === 'auto') {
+            delete next[pairKey];
+          } else {
+            next[pairKey] = cfg;
+          }
+          onUpdateBridgePoses(next);
+        };
+
+        return (
+          <div className="pt-2 border-t border-slate-800/70">
+            <button
+              type="button"
+              onClick={() => setBridgePosesOpen((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-slate-300 hover:text-white cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5 font-medium">
+                {bridgePosesOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                )}
+                <span>Poses puente entre vistas (Limitada)</span>
+              </span>
+              <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                {customCount > 0 ? `${customCount} config.` : `${pairs.length} pares`}
+              </span>
+            </button>
+
+            {bridgePosesOpen && (
+              <div className="mt-2 space-y-2">
+                <p className="text-[10px] text-slate-400 leading-snug">
+                  Define el dibujo intermedio al cambiar entre 3/4, perfil o espalda y Frontal en <span className="text-slate-200">smear_turn</span> o <span className="text-slate-200">anticipate_squash</span>.
+                </p>
+
+                <div className="space-y-2">
+                  {pairs.map(({ from, to, pairKey }) => {
+                    const entry = currentMap[pairKey];
+                    const mode: BridgePoseConfig['mode'] = entry?.mode || 'auto';
+                    const previewFlip = Boolean(expr?.flipX);
+                    const resolved = resolveBridgePoseForTransition(
+                      from,
+                      from === 'fr' ? false : previewFlip,
+                      to,
+                      to === 'fr' ? false : previewFlip,
+                      rigDefinition,
+                      capabilities
+                    );
+                    const customYaw = entry?.yaw ?? resolved?.yaw ?? (previewFlip ? 1 : -1);
+                    const customBodyTurn =
+                      entry?.bodyTurn ?? resolved?.bodyTurn ?? (previewFlip ? 1 : -1);
+
+                    return (
+                      <div
+                        key={pairKey}
+                        className="p-2 rounded bg-[#0F172A] border border-slate-800 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-slate-200 truncate">
+                            {HEAD_ANGLE_LABELS[from]} → {HEAD_ANGLE_LABELS[to]}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onChangeExpr && resolved && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onChangeExpr({
+                                    ang: resolved.ang,
+                                    flipX: resolved.flipX,
+                                    yaw: resolved.yaw,
+                                    bodyTurn: resolved.bodyTurn,
+                                  })
+                                }
+                                title="Previsualizar esta pose puente en el lienzo"
+                                className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700/80 cursor-pointer"
+                              >
+                                <Eye className="w-2.5 h-2.5" />
+                                Ver
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                          {(
+                            [
+                              ['auto', 'Automático'],
+                              ['custom', 'Personalizado'],
+                              ['off', 'Desactivado'],
+                            ] as const
+                          ).map(([opt, lbl]) => (
+                            <button
+                              key={opt}
+                              type="button"
+                              onClick={() => {
+                                if (opt === 'auto') {
+                                  updatePairConfig(pairKey, null);
+                                } else if (opt === 'off') {
+                                  updatePairConfig(pairKey, { mode: 'off' });
+                                } else {
+                                  updatePairConfig(pairKey, {
+                                    mode: 'custom',
+                                    yaw: customYaw,
+                                    bodyTurn: customBodyTurn,
+                                  });
+                                }
+                              }}
+                              className={`py-1 px-1 text-[10px] font-medium rounded transition-colors cursor-pointer truncate ${
+                                mode === opt
+                                  ? opt === 'off'
+                                    ? 'bg-slate-700 text-slate-200'
+                                    : 'bg-blue-600 text-white'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+
+                        {mode === 'auto' && resolved && (
+                          <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                            Puente: {HEAD_ANGLE_LABELS[resolved.ang]} · Yaw{' '}
+                            {resolved.yaw > 0 ? `+${resolved.yaw.toFixed(2)}` : resolved.yaw.toFixed(2)}{' '}
+                            · Body{' '}
+                            {resolved.bodyTurn > 0
+                              ? `+${resolved.bodyTurn.toFixed(2)}`
+                              : resolved.bodyTurn.toFixed(2)}
+                          </div>
+                        )}
+
+                        {mode === 'off' && (
+                          <div className="text-[10px] text-slate-500">
+                            Corte directo sin dibujo intermedio.
+                          </div>
+                        )}
+
+                        {mode === 'custom' && (
+                          <div className="space-y-2 pt-1 border-t border-slate-800/80">
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="text-slate-300">Giro cabeza (Yaw)</span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updatePairConfig(pairKey, {
+                                        mode: 'custom',
+                                        yaw: -1,
+                                        bodyTurn: customBodyTurn,
+                                      })
+                                    }
+                                    className="px-1 py-px text-[9px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                  >
+                                    −1
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updatePairConfig(pairKey, {
+                                        mode: 'custom',
+                                        yaw: 1,
+                                        bodyTurn: customBodyTurn,
+                                      })
+                                    }
+                                    className="px-1 py-px text-[9px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                  >
+                                    +1
+                                  </button>
+                                  <span className="font-mono tabular-nums text-cyan-300 w-10 text-right">
+                                    {customYaw > 0 ? `+${customYaw.toFixed(2)}` : customYaw.toFixed(2)}
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={-1}
+                                max={1}
+                                step={0.05}
+                                value={customYaw}
+                                onChange={(e) =>
+                                  updatePairConfig(pairKey, {
+                                    mode: 'custom',
+                                    yaw: parseFloat(e.target.value),
+                                    bodyTurn: customBodyTurn,
+                                  })
+                                }
+                                className="studio-slider"
+                              />
+                            </div>
+
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="text-slate-300">Giro cuerpo (Body)</span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updatePairConfig(pairKey, {
+                                        mode: 'custom',
+                                        yaw: customYaw,
+                                        bodyTurn: -1,
+                                      })
+                                    }
+                                    className="px-1 py-px text-[9px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                  >
+                                    −1
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      updatePairConfig(pairKey, {
+                                        mode: 'custom',
+                                        yaw: customYaw,
+                                        bodyTurn: 1,
+                                      })
+                                    }
+                                    className="px-1 py-px text-[9px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                  >
+                                    +1
+                                  </button>
+                                  <span className="font-mono tabular-nums text-cyan-300 w-10 text-right">
+                                    {customBodyTurn > 0
+                                      ? `+${customBodyTurn.toFixed(2)}`
+                                      : customBodyTurn.toFixed(2)}
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={-1}
+                                max={1}
+                                step={0.05}
+                                value={customBodyTurn}
+                                onChange={(e) =>
+                                  updatePairConfig(pairKey, {
+                                    mode: 'custom',
+                                    yaw: customYaw,
+                                    bodyTurn: parseFloat(e.target.value),
+                                  })
+                                }
+                                className="studio-slider"
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Per-character Turn Calibration, Load-time Report & Pose-0 Invariant Warnings */}
+      {bundle && (() => {
+        const turnCalib = resolveTurnCalibrationProfile(rigDefinition);
+        const isCustomCalib = !isDefaultTurnCalibrationProfile(turnCalib);
+        const auditReport = buildTurnCalibrationReport(bundle, ang);
+        const fallbackPieces = auditReport.pieces.filter((p) => p.source === 'fallback');
+
+        const activeHeadAxis: 'yaw' | 'pitch' = axis === 'pitch' ? 'pitch' : 'yaw';
+        const headKeysForView = getHeadAxisKeys(profile, ang, activeHeadAxis);
+        const invMinus = validateTurnPose0Invariants(
+          bundle,
+          ang,
+          activeHeadAxis,
+          'minus1',
+          headKeysForView.minus1
+        );
+        const invPlus = validateTurnPose0Invariants(
+          bundle,
+          ang,
+          activeHeadAxis,
+          'plus1',
+          headKeysForView.plus1
+        );
+        const poseWarnings = [...invMinus.warnings, ...invPlus.warnings];
+
+        const updateCalib = (patch: Partial<TurnCalibrationProfile>) => {
+          if (!onUpdateTurnCalibrationProfile) return;
+          const next = sanitizeTurnCalibrationProfile({
+            ...turnCalib,
+            ...patch,
+            groups: {
+              ...turnCalib.groups,
+              ...(patch.groups || {}),
+            },
+          });
+          onUpdateTurnCalibrationProfile(
+            isDefaultTurnCalibrationProfile(next) ? undefined : next
+          );
+        };
+
+        const handleProposeTurnCalibWithAi = async () => {
+          if (!onUpdateTurnCalibrationProfile || turnCalibAiBusy) return;
+          setTurnCalibAiBusy(true);
+          setTurnCalibAiNotice(null);
+          try {
+            const proportions = getRigReferenceProportions(bundle, ang);
+            const res = await fetch('/api/studio/suggest-turn-calibration', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                characterName: rigDefinition?.name || bundle.sourceName,
+                view: ang,
+                proportions,
+                auditReport,
+                currentProfile: turnCalib,
+              }),
+            });
+            const data = (await res.json().catch(() => ({}))) as {
+              error?: string;
+              result?: unknown;
+            };
+            if (!res.ok) {
+              setTurnCalibAiNotice(
+                data.error || 'No se pudo obtener una propuesta de calibración.'
+              );
+              return;
+            }
+            const proposed = sanitizeTurnCalibrationProfile(data.result);
+            onUpdateTurnCalibrationProfile(
+              isDefaultTurnCalibrationProfile(proposed) ? undefined : proposed
+            );
+            setTurnCalibAiNotice(
+              proposed.rationale
+                ? `Propuesta aplicada: ${proposed.rationale}`
+                : 'Propuesta IA aplicada. Pulsa «Auto-rig −1 y +1» para regenerar el giro.'
+            );
+          } catch {
+            setTurnCalibAiNotice(
+              'No se pudo conectar con el servidor para proponer la calibración.'
+            );
+          } finally {
+            setTurnCalibAiBusy(false);
+          }
+        };
+
+        return (
+          <div className="pt-2 border-t border-slate-800/70">
+            <button
+              type="button"
+              onClick={() => setTurnCalibOpen((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-slate-300 hover:text-white cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5 font-medium">
+                {turnCalibOpen ? (
+                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                )}
+                <span>Calibración de giro por personaje</span>
+              </span>
+              <span className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-400">
+                {(poseWarnings.length > 0 || auditReport.usesFallbacks) && (
+                  <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                )}
+                {isCustomCalib
+                  ? `${turnCalib.globalIntensity.toFixed(2)}×`
+                  : `${auditReport.measuredCount}/${auditReport.pieces.length}`}
+              </span>
+            </button>
+
+            {turnCalibOpen && (
+              <div className="mt-2 space-y-2.5">
+                {/* Load-time calibration report */}
+                <div className="p-2 rounded bg-[#0F172A] border border-slate-800 space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="flex items-center gap-1 font-medium text-slate-200">
+                      {auditReport.usesFallbacks ? (
+                        <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                      ) : (
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                      )}
+                      <span>
+                        Medidas reales en {HEAD_ANGLE_LABELS[ang]}
+                      </span>
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-400">
+                      {auditReport.measuredCount} med. · {auditReport.fallbackCount} res.
+                    </span>
+                  </div>
+                  {auditReport.usesFallbacks && (
+                    <p className="text-[10px] text-amber-200/90 leading-snug">
+                      Piezas con medida de reserva:{' '}
+                      {fallbackPieces.map((p) => p.label).join(', ')}.
+                    </p>
+                  )}
+                </div>
+
+                {/* Global & group multipliers */}
+                {onUpdateTurnCalibrationProfile && (
+                  <div className="p-2 rounded bg-[#0F172A] border border-slate-800 space-y-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="text-slate-200 font-medium">Intensidad global</span>
+                        <span className="font-mono tabular-nums text-cyan-300">
+                          {turnCalib.globalIntensity.toFixed(2)}×
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={TURN_CALIBRATION_BOUNDS.min}
+                        max={TURN_CALIBRATION_BOUNDS.max}
+                        step={0.05}
+                        value={turnCalib.globalIntensity}
+                        onChange={(e) =>
+                          updateCalib({ globalIntensity: parseFloat(e.target.value) })
+                        }
+                        className="studio-slider"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-x-2.5 gap-y-1.5 pt-1 border-t border-slate-800/80">
+                      {(['hair', 'ears', 'faceFeatures', 'eyes'] as TurnCalibrationGroupId[]).map(
+                        (gid) => (
+                          <label key={gid} className="space-y-0.5">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="text-slate-400 truncate">
+                                {TURN_CALIBRATION_GROUP_LABELS[gid]}
+                              </span>
+                              <span className="font-mono tabular-nums text-slate-200">
+                                {turnCalib.groups[gid].toFixed(2)}×
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={TURN_CALIBRATION_BOUNDS.min}
+                              max={TURN_CALIBRATION_BOUNDS.max}
+                              step={0.05}
+                              value={turnCalib.groups[gid]}
+                              onChange={(e) =>
+                                updateCalib({
+                                  groups: {
+                                    ...turnCalib.groups,
+                                    [gid]: parseFloat(e.target.value),
+                                  },
+                                })
+                              }
+                              className="studio-slider"
+                            />
+                          </label>
+                        )
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleProposeTurnCalibWithAi}
+                        disabled={turnCalibAiBusy}
+                        className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-[10px] font-medium rounded bg-violet-600/20 hover:bg-violet-600/30 disabled:opacity-50 text-violet-100 border border-violet-500/40 cursor-pointer whitespace-nowrap"
+                      >
+                        <Wand2 className="w-3 h-3 shrink-0" />
+                        <span>
+                          {turnCalibAiBusy ? 'Calculando...' : 'Proponer con IA'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onSuggestFullPose(activeHeadAxis, extreme)}
+                        title="Reaplica Auto-rig con estos multiplicadores respetando ediciones manuales"
+                        className="px-2 py-1 text-[10px] font-medium rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-100 border border-blue-500/40 cursor-pointer whitespace-nowrap"
+                      >
+                        Aplicar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onUpdateTurnCalibrationProfile(undefined);
+                          setTurnCalibAiNotice(null);
+                        }}
+                        disabled={!isCustomCalib}
+                        title="Restablecer multiplicadores a 1.00×"
+                        className="p-1 rounded border border-slate-700 text-slate-400 hover:text-slate-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                      </button>
+                    </div>
+
+                    {turnCalibAiNotice && (
+                      <p className="text-[10px] text-slate-300 leading-snug">
+                        {turnCalibAiNotice}
+                      </p>
+                    )}
+                    {!turnCalibAiNotice && turnCalib.rationale && (
+                      <p className="text-[10px] text-slate-400 leading-snug">
+                        {turnCalib.rationale}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Pose-0 geometric invariant warnings */}
+                {poseWarnings.length > 0 && (
+                  <div className="p-2 rounded bg-amber-500/10 border border-amber-500/35 space-y-1">
+                    <div className="flex items-center gap-1 text-[10px] font-medium text-amber-200">
+                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                      <span>
+                        Invariantes pose 0 ({activeHeadAxis === 'yaw' ? 'Yaw' : 'Pitch'}):{' '}
+                        {poseWarnings.length} aviso(s)
+                      </span>
+                    </div>
+                    <ul className="space-y-0.5 text-[10px] text-amber-100/90 max-h-24 overflow-y-auto studio-scroll">
+                      {poseWarnings.slice(0, 6).map((w, idx) => (
+                        <li key={`${w.code}_${w.slot}_${w.extreme}_${idx}`} className="leading-snug">
+                          {w.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }

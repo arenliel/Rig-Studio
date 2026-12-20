@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import JSZip from 'jszip';
 import { createNeutralPoseProfile } from '../defaultProfiles';
+import { DEFAULT_ANIMATED_GESTURES } from '../animatedGestures';
 import {
   buildProjectArchiveBytes,
   parseProjectArchiveInput,
+  resolveAnimatedGesturesForImportMode,
   resolveLibraryForImportMode,
 } from '../projectArchive';
 import { classifyEmptyPsdError, collectAssignedRawPaths } from '../psdImporter';
@@ -15,11 +17,16 @@ import {
   type RawLayerEntry,
 } from '../rigLoader';
 import {
+  auditSceneAnimatedGestures,
   createDefaultSceneProject,
   DEFAULT_GESTURES,
+  evaluateSceneFrame,
   type GestureAction,
   type SceneProject,
 } from '../sceneDirector';
+import { buildSceneExportJson } from '../sceneExport';
+import { buildAiContextPackage, validateSceneAgainstRig } from '../sceneSchema';
+import type { AnimatedGesturePreset } from '../../types/rig';
 
 const fakeImage = {} as unknown as HTMLCanvasElement;
 
@@ -294,3 +301,132 @@ test('Proyecto portátil: rechaza archivos ZIP sin project.json con error legibl
     /no contiene "project\.json"/i
   );
 });
+
+test('Gestos animados propios: persistencia en .rigproj.zip, .scene.json, paquete IA y avisos cuando faltan', async () => {
+  const rigDef = createFlexibleRigDefinition('char_ag_test', 'Aren Anim');
+  const profile = createNeutralPoseProfile('Aren Anim');
+  const rawLayers: Record<string, RawLayerEntry> = {
+    'View-Front/Head/Color': makeLayer('View-Front/Head/Color'),
+    'Shared/Torso/Color': makeLayer('Shared/Torso/Color'),
+  };
+  const bundle = buildRigBundleFromRaw(
+    'aren_anim.psd',
+    true,
+    1274,
+    1274,
+    rawLayers,
+    {
+      'View-Front/Head/Color': fakeImage,
+      'Shared/Torso/Color': fakeImage,
+    },
+    {
+      'Frt/Head-Base': 'View-Front/Head/Color',
+      'Body/Torso/Base': 'Shared/Torso/Color',
+    },
+    rigDef
+  );
+
+  const customAg: AnimatedGesturePreset = {
+    id: 'ag_propio_salto',
+    name: 'Salto Propio',
+    category: 'Personalizado',
+    description: 'Acción animada creada por el usuario',
+    isBuiltIn: false,
+    channels: ['headBody'],
+    mouthMode: 'none',
+    exitMode: 'return_to_base',
+    loopable: false,
+    defaultRepeats: 1,
+    keyframes: [
+      { id: 'kf_1', label: 'Impulso', durationFrames: 4, transition: 'smear', bodyDy: -10, headDy: -12 },
+      { id: 'kf_2', label: 'Cierre', durationFrames: 4, transition: 'cut', bodyDy: 0, headDy: 0 },
+    ],
+  };
+
+  const scene: SceneProject = {
+    ...createDefaultSceneProject(),
+    name: 'Escena Con Acción Propia',
+    durationSec: 4,
+    accents: [
+      {
+        id: 'ac_custom_1',
+        timeSec: 0.5,
+        kind: 'animated_gesture',
+        gesturePresetId: 'ag_propio_salto',
+        repeatCount: 1,
+        durationSec: 0.35,
+      },
+    ],
+  };
+
+  // 1. Round-trip .rigproj.zip con customAnimatedGestures + remapeo en colisión create_copy
+  const built = await buildProjectArchiveBytes({
+    character: null,
+    scene,
+    expressionLibrary: DEFAULT_GESTURES,
+    customAnimatedGestures: [customAg],
+  });
+  const parsed = await parseProjectArchiveInput(built.bytes);
+  assert.equal(parsed.summary.customAnimatedGestureCount, 1);
+  assert.equal(parsed.manifest.customAnimatedGestures?.[0]?.id, 'ag_propio_salto');
+
+  const conflictingLocal: AnimatedGesturePreset = {
+    ...customAg,
+    name: 'Salto Local Distinto',
+    keyframes: [{ id: 'kf_local', label: 'Local', durationFrames: 6, transition: 'hold', headDy: 5 }],
+  };
+  const copyRes = resolveAnimatedGesturesForImportMode(
+    'create_copy',
+    [...DEFAULT_ANIMATED_GESTURES, conflictingLocal],
+    parsed.manifest.customAnimatedGestures,
+    parsed.manifest.scene
+  );
+  assert.ok(copyRes.nextAnimatedLibrary.some((g) => g.id === 'ag_propio_salto_imp'));
+  assert.equal(copyRes.nextScene.accents[0]?.gesturePresetId, 'ag_propio_salto_imp');
+
+  // 2. .scene.json y paquete IA incluyen el gesto propio
+  const allAnimated = [...DEFAULT_ANIMATED_GESTURES, customAg];
+  const exportedJson = buildSceneExportJson(scene, bundle, DEFAULT_GESTURES, allAnimated);
+  assert.equal(exportedJson.animatedGestureLibrary.length, 1);
+  assert.equal(exportedJson.animatedGestureLibrary[0]?.id, 'ag_propio_salto');
+
+  const aiPkg = buildAiContextPackage(scene, bundle, DEFAULT_GESTURES, true, allAnimated);
+  assert.ok(aiPkg.animatedGesturesCatalog.some((a) => a.id === 'ag_propio_salto'));
+
+  // 3. Si el gesto propio NO existe en otro navegador, NO falla en silencio: avisa explícitamente
+  const evalMissing = evaluateSceneFrame(
+    scene,
+    0.58,
+    DEFAULT_GESTURES,
+    bundle.capabilities,
+    bundle.rigDefinition,
+    DEFAULT_ANIMATED_GESTURES
+  );
+  assert.deepEqual(evalMissing.missingAnimatedGestureIds, ['ag_propio_salto']);
+  assert.match(evalMissing.transitionNote, /Acción no encontrada: ag_propio_salto/);
+
+  const audit = auditSceneAnimatedGestures(scene, bundle.capabilities, DEFAULT_ANIMATED_GESTURES);
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0]?.reason, 'missing');
+
+  const reportMissing = validateSceneAgainstRig(
+    scene,
+    bundle,
+    DEFAULT_GESTURES,
+    scene.durationSec,
+    DEFAULT_ANIMATED_GESTURES
+  );
+  assert.ok(reportMissing.warnings.some((w) => w.code === 'missing_animated_gesture'));
+
+  // Y si sí se pasa (por ej. restaurado o en sceneAnimatedGestures), no hay error ni advertencia
+  const reportOk = validateSceneAgainstRig(
+    scene,
+    bundle,
+    DEFAULT_GESTURES,
+    scene.durationSec,
+    allAnimated
+  );
+  assert.equal(reportOk.warnings.some((w) => w.code === 'missing_animated_gesture'), false);
+  void profile;
+});
+

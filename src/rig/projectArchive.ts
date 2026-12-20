@@ -1,10 +1,12 @@
 import JSZip from 'jszip';
 import type {
+  AnimatedGesturePreset,
   CharacterLibraryEntry,
   RigAssetBundle,
   RigDefinition,
   RigPoseProfile,
 } from '../types/rig';
+import { DEFAULT_ANIMATED_GESTURES } from './animatedGestures';
 import {
   blobToImage,
   imageToPngBlob,
@@ -91,6 +93,7 @@ export interface ProjectArchiveManifest {
   character: ProjectArchiveCharacterManifest | null;
   scene: SceneProject;
   expressionLibrary: GestureAction[];
+  customAnimatedGestures?: AnimatedGesturePreset[];
   media?: ProjectArchiveMediaManifest;
 }
 
@@ -115,6 +118,7 @@ export interface BuildProjectArchiveInput {
   } | null;
   scene: SceneProject;
   expressionLibrary: GestureAction[];
+  customAnimatedGestures?: AnimatedGesturePreset[];
   backgroundImage?: ProjectArchiveBinaryEntry | null;
   audio?: ProjectArchiveBinaryEntry | null;
 }
@@ -143,6 +147,7 @@ export interface ParsedProjectArchiveSummary {
   transcriptWordCount: number;
   libraryCount: number;
   customExpressionCount: number;
+  customAnimatedGestureCount: number;
   hasBackgroundImage: boolean;
   hasAudio: boolean;
 }
@@ -302,6 +307,10 @@ export async function buildProjectArchiveBytes(
     }
   }
 
+  const customAnimatedGestures = (input.customAnimatedGestures || []).filter(
+    (g) => !g.isBuiltIn
+  );
+
   const manifest: ProjectArchiveManifest = {
     format: PROJECT_ARCHIVE_FORMAT,
     version: PROJECT_ARCHIVE_VERSION,
@@ -309,6 +318,7 @@ export async function buildProjectArchiveBytes(
     character: characterManifest,
     scene: input.scene,
     expressionLibrary: input.expressionLibrary,
+    customAnimatedGestures,
     media: mediaManifest,
   };
 
@@ -337,6 +347,7 @@ export async function exportProjectToZipBlob(params: {
   characterName: string;
   scene: SceneProject;
   expressionLibrary: GestureAction[];
+  customAnimatedGestures?: AnimatedGesturePreset[];
   backgroundImageBlob?: Blob | null;
   audioBlob?: Blob | null;
 }): Promise<{
@@ -379,6 +390,7 @@ export async function exportProjectToZipBlob(params: {
     character: characterPayload,
     scene: params.scene,
     expressionLibrary: params.expressionLibrary,
+    customAnimatedGestures: params.customAnimatedGestures,
     backgroundImage: params.backgroundImageBlob
       ? { data: params.backgroundImageBlob, mimeType: params.backgroundImageBlob.type }
       : null,
@@ -540,6 +552,18 @@ export async function parseProjectArchiveInput(
   const expressionLibrary = Array.isArray(manifest.expressionLibrary)
     ? manifest.expressionLibrary
     : [];
+  const builtInAnimatedIds = new Set(DEFAULT_ANIMATED_GESTURES.map((g) => g.id));
+  const customAnimatedGestures = Array.isArray(manifest.customAnimatedGestures)
+    ? manifest.customAnimatedGestures.filter(
+        (g): g is AnimatedGesturePreset =>
+          isPlainObject(g) &&
+          typeof g.id === 'string' &&
+          g.id.length > 0 &&
+          !builtInAnimatedIds.has(g.id) &&
+          Array.isArray(g.keyframes) &&
+          g.keyframes.length > 0
+      )
+    : [];
 
   const summary: ParsedProjectArchiveSummary = {
     exportedAt: manifest.exportedAt || new Date().toISOString(),
@@ -556,6 +580,7 @@ export async function parseProjectArchiveInput(
     transcriptWordCount: manifest.scene.transcript?.words?.length || 0,
     libraryCount: expressionLibrary.length,
     customExpressionCount: expressionLibrary.filter((g) => !g.isBuiltIn).length,
+    customAnimatedGestureCount: customAnimatedGestures.length,
     hasBackgroundImage: Boolean(backgroundImageData),
     hasAudio: Boolean(audioData),
   };
@@ -564,6 +589,7 @@ export async function parseProjectArchiveInput(
     manifest: {
       ...manifest,
       expressionLibrary,
+      ...(Array.isArray(manifest.customAnimatedGestures) ? { customAnimatedGestures } : {}),
     },
     spriteData,
     backgroundImageData,
@@ -669,6 +695,119 @@ export function resolveLibraryForImportMode(
   };
 }
 
+export function mergeAnimatedGesturesForCopy(
+  existingLibrary: AnimatedGesturePreset[],
+  incomingCustom: AnimatedGesturePreset[],
+  scene: SceneProject
+): {
+  mergedLibrary: AnimatedGesturePreset[];
+  updatedScene: SceneProject;
+  addedCount: number;
+} {
+  const builtInIds = new Set(DEFAULT_ANIMATED_GESTURES.map((g) => g.id));
+  const existingCustom = existingLibrary.filter((g) => !g.isBuiltIn && !builtInIds.has(g.id));
+  const existingById = new Map<string, AnimatedGesturePreset>(
+    [...DEFAULT_ANIMATED_GESTURES, ...existingCustom].map((g) => [g.id, g])
+  );
+  const merged = [...DEFAULT_ANIMATED_GESTURES, ...existingCustom];
+  const remappedIds = new Map<string, string>();
+  let addedCount = 0;
+
+  for (const item of incomingCustom) {
+    if (builtInIds.has(item.id)) continue;
+    const normalizedItem: AnimatedGesturePreset = { ...item, isBuiltIn: false };
+    const existing = existingById.get(normalizedItem.id);
+    if (!existing) {
+      merged.push(normalizedItem);
+      existingById.set(normalizedItem.id, normalizedItem);
+      addedCount += 1;
+      continue;
+    }
+
+    const sameContent =
+      existing.name === normalizedItem.name &&
+      JSON.stringify(existing.keyframes) === JSON.stringify(normalizedItem.keyframes) &&
+      JSON.stringify(existing.channels) === JSON.stringify(normalizedItem.channels);
+    if (!sameContent) {
+      let candidateId = `${normalizedItem.id}_imp`;
+      let n = 2;
+      while (existingById.has(candidateId)) {
+        candidateId = `${normalizedItem.id}_imp_${n++}`;
+      }
+      const cloned: AnimatedGesturePreset = {
+        ...normalizedItem,
+        id: candidateId,
+        name: `${normalizedItem.name} (importado)`,
+        isBuiltIn: false,
+      };
+      merged.push(cloned);
+      existingById.set(candidateId, cloned);
+      remappedIds.set(normalizedItem.id, candidateId);
+      addedCount += 1;
+    }
+  }
+
+  if (remappedIds.size === 0) {
+    return { mergedLibrary: merged, updatedScene: scene, addedCount };
+  }
+
+  const updatedScene: SceneProject = {
+    ...scene,
+    accents: (scene.accents || []).map((ac) =>
+      ac.kind === 'animated_gesture' && ac.gesturePresetId && remappedIds.has(ac.gesturePresetId)
+        ? { ...ac, gesturePresetId: remappedIds.get(ac.gesturePresetId) }
+        : ac
+    ),
+    ...(scene.sceneAnimatedGestures
+      ? {
+          sceneAnimatedGestures: scene.sceneAnimatedGestures.map((ag) => ({
+            ...ag,
+            id: remappedIds.get(ag.id) || ag.id,
+          })),
+        }
+      : {}),
+  };
+
+  return { mergedLibrary: merged, updatedScene, addedCount };
+}
+
+export function resolveAnimatedGesturesForImportMode(
+  mode: ProjectImportConflictMode,
+  existingLibrary: AnimatedGesturePreset[],
+  incomingCustom: AnimatedGesturePreset[] | undefined,
+  scene: SceneProject
+): {
+  nextAnimatedLibrary: AnimatedGesturePreset[];
+  nextScene: SceneProject;
+} {
+  const builtInIds = new Set(DEFAULT_ANIMATED_GESTURES.map((g) => g.id));
+  if (mode === 'create_copy') {
+    const merged = mergeAnimatedGesturesForCopy(
+      existingLibrary,
+      incomingCustom || [],
+      scene
+    );
+    return { nextAnimatedLibrary: merged.mergedLibrary, nextScene: merged.updatedScene };
+  }
+
+  // 'update_current': preserve legacy archives (undefined field) if they predate customAnimatedGestures
+  if (incomingCustom === undefined) {
+    const existingCustom = existingLibrary.filter((g) => !g.isBuiltIn && !builtInIds.has(g.id));
+    return {
+      nextAnimatedLibrary: [...DEFAULT_ANIMATED_GESTURES, ...existingCustom],
+      nextScene: scene,
+    };
+  }
+
+  const cleanedCustom = incomingCustom
+    .filter((g) => !builtInIds.has(g.id))
+    .map((g) => ({ ...g, isBuiltIn: false }));
+  return {
+    nextAnimatedLibrary: [...DEFAULT_ANIMATED_GESTURES, ...cleanedCustom],
+    nextScene: scene,
+  };
+}
+
 function uint8ToBlob(data: Uint8Array, mime: string): Blob {
   const copy = new ArrayBuffer(data.byteLength);
   new Uint8Array(copy).set(data);
@@ -731,6 +870,7 @@ export interface HydratedProjectImportResult {
   characterList: CharacterLibraryEntry[];
   scene: SceneProject;
   expressionLibrary: GestureAction[];
+  animatedGestures: AnimatedGesturePreset[];
   backgroundImageBlob: Blob | null;
   audioBlob: Blob | null;
 }
@@ -740,15 +880,28 @@ export async function applyParsedProjectArchive(params: {
   mode: ProjectImportConflictMode;
   currentActiveCharacterId: string;
   existingLibrary: GestureAction[];
+  existingAnimatedLibrary?: AnimatedGesturePreset[];
 }): Promise<HydratedProjectImportResult> {
-  const { parsed, mode, currentActiveCharacterId, existingLibrary } = params;
+  const {
+    parsed,
+    mode,
+    currentActiveCharacterId,
+    existingLibrary,
+    existingAnimatedLibrary = [...DEFAULT_ANIMATED_GESTURES],
+  } = params;
   const { manifest, spriteData, backgroundImageData, audioData } = parsed;
 
-  const { nextLibrary, nextScene } = resolveLibraryForImportMode(
+  const { nextLibrary, nextScene: sceneAfterExpr } = resolveLibraryForImportMode(
     mode,
     existingLibrary,
     manifest.expressionLibrary,
     manifest.scene
+  );
+  const { nextAnimatedLibrary, nextScene } = resolveAnimatedGesturesForImportMode(
+    mode,
+    existingAnimatedLibrary,
+    manifest.customAnimatedGestures,
+    sceneAfterExpr
   );
 
   let hydratedBundle: RigAssetBundle | null = null;
@@ -846,6 +999,7 @@ export async function applyParsedProjectArchive(params: {
     characterList: loadCharacterIndex(),
     scene: nextScene,
     expressionLibrary: nextLibrary,
+    animatedGestures: nextAnimatedLibrary,
     backgroundImageBlob,
     audioBlob,
   };

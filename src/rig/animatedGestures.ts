@@ -15,10 +15,14 @@ import type {
   MouthChartId,
   RigAssetBundle,
   RigCapabilities,
+  RigDefinition,
   RigLayerAsset,
   StandardArmIntent,
 } from '../types/rig';
 import {
+  detectArmPoseIntent,
+  getArmPoseRuleKey,
+  inferArmIntentFromCode,
   resolveArmPoseForIntent,
   resolveBrowForBundle,
   resolveEyeForBundle,
@@ -1282,6 +1286,10 @@ export interface EvaluateAnimatedGestureOptions {
   loop?: boolean;
   view?: HeadAngle;
   flipX?: boolean;
+  /** Cadence/phase applied when animationStyle !== 'fluida' and clockPreQuantized is false. */
+  cadenceConfig?: { cadence: number; phase: number };
+  /** True when caller already computed elapsedSec from a channel-quantized clock (e.g. SceneDirector tCabeza). */
+  clockPreQuantized?: boolean;
 }
 
 function readNum(v: number | undefined, fallback = 0): number {
@@ -1345,7 +1353,15 @@ export function evaluateAnimatedGestureFrame(
   const totalFrames = cycleFrames * reps;
   const isLimited = animationStyle !== 'fluida';
   const rawFrame = elapsedSec * BASE_SCENE_FPS;
-  const evalFrame = isLimited ? quantizeFrame(Math.floor(rawFrame + 1e-6), 2, 0) : rawFrame;
+  const cadence = Math.max(1, Math.round(opts.cadenceConfig?.cadence ?? 2));
+  const phase = opts.cadenceConfig?.phase ?? 0;
+  const evalFrame = !isLimited
+    ? rawFrame
+    : opts.clockPreQuantized
+      ? Math.max(0, Math.floor(rawFrame + 1e-6))
+      : cadence <= 1
+        ? Math.max(0, Math.floor(rawFrame + 1e-6))
+        : Math.max(0, quantizeFrame(Math.floor(rawFrame + 1e-6), cadence, phase));
 
   if (!loop && evalFrame >= totalFrames) {
     if (preset.exitMode === 'hold') {
@@ -1421,11 +1437,11 @@ export function evaluateAnimatedGestureFrame(
 
     const headYaw = hasHeadBody ? numBlend('headYawDelta') * flipSign : 0;
     const headPitch = hasHeadBody ? numBlend('headPitchDelta') : 0;
-    const headRoll = hasHeadBody ? numBlend('headRollDelta') * flipSign : 0;
+    const headRoll = hasHeadBody ? numBlend('headRollDelta') : 0;
     const headDy = hasHeadBody ? numBlend('headDy') : 0;
     const bodyTurn = hasHeadBody ? numBlend('bodyTurnDelta') * flipSign : 0;
     const bodyPitch = hasHeadBody ? numBlend('bodyPitchDelta') : 0;
-    const bodyRoll = hasHeadBody ? numBlend('bodyRollDelta') * flipSign : 0;
+    const bodyRoll = hasHeadBody ? numBlend('bodyRollDelta') : 0;
     const bodyDy = hasHeadBody ? numBlend('bodyDy') : 0;
 
     const gx = hasEyes ? numBlend('gxDelta') * flipSign : 0;
@@ -1638,6 +1654,216 @@ const VALID_TRANSITIONS = new Set<AnimatedGestureTransition>(['hold', 'cut', 'sm
 const VALID_EXIT_MODES = new Set<AnimatedGestureExitMode>(['return_to_base', 'hold']);
 const VALID_ARM_INTENTS = new Set<StandardArmIntent>(['rest', 'palm', 'point', 'waist']);
 
+export interface CaptureExpressionToKeyframeOptions {
+  id?: string;
+  label?: string;
+  durationFrames?: number;
+  transition?: AnimatedGestureTransition;
+  rigDefinition?: RigDefinition;
+}
+
+export interface CaptureExpressionToKeyframeResult {
+  keyframe: AnimatedGestureKeyframe;
+  suggestedChannels: AnimatedGestureChannel[];
+  previewAng: HeadAngle;
+  previewFlipX: boolean;
+}
+
+export function buildAnimatedGestureKeyframeFromExpression(
+  expr: ExpressionState,
+  capabilities: RigCapabilities | undefined,
+  nodes?: Record<string, RigLayerAsset>,
+  opts?: CaptureExpressionToKeyframeOptions
+): CaptureExpressionToKeyframeResult {
+  const durationFrames = clamp(
+    typeof opts?.durationFrames === 'number' && Number.isFinite(opts.durationFrames)
+      ? Math.round(opts.durationFrames)
+      : 6,
+    1,
+    48
+  );
+  const transition: AnimatedGestureTransition = VALID_TRANSITIONS.has(
+    opts?.transition as AnimatedGestureTransition
+  )
+    ? (opts!.transition as AnimatedGestureTransition)
+    : 'smear';
+
+  const flipSign = expr.flipX ? -1 : 1;
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const round1 = (n: number) => Math.round(n * 10) / 10;
+
+  const keyframe: AnimatedGestureKeyframe = {
+    id: opts?.id || `kf_${Date.now()}_cap`,
+    label: (opts?.label || 'Pose capturada').trim().slice(0, 32) || 'Pose capturada',
+    durationFrames,
+    transition,
+  };
+
+  const headYawDelta = round2(clamp(expr.yaw * flipSign, -1, 1));
+  const headPitchDelta = round2(clamp(expr.pitch, -1, 1));
+  const headRollDelta = round2(clamp(expr.headRoll ?? 0, -1, 1));
+  const headDy = round1(clamp(expr.headDy ?? 0, -40, 40));
+  const bodyTurnDelta = round2(clamp(expr.bodyTurn * flipSign, -1, 1));
+  const bodyPitchDelta = round2(clamp(expr.bodyPitch ?? 0, -1, 1));
+  const bodyRollDelta = round2(clamp(expr.bodyRoll ?? 0, -1, 1));
+  const bodyDy = round1(clamp(expr.bodyDy ?? 0, -40, 40));
+
+  if (Math.abs(headYawDelta) > 1e-4) keyframe.headYawDelta = headYawDelta;
+  if (Math.abs(headPitchDelta) > 1e-4) keyframe.headPitchDelta = headPitchDelta;
+  if (Math.abs(headRollDelta) > 1e-4) keyframe.headRollDelta = headRollDelta;
+  if (Math.abs(headDy) > 1e-4) keyframe.headDy = headDy;
+  if (Math.abs(bodyTurnDelta) > 1e-4) keyframe.bodyTurnDelta = bodyTurnDelta;
+  if (Math.abs(bodyPitchDelta) > 1e-4) keyframe.bodyPitchDelta = bodyPitchDelta;
+  if (Math.abs(bodyRollDelta) > 1e-4) keyframe.bodyRollDelta = bodyRollDelta;
+  if (Math.abs(bodyDy) > 1e-4) keyframe.bodyDy = bodyDy;
+
+  const hasHeadBodyMotion =
+    keyframe.headYawDelta !== undefined ||
+    keyframe.headPitchDelta !== undefined ||
+    keyframe.headRollDelta !== undefined ||
+    keyframe.headDy !== undefined ||
+    keyframe.bodyTurnDelta !== undefined ||
+    keyframe.bodyPitchDelta !== undefined ||
+    keyframe.bodyRollDelta !== undefined ||
+    keyframe.bodyDy !== undefined;
+
+  const pupilsOk = hasSeparatePupils(capabilities, nodes);
+  const hasEyes = Boolean(capabilities?.eyeStates.length);
+  let hasEyeDelta = false;
+  if (hasEyes) {
+    if (expr.eyeR) keyframe.eyeR = expr.eyeR;
+    if (expr.eyeL) keyframe.eyeL = expr.eyeL;
+    if (expr.eyeR !== 'Open' || expr.eyeL !== 'Open') hasEyeDelta = true;
+    if (pupilsOk) {
+      if (expr.pupR && expr.pupR !== 'auto') {
+        keyframe.pupR = expr.pupR;
+        hasEyeDelta = true;
+      }
+      if (expr.pupL && expr.pupL !== 'auto') {
+        keyframe.pupL = expr.pupL;
+        hasEyeDelta = true;
+      }
+      const gxDelta = round2(clamp(expr.gx * flipSign, -8, 8));
+      const gyDelta = round2(clamp(expr.gy, -8, 8));
+      if (Math.abs(gxDelta) > 1e-4) {
+        keyframe.gxDelta = gxDelta;
+        hasEyeDelta = true;
+      }
+      if (Math.abs(gyDelta) > 1e-4) {
+        keyframe.gyDelta = gyDelta;
+        hasEyeDelta = true;
+      }
+    }
+  }
+
+  const hasBrows = Boolean(capabilities?.hasBrows && capabilities.browStates.length > 0);
+  let hasBrowDelta = false;
+  if (hasBrows) {
+    if (expr.browR) keyframe.browR = expr.browR;
+    if (expr.browL) keyframe.browL = expr.browL;
+    if (expr.browR !== 'Neutral' || expr.browL !== 'Neutral') hasBrowDelta = true;
+    const browRyDelta = round1(clamp(expr.browRy ?? 0, -16, 16));
+    const browLyDelta = round1(clamp(expr.browLy ?? 0, -16, 16));
+    const browRrDelta = round1(clamp((expr.browRr ?? 0) * flipSign, -28, 28));
+    const browLrDelta = round1(clamp((expr.browLr ?? 0) * flipSign, -28, 28));
+    if (Math.abs(browRyDelta) > 1e-4) {
+      keyframe.browRyDelta = browRyDelta;
+      hasBrowDelta = true;
+    }
+    if (Math.abs(browLyDelta) > 1e-4) {
+      keyframe.browLyDelta = browLyDelta;
+      hasBrowDelta = true;
+    }
+    if (Math.abs(browRrDelta) > 1e-4) {
+      keyframe.browRrDelta = browRrDelta;
+      hasBrowDelta = true;
+    }
+    if (Math.abs(browLrDelta) > 1e-4) {
+      keyframe.browLrDelta = browLrDelta;
+      hasBrowDelta = true;
+    }
+  }
+
+  const hasMouth = Boolean(capabilities?.restingMouths.length || capabilities?.mouthCharts.length);
+  let hasMouthDelta = false;
+  if (hasMouth) {
+    if (expr.mouthMode === 'rest' && expr.rest) {
+      keyframe.restMouth = expr.rest;
+      if (expr.rest !== 'Neutral') hasMouthDelta = true;
+    } else if (expr.mouthMode) {
+      keyframe.mouthChart = expr.mouthMode;
+      hasMouthDelta = true;
+    }
+  }
+
+  const hasArms = Boolean(capabilities?.armPosesRight.length || capabilities?.armPosesLeft.length);
+  let hasArmDelta = false;
+  if (hasArms && capabilities) {
+    const resolveSideIntent = (side: 'Right' | 'Left', poseId: string): StandardArmIntent | undefined => {
+      const list = side === 'Right' ? capabilities.armPosesRight : capabilities.armPosesLeft;
+      const found = list.find((p) => p.id === poseId);
+      const override = opts?.rigDefinition?.armPoseIntents?.[getArmPoseRuleKey(side, poseId)]?.intent;
+      return (
+        override ??
+        (found ? detectArmPoseIntent(found) : undefined) ??
+        inferArmIntentFromCode(poseId)
+      );
+    };
+    const rIntent = resolveSideIntent('Right', expr.armR);
+    const lIntent = resolveSideIntent('Left', expr.armL);
+    if (rIntent) {
+      keyframe.armIntentR = rIntent;
+      if (rIntent !== 'rest') hasArmDelta = true;
+    }
+    if (lIntent) {
+      keyframe.armIntentL = lIntent;
+      if (lIntent !== 'rest') hasArmDelta = true;
+    }
+  }
+
+  const headSquashX = round2(clamp(expr.headSquashX ?? 1, 0.65, 1.35));
+  const headSquashY = round2(clamp(expr.headSquashY ?? 1, 0.65, 1.35));
+  const bodySquashX = round2(clamp(expr.bodySquashX ?? 1, 0.65, 1.35));
+  const bodySquashY = round2(clamp(expr.bodySquashY ?? 1, 0.65, 1.35));
+  let hasEffectsDelta = false;
+  if (Math.abs(headSquashX - 1) > 1e-3) {
+    keyframe.headSquashX = headSquashX;
+    hasEffectsDelta = true;
+  }
+  if (Math.abs(headSquashY - 1) > 1e-3) {
+    keyframe.headSquashY = headSquashY;
+    hasEffectsDelta = true;
+  }
+  if (Math.abs(bodySquashX - 1) > 1e-3) {
+    keyframe.bodySquashX = bodySquashX;
+    hasEffectsDelta = true;
+  }
+  if (Math.abs(bodySquashY - 1) > 1e-3) {
+    keyframe.bodySquashY = bodySquashY;
+    hasEffectsDelta = true;
+  }
+  if (expr.impactInvert) {
+    keyframe.impactInvert = true;
+    hasEffectsDelta = true;
+  }
+
+  const suggestedChannels: AnimatedGestureChannel[] = [];
+  if (hasHeadBodyMotion) suggestedChannels.push('headBody');
+  if (hasEyeDelta) suggestedChannels.push('eyes');
+  if (hasBrowDelta) suggestedChannels.push('brows');
+  if (hasMouthDelta) suggestedChannels.push('mouth');
+  if (hasArmDelta) suggestedChannels.push('arms');
+  if (hasEffectsDelta) suggestedChannels.push('effects');
+  if (suggestedChannels.length === 0) suggestedChannels.push('headBody');
+
+  return {
+    keyframe,
+    suggestedChannels,
+    previewAng: expr.ang,
+    previewFlipX: Boolean(expr.flipX),
+  };
+}
+
 export function validateAndNormalizeAnimatedGesture(
   raw: unknown,
   bundle: RigAssetBundle
@@ -1758,16 +1984,25 @@ export function validateAndNormalizeAnimatedGesture(
       assignIfDef('bodyDy', optNum('bodyDy', -22, 22));
       assignIfDef('browRyDelta', optNum('browRyDelta', -16, 16));
       assignIfDef('browLyDelta', optNum('browLyDelta', -16, 16));
-      assignIfDef('browRrDelta', optNum('browRrDelta', -20, 20));
-      assignIfDef('browLrDelta', optNum('browLrDelta', -20, 20));
+      assignIfDef('browRrDelta', optNum('browRrDelta', -28, 28));
+      assignIfDef('browLrDelta', optNum('browLrDelta', -28, 28));
 
       const gx = optNum('gxDelta', -12, 12);
       const gy = optNum('gyDelta', -12, 12);
+      const validPupChoices = new Set(['auto', 'Pupils', 'Thin-Pupils-2', 'Thin-Pupils']);
       if (pupilsOk) {
         if (gx !== undefined && Math.abs(gx) > 0.1) usesPupils = true;
         if (gy !== undefined && Math.abs(gy) > 0.1) usesPupils = true;
         assignIfDef('gxDelta', gx);
         assignIfDef('gyDelta', gy);
+        if (typeof k.pupR === 'string' && validPupChoices.has(k.pupR)) {
+          out.pupR = k.pupR;
+          if (k.pupR !== 'auto') usesPupils = true;
+        }
+        if (typeof k.pupL === 'string' && validPupChoices.has(k.pupL)) {
+          out.pupL = k.pupL;
+          if (k.pupL !== 'auto') usesPupils = true;
+        }
       } else if ((gx !== undefined && Math.abs(gx) > 0.1) || (gy !== undefined && Math.abs(gy) > 0.1)) {
         notices.push('Se omitió el movimiento de pupila porque este personaje no tiene pupilas separadas.');
       }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAnimatedGestureKeyframeFromExpression,
   DEFAULT_ANIMATED_GESTURES,
   evaluateAnimatedGestureFrame,
   filterSupportedAnimatedGestures,
@@ -321,3 +322,201 @@ test('AI scene context exposes only supported animatedGesturesCatalog entries', 
   assert.ok(catalogIds.includes('risa'));
   assert.equal(catalogIds.includes('giro_ojos'), false);
 });
+
+test('Task 4: evaluateAnimatedGestureFrame respects configured channel cadence and scene personalizada cadence', () => {
+  const bundle = makeRigBundle({ separatePupils: true });
+  const risa = DEFAULT_ANIMATED_GESTURES.find((g) => g.id === 'risa')!;
+
+  // Keyframe 0 lasts 2f, Keyframe 1 lasts 4f. At frame 2 (2/24s):
+  // - with cadence 2, evalFrame = 2 -> kfIndex 1
+  // - with cadence 3, quantizeFrame(2, 3, 0) = 0 -> kfIndex 0
+  const atCad2 = evaluateAnimatedGestureFrame({
+    preset: risa,
+    elapsedSec: 2 / 24,
+    baseExpr: DEFAULT_EXPRESSION,
+    capabilities: bundle.capabilities,
+    animationStyle: 'limitada',
+    cadenceConfig: { cadence: 2, phase: 0 },
+  });
+  const atCad3 = evaluateAnimatedGestureFrame({
+    preset: risa,
+    elapsedSec: 2 / 24,
+    baseExpr: DEFAULT_EXPRESSION,
+    capabilities: bundle.capabilities,
+    animationStyle: 'limitada',
+    cadenceConfig: { cadence: 3, phase: 0 },
+  });
+  assert.equal(atCad2.keyframeIndex, 1);
+  assert.equal(atCad3.keyframeIndex, 0);
+
+  // At frame 3 (3/24s) inside SceneDirector personalizada with cabeza cadence 3:
+  // tCabeza = 3/24 -> dt = 3/24 -> must NOT be forced back to frame 2!
+  const scene = createDefaultSceneProject();
+  scene.animationStyle = 'personalizada';
+  scene.channelCadence = {
+    ...scene.channelCadence,
+    cabeza: { cadence: 3, phase: 0 },
+  };
+  scene.viewBeats = [
+    {
+      id: 'vb1',
+      startSec: 0,
+      endSec: 4,
+      ang: 'q3',
+      flipX: false,
+      framing: 'bust',
+      transition: 'cut',
+      transitionFrames: 4,
+    },
+  ];
+  scene.gestureBeats = [
+    {
+      id: 'gb1',
+      startSec: 0,
+      endSec: 4,
+      gestureId: DEFAULT_GESTURES[0].id,
+      entryDynamic: 'smooth',
+    },
+  ];
+  scene.accents = [
+    {
+      id: 'ac_risa',
+      timeSec: 0,
+      kind: 'animated_gesture',
+      gesturePresetId: 'risa',
+      repeatCount: 1,
+      durationSec: getAnimatedGestureDurationSec(risa, 1),
+    },
+  ];
+  const atFrame2 = evaluateSceneFrame(scene, 2 / 24, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  const atFrame3 = evaluateSceneFrame(scene, 3 / 24, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  // In personalizada 3s phase 0: frame 2 holds frame 0 (kf[0]), frame 3 steps to kf[1] (Tight-Closed)
+  assert.notEqual(atFrame2.expr.eyeR, 'Tight-Closed');
+  assert.equal(atFrame3.expr.eyeR, 'Tight-Closed');
+});
+
+test('Task 7: updateAnimatedGestureAccent updates timeSec and repeatCount (recomputing duration) while leaving non-animated markers untouched', async () => {
+  const { updateAnimatedGestureAccent } = await import('../sceneDirector');
+  const risa = DEFAULT_ANIMATED_GESTURES.find((g) => g.id === 'risa')!;
+  const singleSec = getAnimatedGestureDurationSec(risa, 1);
+
+  const initialAccents = [
+    {
+      id: 'ac_blink',
+      timeSec: 0.5,
+      kind: 'blink' as const,
+      durationSec: 0.16,
+    },
+    {
+      id: 'ac_risa',
+      timeSec: 1.0,
+      kind: 'animated_gesture' as const,
+      gesturePresetId: 'risa',
+      repeatCount: 1,
+      durationSec: singleSec,
+    },
+  ];
+
+  // Update timeSec & repeatCount on ac_risa (clamped to maxDurationSec=4)
+  const updated = updateAnimatedGestureAccent(
+    initialAccents,
+    'ac_risa',
+    { timeSec: 2.25, repeatCount: 3 },
+    4,
+    DEFAULT_ANIMATED_GESTURES
+  );
+  const editedRisa = updated.find((a) => a.id === 'ac_risa')!;
+  assert.equal(editedRisa.timeSec, 2.25);
+  assert.equal(editedRisa.repeatCount, 3);
+  assert.equal(editedRisa.durationSec, getAnimatedGestureDurationSec(risa, 3));
+
+  // Clamp out-of-range values
+  const clamped = updateAnimatedGestureAccent(
+    updated,
+    'ac_risa',
+    { timeSec: 99, repeatCount: 12 },
+    4,
+    DEFAULT_ANIMATED_GESTURES
+  );
+  const clampedRisa = clamped.find((a) => a.id === 'ac_risa')!;
+  assert.equal(clampedRisa.timeSec, 4);
+  assert.equal(clampedRisa.repeatCount, 6);
+  assert.equal(clampedRisa.durationSec, getAnimatedGestureDurationSec(risa, 6));
+
+  // Non-animated_gesture markers must remain unchanged even if targeted
+  const untouched = updateAnimatedGestureAccent(
+    clamped,
+    'ac_blink',
+    { timeSec: 3.0, repeatCount: 4 },
+    4,
+    DEFAULT_ANIMATED_GESTURES
+  );
+  assert.deepEqual(untouched.find((a) => a.id === 'ac_blink'), initialAccents[0]);
+});
+
+test('Task 9: buildAnimatedGestureKeyframeFromExpression captures eyes, brows, mouth, arms, turns, and duration/transition options', () => {
+  const bundle = makeRigBundle({ separatePupils: true, hasArmLadder45: true });
+  const studioExpr = {
+    ...DEFAULT_EXPRESSION,
+    ang: 'q3' as const,
+    flipX: true,
+    yaw: -0.6,
+    pitch: 0.25,
+    headRoll: 0.5,
+    bodyTurn: -0.4,
+    bodyRoll: -0.3,
+    eyeR: 'Lower-Lifted' as const,
+    eyeL: 'Narrowed' as const,
+    pupR: 'Thin-Pupils' as const,
+    gx: -3,
+    gy: 1.5,
+    browR: 'Up' as const,
+    browL: 'Up' as const,
+    browRy: -6,
+    mouthMode: 'rest' as const,
+    rest: 'Smile',
+    armR: 'B.75deg' as const,
+    armL: 'F.0deg' as const,
+  };
+
+  const cap = buildAnimatedGestureKeyframeFromExpression(
+    studioExpr,
+    bundle.capabilities,
+    bundle.nodes,
+    {
+      label: 'Reacción capturada',
+      durationFrames: 8,
+      transition: 'bounce',
+      rigDefinition: bundle.rigDefinition,
+    }
+  );
+
+  assert.equal(cap.previewAng, 'q3');
+  assert.equal(cap.previewFlipX, true);
+  assert.equal(cap.keyframe.label, 'Reacción capturada');
+  assert.equal(cap.keyframe.durationFrames, 8);
+  assert.equal(cap.keyframe.transition, 'bounce');
+  // flipX=true normalizes yaw/bodyTurn/gx signs relative to base orientation
+  assert.equal(cap.keyframe.headYawDelta, 0.6);
+  assert.equal(cap.keyframe.headPitchDelta, 0.25);
+  assert.equal(cap.keyframe.bodyTurnDelta, 0.4);
+  // roll preserves character-right sign
+  assert.equal(cap.keyframe.headRollDelta, 0.5);
+  assert.equal(cap.keyframe.bodyRollDelta, -0.3);
+  assert.equal(cap.keyframe.eyeR, 'Lower-Lifted');
+  assert.equal(cap.keyframe.eyeL, 'Narrowed');
+  assert.equal(cap.keyframe.pupR, 'Thin-Pupils');
+  assert.equal(cap.keyframe.gxDelta, 3);
+  assert.equal(cap.keyframe.gyDelta, 1.5);
+  assert.equal(cap.keyframe.browRyDelta, -6);
+  assert.equal(cap.keyframe.restMouth, 'Smile');
+  assert.equal(cap.keyframe.armIntentR, 'point');
+  assert.equal(cap.keyframe.armIntentL, 'rest');
+  assert.ok(cap.suggestedChannels.includes('headBody'));
+  assert.ok(cap.suggestedChannels.includes('eyes'));
+  assert.ok(cap.suggestedChannels.includes('brows'));
+  assert.ok(cap.suggestedChannels.includes('mouth'));
+  assert.ok(cap.suggestedChannels.includes('arms'));
+});
+
+
