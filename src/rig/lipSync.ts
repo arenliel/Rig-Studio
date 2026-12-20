@@ -299,8 +299,8 @@ export function buildLipSyncFrameState(params: {
   const expr: ExpressionState = {
     ...DEFAULT_EXPRESSION,
     ang,
-    armR: resolveArmPoseForIntent(capabilities, 'Right', ang === 'fr' ? 'rest' : 'point'),
-    armL: resolveArmPoseForIntent(capabilities, 'Left', ang === 'fr' ? 'rest' : 'palm'),
+    armR: resolveArmPoseForIntent(capabilities, 'Right', ang === 'fr' ? 'rest' : 'point', undefined, ang),
+    armL: resolveArmPoseForIntent(capabilities, 'Left', ang === 'fr' ? 'rest' : 'palm', undefined, ang),
     eyeR: capabilities ? resolveEyeForBundle(capabilities, mood.eye[0]) : mood.eye[0],
     eyeL: capabilities ? resolveEyeForBundle(capabilities, mood.eye[1]) : mood.eye[1],
     browR: capabilities ? resolveBrowForBundle(capabilities, mood.brow[0]) : mood.brow[0],

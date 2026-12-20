@@ -105,7 +105,18 @@ import {
   type AiSceneDirectionResult,
   type SceneValidationReport,
 } from '../rig/sceneSchema';
+import {
+  ANIMATION_CHANNEL_IDS,
+  ANIMATION_CHANNEL_LABELS,
+  ANIMATION_STYLE_LABELS,
+  BASE_SCENE_FPS,
+  resolveChannelCadenceTable,
+  resolveSceneAnimationStyle,
+  VALID_ANIMATION_STYLES,
+} from '../rig/limitedAnimation';
 import type {
+  AnimationChannelId,
+  AnimationStyle,
   BrowState,
   CameraViewId,
   ExpressionState,
@@ -955,6 +966,10 @@ export function SceneDirectorView({
     frameEval.activeGestureBeat ??
     scene.gestureBeats[0];
 
+  useEffect(() => {
+    setSceneBrowsUnlocked(false);
+  }, [activeGestureBeat?.id]);
+
   const updateViewBeat = (id: string, patch: Partial<ViewBeat>) => {
     setScene((prev) => ({
       ...prev,
@@ -1499,7 +1514,7 @@ export function SceneDirectorView({
   const handleExportMp4 = async () => {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    const total = Math.max(1, Math.ceil(scene.durationSec * scene.fps));
+    const total = Math.max(1, Math.ceil(scene.durationSec * BASE_SCENE_FPS));
     setExportProgress({
       active: true,
       label: `Preparando MP4 ${exportOutW}×${exportOutH}…`,
@@ -1543,7 +1558,7 @@ export function SceneDirectorView({
   const handleExportPngZip = async () => {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    const total = Math.max(1, Math.ceil(scene.durationSec * scene.fps));
+    const total = Math.max(1, Math.ceil(scene.durationSec * BASE_SCENE_FPS));
     setExportProgress({
       active: true,
       label: `Renderizando PNG ${exportOutW}×${exportOutH} sin pérdida…`,
@@ -1582,7 +1597,7 @@ export function SceneDirectorView({
   const handleExportWebm = async () => {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
-    const total = Math.max(1, Math.ceil(scene.durationSec * scene.fps));
+    const total = Math.max(1, Math.ceil(scene.durationSec * BASE_SCENE_FPS));
     setExportProgress({
       active: true,
       label: `Codificando WebM ${exportOutW}×${exportOutH}…`,
@@ -1632,6 +1647,46 @@ export function SceneDirectorView({
     effectiveGestures.find((g) => g.id === activeGestureBeat?.gestureId) ??
     effectiveGestures[0];
 
+  const activeAnimationStyle = resolveSceneAnimationStyle(scene);
+  const activeCadenceTable = resolveChannelCadenceTable(scene);
+
+  const handleSelectAnimationStyle = (nextStyle: AnimationStyle) => {
+    setScene((prev) => {
+      if (nextStyle === 'personalizada') {
+        const seedTable = resolveChannelCadenceTable(prev);
+        return {
+          ...prev,
+          animationStyle: nextStyle,
+          fps: BASE_SCENE_FPS,
+          channelCadence: prev.channelCadence ?? seedTable,
+        };
+      }
+      return { ...prev, animationStyle: nextStyle, fps: BASE_SCENE_FPS };
+    });
+  };
+
+  const handleUpdateChannelCadence = (
+    channel: AnimationChannelId,
+    patch: { cadence?: 1 | 2 | 3 | 4; phase?: number }
+  ) => {
+    setScene((prev) => {
+      const currentTable = resolveChannelCadenceTable(prev);
+      const prevEntry = currentTable[channel];
+      const nextCadence = (patch.cadence ?? prevEntry.cadence) as 1 | 2 | 3 | 4;
+      const rawPhase = patch.phase ?? prevEntry.phase;
+      const nextPhase = ((Math.round(rawPhase) % nextCadence) + nextCadence) % nextCadence;
+      return {
+        ...prev,
+        animationStyle: 'personalizada',
+        fps: BASE_SCENE_FPS,
+        channelCadence: {
+          ...currentTable,
+          [channel]: { cadence: nextCadence, phase: nextPhase },
+        },
+      };
+    });
+  };
+
   return (
     <div className="max-w-[1440px] mx-auto px-6 py-5 space-y-4">
       {audioUrl && <audio ref={audioRef} src={audioUrl} preload="auto" className="hidden" />}
@@ -1651,7 +1706,9 @@ export function SceneDirectorView({
             <span aria-hidden="true">·</span>
             <span>{scene.durationSec.toFixed(2)}s</span>
             <span aria-hidden="true">·</span>
-            <span>{scene.fps} fps</span>
+            <span>{BASE_SCENE_FPS} fps</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-blue-300">{ANIMATION_STYLE_LABELS[activeAnimationStyle]}</span>
           </div>
         </div>
 
@@ -2394,22 +2451,31 @@ export function SceneDirectorView({
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
 
-              <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded ml-1">
-                {([12, 24] as const).map((fpsVal) => (
+              <div
+                className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded ml-1"
+                title="Estilo de animación (siempre exporta a 24 fps)"
+              >
+                {(['limitada', 'fluida', 'personalizada'] as AnimationStyle[]).map((styleId) => (
                   <button
-                    key={fpsVal}
+                    key={styleId}
                     type="button"
-                    onClick={() => setScene((prev) => ({ ...prev, fps: fpsVal }))}
-                    className={`px-2 py-1 text-[11px] font-mono rounded cursor-pointer whitespace-nowrap ${
-                      scene.fps === fpsVal
+                    onClick={() => {
+                      handleSelectAnimationStyle(styleId);
+                      if (styleId === 'personalizada') setInspectorTab('scene');
+                    }}
+                    className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
+                      activeAnimationStyle === styleId
                         ? 'bg-blue-600 text-white'
                         : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {fpsVal}fps
+                    {ANIMATION_STYLE_LABELS[styleId]}
                   </button>
                 ))}
               </div>
+              <span className="text-[11px] font-mono text-slate-500 pl-0.5 whitespace-nowrap">
+                24fps
+              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
@@ -2857,6 +2923,96 @@ export function SceneDirectorView({
 
             {inspectorTab === 'scene' && (
               <div className="space-y-4">
+                {/* Estilo de Animación y Cadencia por Canal */}
+                <div className="space-y-2 pb-3 border-b border-slate-800">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-slate-200">
+                      Estilo de Animación (Exportación fija a 24 fps)
+                    </span>
+                    <span className="text-[10px] font-mono text-slate-400">
+                      {ANIMATION_STYLE_LABELS[activeAnimationStyle]}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                    {VALID_ANIMATION_STYLES.map((styleId) => (
+                      <button
+                        key={styleId}
+                        type="button"
+                        onClick={() => handleSelectAnimationStyle(styleId)}
+                        className={`py-1.5 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
+                          activeAnimationStyle === styleId
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-400 hover:text-slate-100'
+                        }`}
+                      >
+                        {ANIMATION_STYLE_LABELS[styleId]}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[10px] text-slate-400 leading-snug">
+                    {activeAnimationStyle === 'limitada'
+                      ? 'Cadencias mixtas (cuerpo/cabeza/boca en 2s, cabello en 3s con desfase, pestañeo en tabla, pose puente y smear limpio en brazo). Fonemas mínimos de 2 frames.'
+                      : activeAnimationStyle === 'fluida'
+                        ? 'Movimiento continuo en 1s con respiración orgánica, rebote sutil en gestos y arrastre continuo del cabello.'
+                        : 'Ajusta manualmente cada canal (1s a 4s) y su desfase en frames.'}
+                  </p>
+                  {activeAnimationStyle === 'personalizada' && (
+                    <div className="space-y-1.5 pt-1 p-2 rounded border border-slate-800 bg-[#0F172A]">
+                      <div className="grid grid-cols-[1fr_auto_auto] gap-x-2 text-[10px] text-slate-500 px-0.5 pb-0.5 border-b border-slate-800/80">
+                        <span>Canal</span>
+                        <span className="w-[62px] text-center">Cadencia</span>
+                        <span className="w-[62px] text-center">Fase</span>
+                      </div>
+                      {ANIMATION_CHANNEL_IDS.map((ch) => {
+                        const cfg = activeCadenceTable[ch];
+                        return (
+                          <div
+                            key={ch}
+                            className="grid grid-cols-[1fr_auto_auto] items-center gap-x-2"
+                          >
+                            <span className="text-[11px] text-slate-200 truncate">
+                              {ANIMATION_CHANNEL_LABELS[ch]}
+                            </span>
+                            <select
+                              aria-label={`Cadencia de ${ANIMATION_CHANNEL_LABELS[ch]}`}
+                              value={cfg.cadence}
+                              onChange={(e) =>
+                                handleUpdateChannelCadence(ch, {
+                                  cadence: Number(e.target.value) as 1 | 2 | 3 | 4,
+                                })
+                              }
+                              className="w-[62px] px-1.5 py-1 text-[11px] font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                            >
+                              {([1, 2, 3, 4] as const).map((c) => (
+                                <option key={c} value={c}>
+                                  {c}s
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              aria-label={`Fase de ${ANIMATION_CHANNEL_LABELS[ch]}`}
+                              value={cfg.phase}
+                              disabled={cfg.cadence === 1}
+                              onChange={(e) =>
+                                handleUpdateChannelCadence(ch, {
+                                  phase: Number(e.target.value),
+                                })
+                              }
+                              className="w-[62px] px-1.5 py-1 text-[11px] font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-100 disabled:opacity-45"
+                            >
+                              {Array.from({ length: cfg.cadence }, (_, p) => (
+                                <option key={p} value={p}>
+                                  +{p}f
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 {/* Formato de Salida (Presets estándar redes) */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -3330,26 +3486,48 @@ export function SceneDirectorView({
                   </div>
                 </div>
 
-                <div className="space-y-1">
-                  <span className="text-[11px] text-slate-400 block">
-                    Postura Corporal Base (Guía de Personaje)
-                  </span>
-                  <select
-                    value={activeGestureBeat.bodyPoseId ?? ''}
-                    onChange={(e) =>
-                      updateGestureBeat(activeGestureBeat.id, {
-                        bodyPoseId: e.target.value || undefined,
-                      })
-                    }
-                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
-                  >
-                    <option value="">Usar brazos propios de la actuación</option>
-                    {resolveBodyPosesForRig(bundle.rigDefinition, bundle.capabilities).map((bp) => (
-                      <option key={bp.id} value={bp.id}>
-                        {bp.name}
-                      </option>
-                    ))}
-                  </select>
+                <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2.5">
+                  <div className="space-y-1">
+                    <span className="text-[11px] text-slate-400 block">
+                      Postura Corporal Base (Guía de Personaje)
+                    </span>
+                    <select
+                      value={activeGestureBeat.bodyPoseId ?? ''}
+                      onChange={(e) =>
+                        updateGestureBeat(activeGestureBeat.id, {
+                          bodyPoseId: e.target.value || undefined,
+                        })
+                      }
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    >
+                      <option value="">Usar brazos propios de la actuación</option>
+                      {resolveBodyPosesForRig(bundle.rigDefinition, bundle.capabilities).map((bp) => (
+                        <option key={bp.id} value={bp.id}>
+                          {bp.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="space-y-1">
+                    <span className="text-[11px] text-slate-400 block">Ritmo del beat</span>
+                    <select
+                      value={activeGestureBeat.cadence ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        updateGestureBeat(activeGestureBeat.id, {
+                          cadence: raw ? (Number(raw) as 1 | 2 | 3) : undefined,
+                        });
+                      }}
+                      title="En estilo Limitada o Personalizada, ajusta la cadencia de cuerpo y cabeza para este tramo"
+                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    >
+                      <option value="">Auto (estilo)</option>
+                      <option value="3">Reposo (3s)</option>
+                      <option value="2">Gesto (2s)</option>
+                      <option value="1">Golpe (1s)</option>
+                    </select>
+                  </label>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5">
@@ -3862,12 +4040,23 @@ export function SceneDirectorView({
                       activeBaseGesture?.patch.armIntentL ??
                       inferArmIntentFromCode(activeGestureBeat.overrides?.armL ?? activeBaseGesture?.patch.armL);
                     const warnings: string[] = [];
+                    const warningView = activeViewBeat?.ang ?? bundle.capabilities.detectedViews?.[0];
                     if (reqIntentR) {
-                      const res = resolveArmPoseForIntentWithFallback(bundle.capabilities, 'Right', reqIntentR);
+                      const res = resolveArmPoseForIntentWithFallback(
+                        bundle.capabilities,
+                        'Right',
+                        reqIntentR,
+                        warningView
+                      );
                       if (res.usedFallback && res.warning) warnings.push(res.warning);
                     }
                     if (reqIntentL) {
-                      const res = resolveArmPoseForIntentWithFallback(bundle.capabilities, 'Left', reqIntentL);
+                      const res = resolveArmPoseForIntentWithFallback(
+                        bundle.capabilities,
+                        'Left',
+                        reqIntentL,
+                        warningView
+                      );
                       if (res.usedFallback && res.warning) warnings.push(res.warning);
                     }
                     if (warnings.length === 0) return null;

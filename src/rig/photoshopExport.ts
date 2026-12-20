@@ -253,7 +253,9 @@ function getBodySlotBoundsInPsd(
     const preferredId = resolveArmPoseForIntent(
       bundle.capabilities,
       side,
-      side === 'Right' ? 'rest' : ang === 'fr' ? 'rest' : 'palm'
+      side === 'Right' ? 'rest' : ang === 'fr' ? 'rest' : 'palm',
+      undefined,
+      ang
     );
     const preferred = list.find((p) => p.id === preferredId) || list[0];
     const cands: string[] = [];

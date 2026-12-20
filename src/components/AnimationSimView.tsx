@@ -10,6 +10,7 @@ import {
 } from '../rig/armResolver';
 import { DEFAULT_EXPRESSION } from '../rig/defaultProfiles';
 import { getCameraViewsForBundle, paintRigStage } from '../rig/renderer';
+import { computeArmSmearOverride } from '../rig/limitedAnimation';
 import type {
   ArmPoseCode,
   CameraViewId,
@@ -196,10 +197,15 @@ function evaluateSimFrame(
   const availableAngles = getAvailableAnglesFromCapabilities(caps);
   const pickAng = (preferred: HeadAngle): HeadAngle =>
     availableAngles.includes(preferred) ? preferred : availableAngles[0];
-  const rArm = (intent: 'rest' | 'palm' | 'point' | 'waist' | 'split'): ArmPoseCode =>
-    resolveArmPoseForIntent(caps, 'Right', intent);
-  const lArm = (intent: 'rest' | 'palm' | 'point' | 'waist' | 'split'): ArmPoseCode =>
-    resolveArmPoseForIntent(caps, 'Left', intent);
+  const pickedAng = pickAng(base.ang);
+  const rArm = (
+    intent: 'rest' | 'palm' | 'point' | 'waist' | 'split',
+    view: HeadAngle = pickedAng
+  ): ArmPoseCode => resolveArmPoseForIntent(caps, 'Right', intent, undefined, view);
+  const lArm = (
+    intent: 'rest' | 'palm' | 'point' | 'waist' | 'split',
+    view: HeadAngle = pickedAng
+  ): ArmPoseCode => resolveArmPoseForIntent(caps, 'Left', intent, undefined, view);
   const eye = (st: string) => resolveEyeForBundle(caps, st);
   const brow = (st: string) => resolveBrowForBundle(caps, st);
   const restM = (st: string) => resolveRestMouthForBundle(caps, st);
@@ -207,9 +213,9 @@ function evaluateSimFrame(
   const cleanBase: ExpressionState = {
     ...DEFAULT_EXPRESSION,
     ...base,
-    ang: pickAng(base.ang),
-    armR: resolveArmPoseForIntent(caps, 'Right', 'rest', base.armR),
-    armL: resolveArmPoseForIntent(caps, 'Left', 'rest', base.armL),
+    ang: pickedAng,
+    armR: resolveArmPoseForIntent(caps, 'Right', 'rest', base.armR, pickedAng),
+    armL: resolveArmPoseForIntent(caps, 'Left', 'rest', base.armL, pickedAng),
     yaw: 0,
     pitch: 0,
     bodyTurn: 0,
@@ -643,8 +649,16 @@ function evaluateSimFrame(
           eyeR: eye(eyeR),
           eyeL: eye(eyeL),
           legsMode: opts.includeBodyTurn ? (isFront ? 'front' : 'side') : cleanBase.legsMode,
-          armR: opts.includeBodyTurn ? (isFront ? rArm('rest') : rArm('point')) : cleanBase.armR,
-          armL: opts.includeBodyTurn ? (isFront ? lArm('rest') : lArm('palm')) : cleanBase.armL,
+          armR: opts.includeBodyTurn
+            ? isFront
+              ? rArm('rest', pickAng('fr'))
+              : rArm('point', pickAng('q3'))
+            : cleanBase.armR,
+          armL: opts.includeBodyTurn
+            ? isFront
+              ? lArm('rest', pickAng('fr'))
+              : lArm('palm', pickAng('q3'))
+            : cleanBase.armL,
           tsh,
         },
         f,
@@ -722,8 +736,8 @@ function evaluateSimFrame(
           eyeR,
           eyeL,
           legsMode: ang === 'fr' ? 'front' : 'side',
-          armR: ang === 'fr' ? rArm('rest') : rArm('palm'),
-          armL: ang === 'fr' ? lArm('rest') : lArm('rest'),
+          armR: ang === 'fr' ? rArm('rest', pickAng('fr')) : rArm('palm', pickAng(ang)),
+          armL: ang === 'fr' ? lArm('rest', pickAng('fr')) : lArm('rest', pickAng(ang)),
         },
         f,
         opts
@@ -784,12 +798,20 @@ function evaluateSimFrame(
     const t = (f - 8) / 5;
     if (opts.enableSmear) {
       activePose = midPose;
-      rotDeg = opts.hasSplitArm ? lerp(5 * dir, 38 * dir, t) : lerp(-18 * dir, 6 * dir, t);
-      forearmRotDeg = opts.hasSplitArm ? lerp(28 * dir, -32 * dir, t) : 0;
-      scaleY = 1.09;
-      scaleX = 0.91;
-      ghostPose = opts.enableGhostTrail ? restPose : undefined;
-      ghostAlpha = opts.enableGhostTrail ? 0.34 * (1 - t * 0.4) : 0;
+      const smearOv = computeArmSmearOverride({
+        dir,
+        progress: t,
+        isSplit: opts.hasSplitArm,
+        enableSmear: true,
+        enableGhostTrail: opts.enableGhostTrail,
+        ghostPose: restPose,
+      });
+      rotDeg = smearOv.rotDeg ?? 0;
+      forearmRotDeg = smearOv.forearmRotDeg ?? 0;
+      scaleY = smearOv.scaleY ?? 1.09;
+      scaleX = smearOv.scaleX ?? 0.91;
+      ghostPose = smearOv.ghostPose;
+      ghostAlpha = smearOv.ghostAlpha ?? 0;
       phaseLabel = opts.enableGhostTrail
         ? 'Smear Frame (pose 45° estirada + estela de 0°)'
         : 'Smear Frame limpio (pose 45° estirada, sin estela)';

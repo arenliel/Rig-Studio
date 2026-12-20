@@ -848,7 +848,7 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
     return (
       list.find((p) => rx.test(`${p.id} ${p.label}`))?.id ||
       list[0]?.id ||
-      resolveArmPoseForIntent(caps, side, 'rest')
+      resolveArmPoseForIntent(caps, side, 'rest', undefined, 'fr')
     );
   };
   const findOverPose = (side: 'Right' | 'Left', rx: RegExp): string => {
@@ -856,7 +856,7 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
     return (
       list.find((p) => rx.test(`${p.id} ${p.label}`))?.id ||
       list[0]?.id ||
-      resolveArmPoseForIntent(caps, side, 'rest')
+      resolveArmPoseForIntent(caps, side, 'rest', undefined, side === 'Right' ? 'back34' : 'q3')
     );
   };
 
@@ -1025,9 +1025,9 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
       category: 'open',
       isBuiltIn: true,
       armR: resolveSplitArmPoseId(caps, 'Right', undefined, 'Front') ||
-        resolveArmPoseForIntent(caps, 'Right', 'palm'),
+        resolveArmPoseForIntent(caps, 'Right', 'palm', undefined, 'q3'),
       armL: resolveSplitArmPoseId(caps, 'Left', undefined, 'Front') ||
-        resolveArmPoseForIntent(caps, 'Left', 'rest'),
+        resolveArmPoseForIntent(caps, 'Left', 'rest', undefined, 'q3'),
       handR: findHand('Right', /(open|palm)/i),
       handL: findHand('Left', /(relax|open)/i),
       forearmRotR: -14,

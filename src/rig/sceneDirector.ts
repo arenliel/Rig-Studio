@@ -18,10 +18,27 @@ import {
   pickContextualMouthChart,
   type DramaticContext,
 } from './morphologySemantics';
+import {
+  BASE_SCENE_FPS,
+  computeArmSmearOverride,
+  computeChannelTimes,
+  evaluateDiscreteBlinkState,
+  evaluateHairSecondaryEvent,
+  evaluateSteppedBreathing,
+  findIntermediateArmPose,
+  normalizePhonemesForLimited,
+  resolveBridgePoseForTransition,
+  resolveChannelCadenceTable,
+  resolveSceneAnimationStyle,
+} from './limitedAnimation';
 import type {
+  AnimationChannelId,
+  AnimationStyle,
+  ArmMotionOverride,
   ArmPoseCode,
   BrowState,
   CameraViewId,
+  ChannelCadenceConfig,
   ExpressionState,
   EyeState,
   HeadAngle,
@@ -176,6 +193,8 @@ export interface GestureBeat {
   gestureId: string;
   bodyPoseId?: string;
   entryDynamic?: GestureEntryDynamic;
+  /** Optional per-beat cadence override (3=reposo, 2=gesto, 1=golpe) in limitada/personalizada modes. */
+  cadence?: 1 | 2 | 3;
   overrides?: Partial<GestureRigPatch>;
   note?: string;
 }
@@ -372,7 +391,12 @@ export function resolveSceneBackground(
 export interface SceneProject {
   version: '1.0.0';
   name: string;
+  /** Legacy field kept for read compatibility; export always renders at 24 fps. */
   fps: 12 | 24;
+  /** Animation style for playback/export. Legacy saved scenes without this field resolve as 'fluida'. */
+  animationStyle?: AnimationStyle;
+  /** Optional per-channel cadence & phase overrides used when animationStyle === 'personalizada'. */
+  channelCadence?: Partial<Record<AnimationChannelId, Partial<ChannelCadenceConfig>>>;
   durationSec: number;
   audioName: string | null;
   transcriptName: string | null;
@@ -399,6 +423,7 @@ export function createDefaultSceneProject(): SceneProject {
     version: '1.0.0',
     name: 'Escena 01',
     fps: 24,
+    animationStyle: 'limitada',
     durationSec: 12,
     audioName: null,
     transcriptName: null,
@@ -3413,6 +3438,13 @@ export interface EvaluatedSceneFrame {
   transitionNote: string;
 }
 
+function easeOutBackSubtle(t: number): number {
+  const x = clamp01(t);
+  const c1 = 0.9;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+
 export function evaluateSceneFrame(
   scene: SceneProject,
   rawTimeSec: number,
@@ -3420,25 +3452,42 @@ export function evaluateSceneFrame(
   capabilities: RigCapabilities | undefined,
   rigDefinition?: RigDefinition
 ): EvaluatedSceneFrame {
-  const fps = scene.fps || 24;
-  const hold = fps === 12 ? 2 : 1;
-  const frameIdx = Math.floor(Math.max(0, rawTimeSec) * 24);
-  const quantizedFrame = Math.floor(frameIdx / hold) * hold;
-  const t = quantizedFrame / 24;
+  const animStyle = resolveSceneAnimationStyle(scene);
+  const isLimited = animStyle !== 'fluida';
+  const cadenceTable = resolveChannelCadenceTable(scene);
+
+  const clampedRaw = Math.max(0, rawTimeSec);
+  const tRef = isLimited
+    ? computeChannelTimes(clampedRaw, cadenceTable).tCuerpo
+    : clampedRaw;
 
   // 1. Find Active View Beat & previous View Beat for entry transition dynamics
-  const vIdx = scene.viewBeats.findIndex((v) => t >= v.startSec && t < v.endSec);
+  const vIdx = scene.viewBeats.findIndex((v) => tRef >= v.startSec && tRef < v.endSec);
   const activeViewBeat =
     (vIdx >= 0 ? scene.viewBeats[vIdx] : scene.viewBeats[scene.viewBeats.length - 1]) ?? null;
   const prevViewBeat = vIdx > 0 ? scene.viewBeats[vIdx - 1] : null;
 
   // 2. Find Active Gesture Beat & previous Gesture Beat
-  const gIdx = scene.gestureBeats.findIndex((g) => t >= g.startSec && t < g.endSec);
+  const gIdx = scene.gestureBeats.findIndex((g) => tRef >= g.startSec && tRef < g.endSec);
   const activeGestureBeat =
     (gIdx >= 0
       ? scene.gestureBeats[gIdx]
       : scene.gestureBeats[scene.gestureBeats.length - 1]) ?? null;
   const prevGestureBeat = gIdx > 0 ? scene.gestureBeats[gIdx - 1] : null;
+
+  // Compute independent per-channel clocks (honoring optional per-beat cadence in limitada/personalizada)
+  const channels = computeChannelTimes(
+    clampedRaw,
+    cadenceTable,
+    isLimited ? activeGestureBeat?.cadence : undefined
+  );
+  const t = isLimited ? channels.tCabeza : clampedRaw;
+  const tBody = isLimited ? channels.tCuerpo : clampedRaw;
+  const tHair = isLimited ? channels.tCabello : clampedRaw;
+  const tMouth = isLimited ? channels.tBoca : clampedRaw;
+  const tEyes = isLimited ? channels.tOjos : clampedRaw;
+  const tCam = isLimited ? channels.tCamara : clampedRaw;
+  const tOptic = channels.tContinuous;
 
   const findGesture = (id?: string) =>
     gestures.find((g) => g.id === id) ?? gestures[0] ?? DEFAULT_GESTURES[0];
@@ -3499,23 +3548,27 @@ export function evaluateSceneFrame(
   const curPatch = mergePatch(activeGesture, activeGestureBeat);
   const oldPatch = mergePatch(prevGesture, prevGestureBeat);
 
-  // Gesture blend progress
-  const gElapsed = activeGestureBeat ? Math.max(0, t - activeGestureBeat.startSec) : 1;
-  const gEntryDur = Math.max(0.04, (activeGesture.entryFrames || 4) / 24);
-  const gProgress = clamp01(gElapsed / gEntryDur);
-  const gEase = easeOutCubic(gProgress);
+  // Gesture blend progress (head clock vs body clock; enhanced gentle overshoot in 'fluida')
+  const gElapsedHead = activeGestureBeat ? Math.max(0, t - activeGestureBeat.startSec) : 1;
+  const gElapsedBody = activeGestureBeat ? Math.max(0, tBody - activeGestureBeat.startSec) : 1;
+  const gElapsedHair = activeGestureBeat ? Math.max(0, tHair - activeGestureBeat.startSec) : 1;
+  const gEntryDur = Math.max(0.04, (activeGesture.entryFrames || 4) / BASE_SCENE_FPS);
+  const gProgressHead = clamp01(gElapsedHead / gEntryDur);
+  const gProgressBody = clamp01(gElapsedBody / gEntryDur);
+  const gEaseHead = isLimited ? easeOutCubic(gProgressHead) : easeOutBackSubtle(gProgressHead);
+  const gEaseBody = isLimited ? easeOutCubic(gProgressBody) : easeOutBackSubtle(gProgressBody);
   const gDynamic = activeGestureBeat?.entryDynamic ?? activeGesture.entryDynamic;
 
   // Interpolate continuous rig values from previous gesture into current gesture
-  let yaw = lerp(oldPatch.headYaw, curPatch.headYaw, gEase);
-  let pitch = lerp(oldPatch.headPitch, curPatch.headPitch, gEase);
-  let headDx = lerp(oldPatch.headDx, curPatch.headDx, gEase);
-  let headDy = lerp(oldPatch.headDy, curPatch.headDy, gEase);
-  let bodyTurn = lerp(oldPatch.bodyTurn, curPatch.bodyTurn, gEase);
-  let browRy = lerp(oldPatch.browRy, curPatch.browRy, gEase);
-  let browLy = lerp(oldPatch.browLy, curPatch.browLy, gEase);
-  let browRr = lerp(oldPatch.browRr, curPatch.browRr, gEase);
-  let browLr = lerp(oldPatch.browLr, curPatch.browLr, gEase);
+  let yaw = lerp(oldPatch.headYaw, curPatch.headYaw, gEaseHead);
+  let pitch = lerp(oldPatch.headPitch, curPatch.headPitch, gEaseHead);
+  let headDx = lerp(oldPatch.headDx, curPatch.headDx, gEaseHead);
+  let headDy = lerp(oldPatch.headDy, curPatch.headDy, gEaseHead);
+  let bodyTurn = lerp(oldPatch.bodyTurn, curPatch.bodyTurn, gEaseBody);
+  let browRy = lerp(oldPatch.browRy, curPatch.browRy, gEaseHead);
+  let browLy = lerp(oldPatch.browLy, curPatch.browLy, gEaseHead);
+  let browRr = lerp(oldPatch.browRr, curPatch.browRr, gEaseHead);
+  let browLr = lerp(oldPatch.browLr, curPatch.browLr, gEaseHead);
 
   let headSquashX = 1;
   let headSquashY = 1;
@@ -3529,119 +3582,266 @@ export function evaluateSceneFrame(
   let camShakeY = 0;
   let transitionNote = '';
 
-  // Apply Gesture Entry Dynamics (limited 2D animation principles)
-  if (gElapsed < gEntryDur + 0.14) {
+  // Track hair event impulses for 'limitada' mode (secondary action only on real events)
+  let hairEventAgeFrames = -1;
+  let hairEventImpulseYaw = 0;
+  let hairEventImpulseDy = 0;
+  const pushHairEvent = (ageSec: number, impYaw: number, impDy: number) => {
+    const ageF = Math.floor(ageSec * BASE_SCENE_FPS);
+    if (ageF >= 0 && (hairEventAgeFrames < 0 || ageF < hairEventAgeFrames)) {
+      hairEventAgeFrames = ageF;
+      hairEventImpulseYaw = impYaw;
+      hairEventImpulseDy = impDy;
+    }
+  };
+
+  // Apply Gesture Entry Dynamics
+  if (gElapsedHead < gEntryDur + 0.14) {
     if (gDynamic === 'snap_squash' && scene.enableSquashStretch) {
-      const k = Math.sin(clamp01(gElapsed / (gEntryDur + 0.08)) * Math.PI);
+      const k = Math.sin(clamp01(gElapsedHead / (gEntryDur + 0.08)) * Math.PI);
       headSquashX = 1 + 0.07 * k;
       headSquashY = 1 - 0.06 * k;
       bodySquashX = 1 + 0.04 * k;
       bodySquashY = 1 - 0.04 * k;
       headDy += -6 * k;
-      hairDy += 8 * k;
+      if (isLimited) pushHairEvent(gElapsedHair, 0, 8);
+      else hairDy += 8 * k;
       transitionNote = 'Snap + Squash';
     } else if (gDynamic === 'nod_accent') {
-      const k = Math.sin(clamp01(gElapsed / (gEntryDur + 0.1)) * Math.PI);
+      const k = Math.sin(clamp01(gElapsedHead / (gEntryDur + 0.1)) * Math.PI);
       pitch += 0.28 * k;
       headDy += 7 * k;
-      hairDy += -6 * k;
+      if (isLimited) pushHairEvent(gElapsedHair, 0, -6);
+      else hairDy += -6 * k;
       transitionNote = 'Asentimiento';
     } else if (gDynamic === 'tilt_curious') {
-      const k = easeOutCubic(clamp01(gElapsed / gEntryDur));
+      const k = easeOutCubic(clamp01(gElapsedHead / gEntryDur));
       yaw += 0.18 * k;
-      hairX -= 0.18 * k;
+      if (isLimited) pushHairEvent(gElapsedHair, -0.22, 0);
+      else hairX -= 0.18 * k;
       transitionNote = 'Inclinación curiosa';
     } else if (gDynamic === 'impact_shake') {
-      const k = Math.max(0, 1 - gElapsed / 0.22);
+      const k = Math.max(0, 1 - gElapsedHead / 0.22);
       if (scene.enableSquashStretch) {
         headSquashX = 1 + 0.09 * k;
         headSquashY = 1 - 0.08 * k;
         bodySquashX = 1 + 0.05 * k;
         bodySquashY = 1 - 0.05 * k;
       }
-      camShakeX = Math.sin(t * 95) * 6 * k;
-      camShakeY = Math.cos(t * 110) * 4 * k;
-      hairDy += 9 * k;
+      camShakeX = Math.sin(tCam * 95) * 6 * k;
+      camShakeY = Math.cos(tCam * 110) * 4 * k;
+      if (isLimited) pushHairEvent(gElapsedHair, 0.24, 9);
+      else hairDy += 9 * k;
       transitionNote = 'Impacto';
     }
   }
 
-  // 3. Apply View Beat & View Transition Dynamics (completely separate from gestures!)
+  // Trigger hair impulse in limitada when the gesture itself turns the head meaningfully
+  if (isLimited && prevGestureBeat && activeGestureBeat && prevGestureBeat.id !== activeGestureBeat.id) {
+    const deltaYaw = curPatch.headYaw - oldPatch.headYaw;
+    const deltaPitch = curPatch.headPitch - oldPatch.headPitch;
+    if (Math.abs(deltaYaw) >= 0.18 || Math.abs(deltaPitch) >= 0.18) {
+      pushHairEvent(gElapsedHair, -deltaYaw * 0.45, deltaPitch * 6);
+    }
+  }
+
+  // 3. Apply View Beat & View Transition Dynamics (frame-table + bridge pose in limitada)
   let ang: HeadAngle = activeViewBeat?.ang ?? 'q3';
   let flipX = activeViewBeat?.flipX ?? false;
   const framing: CameraViewId = activeViewBeat?.framing ?? 'bust';
 
   if (activeViewBeat && prevViewBeat && activeViewBeat.transition !== 'cut') {
-    const vElapsed = Math.max(0, t - activeViewBeat.startSec);
-    const vDur = Math.max(0.06, (activeViewBeat.transitionFrames || 4) / 24);
-    if (vElapsed < vDur) {
-      const u = vElapsed / vDur;
-      if (activeViewBeat.transition === 'anticipate_squash') {
-        // First 35%: brief anticipation in old view; next 65%: overshoot settle in new view
-        if (u < 0.35) {
-          ang = prevViewBeat.ang;
-          flipX = prevViewBeat.flipX;
-          const a = u / 0.35;
-          if (scene.enableSquashStretch) {
-            bodySquashX = 1 + 0.06 * a;
-            bodySquashY = 1 - 0.06 * a;
+    const vElapsedRaw = Math.max(0, t - activeViewBeat.startSec);
+    const vFrames = Math.max(
+      isLimited && activeViewBeat.transition === 'smear_turn' ? 5 : 2,
+      Math.min(isLimited && activeViewBeat.transition === 'smear_turn' ? 8 : 12, activeViewBeat.transitionFrames || 6)
+    );
+    const vDur = Math.max(0.06, vFrames / BASE_SCENE_FPS);
+
+    if (vElapsedRaw < vDur) {
+      const bridge = isLimited
+        ? resolveBridgePoseForTransition(
+            prevViewBeat.ang,
+            prevViewBeat.flipX,
+            activeViewBeat.ang,
+            activeViewBeat.flipX,
+            rigDefinition,
+            capabilities
+          )
+        : null;
+
+      if (isLimited) {
+        const relF = Math.floor(vElapsedRaw * BASE_SCENE_FPS + 1e-6);
+        const vHairElapsed = Math.max(0, tHair - activeViewBeat.startSec);
+
+        if (activeViewBeat.transition === 'anticipate_squash') {
+          // Table: anticipation (1-2f) -> bridge/extreme (1-2f) -> rebound (1-2f) -> hold
+          if (relF < 2) {
+            ang = prevViewBeat.ang;
+            flipX = prevViewBeat.flipX;
+            if (scene.enableSquashStretch) {
+              bodySquashX = 1.06;
+              bodySquashY = 0.94;
+            }
+            bodyDy += 5;
+            yaw -= flipX ? -0.2 : 0.2;
+            transitionNote = 'Anticipación (tabla)';
+          } else if (relF < 4 && bridge) {
+            ang = bridge.ang;
+            flipX = bridge.flipX;
+            yaw = bridge.yaw;
+            bodyTurn = bridge.bodyTurn;
+            pushHairEvent(vHairElapsed, bridge.flipX ? -0.35 : 0.35, 3);
+            transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
+          } else if (relF < Math.max(5, vFrames - 1)) {
+            if (scene.enableSquashStretch) {
+              headSquashX = 0.95;
+              headSquashY = 1.06;
+            }
+            yaw += ang === 'fr' ? 0.16 : -0.16;
+            pushHairEvent(vHairElapsed, flipX ? -0.28 : 0.28, 2);
+            transitionNote = 'Rebote de vista';
+          } else {
+            transitionNote = 'Hold asentado';
           }
-          bodyDy += 5 * a;
-          yaw -= 0.22 * a;
-          transitionNote = 'Anticipación de vista';
-        } else {
-          const b = 1 - easeOutCubic((u - 0.35) / 0.65);
-          if (scene.enableSquashStretch) {
-            headSquashX = 1 - 0.06 * b;
-            headSquashY = 1 + 0.07 * b;
+        } else if (activeViewBeat.transition === 'smear_turn') {
+          // Table (5-8f): anticipation (1f) -> bridge extreme (2f) -> overshoot (1f) -> settle (1-2f)
+          if (relF < 1) {
+            ang = prevViewBeat.ang;
+            flipX = prevViewBeat.flipX;
+            yaw -= flipX ? -0.22 : 0.22;
+            bodyTurn -= flipX ? -0.15 : 0.15;
+            transitionNote = 'Anticipación giro';
+          } else if (relF < 3 && bridge) {
+            ang = bridge.ang;
+            flipX = bridge.flipX;
+            yaw = bridge.yaw;
+            bodyTurn = bridge.bodyTurn;
+            if (scene.enableSquashStretch) {
+              headSquashX = 1.1;
+              headSquashY = 0.92;
+            }
+            pushHairEvent(vHairElapsed, bridge.flipX ? -0.5 : 0.5, 4);
+            transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
+          } else if (relF < 4) {
+            yaw += ang === 'fr' ? -0.24 : 0.24;
+            bodyTurn += ang === 'fr' ? -0.14 : 0.14;
+            if (scene.enableSquashStretch) {
+              headSquashX = 0.96;
+              headSquashY = 1.05;
+            }
+            pushHairEvent(vHairElapsed, flipX ? -0.32 : 0.32, 2);
+            transitionNote = 'Overshoot giro';
+          } else {
+            yaw += ang === 'fr' ? -0.08 : 0.08;
+            transitionNote = 'Asentamiento giro';
           }
-          hairX += (flipX ? -0.45 : 0.45) * b;
-          yaw += (ang === 'fr' ? 0.2 : -0.2) * b;
-          transitionNote = 'Asentamiento de vista';
+        } else if (activeViewBeat.transition === 'soft_ease') {
+          if (relF < 2 && bridge) {
+            ang = bridge.ang;
+            flipX = bridge.flipX;
+            yaw = bridge.yaw;
+            bodyTurn = bridge.bodyTurn;
+            pushHairEvent(vHairElapsed, bridge.flipX ? -0.26 : 0.26, 2);
+            transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
+          } else if (relF < 4) {
+            yaw += ang === 'fr' ? 0.18 : -0.18;
+            bodyTurn += ang === 'fr' ? 0.1 : -0.1;
+            transitionNote = 'Asentamiento suave';
+          }
         }
-      } else if (activeViewBeat.transition === 'smear_turn') {
-        const b = Math.sin(u * Math.PI);
-        if (u < 0.4) {
-          ang = prevViewBeat.ang;
-          flipX = prevViewBeat.flipX;
+      } else {
+        // Fluida: smooth continuous curves on 1s
+        const u = vElapsedRaw / vDur;
+        if (activeViewBeat.transition === 'anticipate_squash') {
+          if (u < 0.35) {
+            ang = prevViewBeat.ang;
+            flipX = prevViewBeat.flipX;
+            const a = u / 0.35;
+            if (scene.enableSquashStretch) {
+              bodySquashX = 1 + 0.06 * a;
+              bodySquashY = 1 - 0.06 * a;
+            }
+            bodyDy += 5 * a;
+            yaw -= 0.22 * a;
+            transitionNote = 'Anticipación de vista';
+          } else {
+            const b = 1 - easeOutCubic((u - 0.35) / 0.65);
+            if (scene.enableSquashStretch) {
+              headSquashX = 1 - 0.06 * b;
+              headSquashY = 1 + 0.07 * b;
+            }
+            hairX += (flipX ? -0.45 : 0.45) * b;
+            yaw += (ang === 'fr' ? 0.2 : -0.2) * b;
+            transitionNote = 'Asentamiento de vista';
+          }
+        } else if (activeViewBeat.transition === 'smear_turn') {
+          const b = Math.sin(u * Math.PI);
+          if (u < 0.4) {
+            ang = prevViewBeat.ang;
+            flipX = prevViewBeat.flipX;
+          }
+          if (scene.enableSquashStretch) {
+            headSquashX = 1 + 0.14 * b;
+            headSquashY = 1 - 0.08 * b;
+          }
+          yaw += (u < 0.4 ? 0.65 : -0.45) * b;
+          bodyTurn += (u < 0.4 ? 0.35 : -0.25) * b;
+          hairX -= 0.55 * b;
+          transitionNote = 'Giro Smear entre vistas';
+        } else if (activeViewBeat.transition === 'soft_ease') {
+          const b = 1 - easeOutCubic(u);
+          yaw += (ang === 'fr' ? 0.28 : -0.28) * b;
+          bodyTurn += (ang === 'fr' ? 0.15 : -0.15) * b;
+          hairX += 0.3 * b;
+          transitionNote = 'Barrido suave';
         }
-        if (scene.enableSquashStretch) {
-          headSquashX = 1 + 0.14 * b;
-          headSquashY = 1 - 0.08 * b;
-        }
-        yaw += (u < 0.4 ? 0.65 : -0.45) * b;
-        bodyTurn += (u < 0.4 ? 0.35 : -0.25) * b;
-        hairX -= 0.55 * b;
-        transitionNote = 'Giro Smear entre vistas';
-      } else if (activeViewBeat.transition === 'soft_ease') {
-        const b = 1 - easeOutCubic(u);
-        yaw += (ang === 'fr' ? 0.28 : -0.28) * b;
-        bodyTurn += (ang === 'fr' ? 0.15 : -0.15) * b;
-        hairX += 0.3 * b;
-        transitionNote = 'Barrido suave';
       }
     }
   }
 
-  // Subtle living breathing motion + hair lag
-  const breath = Math.sin(t * 2.1);
-  bodyDy += breath * 1.6;
-  if (scene.enableHairLag) {
-    hairY += Math.sin(t * 2.1 - 0.6) * 0.12;
+  // Breathing & secondary hair motion
+  if (isLimited) {
+    // 3-level stepped breathing with long hold on body clock
+    const breathLevel = evaluateSteppedBreathing(channels.frameCuerpo);
+    bodyDy += breathLevel * 1.8;
+    // Hair ONLY moves on real events with lag, settling in 2-3 discrete steps (hold otherwise)
+    if (scene.enableHairLag) {
+      const ev = evaluateHairSecondaryEvent(
+        hairEventAgeFrames,
+        hairEventImpulseYaw,
+        hairEventImpulseDy
+      );
+      hairX += ev.hairX;
+      hairDy += ev.hairDy;
+    }
+  } else {
+    // Enhanced 'fluida': two-plane organic breathing + lively continuous sway + velocity hair lag
+    const breathTorso = Math.sin(tBody * 2.1);
+    const breathHead = Math.sin(tBody * 2.1 - 0.45);
+    const liveSway = Math.sin(t * 1.05);
+    bodyDy += breathTorso * 1.9;
+    headDy += breathHead * 0.9;
+    yaw += liveSway * 0.03;
+    if (scene.enableHairLag) {
+      hairY += Math.sin(tHair * 2.1 - 0.65) * 0.16;
+      hairX += Math.sin(tHair * 1.05 - 0.55) * 0.08 - (curPatch.headYaw - oldPatch.headYaw) * (1 - gProgressHead) * 0.25;
+      hairDy += breathHead * 1.2;
+    }
   }
 
-  // Dynamic Camera Zoom & Documentary Handheld Oscillation
+  // Dynamic Camera Zoom (always continuous on tOptic) & Handheld (on tCam clock in limitada)
   let camZoom = 1;
   let camRollDeg = 0;
   if (activeViewBeat) {
     const vbDur = Math.max(0.1, activeViewBeat.endSec - activeViewBeat.startSec);
-    const vbU = clamp01((t - activeViewBeat.startSec) / vbDur);
+    const vbU = clamp01((tOptic - activeViewBeat.startSec) / vbDur);
     const zTarget = Math.max(1.04, Math.min(1.35, activeViewBeat.zoomAmount ?? 1.14));
     const zm = activeViewBeat.zoomMode ?? 'none';
     if (zm === 'slow_zoom_in') {
       camZoom = 1 + (zTarget - 1) * easeOutCubic(vbU);
     } else if (zm === 'punch_in') {
-      const punchU = clamp01((t - activeViewBeat.startSec) / 0.28);
+      const punchU = clamp01((tOptic - activeViewBeat.startSec) / 0.28);
       camZoom = 1 + (zTarget - 1) * easeOutCubic(punchU);
     } else if (zm === 'slow_zoom_out') {
       camZoom = zTarget - (zTarget - 1) * easeOutCubic(vbU);
@@ -3650,19 +3850,21 @@ export function evaluateSceneFrame(
     const cm = activeViewBeat.cameraMotion ?? 'static';
     if (cm === 'handheld' || cm === 'handheld_intense') {
       const amp = cm === 'handheld_intense' ? 1.85 : 1.0;
-      // Non-harmonic layered sine waves mimic real shoulder-rig / documentary camera drift
-      camShakeX += (Math.sin(t * 1.37) * 3.8 + Math.sin(t * 2.91 + 0.7) * 1.9 + Math.sin(t * 5.2) * 0.65) * amp;
-      camShakeY += (Math.cos(t * 1.13 + 0.4) * 3.0 + Math.sin(t * 2.43) * 1.5 + Math.cos(t * 4.7) * 0.5) * amp;
-      camRollDeg += (Math.sin(t * 0.93 + 0.3) * 0.28 + Math.sin(t * 2.11) * 0.14) * amp;
-      camZoom *= 1 + Math.sin(t * 1.65) * 0.008 * amp;
+      camShakeX += (Math.sin(tCam * 1.37) * 3.8 + Math.sin(tCam * 2.91 + 0.7) * 1.9 + Math.sin(tCam * 5.2) * 0.65) * amp;
+      camShakeY += (Math.cos(tCam * 1.13 + 0.4) * 3.0 + Math.sin(tCam * 2.43) * 1.5 + Math.cos(tCam * 4.7) * 0.5) * amp;
+      camRollDeg += (Math.sin(tCam * 0.93 + 0.3) * 0.28 + Math.sin(tCam * 2.11) * 0.14) * amp;
+      camZoom *= 1 + Math.sin(tCam * 1.65) * 0.008 * amp;
     }
   }
 
-  // 4. Active Word & Phoneme Lip-Sync
+  // 4. Active Word & Phoneme Lip-Sync (on mouth clock; min 2 frames merge ONLY in limitada)
   const words = scene.transcript?.words ?? [];
-  const phonemes = scene.transcript?.phonemes ?? [];
-  const activeWord = words.find((w) => t >= w.startSec && t < w.endSec) ?? null;
-  const activePhoneme = phonemes.find((p) => t >= p.startSec && t < p.endSec) ?? null;
+  const rawPhonemes = scene.transcript?.phonemes ?? [];
+  const phonemes = isLimited
+    ? normalizePhonemesForLimited(rawPhonemes, Math.max(2, cadenceTable.boca.cadence))
+    : rawPhonemes;
+  const activeWord = words.find((w) => tMouth >= w.startSec && tMouth < w.endSec) ?? null;
+  const activePhoneme = phonemes.find((p) => tMouth >= p.startSec && tMouth < p.endSec) ?? null;
 
   const mouthChart = resolveAvailableMouthChart(curPatch.mouthChart, capabilities);
   const chosenLetter = activePhoneme
@@ -3676,27 +3878,44 @@ export function evaluateSceneFrame(
     ? resolveMatchingRestMouthForChart(mouthChart, capabilities, curPatch.restMouth)
     : curPatch.restMouth;
 
-  // 5. Scene Accent Markers (Blinks, Head Bob, Squash Pop)
+  // 5. Scene Accent Markers (Blinks on eye clock, Head Bob, Squash Pop)
   let eyeR: EyeState = curPatch.eyeR;
   let eyeL: EyeState = curPatch.eyeL;
   let impactInvert = false;
 
   for (const ac of scene.accents) {
+    if (ac.kind === 'blink' && scene.enableAutoBlink) {
+      if (isLimited) {
+        const blinkState = evaluateDiscreteBlinkState(channels.frameOjos, ac.timeSec, ac.durationSec);
+        if (blinkState) {
+          const st: EyeState = resolveEyeForBundle(capabilities, blinkState);
+          eyeR = st;
+          eyeL = st;
+        }
+      } else {
+        const dt = tEyes - ac.timeSec;
+        if (dt >= 0 && dt <= ac.durationSec) {
+          const u = dt / Math.max(0.02, ac.durationSec);
+          const st: EyeState = resolveEyeForBundle(
+            capabilities,
+            u < 0.3 || u > 0.7 ? 'Upper-Closed' : 'Closed'
+          );
+          eyeR = st;
+          eyeL = st;
+        }
+      }
+      continue;
+    }
+
     const dt = t - ac.timeSec;
     if (dt < 0 || dt > ac.durationSec) continue;
     const u = dt / Math.max(0.02, ac.durationSec);
-    if (ac.kind === 'blink' && scene.enableAutoBlink) {
-      const st: EyeState = resolveEyeForBundle(
-        capabilities,
-        u < 0.3 || u > 0.7 ? 'Upper-Closed' : 'Closed'
-      );
-      eyeR = st;
-      eyeL = st;
-    } else if (ac.kind === 'head_bob' && scene.enableHeadBob) {
+    if (ac.kind === 'head_bob' && scene.enableHeadBob) {
       const k = Math.sin(u * Math.PI);
       headDy += -5 * k;
       bodyDy += -2.5 * k;
-      if (scene.enableHairLag) hairDy += -5.5 * k;
+      if (isLimited) pushHairEvent(tHair - ac.timeSec, 0, -5.5);
+      else if (scene.enableHairLag) hairDy += -5.5 * k;
     } else if (ac.kind === 'squash_pop' && scene.enableSquashStretch) {
       const k = Math.sin(u * Math.PI);
       headSquashX = 1 + 0.06 * k;
@@ -3709,8 +3928,45 @@ export function evaluateSceneFrame(
   const allowedFrameViews = getAvailableAnglesFromCapabilities(capabilities);
   const safeAng: HeadAngle = allowedFrameViews.includes(ang) ? ang : allowedFrameViews[0];
 
-  const resolvedArmR = resolveAvailableArm(curPatch.armR, capabilities, 'Right', safeAng);
-  const resolvedArmL = resolveAvailableArm(curPatch.armL, capabilities, 'Left', safeAng);
+  let resolvedArmR = resolveAvailableArm(curPatch.armR, capabilities, 'Right', safeAng);
+  let resolvedArmL = resolveAvailableArm(curPatch.armL, capabilities, 'Left', safeAng);
+  let armOverrideR: ArmMotionOverride | undefined;
+  let armOverrideL: ArmMotionOverride | undefined;
+
+  // Shared Arm Smear Ladder (0° -> 45° -> 75°) in limitada/personalizada:
+  // Clean stretched intermediate pose (no ghost trail), ONLY if 45° exists with matching forearm & Over/Under pass.
+  if (isLimited && prevGestureBeat && activeGestureBeat && prevGestureBeat.id !== activeGestureBeat.id) {
+    const bodyRelF = Math.floor(Math.max(0, tBody - activeGestureBeat.startSec) * BASE_SCENE_FPS + 1e-6);
+    if (bodyRelF >= 0 && bodyRelF < 2) {
+      const prevArmR = resolveAvailableArm(oldPatch.armR, capabilities, 'Right', safeAng);
+      const prevArmL = resolveAvailableArm(oldPatch.armL, capabilities, 'Left', safeAng);
+      const midR = findIntermediateArmPose(capabilities, 'Right', prevArmR, resolvedArmR);
+      if (midR) {
+        resolvedArmR = midR.id;
+        armOverrideR = computeArmSmearOverride({
+          dir: 1,
+          progress: (bodyRelF + 0.5) / 2,
+          isSplit: midR.id.startsWith('split:') || Boolean(midR.forearmPath),
+          enableSmear: true,
+          enableGhostTrail: false,
+        });
+        transitionNote = transitionNote || 'Smear brazo 45°';
+      }
+      const midL = findIntermediateArmPose(capabilities, 'Left', prevArmL, resolvedArmL);
+      if (midL) {
+        resolvedArmL = midL.id;
+        armOverrideL = computeArmSmearOverride({
+          dir: -1,
+          progress: (bodyRelF + 0.5) / 2,
+          isSplit: midL.id.startsWith('split:') || Boolean(midL.forearmPath),
+          enableSmear: true,
+          enableGhostTrail: false,
+        });
+        transitionNote = transitionNote || 'Smear brazo 45°';
+      }
+    }
+  }
+
   const armInfoR = capabilities?.armPosesRight.find((a) => a.id === resolvedArmR);
   const armInfoL = capabilities?.armPosesLeft.find((a) => a.id === resolvedArmL);
   const safeRuleR = resolveArmEffectiveRule(
@@ -3771,6 +4027,8 @@ export function evaluateSceneFrame(
     tears: curPatch.tears,
     armR: resolvedArmR,
     armL: resolvedArmL,
+    armOverrideR,
+    armOverrideL,
     handR: curPatch.handR,
     handL: curPatch.handL,
     forearmRotR:

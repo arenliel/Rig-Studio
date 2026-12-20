@@ -605,38 +605,40 @@ export function ExpressionMatrixView({
     ? previewAng
     : availableAngles[0] || currentExpr.ang;
 
-  const safeThumbBaseExpr = useMemo<ExpressionState>(
-    () => ({
+  const safeThumbBaseExpr = useMemo<ExpressionState>(() => {
+    const safeAng: HeadAngle = availableAngles.includes(currentExpr.ang)
+      ? currentExpr.ang
+      : availableAngles[0] || 'q3';
+    return {
       ...DEFAULT_EXPRESSION,
-      ang: availableAngles.includes(currentExpr.ang) ? currentExpr.ang : availableAngles[0] || 'q3',
+      ang: safeAng,
       eyeR: resolveEyeForBundle(caps, currentExpr.eyeR),
       eyeL: resolveEyeForBundle(caps, currentExpr.eyeL),
       browR: resolveBrowForBundle(caps, currentExpr.browR),
       browL: resolveBrowForBundle(caps, currentExpr.browL),
       rest: resolveRestMouthForBundle(caps, currentExpr.rest),
-      armR: resolveArmPoseForIntent(caps, 'Right', ang === 'fr' ? 'rest' : 'point'),
-      armL: resolveArmPoseForIntent(caps, 'Left', ang === 'fr' ? 'rest' : 'palm'),
-    }),
-    [availableAngles, caps, currentExpr, ang]
-  );
+      armR: resolveArmPoseForIntent(caps, 'Right', safeAng === 'fr' ? 'rest' : 'point', undefined, safeAng),
+      armL: resolveArmPoseForIntent(caps, 'Left', safeAng === 'fr' ? 'rest' : 'palm', undefined, safeAng),
+    };
+  }, [availableAngles, caps, currentExpr]);
 
-  const neutralTurnaroundExpr = useMemo<ExpressionState>(
-    () => ({
+  const neutralTurnaroundExpr = useMemo<ExpressionState>(() => {
+    const neutralAng: HeadAngle = availableAngles[0] || 'q3';
+    return {
       ...DEFAULT_EXPRESSION,
-      ang: availableAngles[0] || 'q3',
+      ang: neutralAng,
       eyeR: resolveEyeForBundle(caps, 'Open'),
       eyeL: resolveEyeForBundle(caps, 'Open'),
       browR: resolveBrowForBundle(caps, 'Neutral'),
       browL: resolveBrowForBundle(caps, 'Neutral'),
       rest: resolveRestMouthForBundle(caps, 'Neutral'),
-      armR: resolveArmPoseForIntent(caps, 'Right', 'rest'),
-      armL: resolveArmPoseForIntent(caps, 'Left', 'rest'),
+      armR: resolveArmPoseForIntent(caps, 'Right', 'rest', undefined, neutralAng),
+      armL: resolveArmPoseForIntent(caps, 'Left', 'rest', undefined, neutralAng),
       yaw: 0,
       pitch: 0,
       bodyTurn: 0,
-    }),
-    [availableAngles, caps]
-  );
+    };
+  }, [availableAngles, caps]);
 
   const selectedTurnaroundPose = useMemo(
     () => bodyPoses.find((p) => p.id === turnaroundPoseId) || bodyPoses[0],

@@ -185,6 +185,10 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
       type: 'string',
       enum: ['smooth', 'snap_squash', 'nod_accent', 'tilt_curious', 'impact_shake'],
     },
+    cadence: {
+      type: 'integer',
+      enum: [1, 2, 3],
+    },
     note: { type: 'string' },
     overrides: {
       type: 'object',
@@ -598,6 +602,7 @@ async function startServer(): Promise<void> {
       mode === 'refine'
         ? '10. Estás REFINANDO una escena ya creada por el usuario (currentScene): mejora lo que pide la instrucción conservando los buenos cortes y tiempos existentes.'
         : '10. Estás creando la PRIMERA VERSIÓN dirigida por IA de la escena para que el usuario luego la edite manualmente en la línea de tiempo.',
+      '11. Animación limitada: puedes asignar cadence (3=reposo, 2=gesto normal, 1=golpe/impacto) en gestureBeats usando los presets y tablas del contexto (animationStyle, channelCadence, bridgePoses, armAngleLadder, actionTimingTables). NUNCA inventes fórmulas ni cadencias fuera de 1..3.',
     ].join('\n');
 
     const promptContext = { ...pkg };

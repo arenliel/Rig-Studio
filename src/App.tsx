@@ -171,6 +171,7 @@ import type {
   ArmRigConfig,
   BodyPosePreset,
   BodySlotId,
+  BridgePoseConfig,
   CameraViewId,
   CharacterLibraryEntry,
   CustomArmCombination,
@@ -333,8 +334,8 @@ function clampExpressionForBundle(prev: ExpressionState, nextBundle: RigAssetBun
     rest: nextRest,
     mouthMode: nextMouthMode,
     letter: nextLetter,
-    armR: armROk ? prev.armR : resolveArmPoseForIntent(caps, 'Right', 'rest'),
-    armL: armLOk ? prev.armL : resolveArmPoseForIntent(caps, 'Left', 'rest'),
+    armR: armROk ? prev.armR : resolveArmPoseForIntent(caps, 'Right', 'rest', undefined, nextAng),
+    armL: armLOk ? prev.armL : resolveArmPoseForIntent(caps, 'Left', 'rest', undefined, nextAng),
   };
 }
 
@@ -1838,6 +1839,27 @@ export default function App() {
         rigDefinition: {
           ...bundle.rigDefinition,
           hierarchyCompensation: mode,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleUpdateBridgePose = useCallback(
+    (pairKey: string, config: BridgePoseConfig | null) => {
+      if (!bundle) return;
+      const nextBridge = { ...(bundle.rigDefinition.bridgePoses || {}) };
+      if (config === null) {
+        delete nextBridge[pairKey];
+      } else {
+        nextBridge[pairKey] = config;
+      }
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          bridgePoses: Object.keys(nextBridge).length > 0 ? nextBridge : undefined,
         },
       };
       applyViewOverrideAndRebuild(nextBundle);
@@ -3908,25 +3930,44 @@ export default function App() {
                 const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
                 return (
                   <div className="space-y-1 pt-2 border-t border-slate-800/80">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setCollapsedGroups((prev) => ({ ...prev, secondary: !prev.secondary }))
-                      }
-                      className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-medium text-slate-400 hover:text-slate-200 rounded hover:bg-slate-800/50 cursor-pointer"
-                    >
-                      <span className="flex items-center gap-1">
-                        {secondaryCollapsed ? (
-                          <ChevronRight className="w-3 h-3 text-slate-500" />
-                        ) : (
-                          <ChevronDown className="w-3 h-3 text-slate-500" />
-                        )}
-                        Secundarios y Reacciones
-                      </span>
-                      <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                    <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                      <div className="flex items-center gap-0.5 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCollapsedGroups((prev) => ({ ...prev, secondary: !prev.secondary }))
+                          }
+                          className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                          aria-label={secondaryCollapsed ? 'Desplegar secundarios y reacciones' : 'Plegar secundarios y reacciones'}
+                          title={secondaryCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
+                        >
+                          {secondaryCollapsed ? (
+                            <ChevronRight className="w-3 h-3" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (visibleSecondary.length === 0) return;
+                            const hasBody = visibleSecondary.some((s) => s in BODY_SLOT_META);
+                            setEditAxis((cur) => (hasBody && cur === 'body' ? 'body' : 'yaw'));
+                            setSelectedSlots(visibleSecondary);
+                            setSelectedSlot(visibleSecondary[0]);
+                            setAutoRigNotice(null);
+                            setInspectorTab('poses');
+                          }}
+                          className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                          title="Seleccionar todas las piezas de secundarios y reacciones"
+                        >
+                          Secundarios y Reacciones
+                        </button>
+                      </div>
+                      <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
                         {visibleSecondary.length}
                       </span>
-                    </button>
+                    </div>
                     {!secondaryCollapsed &&
                       visibleSecondary.map((slot) => {
                         const isSel = selectedSlot === slot;
@@ -4059,25 +4100,45 @@ export default function App() {
                     const customCollapsed = Boolean(collapsedGroups.custom);
                     return (
                       <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCollapsedGroups((prev) => ({ ...prev, custom: !prev.custom }))
-                          }
-                          className="w-full px-2 py-1 flex items-center justify-between text-[11px] font-medium text-amber-300/90 hover:text-amber-200 rounded hover:bg-slate-800/50 cursor-pointer"
-                        >
-                          <span className="flex items-center gap-1">
-                            {customCollapsed ? (
-                              <ChevronRight className="w-3 h-3 text-amber-400/70" />
-                            ) : (
-                              <ChevronDown className="w-3 h-3 text-amber-400/70" />
-                            )}
-                            Slots Personalizados
-                          </span>
-                          <span className="text-[10px] font-mono tabular-nums text-amber-400/70">
+                        <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-amber-300/90 rounded hover:bg-slate-800/50">
+                          <div className="flex items-center gap-0.5 min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setCollapsedGroups((prev) => ({ ...prev, custom: !prev.custom }))
+                              }
+                              className="p-0.5 rounded hover:bg-slate-700/60 text-amber-400/70 hover:text-amber-200 cursor-pointer"
+                              aria-label={customCollapsed ? 'Desplegar slots personalizados' : 'Plegar slots personalizados'}
+                              title={customCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
+                            >
+                              {customCollapsed ? (
+                                <ChevronRight className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (visibleCustomSlots.length === 0) return;
+                                const ids = visibleCustomSlots.map((c) => c.id);
+                                const firstAxis = visibleCustomSlots[0].axisGroup;
+                                setEditAxis(firstAxis === 'body' ? 'body' : 'yaw');
+                                setSelectedSlots(ids);
+                                setSelectedSlot(ids[0]);
+                                setAutoRigNotice(null);
+                                setInspectorTab('poses');
+                              }}
+                              className="flex-1 text-left px-1 py-0.5 truncate hover:text-amber-200 cursor-pointer"
+                              title="Seleccionar todos los slots personalizados visibles"
+                            >
+                              Slots Personalizados
+                            </button>
+                          </div>
+                          <span className="px-1 text-[10px] font-mono tabular-nums text-amber-400/70">
                             {visibleCustomSlots.length}
                           </span>
-                        </button>
+                        </div>
                         {!customCollapsed && visibleCustomSlots.map((cs) => {
                       const isSel = selectedSlot === cs.id;
                       const isMultiSel = !isSel && selectedSlots.includes(cs.id);
@@ -4848,6 +4909,7 @@ export default function App() {
                   onUpdateTransform={handleUpdateTransform}
                   onUpdateParentRule={handleUpdateParentRule}
                   onUpdateHierarchyMode={handleUpdateHierarchyMode}
+                  onUpdateBridgePose={handleUpdateBridgePose}
                   onUpdateArmConfig={handleUpdateArmConfig}
                   armEditTarget={armEditTarget}
                   onArmEditTargetChange={setArmEditTarget}

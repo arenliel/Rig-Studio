@@ -524,6 +524,30 @@ export interface BodyPosePreset {
 
 export type CharacterGuideTab = 'turnaround' | 'body_poses' | 'expressions';
 
+export type AnimationStyle = 'fluida' | 'limitada' | 'personalizada';
+
+export type AnimationChannelId =
+  | 'cuerpo'
+  | 'cabeza'
+  | 'cabello'
+  | 'boca'
+  | 'ojos'
+  | 'camara';
+
+export interface ChannelCadenceConfig {
+  cadence: 1 | 2 | 3 | 4;
+  phase: number;
+}
+
+export type AnimationCadenceTable = Record<AnimationChannelId, ChannelCadenceConfig>;
+
+export interface BridgePoseConfig {
+  /** auto deduces extreme turn (-1 unflipped, +1 flipped); custom overrides sign; off cuts directly */
+  mode: 'auto' | 'custom' | 'off';
+  yaw?: -1 | 1;
+  bodyTurn?: -1 | 1;
+}
+
 export interface RigDefinition {
   id: string;
   name: string;
@@ -554,6 +578,8 @@ export interface RigDefinition {
   bodyPoses?: BodyPosePreset[];
   /** Etiquetas e intenciones estándar editables por pose de brazo (clave: `${side}:${poseId}`) */
   armPoseIntents?: Record<string, { intent?: StandardArmIntent; label?: string }>;
+  /** Poses puente opcionales por par de vistas (ej. "q3->fr", "fr->q3") para animación limitada */
+  bridgePoses?: Record<string, BridgePoseConfig>;
 }
 
 export interface DiscoveredUpperArm {

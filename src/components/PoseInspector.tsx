@@ -6,8 +6,10 @@ import {
   formatArmPoseLabelClean,
   getArmPerspectiveRole,
   getArmPoseRuleKey,
+  getAvailableAnglesFromCapabilities,
   resolveForearmLinkRule,
 } from '../rig/armResolver';
+import { getBridgePosePairKey } from '../rig/limitedAnimation';
 import {
   BODY_SLOT_META,
   getBodyPoseKeys,
@@ -29,6 +31,7 @@ import type {
   ArmForearmLinkRule,
   ArmRigConfig,
   BodySlotId,
+  BridgePoseConfig,
   ExpressionState,
   HeadAngle,
   HeadSlotId,
@@ -94,6 +97,7 @@ interface PoseInspectorProps {
   armEditTarget?: 'upper' | 'forearm';
   onArmEditTargetChange?: (target: 'upper' | 'forearm') => void;
   onUpdateHierarchyMode?: (mode: HierarchyCompensationMode) => void;
+  onUpdateBridgePose?: (pairKey: string, config: BridgePoseConfig | null) => void;
   onMirrorToOpposite: (axis: PoseAxis, fromExtreme: KeyExtreme, slot: RigSlotId) => void;
   onSuggestLayer: (axis: PoseAxis, extreme: KeyExtreme, slot: RigSlotId) => void;
   onSuggestFullPose: (axis: PoseAxis, extreme: KeyExtreme) => void;
@@ -188,6 +192,7 @@ export function PoseInspector({
   armEditTarget,
   onArmEditTargetChange,
   onUpdateHierarchyMode,
+  onUpdateBridgePose,
   onMirrorToOpposite,
   onSuggestLayer,
   onSuggestFullPose,
@@ -1362,6 +1367,87 @@ export function PoseInspector({
                     <span>Heredar también poses ±1 del padre (modo estricto)</span>
                   </label>
                 )}
+
+                {onUpdateBridgePose && (() => {
+                  const views = getAvailableAnglesFromCapabilities(capabilities);
+                  if (views.length < 2) return null;
+                  const pairs: Array<{ from: HeadAngle; to: HeadAngle; key: string }> = [];
+                  for (const other of views) {
+                    if (other === ang) continue;
+                    if (ang !== 'fr' && other !== 'fr') continue;
+                    pairs.push({
+                      from: ang,
+                      to: other,
+                      key: getBridgePosePairKey(ang, other),
+                    });
+                    pairs.push({
+                      from: other,
+                      to: ang,
+                      key: getBridgePosePairKey(other, ang),
+                    });
+                  }
+                  if (pairs.length === 0) return null;
+                  return (
+                    <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                      <div className="text-[10px] font-medium text-slate-400">
+                        Pose puente entre vistas (animación limitada)
+                      </div>
+                      <div className="space-y-1">
+                        {pairs.map(({ from, to, key }) => {
+                          const cfg = rigDefinition?.bridgePoses?.[key];
+                          const selectVal =
+                            cfg?.mode === 'off'
+                              ? 'off'
+                              : cfg?.mode === 'custom'
+                                ? cfg.yaw === 1
+                                  ? 'pos1'
+                                  : 'neg1'
+                                : 'auto';
+                          return (
+                            <div
+                              key={key}
+                              className="flex items-center justify-between gap-2 text-[10px]"
+                            >
+                              <span className="text-slate-300 truncate">
+                                {HEAD_ANGLE_LABELS[from]} → {HEAD_ANGLE_LABELS[to]}
+                              </span>
+                              <select
+                                aria-label={`Pose puente ${from} a ${to}`}
+                                value={selectVal}
+                                onChange={(e) => {
+                                  const v = e.target.value;
+                                  if (v === 'auto') {
+                                    onUpdateBridgePose(key, null);
+                                  } else if (v === 'off') {
+                                    onUpdateBridgePose(key, { mode: 'off' });
+                                  } else if (v === 'neg1') {
+                                    onUpdateBridgePose(key, {
+                                      mode: 'custom',
+                                      yaw: -1,
+                                      bodyTurn: -1,
+                                    });
+                                  } else {
+                                    onUpdateBridgePose(key, {
+                                      mode: 'custom',
+                                      yaw: 1,
+                                      bodyTurn: 1,
+                                    });
+                                  }
+                                }}
+                                className="px-1.5 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-200 shrink-0"
+                              >
+                                <option value="auto">Auto</option>
+                                <option value="neg1">Extremo −1</option>
+                                <option value="pos1">Extremo +1</option>
+                                <option value="off">Corte directo</option>
+                              </select>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </>
             );
           })()}

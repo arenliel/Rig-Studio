@@ -136,6 +136,7 @@ export function createDefaultArenRigDefinition(
     ...(overrides?.armRigConfig ? { armRigConfig: overrides.armRigConfig } : {}),
     ...(overrides?.customArmCombinations ? { customArmCombinations: overrides.customArmCombinations } : {}),
     ...(overrides?.bodyPoses ? { bodyPoses: overrides.bodyPoses } : {}),
+    ...(overrides?.bridgePoses ? { bridgePoses: overrides.bridgePoses } : {}),
   };
 }
 
@@ -172,6 +173,7 @@ export function createFlexibleRigDefinition(
     ...(overrides?.armRigConfig ? { armRigConfig: overrides.armRigConfig } : {}),
     ...(overrides?.customArmCombinations ? { customArmCombinations: overrides.customArmCombinations } : {}),
     ...(overrides?.bodyPoses ? { bodyPoses: overrides.bodyPoses } : {}),
+    ...(overrides?.bridgePoses ? { bridgePoses: overrides.bridgePoses } : {}),
   };
 }
 
@@ -807,6 +809,9 @@ export function buildRigBundleFromRaw(
   }
   if (rigDefInput?.bodyPoses) {
     rigDefinition.bodyPoses = rigDefInput.bodyPoses;
+  }
+  if (rigDefInput?.bridgePoses) {
+    rigDefinition.bridgePoses = rigDefInput.bridgePoses;
   }
 
   const centerOffsetX = rigDefinition.viewAnchors.centerOffsetX;

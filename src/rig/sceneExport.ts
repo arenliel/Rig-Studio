@@ -117,7 +117,7 @@ export function buildSceneExportJson(
   bundle: RigAssetBundle,
   gestures: GestureAction[]
 ) {
-  const fps = scene.fps || 24;
+  const fps = 24;
   return {
     schemaVersion: SCENE_SCHEMA_VERSION,
     exporter: 'Aren Rig Studio',
@@ -128,6 +128,9 @@ export function buildSceneExportJson(
     scene: {
       name: scene.name,
       fps,
+      legacyFps: scene.fps,
+      animationStyle: scene.animationStyle ?? 'fluida',
+      ...(scene.channelCadence ? { channelCadence: scene.channelCadence } : {}),
       durationSec: scene.durationSec,
       audioName: scene.audioName,
       transcriptName: scene.transcriptName,
@@ -157,7 +160,7 @@ export function buildBakedSceneExportJson(
   profile: RigPoseProfile,
   gestures: GestureAction[]
 ) {
-  const fps = scene.fps || 24;
+  const fps = 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   assertExportFrameLimit(totalFrames, fps);
   const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
@@ -348,7 +351,7 @@ export async function exportLosslessPngZip(params: {
     signal,
   } = params;
 
-  const fps = scene.fps || 24;
+  const fps = 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   assertExportFrameLimit(totalFrames, fps);
   const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
@@ -431,7 +434,7 @@ export async function exportWebmAlphaVideo(params: {
     onProgress,
     signal,
   } = params;
-  const fps = scene.fps || 24;
+  const fps = 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   assertExportFrameLimit(totalFrames, fps);
   const { outW, outH } = getScaledEvenDims(scene, scale);
@@ -592,7 +595,7 @@ export async function exportMp4WithAudio(params: {
     signal,
   } = params;
 
-  const fps = scene.fps || 24;
+  const fps = 24;
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   assertExportFrameLimit(totalFrames, fps);
   const outConfig = resolveSceneOutput(scene);

@@ -26,7 +26,18 @@ import {
   type ViewBeat,
   type ViewTransitionDynamic,
 } from './sceneDirector';
+import {
+  ACTION_TIMING_TABLES,
+  buildArmAngleLadderSummary,
+  buildBridgePosesSummaryForAi,
+  resolveChannelCadenceTable,
+  resolveSceneAnimationStyle,
+  validateChannelCadenceTable,
+  VALID_ANIMATION_STYLES,
+} from './limitedAnimation';
 import type {
+  AnimationCadenceTable,
+  AnimationStyle,
   CameraViewId,
   EyeState,
   HeadAngle,
@@ -294,6 +305,11 @@ export interface AiSceneContextPackage {
   sceneName: string;
   durationSec: number;
   fps: 12 | 24;
+  animationStyle: AnimationStyle;
+  channelCadence: AnimationCadenceTable;
+  bridgePoses: ReturnType<typeof buildBridgePosesSummaryForAi>;
+  armAngleLadder: ReturnType<typeof buildArmAngleLadderSummary>;
+  actionTimingTables: typeof ACTION_TIMING_TABLES;
   rules: string[];
   morphologyGuidance: ReturnType<typeof buildMorphologyGuidanceForAi>;
   rigDimensions: RigReferenceProportions;
@@ -516,11 +532,17 @@ export function buildAiContextPackage(
     rigSource: bundle.sourceName,
     sceneName: scene.name,
     durationSec: Number(scene.durationSec.toFixed(3)),
-    fps: scene.fps,
+    fps: 24,
+    animationStyle: resolveSceneAnimationStyle(scene),
+    channelCadence: resolveChannelCadenceTable(scene),
+    bridgePoses: buildBridgePosesSummaryForAi(bundle.rigDefinition, caps),
+    armAngleLadder: buildArmAngleLadderSummary(caps),
+    actionTimingTables: ACTION_TIMING_TABLES,
     rules: [
       'Responde ÚNICAMENTE con un objeto JSON válido que cumpla outputJsonSchema.',
       'Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats controla actuación reutilizable independiente de la vista.',
       'Usa ÚNICAMENTE los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft), gestureCatalog y opcionalmente bodyPoseId de bodyPosesCatalog.',
+      'Animación limitada: elige presets y cadencias opcionales por beat (gestureBeats[].cadence: 1=golpe, 2=gesto, 3=reposo) sin inventar fórmulas matemáticas ni curvas. Respeta animationStyle, channelCadence, bridgePoses y armAngleLadder (solo 45° cuando hasMid45Smear=true).',
       'Coherencia y versatilidad morfológica de bocas y ojos: usa UN SOLO mouthChart y UN SOLO mood/restMouth coherente por cada gesto o beat. Interpreta los nombres NEUTROS/ANATÓMICOS usando morphologyGuidance (ej: Wide Open sirve para enojo, grito o sorpresa; Downward sirve para asco, conformidad/"ok", aburrimiento, indiferencia o tristeza; Teeth sirve para rabia contenida, tensión, incomodidad, esfuerzo o ironía; Lower Lifted para sonrisa/malicia/complicidad; Upper Closed para aburrimiento/indiferencia/calma/resignación; Thin Narrowed para shock helado/rabia fría; Tight Closed para grito/esfuerzo/cringe; Softly Closed para alivio/tristeza serena). Puedes usar overrides.{ eyeR, eyeL } con los IDs exactos de eyeStates.',
       'Lenguaje de cámara cinematográfico: además de framing (bust, face, head, full), alterna ocasionalmente planos cerrados (face), zoom-ins sutiles o punch-ins (zoomMode: slow_zoom_in | punch_in | slow_zoom_out, zoomAmount: 1.04..1.35) y cámara inquieta estilo documental/reality show (cameraMotion: static | handheld | handheld_intense) según la energía del diálogo. No abuses: los planos cerrados y zooms destacan mejor cuando se dosifican.',
       'Límites estrictos sobre brazos (armRigConfig): recibes en rigCapabilities.armPosesRight y rigCapabilities.armPosesLeft todas las combinaciones ya resueltas por el usuario (incluidas combinaciones personalizadas custom_arm:*). Elige únicamente entre esas combinaciones pre-resueltas (o bodyPoseId) según la vista actual (availableViews) y armDepthRulesSummary. NUNCA elijas el ángulo del brazo superior (Upper-Arm) por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso (pass Front vs Behind) ni muevas, rotes o escales el antebrazo (Forearm).',
@@ -636,6 +658,8 @@ ${JSON.stringify(pkg, null, 2)}
 export function validateSceneAgainstRig(
   candidate: {
     durationSec?: number;
+    animationStyle?: unknown;
+    channelCadence?: unknown;
     viewBeats?: unknown;
     gestureBeats?: unknown;
     accents?: unknown;
@@ -646,6 +670,32 @@ export function validateSceneAgainstRig(
 ): SceneValidationReport {
   const errors: SceneValidationIssue[] = [];
   const warnings: SceneValidationIssue[] = [];
+
+  if (
+    candidate.animationStyle !== undefined &&
+    !VALID_ANIMATION_STYLES.includes(candidate.animationStyle as AnimationStyle)
+  ) {
+    errors.push({
+      severity: 'error',
+      code: 'invalid_animation_style',
+      path: 'animationStyle',
+      message: `Estilo de animación inválido ("${String(candidate.animationStyle)}"). Permitidos: ${VALID_ANIMATION_STYLES.join(', ')}.`,
+    });
+  }
+
+  if (candidate.channelCadence !== undefined) {
+    const check = validateChannelCadenceTable(candidate.channelCadence);
+    if (!check.valid) {
+      for (const msg of check.errors) {
+        errors.push({
+          severity: 'error',
+          code: 'invalid_channel_cadence',
+          path: 'channelCadence',
+          message: msg,
+        });
+      }
+    }
+  }
   const caps = bundle.capabilities;
   const availableViews = new Set<string>(getAvailableViewsFromCapabilities(caps));
   const gestureSet = new Set(gestures.map((g) => g.id));
@@ -801,6 +851,18 @@ export function validateSceneAgainstRig(
           path: `${path}.entryDynamic`,
           message: `Dinámica "${gb.entryDynamic}" desconocida.`,
           suggestion: 'Usar "smooth".',
+        });
+      }
+
+      if (
+        gb.cadence !== undefined &&
+        (typeof gb.cadence !== 'number' || !Number.isInteger(gb.cadence) || gb.cadence < 1 || gb.cadence > 3)
+      ) {
+        errors.push({
+          severity: 'error',
+          code: 'invalid_beat_cadence',
+          path: `${path}.cadence`,
+          message: `Cadencia de beat inválida ("${String(gb.cadence)}"). Permitidos: 1, 2 o 3.`,
         });
       }
 
@@ -1064,6 +1126,9 @@ export function normalizeDirectionForRig(
               : {}),
             ...(g.entryDynamic && VALID_GESTURE_DYNAMICS.includes(g.entryDynamic)
               ? { entryDynamic: g.entryDynamic }
+              : {}),
+            ...(g.cadence === 1 || g.cadence === 2 || g.cadence === 3
+              ? { cadence: g.cadence }
               : {}),
             ...(g.note ? { note: String(g.note) } : {}),
             ...(cleanOv ? { overrides: cleanOv } : {}),
