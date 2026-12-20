@@ -116,8 +116,10 @@ export interface RigPoseProfile {
   bodyPose: BodyPoseKeySet;
   /** Per-view body calibration (overrides shared bodyPose for a specific view) */
   bodyPoseByView?: Partial<Record<CharacterView, BodyPoseKeySet>>;
-  /** Manual Z-order overrides per view (stacking rank index, higher draws on top) */
+  /** Manual Z-order overrides per view (legacy stacking rank offsets, kept for backward compatibility) */
   zOverrides?: Partial<Record<CharacterView, Partial<Record<string, number>>>>;
+  /** Unified global draw order per view (bottom-to-top / backmost-to-frontmost ZStackEntryId list) */
+  zStackOrder?: Partial<Record<CharacterView, string[]>>;
 }
 
 export type ArmPoseCode = string;

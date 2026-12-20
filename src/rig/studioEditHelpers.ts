@@ -2,8 +2,11 @@ import type {
   HeadAngle,
   HeadSlotId,
   LayerKeyTransform,
+  PoseAxis,
+  RigPoseProfile,
   RigSlotId,
 } from '../types/rig';
+import { getBodyPoseKeys, getHeadAxisKeys } from './defaultProfiles';
 import { NEUTRAL_TRANSFORM } from './interpolation';
 
 export interface RelativeMultiDelta {
@@ -38,7 +41,7 @@ const QUICK_GROUP_SLOTS: Record<OutlinerQuickGroup, HeadSlotId[]> = {
   head: HEAD_BASE_GROUP,
   headFull: [...HEAD_BASE_GROUP, 'neck', 'neckShadow'],
   hair: ['backHair', 'frontHair', 'middleLock', 'sideHairRight', 'sideHairLeft'],
-  features: ['faceGroup', 'mole', 'faceHair', 'nose', 'farEye', 'nearEye', 'farBrow', 'nearBrow'],
+  features: ['mole', 'faceHair'],
   ears: ['farEar', 'nearEar'],
 };
 
@@ -130,3 +133,46 @@ export function applyAutoRigWithProtection<K extends string>(
 
   return { next, appliedCount, skippedCount };
 }
+
+function isTransformActive(t?: LayerKeyTransform): boolean {
+  if (!t) return false;
+  return (
+    Math.abs(t.dx) > 0.2 ||
+    Math.abs(t.dy) > 0.2 ||
+    Math.abs(t.scaleX - 1) > 0.004 ||
+    Math.abs(t.scaleY - 1) > 0.004 ||
+    Math.abs(t.rotation) > 0.2
+  );
+}
+
+function mapHasRiggedMotion(
+  axisMap: {
+    minus1?: Record<string, LayerKeyTransform>;
+    plus1?: Record<string, LayerKeyTransform>;
+    custom?: {
+      minus1?: Record<string, LayerKeyTransform>;
+      plus1?: Record<string, LayerKeyTransform>;
+    };
+  }
+): boolean {
+  for (const rec of [axisMap.minus1, axisMap.plus1, axisMap.custom?.minus1, axisMap.custom?.plus1]) {
+    if (!rec) continue;
+    for (const tr of Object.values(rec)) {
+      if (isTransformActive(tr)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns every axis (`yaw`, `pitch`, `body`) that has calibrated non-neutral keyframes
+ * in `ang`. Falls back to `['yaw', 'body']` if none have been sculpted yet.
+ */
+export function getRiggedAxesForView(profile: RigPoseProfile, ang: HeadAngle): PoseAxis[] {
+  const axes: PoseAxis[] = [];
+  if (mapHasRiggedMotion(getHeadAxisKeys(profile, ang, 'yaw'))) axes.push('yaw');
+  if (mapHasRiggedMotion(getHeadAxisKeys(profile, ang, 'pitch'))) axes.push('pitch');
+  if (mapHasRiggedMotion(getBodyPoseKeys(profile, ang))) axes.push('body');
+  return axes.length > 0 ? axes : ['yaw', 'body'];
+}
+

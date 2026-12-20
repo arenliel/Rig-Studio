@@ -1,15 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Copy, RotateCcw, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Copy, Crosshair, ImagePlus, Layers, Plus, RotateCcw } from 'lucide-react';
 import {
+  ARM_INTENT_LABELS,
+  computeSmartDefaultElbowPivotNorm,
+  detectArmPoseIntent,
   extractForearmRuleKey,
   filterArmPosesForView,
   formatArmPoseLabelClean,
   getArmPerspectiveRole,
   getArmPoseRuleKey,
-  getAvailableAnglesFromCapabilities,
+  isSplitArmPose,
+  resolveArmEffectiveRule,
   resolveForearmLinkRule,
+  resolveSplitArmPoseId,
+  STANDARD_ARM_INTENTS,
 } from '../rig/armResolver';
-import { getBridgePosePairKey } from '../rig/limitedAnimation';
 import {
   BODY_SLOT_META,
   getBodyPoseKeys,
@@ -27,11 +32,12 @@ import {
   hasViewParentOverride,
   resolveEffectiveParentMap,
 } from '../rig/parentHierarchy';
+import type { FrontBackPairInfo } from '../rig/slotMapping';
 import type {
   ArmForearmLinkRule,
+  ArmPoseCode,
   ArmRigConfig,
   BodySlotId,
-  BridgePoseConfig,
   ExpressionState,
   HeadAngle,
   HeadSlotId,
@@ -44,11 +50,23 @@ import type {
   RigAssetBundle,
   RigCapabilities,
   RigDefinition,
+  RigLayerAsset,
   RigPoseProfile,
   RigSlotId,
   SlotParentRule,
+  StandardArmIntent,
+  ViewSlotOverride,
 } from '../types/rig';
 import { Pivot9Selector } from './Pivot9Selector';
+
+export interface InspectorLayerMappingInfo {
+  overrideKey: string;
+  activeNodeKey: string;
+  targetLabel: string;
+  node: RigLayerAsset | null;
+  override?: ViewSlotOverride;
+  edited: boolean;
+}
 
 interface PoseInspectorProps {
   ang: HeadAngle;
@@ -56,18 +74,18 @@ interface PoseInspectorProps {
   extreme: KeyExtreme;
   selectedSlot: RigSlotId;
   selectedSlots?: RigSlotId[];
+  activeFrontBackPair?: FrontBackPairInfo | null;
   profile: RigPoseProfile;
   capabilities?: RigCapabilities;
   rigDefinition?: RigDefinition;
   bundle?: RigAssetBundle;
   expr?: ExpressionState;
   activeNodeKey?: string;
-  includeHairArcRotation?: boolean;
+  layerMapping?: InspectorLayerMappingInfo | null;
   autoRigNotice?: string | null;
   onAxisChange: (axis: PoseAxis) => void;
   onExtremeChange: (extreme: KeyExtreme) => void;
   onSelectSlot: (slot: RigSlotId) => void;
-  onToggleHairArcRotation?: (enabled: boolean) => void;
   onClearMultiSelect?: () => void;
   onApplyRelativeMultiDelta?: (delta: {
     dx?: number;
@@ -93,16 +111,32 @@ interface PoseInspectorProps {
     scope?: 'global' | 'view'
   ) => void;
   onUpdateArmConfig?: (armRigConfig: ArmRigConfig) => void;
-  onChangeArmPose?: (side: 'Right' | 'Left', poseId: string) => void;
+  onChangeExpr?: (patch: Partial<ExpressionState>) => void;
+  onUpdateArmIntent?: (
+    side: 'Right' | 'Left',
+    poseId: string,
+    intent: StandardArmIntent | undefined,
+    label?: string
+  ) => void;
   armEditTarget?: 'upper' | 'forearm';
   onArmEditTargetChange?: (target: 'upper' | 'forearm') => void;
+  pickingElbowPivot?: boolean;
+  onTogglePickingElbowPivot?: () => void;
   onUpdateHierarchyMode?: (mode: HierarchyCompensationMode) => void;
-  onUpdateBridgePose?: (pairKey: string, config: BridgePoseConfig | null) => void;
   onMirrorToOpposite: (axis: PoseAxis, fromExtreme: KeyExtreme, slot: RigSlotId) => void;
-  onSuggestLayer: (axis: PoseAxis, extreme: KeyExtreme, slot: RigSlotId) => void;
   onSuggestFullPose: (axis: PoseAxis, extreme: KeyExtreme) => void;
   onResetSlot: (axis: PoseAxis, extreme: KeyExtreme, slot: RigSlotId) => void;
   onResetProfileToDefault: () => void;
+  onReplaceLayerPng?: (file: File) => void;
+  onOpenLayerPicker?: () => void;
+  onRestoreLayerOrigin?: () => void;
+  onOpenAddArmCombo?: (ctx: {
+    side: 'Right' | 'Left';
+    pass: 'Front' | 'Behind';
+    upperArmPath: string;
+    upperAngleLabel: string;
+  }) => void;
+  onJumpToPhysicsTab?: () => void;
 }
 
 function mirrorPivotX(p: Pivot9): Pivot9 {
@@ -170,34 +204,39 @@ export function PoseInspector({
   extreme,
   selectedSlot,
   selectedSlots,
+  activeFrontBackPair,
   profile,
   capabilities,
   rigDefinition,
   bundle,
   expr,
-  activeNodeKey,
-  includeHairArcRotation = false,
+  layerMapping,
   autoRigNotice,
   onAxisChange,
   onExtremeChange,
   onSelectSlot,
-  onToggleHairArcRotation,
   onClearMultiSelect,
   onApplyRelativeMultiDelta,
   onToggleEditedManually,
   onUpdateTransform,
   onUpdateParentRule,
   onUpdateArmConfig,
-  onChangeArmPose,
+  onChangeExpr,
+  onUpdateArmIntent,
   armEditTarget,
   onArmEditTargetChange,
+  pickingElbowPivot = false,
+  onTogglePickingElbowPivot,
   onUpdateHierarchyMode,
-  onUpdateBridgePose,
   onMirrorToOpposite,
-  onSuggestLayer,
   onSuggestFullPose,
   onResetSlot,
   onResetProfileToDefault,
+  onReplaceLayerPng,
+  onOpenLayerPicker,
+  onRestoreLayerOrigin,
+  onOpenAddArmCombo,
+  onJumpToPhysicsTab,
 }: PoseInspectorProps) {
   const isBodyAxis = axis === 'body';
   const customSlots = capabilities?.customSlots || [];
@@ -215,33 +254,38 @@ export function PoseInspector({
     !(effectiveSlot in HEAD_SLOT_META) && !(effectiveSlot in BODY_SLOT_META);
   const customDef = customSlots.find((c) => c.id === effectiveSlot);
 
-  const fallbackTransform: LayerKeyTransform = {
-    ...NEUTRAL_TRANSFORM,
-    pivot9: customDef?.defaultPivot9 || 'middle-center',
-  };
-
-  let currentTransform: LayerKeyTransform;
-  if (isCustomSlot) {
+  const readTransformForSlot = (slotId: RigSlotId): LayerKeyTransform => {
+    const slotIsCustom = !(slotId in HEAD_SLOT_META) && !(slotId in BODY_SLOT_META);
+    const slotCustomDef = customSlots.find((c) => c.id === slotId);
+    const fb: LayerKeyTransform = {
+      ...NEUTRAL_TRANSFORM,
+      pivot9: slotCustomDef?.defaultPivot9 || 'middle-center',
+    };
+    if (slotIsCustom) {
+      if (isBodyAxis) {
+        const bodyKeys = getBodyPoseKeys(profile, ang);
+        return bodyKeys.custom?.[extreme]?.[slotId] || fb;
+      }
+      const axisKeys = getHeadAxisKeys(profile, ang, axis);
+      return axisKeys.custom?.[extreme]?.[slotId] || fb;
+    }
     if (isBodyAxis) {
       const bodyKeys = getBodyPoseKeys(profile, ang);
-      currentTransform = bodyKeys.custom?.[extreme]?.[effectiveSlot] || fallbackTransform;
-    } else {
-      const axisKeys = getHeadAxisKeys(profile, ang, axis);
-      currentTransform = axisKeys.custom?.[extreme]?.[effectiveSlot] || fallbackTransform;
+      return (
+        (extreme === 'zero'
+          ? bodyKeys.zero?.[slotId as BodySlotId]
+          : bodyKeys[extreme]?.[slotId as BodySlotId]) || NEUTRAL_TRANSFORM
+      );
     }
-  } else if (isBodyAxis) {
-    const bodyKeys = getBodyPoseKeys(profile, ang);
-    currentTransform =
-      (extreme === 'zero'
-        ? bodyKeys.zero?.[effectiveSlot as BodySlotId]
-        : bodyKeys[extreme]?.[effectiveSlot as BodySlotId]) || NEUTRAL_TRANSFORM;
-  } else {
     const axisKeys = getHeadAxisKeys(profile, ang, axis);
-    currentTransform =
+    return (
       (extreme === 'zero'
-        ? axisKeys.zero?.[effectiveSlot as HeadSlotId]
-        : axisKeys[extreme]?.[effectiveSlot as HeadSlotId]) || NEUTRAL_TRANSFORM;
-  }
+        ? axisKeys.zero?.[slotId as HeadSlotId]
+        : axisKeys[extreme]?.[slotId as HeadSlotId]) || NEUTRAL_TRANSFORM
+    );
+  };
+
+  const currentTransform = readTransformForSlot(effectiveSlot);
 
   const meta = getSlotMeta(effectiveSlot, customSlots, ang);
   const hasViewOverrideForSlot = hasViewParentOverride(rigDefinition, ang, effectiveSlot);
@@ -249,7 +293,10 @@ export function PoseInspector({
     hasViewOverrideForSlot ? 'view' : 'global'
   );
   const [armAdvancedOpen, setArmAdvancedOpen] = useState(false);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [confirmResetProfile, setConfirmResetProfile] = useState(false);
   const [localArmEditTarget, setLocalArmEditTarget] = useState<'upper' | 'forearm'>('upper');
+  const layerPngInputRef = useRef<HTMLInputElement | null>(null);
   const activeArmEditTarget = armEditTarget ?? localArmEditTarget;
   const setActiveArmEditTarget = (t: 'upper' | 'forearm') => {
     if (onArmEditTargetChange) onArmEditTargetChange(t);
@@ -260,8 +307,16 @@ export function PoseInspector({
     setHierarchyScope(hasViewOverrideForSlot ? 'view' : 'global');
   }, [effectiveSlot, ang, hasViewOverrideForSlot]);
 
+  useEffect(() => {
+    setConfirmResetProfile(false);
+  }, [ang, selectedSlot]);
+
   const isArmSlot = effectiveSlot === 'armRight' || effectiveSlot === 'armLeft';
   const activeArmSide = effectiveSlot === 'armLeft' ? 'Left' : 'Right';
+  const unifiedPair = activeFrontBackPair || null;
+  const isGenericMultiSelect = Boolean(
+    selectedSlots && selectedSlots.length > 1 && !unifiedPair
+  );
   const activeArmCode =
     isArmSlot && expr
       ? activeArmSide === 'Right'
@@ -278,79 +333,86 @@ export function PoseInspector({
       activeArmSide === 'Right' ? capabilities.armPosesRight : capabilities.armPosesLeft;
     return allList.find((a) => a.id === activeArmCode) || availableArmPosesForView[0] || allList[0];
   }, [isArmSlot, capabilities, activeArmSide, activeArmCode, availableArmPosesForView]);
+  const isEditingForearmSegment = Boolean(
+    isArmSlot && activeArmPoseInfo?.isSplit && activeArmEditTarget === 'forearm'
+  );
 
   const update = (patch: Partial<LayerKeyTransform>) => {
     onUpdateTransform(axis, extreme, effectiveSlot, patch);
   };
 
-  const isBackView = ang === 'back34' || ang === 'back0';
-  const rawQuickButtons: Array<{ slot: HeadSlotId; label: string }> = isBackView
-    ? [
-        { slot: 'backHair', label: 'Pelo Trasero' },
-        { slot: 'frontHair', label: 'Pelo Frontal' },
-        { slot: 'headBase', label: 'Cráneo' },
-      ]
-    : ang === 'profile'
-      ? [
-          { slot: 'nearEye', label: 'Ojo Perfil' },
-          { slot: 'backHair', label: 'Pelo Trasero' },
-          { slot: 'frontHair', label: 'Pelo Frontal' },
-        ]
-      : ang === 'fr'
-        ? [
-            { slot: 'farEye', label: 'Ojo Der' },
-            { slot: 'nearEye', label: 'Ojo Izq' },
-            { slot: 'frontHair', label: 'Pelo Frontal' },
-          ]
-        : [
-            { slot: 'farEye', label: 'Ojo Lejano' },
-            { slot: 'backHair', label: 'Pelo Trasero' },
-            { slot: 'frontHair', label: 'Pelo Frontal' },
-          ];
-
-  const quickButtons = rawQuickButtons.filter(
-    (b) => !capabilities || capabilities.availableHeadSlots.includes(b.slot)
-  );
+  const pairFrontTransform = unifiedPair ? readTransformForSlot(unifiedPair.frontSlot) : null;
+  const pairBackTransform = unifiedPair ? readTransformForSlot(unifiedPair.backSlot) : null;
+  const pairParallaxPx =
+    pairFrontTransform && pairBackTransform
+      ? Math.round((pairBackTransform.dx - pairFrontTransform.dx) * 10) / 10
+      : 0;
 
   return (
     <div className="space-y-4">
-      {/* Axis & Key Extreme Selectors */}
+      {/* Axis, Key Extreme & Global Auto-rig Bar */}
       <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-slate-300">
-            Eje de Pose ({HEAD_ANGLE_LABELS[ang]})
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-slate-300 truncate">
+            {isBodyAxis
+              ? `Giro Corporal (${HEAD_ANGLE_LABELS[ang]})`
+              : `Eje de Cabeza (${HEAD_ANGLE_LABELS[ang]})`}
           </span>
-          <button
-            type="button"
-            onClick={onResetProfileToDefault}
-            className="text-[11px] text-slate-400 hover:text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            Restaurar perfil base
-          </button>
+          {!confirmResetProfile ? (
+            <button
+              type="button"
+              onClick={() => setConfirmResetProfile(true)}
+              className="text-[11px] text-slate-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Restaurar todas las poses clave de todas las vistas al perfil neutro"
+            >
+              Restaurar perfil base
+            </button>
+          ) : (
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmResetProfile(false);
+                  onResetProfileToDefault();
+                }}
+                className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-red-600 hover:bg-red-500 text-white cursor-pointer"
+              >
+                Confirmar
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmResetProfile(false)}
+                className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+              >
+                Cancelar
+              </button>
+            </div>
+          )}
         </div>
 
-        <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
-          {(
-            [
-              ['yaw', 'Giro Yaw'],
-              ['pitch', 'Asentir Pitch'],
-              ['body', 'Cuerpo'],
-            ] as const
-          ).map(([id, lbl]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onAxisChange(id)}
-              className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                axis === id
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-              }`}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
+        {!isBodyAxis && (
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+            {(
+              [
+                ['yaw', 'Giro (Yaw)'],
+                ['pitch', 'Asentir (Pitch)'],
+              ] as const
+            ).map(([id, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onAxisChange(id)}
+                className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  axis === id
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
           <button
@@ -388,215 +450,312 @@ export function PoseInspector({
           </button>
         </div>
 
-        {!isBodyAxis && quickButtons.length > 0 && (
-          <div className="flex items-center justify-between pt-1 gap-2">
-            <span className="text-[11px] text-slate-400 shrink-0">Acceso rápido:</span>
-            <div className="flex items-center gap-1.5 flex-wrap justify-end">
-              {quickButtons.map((b) => (
-                <button
-                  key={b.slot}
-                  type="button"
-                  onClick={() => onSelectSlot(b.slot)}
-                  className={`px-2 py-1 text-[11px] rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                    effectiveSlot === b.slot
-                      ? 'border-blue-500/70 bg-blue-500/15 text-blue-300'
-                      : 'border-slate-700/70 text-slate-300 hover:bg-slate-800'
-                  }`}
-                >
-                  {b.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Selected Slot Header & Cropped Photoshop-style Layer Preview */}
-      <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
-        <div className="flex items-start justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h3 className="text-sm font-semibold text-slate-100 leading-tight">{meta.label}</h3>
-              {isCustomSlot && (
-                <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
-                  Custom
-                </span>
-              )}
-              {currentTransform.editedManually && (
-                <button
-                  type="button"
-                  onClick={() => onToggleEditedManually?.(axis, extreme, effectiveSlot, false)}
-                  title="Editada manualmente: Auto-rig la respeta y no la sobrescribe. Clic para liberar."
-                  className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 cursor-pointer"
-                >
-                  Protegida (manual)
-                </button>
-              )}
-            </div>
-            <p className="text-[11px] text-slate-400 leading-relaxed mt-1">{meta.tip}</p>
-          </div>
+        {/* Global / Scoped Auto-rig Button in the Axis Section */}
+        <div className="flex items-center justify-between gap-2 pt-0.5">
           <button
             type="button"
-            onClick={() => onResetSlot(axis, extreme, effectiveSlot)}
-            title="Restaurar esta capa a valores neutros (0)"
-            className="p-1.5 rounded border border-slate-700/70 text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+            onClick={() => onSuggestFullPose(axis, extreme)}
+            title={
+              isGenericMultiSelect
+                ? 'Aplica Auto-rig a −1 y +1 de esta vista solo en las capas seleccionadas (respeta ediciones manuales)'
+                : isBodyAxis
+                  ? 'Calcula automáticamente −1 y +1 del giro corporal en esta vista (respeta ediciones manuales)'
+                  : 'Calcula automáticamente −1 y +1 de la cabeza en esta vista (respeta ediciones manuales)'
+            }
+            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-100 border border-blue-500/40 transition-colors cursor-pointer whitespace-nowrap"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <span>
+              Auto-rig −1 y +1 ·{' '}
+              {isGenericMultiSelect
+                ? `selección (${selectedSlots?.length})`
+                : isBodyAxis
+                  ? 'todo el cuerpo'
+                  : 'toda la cabeza'}
+            </span>
           </button>
         </div>
-
-        {/* Multi-selection relative edit bar (separate from parent-child hierarchy) */}
-        {selectedSlots && selectedSlots.length > 1 && onApplyRelativeMultiDelta && (
-          <div className="p-2 rounded-md bg-cyan-950/35 border border-cyan-500/35 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium text-cyan-200">
-                Selección múltiple: {selectedSlots.length} capas
-              </span>
-              {onClearMultiSelect && (
-                <button
-                  type="button"
-                  onClick={onClearMultiSelect}
-                  className="text-[10px] text-cyan-300/90 hover:text-cyan-100 cursor-pointer whitespace-nowrap"
-                >
-                  Quitar selección
-                </button>
-              )}
-            </div>
-            <p className="text-[10px] text-slate-400 leading-snug">
-              Aplica ajustes relativos a cada capa usando su propio pivote (independiente de la jerarquía padre–hijo).
-            </p>
-            <div className="grid grid-cols-4 gap-1">
-              <button
-                type="button"
-                onClick={() => onApplyRelativeMultiDelta({ dx: -2 })}
-                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
-                title="Mover -2px en X"
-              >
-                ΔX −2
-              </button>
-              <button
-                type="button"
-                onClick={() => onApplyRelativeMultiDelta({ dx: 2 })}
-                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
-                title="Mover +2px en X"
-              >
-                ΔX +2
-              </button>
-              <button
-                type="button"
-                onClick={() => onApplyRelativeMultiDelta({ dy: -2 })}
-                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
-                title="Mover -2px en Y"
-              >
-                ΔY −2
-              </button>
-              <button
-                type="button"
-                onClick={() => onApplyRelativeMultiDelta({ dy: 2 })}
-                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
-                title="Mover +2px en Y"
-              >
-                ΔY +2
-              </button>
-              <button
-                type="button"
-                onClick={() => onApplyRelativeMultiDelta({ scaleDelta: -0.02 })}
-                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
-                title="Reducir escala 2%"
-              >
-                Esc −2%
-              </button>
-              <button
-                type="button"
-                onClick={() => onApplyRelativeMultiDelta({ scaleDelta: 0.02 })}
-                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
-                title="Aumentar escala 2%"
-              >
-                Esc +2%
-              </button>
-              <button
-                type="button"
-                onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1 })}
-                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
-                title="Rotar -1 grado"
-              >
-                Rot −1°
-              </button>
-              <button
-                type="button"
-                onClick={() => onApplyRelativeMultiDelta({ rotDelta: 1 })}
-                className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
-                title="Rotar +1 grado"
-              >
-                Rot +1°
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <button
-            type="button"
-            onClick={() => onSuggestLayer(axis, extreme, effectiveSlot)}
-            title="Calcula ΔX, ΔY, escala, rotación y pivote según el tamaño real de esta pieza y su profundidad en el cilindro"
-            className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-200 border border-blue-500/40 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Sparkles className="w-3 h-3 text-blue-400" />
-            Sugerir capa (Física 2D)
-          </button>
-
-          {extreme !== 'zero' && (
-            <>
-              <button
-                type="button"
-                onClick={() => onSuggestFullPose(axis, extreme)}
-                title={
-                  selectedSlots && selectedSlots.length > 1
-                    ? 'Aplica Auto-rig solo a las capas seleccionadas (respeta ediciones manuales)'
-                    : 'Calcula todas las capas de esta pose clave usando el radio del cráneo/torso (respeta ediciones manuales)'
-                }
-                className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
-              >
-                Auto-rig {extreme === 'plus1' ? '+1' : '−1'} ·{' '}
-                {selectedSlots && selectedSlots.length > 1
-                  ? `selección (${selectedSlots.length})`
-                  : axis === 'body'
-                    ? 'todo el cuerpo'
-                    : `toda la cabeza (${HEAD_ANGLE_LABELS[ang]})`}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => onMirrorToOpposite(axis, extreme, effectiveSlot)}
-                className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
-                title="Copia esta capa al extremo opuesto invirtiendo X, rotación y borde del pivote"
-              >
-                <Copy className="w-3 h-3 text-slate-400" />
-                Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}
-              </button>
-            </>
-          )}
-        </div>
-
-        {!isBodyAxis && onToggleHairArcRotation && (
-          <label
-            title="Por defecto desactivado para no inclinar el cabello en personajes nuevos. Actívalo solo si quieres rotación de arco en pelo frontal y mechón central."
-            className="flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none pt-0.5"
-          >
-            <input
-              type="checkbox"
-              checked={includeHairArcRotation}
-              onChange={(e) => onToggleHairArcRotation(e.target.checked)}
-              className="rounded border-slate-600 bg-slate-900 text-blue-500 focus:ring-0"
-            />
-            <span>Arco de cabello (rotación opcional en Auto-rig)</span>
-          </label>
-        )}
 
         {autoRigNotice && (
           <div className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1.5 leading-snug">
             {autoRigNotice}
           </div>
+        )}
+      </div>
+
+      {/* Selected Slot / Group Header */}
+      <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+        {isGenericMultiSelect ? (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-cyan-200 leading-tight">
+                Selección múltiple ({selectedSlots?.length} capas)
+              </h3>
+              {onClearMultiSelect && (
+                <button
+                  type="button"
+                  onClick={onClearMultiSelect}
+                  className="text-[11px] text-cyan-300/90 hover:text-cyan-100 cursor-pointer whitespace-nowrap"
+                >
+                  Editar solo 1 capa
+                </button>
+              )}
+            </div>
+
+            {/* Interactive chip selector to jump directly to a single component */}
+            <div className="flex flex-wrap gap-1">
+              {selectedSlots?.map((slotId) => {
+                const chipLabel = getSlotMeta(slotId, customSlots, ang).label.split(' (')[0];
+                return (
+                  <button
+                    key={slotId}
+                    type="button"
+                    onClick={() => onSelectSlot(slotId)}
+                    title={`Clic para calibrar únicamente «${chipLabel}»`}
+                    className="px-2 py-0.5 text-[10px] rounded border border-slate-700/80 bg-[#0F172A] hover:border-blue-500/60 hover:bg-blue-600/15 text-slate-300 hover:text-blue-200 cursor-pointer transition-colors"
+                  >
+                    {chipLabel}
+                  </button>
+                );
+              })}
+            </div>
+
+            {onApplyRelativeMultiDelta && (
+              <div className="p-2 rounded-md bg-cyan-950/35 border border-cyan-500/35 space-y-2">
+                <p className="text-[10px] text-slate-300 leading-snug">
+                  Ajuste relativo conjunto en {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} (cada capa usa su propio pivote):
+                </p>
+                <div className="grid grid-cols-4 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onApplyRelativeMultiDelta({ dx: -2 })}
+                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                  >
+                    ΔX −2
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApplyRelativeMultiDelta({ dx: 2 })}
+                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                  >
+                    ΔX +2
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApplyRelativeMultiDelta({ dy: -2 })}
+                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                  >
+                    ΔY −2
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApplyRelativeMultiDelta({ dy: 2 })}
+                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                  >
+                    ΔY +2
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApplyRelativeMultiDelta({ scaleDelta: -0.02 })}
+                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                  >
+                    Esc −2%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApplyRelativeMultiDelta({ scaleDelta: 0.02 })}
+                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                  >
+                    Esc +2%
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1 })}
+                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                  >
+                    Rot −1°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApplyRelativeMultiDelta({ rotDelta: 1 })}
+                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                  >
+                    Rot +1°
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-sm font-semibold text-slate-100 leading-tight">
+                    {unifiedPair
+                      ? `${unifiedPair.label} (${
+                          unifiedPair.middleSlots.length > 0
+                            ? 'Frente + Medio + Trasero'
+                            : 'Frente + Trasero'
+                        })`
+                      : meta.label}
+                  </h3>
+                  {unifiedPair && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
+                      {unifiedPair.middleSlots.length > 0
+                        ? 'Frente + Medio + Trasero'
+                        : 'Frente + Trasero'}
+                    </span>
+                  )}
+                  {isCustomSlot && (
+                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                      Custom
+                    </span>
+                  )}
+                  {currentTransform.editedManually && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleEditedManually?.(axis, extreme, effectiveSlot, false)}
+                      title="Editada manualmente: Auto-rig la respeta y no la sobrescribe. Clic para liberar."
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 cursor-pointer"
+                    >
+                      Protegida (manual)
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed mt-1">
+                  {unifiedPair
+                    ? unifiedPair.shareHorizontalScale
+                      ? 'Frente y borde trasero comparten padre y compresión horizontal, con ajuste de paralaje relativo.'
+                      : 'Frontal y Trasero se mueven juntos manteniendo el paralaje y conservando el encogimiento horizontal independiente del trasero.'
+                    : meta.tip}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onResetSlot(axis, extreme, effectiveSlot)}
+                title="Restaurar esta capa a valores neutros (0)"
+                className="p-1.5 rounded border border-slate-700/70 text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {unifiedPair && (
+              <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-cyan-500/30 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-cyan-200">
+                    Dinámica Frente ↔ Trasero
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => onSelectSlot(unifiedPair.frontSlot)}
+                      className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      title="Calibrar únicamente la capa Frontal"
+                    >
+                      Solo Frontal
+                    </button>
+                    {unifiedPair.middleSlots.map((ms) => (
+                      <button
+                        key={ms}
+                        type="button"
+                        onClick={() => onSelectSlot(ms)}
+                        className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      >
+                        {getSlotMeta(ms, customSlots, ang).label.split(' (')[0]}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => onSelectSlot(unifiedPair.backSlot)}
+                      className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      title="Calibrar únicamente la capa Trasera"
+                    >
+                      Solo Trasero
+                    </button>
+                  </div>
+                </div>
+
+                {pairFrontTransform && pairBackTransform && (
+                  <>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-300">
+                          Paralaje frente ↔ trasero ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono tabular-nums text-cyan-300">
+                            {pairParallaxPx > 0 ? `+${pairParallaxPx}` : pairParallaxPx}px
+                          </span>
+                          {Math.abs(pairParallaxPx) > 0.1 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateTransform(axis, extreme, unifiedPair.backSlot, {
+                                  dx: Math.round(pairFrontTransform.dx * 100) / 100,
+                                })
+                              }
+                              className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                            >
+                              0px
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={-35}
+                        max={35}
+                        step={0.5}
+                        value={pairParallaxPx}
+                        onChange={(e) => {
+                          const offset = parseFloat(e.target.value);
+                          onUpdateTransform(axis, extreme, unifiedPair.backSlot, {
+                            dx: Math.round((pairFrontTransform.dx + offset) * 100) / 100,
+                          });
+                        }}
+                        className="studio-slider"
+                      />
+                    </div>
+
+                    {!unifiedPair.shareHorizontalScale && (
+                      <div className="pt-1.5 border-t border-slate-800/80 space-y-2">
+                        <SliderRow
+                          label="Compresión horizontal Trasero (W%)"
+                          value={pairBackTransform.scaleX}
+                          min={0.4}
+                          max={1.4}
+                          step={0.005}
+                          unit="%"
+                          displayValue={(pairBackTransform.scaleX * 100).toFixed(1)}
+                          onChange={(scaleX) =>
+                            onUpdateTransform(axis, extreme, unifiedPair.backSlot, { scaleX })
+                          }
+                        />
+                        <p className="text-[10px] text-slate-400 leading-snug">
+                          El ancho del trasero se conserva independiente para que encoga hacia dentro al girar sin aplastar el frontal.
+                        </p>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {extreme !== 'zero' && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => onMirrorToOpposite(axis, extreme, effectiveSlot)}
+                  className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
+                  title="Copia esta capa al extremo opuesto invirtiendo X, rotación y borde del pivote"
+                >
+                  <Copy className="w-3 h-3 text-slate-400" />
+                  Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -623,18 +782,6 @@ export function PoseInspector({
                 label: activeArmPoseInfo?.label,
               }
             );
-            const upperOptions = (
-              (activeArmSide === 'Right'
-                ? capabilities?.availableUpperArmsRight
-                : capabilities?.availableUpperArmsLeft) || []
-            ).filter((u) => u.pass === pass);
-            const allUpperFallback = (
-              (activeArmSide === 'Right'
-                ? capabilities?.availableUpperArmsRight
-                : capabilities?.availableUpperArmsLeft) || []
-            );
-            const usableUpperOptions =
-              upperOptions.length > 0 ? upperOptions : allUpperFallback;
 
             const updatePoseLink = (patch: Partial<ArmForearmLinkRule> | null) => {
               const cfg = rigDefinition?.armRigConfig || {};
@@ -694,13 +841,18 @@ export function PoseInspector({
                         Solo {HEAD_ANGLE_LABELS[ang]}
                       </span>
                     </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5">
-                      Carpeta PSD:{' '}
-                      <span className="text-slate-200 font-medium">
-                        {pass === 'Behind'
-                          ? 'Detrás del torso (Under)'
-                          : 'Delante del torso (Over)'}
+                    <div className="text-[10px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span>
+                        {pass === 'Behind' ? 'Detrás (Under)' : 'Delante (Over)'}
                       </span>
+                      {activeArmPoseInfo && (
+                        <>
+                          <span className="text-slate-600">·</span>
+                          <span className="text-cyan-200/90 font-medium truncate">
+                            {formatArmPoseLabelClean(activeArmPoseInfo)}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
                   {(linkRule.hasPoseOverride || linkRule.hasViewOverride) && (
@@ -717,30 +869,9 @@ export function PoseInspector({
                   )}
                 </div>
 
-                {/* Quick selector for the active arm pose / Forearm right in Studio */}
-                {availableArmPosesForView.length > 0 && onChangeArmPose && (
-                  <label className="block space-y-1">
-                    <span className="text-[10px] text-slate-400 block">
-                      Pose / Antebrazo editando ({HEAD_ANGLE_LABELS[ang]})
-                    </span>
-                    <select
-                      value={poseId}
-                      onChange={(e) => onChangeArmPose(activeArmSide, e.target.value)}
-                      className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
-                    >
-                      {availableArmPosesForView.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.pass === 'Behind' ? 'Detrás' : 'Delante'} ·{' '}
-                          {formatArmPoseLabelClean(p)}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-
                 {activeArmPoseInfo?.isSplit ? (
                   <>
-                    {/* Segmented toggle: Upper-Arm (Padre) vs Forearm (Hijo) */}
+                    {/* Segmented toggle: Brazo superior (Padre) vs Antebrazo (Hijo) */}
                     <div className="space-y-1 pt-0.5">
                       <span className="text-[10px] text-slate-400 block">
                         Segmento a posicionar ({HEAD_ANGLE_LABELS[ang]})
@@ -755,7 +886,7 @@ export function PoseInspector({
                               : 'text-slate-400 hover:text-slate-200'
                           }`}
                         >
-                          Upper-Arm (Padre)
+                          Brazo superior (Padre)
                         </button>
                         <button
                           type="button"
@@ -766,104 +897,110 @@ export function PoseInspector({
                               : 'text-slate-400 hover:text-slate-200'
                           }`}
                         >
-                          Forearm (Hijo)
+                          Antebrazo (Hijo)
                         </button>
                       </div>
                     </div>
 
-                    {/* 1:1 Upper-Arm Binding (guardado UNA VEZ por pose) */}
-                    <label className="block space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] text-slate-400">
-                          Brazo Superior (Upper-Arm)
-                        </span>
-                        <span className="text-[9px] font-mono text-slate-500">
-                          Guardado por pose
-                        </span>
-                      </div>
-                      <select
-                        value={linkRule.upperArmPath || 'none'}
-                        onChange={(e) => updatePoseLink({ upperArmPath: e.target.value })}
-                        className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
-                      >
-                        <option value="none">Ninguno (solo antebrazo)</option>
-                        {usableUpperOptions.map((u) => (
-                          <option key={u.path} value={u.path}>
-                            {u.key} ({u.pass === 'Behind' ? 'Under' : 'Over'})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    {/* Plain-language Elbow Order (guardado UNA VEZ por pose) */}
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] text-slate-400">
-                          En el codo, ¿qué se ve encima?
-                        </span>
-                        <span className="text-[9px] font-mono text-slate-500">
-                          Sugerido:{' '}
-                          {linkRule.suggestedElbowOrder === 'upper_over_forearm'
-                            ? 'Brazo sup.'
-                            : 'Antebrazo'}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
-                        <button
-                          type="button"
-                          onClick={() => updatePoseLink({ elbowOrder: 'forearm_over_upper' })}
-                          className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                            linkRule.elbowOrder === 'forearm_over_upper'
-                              ? 'bg-blue-600/85 text-white'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          Antebrazo encima
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => updatePoseLink({ elbowOrder: 'upper_over_forearm' })}
-                          className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                            linkRule.elbowOrder === 'upper_over_forearm'
-                              ? 'bg-blue-600/85 text-white'
-                              : 'text-slate-400 hover:text-slate-200'
-                          }`}
-                        >
-                          Brazo sup. encima
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Exact Child Transform Editor when Forearm (Hijo) is selected */}
-                    {activeArmEditTarget === 'forearm' && (
-                      <div className="pt-2 border-t border-cyan-500/25 space-y-2.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-cyan-200">
-                            Posición exacta de Forearm ({HEAD_ANGLE_LABELS[ang]})
-                          </span>
+                    {/* Forearm-only vs Upper-Arm-only controls */}
+                    {activeArmEditTarget === 'upper' ? (
+                      <div className="space-y-2">
+                        <p className="text-[10px] text-slate-400 leading-relaxed">
+                          Calibrando el <strong className="text-slate-200">brazo superior</strong>{' '}
+                          (pivote de transformación, giro del cuerpo, anclaje al torso y uso en Escenas).
+                          Para el codo y antebrazo, cambia a <strong className="text-cyan-200">Antebrazo (Hijo)</strong>.
+                        </p>
+                        {onOpenAddArmCombo && linkRule.upperArmPath && linkRule.upperArmPath !== 'none' && (
                           <button
                             type="button"
-                            onClick={() =>
-                              updateViewFineTransform({
-                                offsetX: 0,
-                                offsetY: 0,
-                                rotDeg: 0,
-                                scaleX: 1,
-                                scaleY: 1,
-                              })
-                            }
-                            className="text-[10px] text-amber-300/90 hover:text-amber-200 cursor-pointer whitespace-nowrap"
+                            onClick={() => {
+                              const upperPath = linkRule.upperArmPath;
+                              if (!upperPath || upperPath === 'none') return;
+                              const upperName = upperPath.split('/').pop() || 'Brazo';
+                              onOpenAddArmCombo({
+                                side: activeArmSide,
+                                pass,
+                                upperArmPath: upperPath,
+                                upperAngleLabel: `${upperName} (${pass === 'Behind' ? 'Under' : 'Over'})`,
+                              });
+                            }}
+                            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded border border-dashed border-blue-500/45 bg-blue-600/10 hover:bg-blue-600/20 text-blue-200 transition-colors cursor-pointer"
                           >
-                            Restaurar Forearm
+                            <Plus className="w-3.5 h-3.5 shrink-0" />
+                            <span>Combinar con otro Antebrazo (PSD o PNG)</span>
                           </button>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        {/* Reglas generales de esta pose de Antebrazo (todas las vistas) */}
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] text-slate-400">
+                              En el codo, ¿qué se ve encima? (todas las vistas)
+                            </span>
+                            <span className="text-[9px] font-mono text-slate-500">
+                              Sugerido:{' '}
+                              {linkRule.suggestedElbowOrder === 'upper_over_forearm'
+                                ? 'Brazo sup.'
+                                : 'Antebrazo'}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                            <button
+                              type="button"
+                              onClick={() => updatePoseLink({ elbowOrder: 'forearm_over_upper' })}
+                              className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                                linkRule.elbowOrder === 'forearm_over_upper'
+                                  ? 'bg-blue-600/85 text-white'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              Antebrazo encima
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updatePoseLink({ elbowOrder: 'upper_over_forearm' })}
+                              className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                                linkRule.elbowOrder === 'upper_over_forearm'
+                                  ? 'bg-blue-600/85 text-white'
+                                  : 'text-slate-400 hover:text-slate-200'
+                              }`}
+                            >
+                              Brazo superior encima
+                            </button>
+                          </div>
                         </div>
-                        <p className="text-[10px] text-slate-400 leading-relaxed">
-                          El antebrazo hereda las transformaciones del Upper-Arm. Estos ajustes finos
-                          solo afectan a esta pose en {HEAD_ANGLE_LABELS[ang]}.
-                        </p>
+
+                        {/* Exact Child Transform Editor for Forearm in current view */}
+                        <div className="pt-2 border-t border-cyan-500/25 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-cyan-200">
+                              Posición exacta de Antebrazo ({HEAD_ANGLE_LABELS[ang]})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateViewFineTransform({
+                                  offsetX: 0,
+                                  offsetY: 0,
+                                  rotDeg: 0,
+                                  scaleX: 1,
+                                  scaleY: 1,
+                                })
+                              }
+                              className="text-[10px] text-amber-300/90 hover:text-amber-200 cursor-pointer whitespace-nowrap"
+                            >
+                              Restaurar Antebrazo
+                            </button>
+                          </div>
+                          <p className="text-[10px] text-slate-400 leading-relaxed">
+                            El antebrazo hereda el movimiento del Brazo superior. Estos ajustes finos
+                            solo afectan a esta pose en {HEAD_ANGLE_LABELS[ang]}.
+                          </p>
 
                         <SliderRow
-                          label="Desplazamiento Forearm ΔX"
+                          label="Desplazamiento Antebrazo ΔX"
                           value={linkRule.offsetX}
                           min={-200}
                           max={200}
@@ -872,7 +1009,7 @@ export function PoseInspector({
                           onChange={(offsetX) => updateViewFineTransform({ offsetX })}
                         />
                         <SliderRow
-                          label="Desplazamiento Forearm ΔY"
+                          label="Desplazamiento Antebrazo ΔY"
                           value={linkRule.offsetY}
                           min={-200}
                           max={200}
@@ -881,7 +1018,7 @@ export function PoseInspector({
                           onChange={(offsetY) => updateViewFineTransform({ offsetY })}
                         />
                         <SliderRow
-                          label="Rotación Forearm"
+                          label="Rotación Antebrazo"
                           value={linkRule.rotDeg}
                           min={-180}
                           max={180}
@@ -890,7 +1027,7 @@ export function PoseInspector({
                           onChange={(rotDeg) => updateViewFineTransform({ rotDeg })}
                         />
                         <SliderRow
-                          label="Escala Horizontal Forearm"
+                          label="Escala Horizontal Antebrazo"
                           value={linkRule.scaleX}
                           min={0.5}
                           max={1.5}
@@ -900,7 +1037,7 @@ export function PoseInspector({
                           onChange={(scaleX) => updateViewFineTransform({ scaleX })}
                         />
                         <SliderRow
-                          label="Escala Vertical Forearm"
+                          label="Escala Vertical Antebrazo"
                           value={linkRule.scaleY}
                           min={0.5}
                           max={1.5}
@@ -910,71 +1047,100 @@ export function PoseInspector({
                           onChange={(scaleY) => updateViewFineTransform({ scaleY })}
                         />
 
-                        <div className="grid grid-cols-2 gap-2 pt-1">
-                          <label className="space-y-1">
-                            <span className="text-[10px] text-slate-400 block">
-                              Pivote Codo X%
-                            </span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              step={2}
-                              value={Math.round((linkRule.elbowPivotNorm?.x ?? 0.5) * 100)}
-                              onChange={(e) =>
-                                updateViewFineTransform({
-                                  elbowPivotNorm: {
-                                    x: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
-                                    y: linkRule.elbowPivotNorm?.y ?? 0.12,
-                                  },
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span className="text-[10px] text-slate-400 block">
-                              Pivote Codo Y%
-                            </span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={100}
-                              step={2}
-                              value={Math.round((linkRule.elbowPivotNorm?.y ?? 0.12) * 100)}
-                              onChange={(e) =>
-                                updateViewFineTransform({
-                                  elbowPivotNorm: {
-                                    x: linkRule.elbowPivotNorm?.x ?? 0.5,
-                                    y: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
-                                  },
-                                })
-                              }
-                              className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
-                            />
-                          </label>
+                        {(() => {
+                          const viewPfx =
+                            ang === 'fr'
+                              ? 'Frt'
+                              : ang === 'profile'
+                                ? 'Prof'
+                                : ang === 'back34'
+                                  ? 'Back34'
+                                  : ang === 'back0'
+                                    ? 'Back0'
+                                    : 'Aren';
+                          const upPath = linkRule.upperArmPath || activeArmPoseInfo?.upperArmPath;
+                          const upperAsset =
+                            upPath && upPath !== 'none'
+                              ? bundle?.nodes[`${viewPfx}/${upPath}`] || bundle?.nodes[upPath]
+                              : undefined;
+                          const foreAsset = activeArmPoseInfo?.forearmPath
+                            ? bundle?.nodes[`${viewPfx}/${activeArmPoseInfo.forearmPath}`] ||
+                              bundle?.nodes[activeArmPoseInfo.forearmPath]
+                            : undefined;
+                          const smartElbow = computeSmartDefaultElbowPivotNorm(
+                            upperAsset,
+                            foreAsset,
+                            poseId,
+                            activeArmPoseInfo?.forearmPath
+                          );
+                          const effectiveElbow = linkRule.elbowPivotNorm || smartElbow;
+                          return (
+                            <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] text-slate-300">
+                                  Pivote de giro del codo
+                                </span>
+                                <span className="text-[10px] font-mono tabular-nums text-cyan-300">
+                                  {Math.round(effectiveElbow.x * 100)}%,{' '}
+                                  {Math.round(effectiveElbow.y * 100)}%
+                                  {linkRule.elbowPivotNorm ? '' : ' (auto)'}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {onTogglePickingElbowPivot && (
+                                  <button
+                                    type="button"
+                                    onClick={onTogglePickingElbowPivot}
+                                    className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                                      pickingElbowPivot
+                                        ? 'bg-cyan-600 text-white border-cyan-400'
+                                        : 'bg-[#141C2B] hover:bg-slate-800 text-cyan-200 border-cyan-500/40'
+                                    }`}
+                                  >
+                                    <Crosshair className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      {pickingElbowPivot
+                                        ? 'Haz clic o arrastra en el codo… (Listo)'
+                                        : 'Colocar codo en el lienzo'}
+                                    </span>
+                                  </button>
+                                )}
+                                {linkRule.elbowPivotNorm && (
+                                  <button
+                                    type="button"
+                                    onClick={() => updateViewFineTransform({ elbowPivotNorm: undefined })}
+                                    title="Volver al pivote de codo automático"
+                                    className="px-2 py-1.5 text-[10px] rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-300 cursor-pointer shrink-0"
+                                  >
+                                    Auto
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
                         </div>
-                      </div>
+                      </>
                     )}
 
-                    {/* Collapsible Fine-Tuning */}
-                    <div className="pt-1 border-t border-slate-800/80">
-                      <button
-                        type="button"
-                        onClick={() => setArmAdvancedOpen((v) => !v)}
-                        className="w-full flex items-center justify-between text-[10px] text-slate-400 hover:text-slate-200 py-0.5 cursor-pointer"
-                      >
-                        <span>Ajuste fino (límites de codo y pivote)</span>
-                        {armAdvancedOpen ? (
-                          <ChevronDown className="w-3 h-3" />
-                        ) : (
-                          <ChevronRight className="w-3 h-3" />
-                        )}
-                      </button>
+                    {/* Collapsible Elbow Limits: only when editing Forearm (todas las vistas) */}
+                    {activeArmEditTarget === 'forearm' && (
+                      <div className="pt-1 border-t border-slate-800/80">
+                        <button
+                          type="button"
+                          onClick={() => setArmAdvancedOpen((v) => !v)}
+                          className="w-full flex items-center justify-between text-[10px] text-slate-400 hover:text-slate-200 py-0.5 cursor-pointer"
+                        >
+                          <span>Límites de rotación del codo (todas las vistas)</span>
+                          {armAdvancedOpen ? (
+                            <ChevronDown className="w-3 h-3" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3" />
+                          )}
+                        </button>
 
-                      {armAdvancedOpen && (
-                        <div className="mt-2 space-y-2">
-                          <div className="grid grid-cols-2 gap-2">
+                        {armAdvancedOpen && (
+                          <div className="mt-2 grid grid-cols-2 gap-2">
                             <label className="space-y-1">
                               <span className="text-[10px] text-slate-400 block">Codo Mín (°)</span>
                               <input
@@ -1008,54 +1174,9 @@ export function PoseInspector({
                               />
                             </label>
                           </div>
-
-                          <div className="grid grid-cols-2 gap-2">
-                            <label className="space-y-1">
-                              <span className="text-[10px] text-slate-400 block">
-                                Pivote Codo X%
-                              </span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={100}
-                                step={2}
-                                value={Math.round((linkRule.elbowPivotNorm?.x ?? 0.5) * 100)}
-                                onChange={(e) =>
-                                  updateViewFineTransform({
-                                    elbowPivotNorm: {
-                                      x: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
-                                      y: linkRule.elbowPivotNorm?.y ?? 0.12,
-                                    },
-                                  })
-                                }
-                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
-                              />
-                            </label>
-                            <label className="space-y-1">
-                              <span className="text-[10px] text-slate-400 block">
-                                Pivote Codo Y%
-                              </span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={100}
-                                step={2}
-                                value={Math.round((linkRule.elbowPivotNorm?.y ?? 0.12) * 100)}
-                                onChange={(e) =>
-                                  updateViewFineTransform({
-                                    elbowPivotNorm: {
-                                      x: linkRule.elbowPivotNorm?.x ?? 0.5,
-                                      y: Math.max(0, Math.min(1, Number(e.target.value) / 100)),
-                                    },
-                                  })
-                                }
-                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
-                              />
-                            </label>
-                          </div>
-                        </div>
-                      )}
-                    </div>
+                        )}
+                      </div>
+                    )}
                   </>
                 ) : (
                   <p className="text-[10px] text-slate-400 leading-relaxed">
@@ -1063,14 +1184,354 @@ export function PoseInspector({
                     por su carpeta PSD ({pass === 'Behind' ? 'Under' : 'Over'}).
                   </p>
                 )}
+
+                {/* Strict segment-separated live controls:
+                    - Forearm segment: Prueba de ángulo de codo (vista previa) + Mano PSD (split)
+                    - Whole arm / Upper-Arm: Uso en Escenas + Mano PSD (solo 1 pieza) */}
+                {expr && onChangeExpr && (!selectedSlots || selectedSlots.length <= 1) && (() => {
+                  const isRightArm = activeArmSide === 'Right';
+                  const hasSplit = isRightArm
+                    ? capabilities?.hasSplitArmsRight
+                    : capabilities?.hasSplitArmsLeft;
+                  const hands = (isRightArm ? capabilities?.handsRight : capabilities?.handsLeft) || [];
+                  const handValue = isRightArm ? expr.handR : expr.handL;
+                  const forearmRot = isRightArm ? expr.forearmRotR ?? 0 : expr.forearmRotL ?? 0;
+                  const isBackView = ang === 'back34' || ang === 'back0';
+                  const armEffectiveRule = resolveArmEffectiveRule(
+                    rigDefinition,
+                    ang,
+                    poseId,
+                    activeArmPoseInfo?.forearmPath,
+                    pass,
+                    isBackView,
+                    false,
+                    activeArmPoseInfo?.upperArmPath,
+                    activeArmSide,
+                    activeArmPoseInfo?.label
+                  );
+                  const intentOverride =
+                    rigDefinition?.armPoseIntents?.[getArmPoseRuleKey(activeArmSide, poseId)];
+                  const currentIntent =
+                    intentOverride?.intent ??
+                    (activeArmPoseInfo ? detectArmPoseIntent(activeArmPoseInfo) : undefined);
+
+                  const showElbowTest = Boolean(hasSplit && isEditingForearmSegment);
+                  const showHandSelect =
+                    hands.length > 0 &&
+                    (activeArmPoseInfo?.isSplit ? isEditingForearmSegment : true);
+                  const showSceneIntent = Boolean(
+                    onUpdateArmIntent && activeArmPoseInfo && !isEditingForearmSegment
+                  );
+
+                  if (!showElbowTest && !showHandSelect && !showSceneIntent) return null;
+
+                  return (
+                    <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                      {showElbowTest && (
+                        <label className="block space-y-1">
+                          <div className="flex justify-between text-[10px]">
+                            <span className="text-slate-300">
+                              Prueba de ángulo de codo <span className="text-slate-500">(vista previa)</span>
+                            </span>
+                            <span className="font-mono tabular-nums text-blue-300">
+                              {forearmRot}°
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={armEffectiveRule.forearmRotMinDeg ?? -90}
+                            max={armEffectiveRule.forearmRotMaxDeg ?? 90}
+                            step={1}
+                            value={forearmRot}
+                            onChange={(e) => {
+                              const splitId =
+                                (capabilities &&
+                                  resolveSplitArmPoseId(
+                                    capabilities,
+                                    activeArmSide,
+                                    poseId,
+                                    pass
+                                  )) ||
+                                poseId;
+                              const val = parseFloat(e.target.value);
+                              onChangeExpr(
+                                isRightArm
+                                  ? { armR: splitId as ArmPoseCode, forearmRotR: val }
+                                  : { armL: splitId as ArmPoseCode, forearmRotL: val }
+                              );
+                            }}
+                            className="studio-slider"
+                          />
+                        </label>
+                      )}
+
+                      {showHandSelect && (
+                        <label className="block space-y-1">
+                          <span className="text-[10px] text-slate-400 block">
+                            Mano {isRightArm ? 'Derecha' : 'Izquierda'} (PSD)
+                          </span>
+                          <select
+                            value={
+                              capabilities && isSplitArmPose(capabilities, activeArmSide, poseId)
+                                ? handValue || hands[0]
+                                : handValue || ''
+                            }
+                            onChange={(e) =>
+                              onChangeExpr(
+                                isRightArm
+                                  ? { handR: e.target.value || undefined }
+                                  : { handL: e.target.value || undefined }
+                              )
+                            }
+                            className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                          >
+                            {capabilities && !isSplitArmPose(capabilities, activeArmSide, poseId) && (
+                              <option value="">Integrada en dibujo de brazo</option>
+                            )}
+                            {hands.map((h) => (
+                              <option key={h} value={h}>
+                                {h}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+
+                      {showSceneIntent && activeArmPoseInfo && onUpdateArmIntent && (
+                        <div className="space-y-1">
+                          <div className="flex items-center gap-1.5 text-[10px]">
+                            <span className="text-slate-400 shrink-0">Uso en Escenas:</span>
+                            <select
+                              value={currentIntent || ''}
+                              onChange={(e) => {
+                                const nextIntent = (e.target.value || undefined) as
+                                  | StandardArmIntent
+                                  | undefined;
+                                onUpdateArmIntent(
+                                  activeArmSide,
+                                  activeArmPoseInfo.id,
+                                  nextIntent,
+                                  intentOverride?.label
+                                );
+                              }}
+                              className="px-1.5 py-0.5 text-[10px] bg-[#141C2B] border border-slate-700 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                            >
+                              <option value="">Sin etiqueta</option>
+                              {STANDARD_ARM_INTENTS.map((i) => (
+                                <option key={i} value={i}>
+                                  {ARM_INTENT_LABELS[i]}
+                                </option>
+                              ))}
+                            </select>
+                            {currentIntent && (
+                              <input
+                                type="text"
+                                value={intentOverride?.label ?? ''}
+                                placeholder={ARM_INTENT_LABELS[currentIntent]}
+                                onChange={(e) =>
+                                  onUpdateArmIntent(
+                                    activeArmSide,
+                                    activeArmPoseInfo.id,
+                                    currentIntent,
+                                    e.target.value
+                                  )
+                                }
+                                title="Etiqueta editable para esta intención en este personaje"
+                                className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-[#141C2B] border border-slate-700 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </>
             );
           })()}
         </div>
       )}
 
-      {/* Configurable Parent-Child Hierarchy */}
-      {onUpdateParentRule && (
+      {/* Contextual Rig Config Options (only persistent rig rules + link to Posturas y Física) */}
+      {expr && onChangeExpr && (() => {
+        const activeList =
+          selectedSlots && selectedSlots.length > 0 ? selectedSlots : [effectiveSlot];
+        const isGroupEdit = activeList.length > 1 && !unifiedPair;
+        const showTorsoOpts = activeList.some((s) => s === 'torso' || s === 'torsoShadow');
+        const showNeckOpts = activeList.some((s) => s === 'neck' || s === 'neckShadow');
+        const hasBothShirtCollars = Boolean(
+          capabilities?.availableBodySlots.includes('neckBody') &&
+            capabilities?.availableBodySlots.includes('shirtBack')
+        );
+        const showGroupShirtParallax =
+          isGroupEdit &&
+          hasBothShirtCollars &&
+          activeList.some((s) => s === 'neckBody' || s === 'shirtBack');
+        const showLegsOpts = activeList.includes('legs');
+        const showHairOpts = activeList.some(
+          (s) =>
+            s === 'frontHair' ||
+            s === 'backHair' ||
+            s === 'middleLock' ||
+            s === 'sideHairRight' ||
+            s === 'sideHairLeft'
+        );
+        const showCloakOpts = Boolean(capabilities?.hasCloak) && activeList.includes('cloak');
+
+        const hasPhysicsShortcut = Boolean(
+          onJumpToPhysicsTab && (showTorsoOpts || showNeckOpts || showHairOpts || showCloakOpts)
+        );
+
+        if (!showNeckOpts && !showGroupShirtParallax && !showLegsOpts && !hasPhysicsShortcut) {
+          return null;
+        }
+
+        const bodyKeysForCollar = getBodyPoseKeys(profile, ang);
+        const collarFrontT =
+          (extreme === 'zero'
+            ? bodyKeysForCollar.zero?.neckBody
+            : bodyKeysForCollar[extreme]?.neckBody) || NEUTRAL_TRANSFORM;
+        const collarBackT =
+          (extreme === 'zero'
+            ? bodyKeysForCollar.zero?.shirtBack
+            : bodyKeysForCollar[extreme]?.shirtBack) || NEUTRAL_TRANSFORM;
+        const collarParallaxPx = Math.round((collarBackT.dx - collarFrontT.dx) * 10) / 10;
+
+        return (
+          <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-200">
+                {isGroupEdit
+                  ? 'Ajustes generales del grupo'
+                  : showLegsOpts
+                    ? 'Opciones de Piernas'
+                    : showNeckOpts
+                      ? 'Opciones de Cuello'
+                      : 'Pruebas y física en vivo'}
+              </span>
+              {isGroupEdit && (
+                <span className="text-[10px] text-slate-400">Edición conjunta</span>
+              )}
+            </div>
+
+            {showNeckOpts && (
+              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={expr.shadowFollow}
+                  onChange={(e) => onChangeExpr({ shadowFollow: e.target.checked })}
+                  className="rounded border-slate-700 bg-[#141C2B] text-blue-500"
+                />
+                Sombra del cuello sigue a la cabeza
+              </label>
+            )}
+
+            {showGroupShirtParallax && (
+              <div className="space-y-2 pt-1 border-t border-slate-800/70 first:pt-0 first:border-t-0">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-300">
+                    Paralaje cuello de camisa ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono tabular-nums text-cyan-300">
+                      {collarParallaxPx > 0 ? `+${collarParallaxPx}` : collarParallaxPx}px
+                    </span>
+                    {Math.abs(collarParallaxPx) > 0.1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateTransform('body', extreme, 'shirtBack', {
+                            dx: Math.round(collarFrontT.dx * 100) / 100,
+                          })
+                        }
+                        className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                      >
+                        0px
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={-25}
+                  max={25}
+                  step={0.5}
+                  value={collarParallaxPx}
+                  onChange={(e) => {
+                    const offset = parseFloat(e.target.value);
+                    onUpdateTransform('body', extreme, 'shirtBack', {
+                      dx: Math.round((collarFrontT.dx + offset) * 100) / 100,
+                    });
+                  }}
+                  className="studio-slider"
+                />
+              </div>
+            )}
+
+            {showLegsOpts && (
+              <div className="space-y-1.5 pt-1 border-t border-slate-800/70 first:pt-0 first:border-t-0">
+                <span className="text-[11px] text-slate-300 block">Vista de Piernas</span>
+                <div className="flex flex-wrap gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+                  {(
+                    [
+                      { id: 'auto' as const, lbl: 'Auto', show: true },
+                      { id: 'front' as const, lbl: 'Frontal 0', show: true },
+                      { id: 'q3' as const, lbl: '3/4', show: true },
+                      { id: 'side' as const, lbl: 'Perfil 90°', show: Boolean(capabilities?.hasLegsSide) },
+                      {
+                        id: 'back34' as const,
+                        lbl: 'Esp. 3/4',
+                        show: Boolean(
+                          bundle?.nodes['Body/Legs-Back-3Q'] ||
+                            bundle?.nodes['Back34/Body/Legs-Back-3Q']
+                        ),
+                      },
+                      {
+                        id: 'back0' as const,
+                        lbl: 'Esp. 0',
+                        show: Boolean(
+                          bundle?.nodes['Body/Legs-Back-0'] ||
+                            bundle?.nodes['Back0/Body/Legs-Back-0']
+                        ),
+                      },
+                    ] as const
+                  )
+                    .filter((o) => o.show)
+                    .map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onChangeExpr({ legsMode: opt.id })}
+                        className={`flex-1 min-w-[54px] py-1 px-1.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          expr.legsMode === opt.id ||
+                          (opt.id === 'q3' && expr.legsMode === 'side' && !capabilities?.hasLegsSide)
+                            ? 'bg-blue-600 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.lbl}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            {hasPhysicsShortcut && onJumpToPhysicsTab && (
+              <button
+                type="button"
+                onClick={onJumpToPhysicsTab}
+                className="w-full py-1.5 px-2.5 text-[11px] font-medium rounded border border-slate-700/80 bg-[#141C2B] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer text-left flex items-center justify-between"
+              >
+                <span>Probar física, sombra y balanceo en vivo</span>
+                <span className="text-blue-300">Posturas y Física →</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Configurable Parent-Child Hierarchy (hidden on multi-select & while focused strictly on Forearm) */}
+      {onUpdateParentRule && !isGenericMultiSelect && !isEditingForearmSegment && (
         <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-2.5">
           {(() => {
             const effMap = resolveEffectiveParentMap(rigDefinition, ang, customSlots);
@@ -1367,94 +1828,13 @@ export function PoseInspector({
                     <span>Heredar también poses ±1 del padre (modo estricto)</span>
                   </label>
                 )}
-
-                {onUpdateBridgePose && (() => {
-                  const views = getAvailableAnglesFromCapabilities(capabilities);
-                  if (views.length < 2) return null;
-                  const pairs: Array<{ from: HeadAngle; to: HeadAngle; key: string }> = [];
-                  for (const other of views) {
-                    if (other === ang) continue;
-                    if (ang !== 'fr' && other !== 'fr') continue;
-                    pairs.push({
-                      from: ang,
-                      to: other,
-                      key: getBridgePosePairKey(ang, other),
-                    });
-                    pairs.push({
-                      from: other,
-                      to: ang,
-                      key: getBridgePosePairKey(other, ang),
-                    });
-                  }
-                  if (pairs.length === 0) return null;
-                  return (
-                    <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-                      <div className="text-[10px] font-medium text-slate-400">
-                        Pose puente entre vistas (animación limitada)
-                      </div>
-                      <div className="space-y-1">
-                        {pairs.map(({ from, to, key }) => {
-                          const cfg = rigDefinition?.bridgePoses?.[key];
-                          const selectVal =
-                            cfg?.mode === 'off'
-                              ? 'off'
-                              : cfg?.mode === 'custom'
-                                ? cfg.yaw === 1
-                                  ? 'pos1'
-                                  : 'neg1'
-                                : 'auto';
-                          return (
-                            <div
-                              key={key}
-                              className="flex items-center justify-between gap-2 text-[10px]"
-                            >
-                              <span className="text-slate-300 truncate">
-                                {HEAD_ANGLE_LABELS[from]} → {HEAD_ANGLE_LABELS[to]}
-                              </span>
-                              <select
-                                aria-label={`Pose puente ${from} a ${to}`}
-                                value={selectVal}
-                                onChange={(e) => {
-                                  const v = e.target.value;
-                                  if (v === 'auto') {
-                                    onUpdateBridgePose(key, null);
-                                  } else if (v === 'off') {
-                                    onUpdateBridgePose(key, { mode: 'off' });
-                                  } else if (v === 'neg1') {
-                                    onUpdateBridgePose(key, {
-                                      mode: 'custom',
-                                      yaw: -1,
-                                      bodyTurn: -1,
-                                    });
-                                  } else {
-                                    onUpdateBridgePose(key, {
-                                      mode: 'custom',
-                                      yaw: 1,
-                                      bodyTurn: 1,
-                                    });
-                                  }
-                                }}
-                                className="px-1.5 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-200 shrink-0"
-                              >
-                                <option value="auto">Auto</option>
-                                <option value="neg1">Extremo −1</option>
-                                <option value="pos1">Extremo +1</option>
-                                <option value="off">Corte directo</option>
-                              </select>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  );
-                })()}
               </>
             );
           })()}
         </div>
       )}
 
-      {!(isArmSlot && activeArmPoseInfo?.isSplit && activeArmEditTarget === 'forearm') && (
+      {!isGenericMultiSelect && !(isArmSlot && activeArmPoseInfo?.isSplit && activeArmEditTarget === 'forearm') && (
         <>
           {/* 9-Point Pivot Anchor */}
           <div className="space-y-2 pb-3 border-b border-slate-800/80">
@@ -1487,11 +1867,13 @@ export function PoseInspector({
             />
             <SliderRow
               label={
-                effectiveSlot === 'farEye' || effectiveSlot === 'farBrow'
-                  ? ang === 'fr'
-                    ? 'Anchura Ojo/Ceja Der (W%)'
-                    : 'Anchura Ojo/Ceja Lejana (W%)'
-                  : 'Escala Horizontal · Encoger / Ensanchar (W%)'
+                unifiedPair && !unifiedPair.shareHorizontalScale
+                  ? 'Compresión horizontal Frontal (W%)'
+                  : effectiveSlot === 'farEye' || effectiveSlot === 'farBrow'
+                    ? ang === 'fr'
+                      ? 'Anchura Ojo/Ceja Der (W%)'
+                      : 'Anchura Ojo/Ceja Lejana (W%)'
+                    : 'Escala Horizontal · Encoger / Ensanchar (W%)'
               }
               value={currentTransform.scaleX}
               min={0.55}
@@ -1524,62 +1906,168 @@ export function PoseInspector({
         </>
       )}
 
-      {/* Interpolation Curve */}
-      <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
-        {extreme === 'zero' ? (
-          <div className="text-[11px] text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/25 rounded px-2.5 py-2 leading-relaxed">
-            Pose neutra de referencia (valor <span className="font-mono font-semibold">0</span>).
-            Los extremos −1 y +1 interpolan suavemente partiendo desde este ajuste.
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center justify-between gap-2">
-              <label className="text-xs font-medium text-slate-300" htmlFor="interp-curve-select">
-                Curva de Interpolación (0 → {extreme === 'plus1' ? '+1' : '−1'})
-              </label>
-              <select
-                id="interp-curve-select"
-                value={currentTransform.curve}
-                onChange={(e) => update({ curve: e.target.value as InterpCurve })}
-                className="px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
-              >
-                <option value="smoothstep">Suave cilíndrica (Smoothstep)</option>
-                <option value="linear">Lineal uniforme</option>
-                <option value="easeOut">Desaceleración (Ease Out)</option>
-                <option value="twoStage">Dos etapas (punto 0.5)</option>
-              </select>
-            </div>
+      {!isGenericMultiSelect && !isEditingForearmSegment && (
+        <>
+          {/* Interpolation Curve */}
+          <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+            {extreme === 'zero' ? (
+              <div className="text-[11px] text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/25 rounded px-2.5 py-2 leading-relaxed">
+                Pose neutra de referencia (valor <span className="font-mono font-semibold">0</span>).
+                Los extremos −1 y +1 interpolan suavemente partiendo desde este ajuste.
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-300" htmlFor="interp-curve-select">
+                    Curva de Interpolación (0 → {extreme === 'plus1' ? '+1' : '−1'})
+                  </label>
+                  <select
+                    id="interp-curve-select"
+                    value={currentTransform.curve}
+                    onChange={(e) => update({ curve: e.target.value as InterpCurve })}
+                    className="px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="smoothstep">Suave cilíndrica (Smoothstep)</option>
+                    <option value="linear">Lineal uniforme</option>
+                    <option value="easeOut">Desaceleración (Ease Out)</option>
+                    <option value="twoStage">Dos etapas (punto 0.5)</option>
+                  </select>
+                </div>
 
-            {currentTransform.curve === 'twoStage' && (
-              <SliderRow
-                label="Progreso en punto medio (0.5)"
-                value={currentTransform.midRatio}
-                min={0.1}
-                max={0.9}
-                step={0.05}
-                unit="%"
-                displayValue={(currentTransform.midRatio * 100).toFixed(0)}
-                onChange={(midRatio) => update({ midRatio })}
+                {currentTransform.curve === 'twoStage' && (
+                  <SliderRow
+                    label="Progreso en punto medio (0.5)"
+                    value={currentTransform.midRatio}
+                    min={0.1}
+                    max={0.9}
+                    step={0.05}
+                    unit="%"
+                    displayValue={(currentTransform.midRatio * 100).toFixed(0)}
+                    onChange={(midRatio) => update({ midRatio })}
+                  />
+                )}
+              </>
+            )}
+          </div>
+
+          {/* Layer PNG Swap / Cross-view Share (moved from Outliner footer into Inspector) */}
+          {!unifiedPair && layerMapping && (onReplaceLayerPng || onOpenLayerPicker) && (
+            <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-200 truncate">
+                  Imagen de capa (PNG / PSD)
+                </span>
+                <span className="text-[10px] text-slate-400 shrink-0">
+                  {layerMapping.node
+                    ? layerMapping.node.provenance === 'mirrored'
+                      ? 'Espejada'
+                      : layerMapping.node.provenance === 'png_custom'
+                        ? 'PNG propio'
+                        : layerMapping.node.provenance === 'shared'
+                          ? layerMapping.edited
+                            ? 'Compartida · Editada'
+                            : 'Compartida'
+                          : 'Propia'
+                    : 'Sin capa'}
+                </span>
+              </div>
+
+              <div title={layerMapping.overrideKey} className="text-[10px] text-slate-400 truncate">
+                Destino:{' '}
+                <span className="text-slate-200 font-medium">{layerMapping.targetLabel}</span>
+              </div>
+
+              {onReplaceLayerPng && (
+                <>
+                  <input
+                    ref={layerPngInputRef}
+                    type="file"
+                    accept="image/png,image/webp,image/jpeg"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) onReplaceLayerPng(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => layerPngInputRef.current?.click()}
+                      className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <span>
+                        {layerMapping.node ? 'Reemplazar PNG' : 'Añadir PNG a esta pose'}
+                      </span>
+                    </button>
+                    {layerMapping.override && onRestoreLayerOrigin && (
+                      <button
+                        type="button"
+                        onClick={onRestoreLayerOrigin}
+                        title="Restaurar capa original del PSD"
+                        className="p-1.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 cursor-pointer shrink-0"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {onOpenLayerPicker && (
+                <button
+                  type="button"
+                  onClick={onOpenLayerPicker}
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-[#141C2B] hover:bg-slate-800 border border-slate-700/90 rounded text-slate-200 cursor-pointer"
+                  title="Abrir selector visual con miniaturas del PSD o subir PNG"
+                >
+                  <span className="flex items-center gap-1.5 min-w-0 truncate">
+                    <Layers className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                    <span className="truncate">
+                      {layerMapping.override?.sourceRawPath
+                        ? layerMapping.override.sourceRawPath
+                        : 'Compartir desde otra vista o capa…'}
+                    </span>
+                  </span>
+                  <span className="text-[10px] text-blue-300 shrink-0">Elegir</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Technical Rigging Note for JSON (collapsed by default) */}
+          <div className="pt-1 border-t border-slate-800/70">
+            <button
+              type="button"
+              onClick={() => setNoteOpen((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                {noteOpen ? (
+                  <ChevronDown className="w-3 h-3" />
+                ) : (
+                  <ChevronRight className="w-3 h-3" />
+                )}
+                <span>Nota técnica para exportación JSON / IA</span>
+              </span>
+              {currentTransform.note?.trim() && (
+                <span className="text-[10px] text-blue-300">Con nota</span>
+              )}
+            </button>
+            {noteOpen && (
+              <textarea
+                id="slot-rig-note"
+                rows={2}
+                value={currentTransform.note || ''}
+                placeholder={meta.tip}
+                onChange={(e) => update({ note: e.target.value })}
+                className="mt-1.5 w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500 resize-none"
               />
             )}
-          </>
-        )}
-      </div>
-
-      {/* Technical Rigging Note for JSON */}
-      <div className="space-y-1.5">
-        <label className="block text-xs font-medium text-slate-300" htmlFor="slot-rig-note">
-          Nota técnica para exportación JSON / IA
-        </label>
-        <textarea
-          id="slot-rig-note"
-          rows={2}
-          value={currentTransform.note || ''}
-          placeholder={meta.tip}
-          onChange={(e) => update({ note: e.target.value })}
-          className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500 resize-none"
-        />
-      </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

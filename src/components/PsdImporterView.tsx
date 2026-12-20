@@ -67,6 +67,7 @@ import {
   createEmptyPngRigBundle,
   getCanonicalSlots,
 } from '../rig/rigLoader';
+import { hasNodeTriplet } from '../rig/slotMapping';
 import type {
   CameraViewId,
   CustomRigSlotDef,
@@ -2424,14 +2425,7 @@ export function PsdImporterView({
                     ] as const
                   ).map(([ang, shortLbl, pfx, legsKey]) => {
                     const isBack = ang === 'back34' || ang === 'back0';
-                    const isTriplet = (key?: string) =>
-                      Boolean(
-                        key &&
-                          (bundle.nodes[`${key}__Shadow`] ||
-                            bundle.nodes[`${key}__Line`] ||
-                            (key.endsWith('/Torso/Base') &&
-                              bundle.nodes[key.replace('/Base', '/Shadow')]))
-                      );
+                    const isTriplet = (key?: string) => hasNodeTriplet(bundle.nodes, key);
                     const cellStatus = (
                       ownKey: string,
                       sharedKey?: string,

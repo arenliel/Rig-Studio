@@ -1,24 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeSmartDefaultElbowPivotNorm,
   inferBodyPoseIdFromLegacyArms,
+  resolveArmEffectiveRule,
   resolveArmPoseForIntent,
   resolveArmPoseId,
+  resolveForearmLinkRule,
 } from '../armResolver';
+import { createNeutralPoseProfile } from '../defaultProfiles';
 import {
   buildRigBundleFromRaw,
   createFlexibleRigDefinition,
   type RawLayerEntry,
 } from '../rigLoader';
-import { suggestFullHeadPose } from '../rigSuggestions';
+import { DEFAULT_PARENT_HIERARCHY, evaluateHierarchyChain } from '../parentHierarchy';
+import { getEffectiveHeadZOrder } from '../renderer';
+import { suggestFullBodyPose, suggestFullHeadPose } from '../rigSuggestions';
 import { DEFAULT_GESTURES, gestureToExpressionPatch } from '../sceneDirector';
 import {
   applyAutoRigWithProtection,
   applyRelativeTransformDelta,
   getOutlinerQuickGroupSlots,
+  getRiggedAxesForView,
 } from '../studioEditHelpers';
 import { NEUTRAL_TRANSFORM } from '../interpolation';
-import type { HeadKeyMap, RigAssetBundle } from '../../types/rig';
+import {
+  detectFrontBackPairs,
+  findFrontBackPairForSelection,
+  getNodeTripletInfo,
+  hasNodeTriplet,
+  stripFrontBackToken,
+} from '../slotMapping';
+import {
+  isSlotHiddenInPreview,
+  reorderZStackVisual,
+  resolveGlobalZStackOrder,
+} from '../zStack';
+import type { CustomRigSlotDef, HeadKeyMap, RigAssetBundle, RigLayerAsset } from '../../types/rig';
 
 const fakeImage = {} as unknown as HTMLCanvasElement;
 
@@ -33,11 +52,26 @@ function buildTestBundle(): RigAssetBundle {
     'View-Front/Front-Hair',
     'View-Front/Middle-Lock',
     'View-Front/Back-Hair',
+    'View-Front/Right-Ear',
+    'View-Front/Left-Ear',
+    'View-Front/Neck/Base/Color',
+    'View-Front/Face/Nose',
+    'View-Front/Face/Mole',
+    'View-Front/Face/Face-Hair',
     'View-3Q/Head-Base',
     'View-3Q/Front-Hair',
     'View-3Q/Middle-Lock',
     'View-3Q/Back-Hair',
+    'View-3Q/Right-Ear',
+    'View-3Q/Left-Ear',
+    'View-3Q/Neck/Base/Color',
+    'View-3Q/Face/Nose',
+    'View-3Q/Face/Mole',
+    'View-3Q/Face/Face-Hair',
     'Shared/Torso/Color',
+    'Shared/Torso/Shadow',
+    'Shared/Neck/Color',
+    'Shared/Shirt-Back/Color',
     'Shared/Eye-Left/Open',
     'Shared/Eye-Right/Open',
     'Shared/Brow-Left/Neutral',
@@ -52,6 +86,7 @@ function buildTestBundle(): RigAssetBundle {
     'Shared/Arm-Right-Under/Upper-Arm/0°',
     'Shared/Arm-Right-Under/Fore-Arm/Resting-Down-0°',
     'Shared/Arm-Right-Over/Upper-Arm/0°',
+    'Shared/Arm-Right-Over/Fore-Arm/Resting-Down-0°',
     'Shared/Arm-Right-Over/Fore-Arm/Palm-Up-45°',
   ];
 
@@ -61,6 +96,11 @@ function buildTestBundle(): RigAssetBundle {
     rawLayers[p] = makeLayer(p, 300, 150, 220, 260, idx + 1);
     rawImages[p] = fakeImage;
   });
+  // Intentionally give Front Right-Ear a lower PSD zIndex than Back-Hair to verify anatomical clamping
+  rawLayers['View-Front/Back-Hair'] = makeLayer('View-Front/Back-Hair', 300, 150, 220, 260, 50);
+  rawLayers['View-Front/Right-Ear'] = makeLayer('View-Front/Right-Ear', 280, 190, 40, 60, 5);
+  rawLayers['View-Front/Neck/Base/Color'] = makeLayer('View-Front/Neck/Base/Color', 340, 360, 100, 90, 45);
+  rawLayers['View-Front/Head-Base'] = makeLayer('View-Front/Head-Base', 300, 150, 220, 260, 10);
 
   const rigDef = createFlexibleRigDefinition('test_fixes', 'Test Fixes', {
     eyesLeftFolder: 'Shared/Eye-Left',
@@ -79,11 +119,26 @@ function buildTestBundle(): RigAssetBundle {
     'Frt/Front-Hair': 'View-Front/Front-Hair',
     'Frt/Middle-Lock': 'View-Front/Middle-Lock',
     'Frt/Back-Hair': 'View-Front/Back-Hair',
+    'Frt/Right-Ear': 'View-Front/Right-Ear',
+    'Frt/Left-Ear': 'View-Front/Left-Ear',
+    'Frt/Neck/Base/Color': 'View-Front/Neck/Base/Color',
+    'Frt/Face/Nose': 'View-Front/Face/Nose',
+    'Frt/Face/Mole': 'View-Front/Face/Mole',
+    'Frt/Face/Face-Hair': 'View-Front/Face/Face-Hair',
     'Aren/Head-Base': 'View-3Q/Head-Base',
     'Aren/Front-Hair': 'View-3Q/Front-Hair',
     'Aren/Middle-Lock': 'View-3Q/Middle-Lock',
     'Aren/Back-Hair': 'View-3Q/Back-Hair',
+    'Aren/Right-Ear': 'View-3Q/Right-Ear',
+    'Aren/Left-Ear': 'View-3Q/Left-Ear',
+    'Aren/Neck/Base/Color': 'View-3Q/Neck/Base/Color',
+    'Aren/Face/Nose': 'View-3Q/Face/Nose',
+    'Aren/Face/Mole': 'View-3Q/Face/Mole',
+    'Aren/Face/Face-Hair': 'View-3Q/Face/Face-Hair',
     'Body/Torso/Base': 'Shared/Torso/Color',
+    'Body/Torso/Shadow': 'Shared/Torso/Shadow',
+    'Body/Neck/Base': 'Shared/Neck/Color',
+    'Body/Shirt-Back': 'Shared/Shirt-Back/Color',
   };
 
   return buildRigBundleFromRaw(
@@ -142,18 +197,186 @@ test('built-in legacy gestures infer named bodyPoseId and respect frontal view r
   );
 });
 
-test('Auto-rig head pose has zero hair arc rotation by default and enables it only when requested', () => {
+test('Auto-rig head keeps zero hair arc rotation, parents mole/faceHair to faceGroup, and avoids double-displacement', () => {
   const bundle = buildTestBundle();
 
-  const defaultPose = suggestFullHeadPose(bundle, 'q3', 'yaw', 'plus1');
-  assert.equal(defaultPose.frontHair.rotation, 0, 'frontHair rotation must default to 0°');
-  assert.equal(defaultPose.middleLock.rotation, 0, 'middleLock rotation must default to 0°');
+  assert.equal(DEFAULT_PARENT_HIERARCHY.mole.parentSlotId, 'faceGroup');
+  assert.equal(DEFAULT_PARENT_HIERARCHY.faceHair.parentSlotId, 'faceGroup');
 
-  const arcPose = suggestFullHeadPose(bundle, 'q3', 'yaw', 'plus1', {
-    includeHairArcRotation: true,
-  });
-  assert.notEqual(arcPose.frontHair.rotation, 0, 'frontHair rotates when arc option is enabled');
-  assert.notEqual(arcPose.middleLock.rotation, 0, 'middleLock rotates when arc option is enabled');
+  const yawPlus = suggestFullHeadPose(bundle, 'q3', 'yaw', 'plus1');
+  assert.equal(yawPlus.frontHair.rotation, 0, 'frontHair rotation must always be 0°');
+  assert.equal(yawPlus.middleLock.rotation, 0, 'middleLock rotation must always be 0°');
+
+  assert.equal(yawPlus.faceHair.dx, 0, 'faceHair inherits faceGroup yaw without double-moving');
+  assert.equal(yawPlus.faceHair.scaleX, 1, 'faceHair inherits faceGroup horizontal scale');
+  assert.ok(
+    yawPlus.mole.dx > 0 && yawPlus.mole.dx < yawPlus.faceGroup.dx,
+    'mole adds subtle cheek curvature parallax on top of faceGroup yaw'
+  );
+  assert.equal(yawPlus.mole.pivot9, 'middle-center', 'mole should scale around middle-center');
+
+  const pitchMinus = suggestFullHeadPose(bundle, 'q3', 'pitch', 'minus1');
+  const pitchPlus = suggestFullHeadPose(bundle, 'q3', 'pitch', 'plus1');
+  assert.ok(pitchMinus.mole.dy < 0, 'mole moves up subtly on pitch -1');
+  assert.ok(
+    pitchPlus.mole.dy > 0 && pitchPlus.mole.dy < pitchPlus.faceGroup.dy,
+    'mole moves down subtly on pitch +1'
+  );
+  assert.equal(pitchPlus.faceHair.dy, 0, 'faceHair inherits faceGroup pitch without double-moving');
+});
+
+test('Frontal 0° Auto-rig ears compress asymmetrically as mirror opposites on ±1 yaw', () => {
+  const bundle = buildTestBundle();
+  const frMinus = suggestFullHeadPose(bundle, 'fr', 'yaw', 'minus1');
+  const frPlus = suggestFullHeadPose(bundle, 'fr', 'yaw', 'plus1');
+
+  assert.equal(frMinus.farEar.scaleX, 0.84, 'Turning viewer-left (-1) foreshortens screen-left ear behind cheek');
+  assert.equal(frMinus.nearEar.scaleX, 1.06, 'Turning viewer-left (-1) opens screen-right ear toward camera');
+  assert.equal(frPlus.farEar.scaleX, 1.06, 'Turning viewer-right (+1) opens screen-left ear toward camera');
+  assert.equal(frPlus.nearEar.scaleX, 0.84, 'Turning viewer-right (+1) foreshortens screen-right ear behind cheek');
+});
+
+test('Torso Auto-rig anchors on cervical axis (zero neck/head drift), couples legs scaleX, and sweeps torsoShadow across all views', () => {
+  const bundle = buildTestBundle();
+  const views = ['fr', 'q3', 'profile', 'back34', 'back0'] as const;
+  const bodySlots = [
+    'torso',
+    'torsoShadow',
+    'armRight',
+    'armLeft',
+    'neckBody',
+    'shirtBack',
+    'legs',
+    'cloak',
+  ] as const;
+
+  for (const ang of views) {
+    const minus = suggestFullBodyPose(bundle, 'minus1', ang);
+    const plus = suggestFullBodyPose(bundle, 'plus1', ang);
+
+    for (const [extreme, pose] of [
+      ['minus1', minus],
+      ['plus1', plus],
+    ] as const) {
+      for (const slot of bodySlots) {
+        assert.equal(pose[slot].rotation, 0, `${ang} ${extreme} ${slot} must have 0° Z-rotation`);
+        assert.equal(pose[slot].dy, 0, `${ang} ${extreme} ${slot} must not lift vertically (dy === 0)`);
+      }
+      assert.equal(pose.torso.pivot9, 'bottom-center', `${ang} ${extreme} torso must pivot around bottom-center`);
+      assert.equal(
+        pose.legs.scaleX,
+        pose.torso.scaleX,
+        `${ang} ${extreme} legs must match torso scaleX so legs never protrude past torso silhouette`
+      );
+      assert.equal(pose.legs.dx, pose.torso.dx, `${ang} ${extreme} legs must match torso dx`);
+      assert.ok(
+        pose.shirtBack.scaleX <= pose.neckBody.scaleX && pose.shirtBack.scaleX <= pose.torso.scaleX,
+        `${ang} ${extreme} shirtBack must not compress wider than neckBody or torso`
+      );
+      assert.equal(pose.shirtBack.dx, pose.torso.dx, `${ang} ${extreme} shirtBack must stay centered with torso`);
+    }
+
+    assert.ok(
+      minus.torsoShadow.dx !== 0 && plus.torsoShadow.dx !== 0 && Math.sign(minus.torsoShadow.dx) !== Math.sign(plus.torsoShadow.dx),
+      `${ang}: torsoShadow must sweep across chest in opposite directions on -1 vs +1`
+    );
+  }
+
+  // Test asymmetric 3/4 neck offset + centered frontal neck through hierarchy solver:
+  // turning the torso must NOT pull neck or headBase sideways.
+  for (const [ang, torsoX, neckX] of [
+    ['fr', 380, 460],
+    ['q3', 380, 484],
+  ] as const) {
+    const customBundle = buildTestBundle();
+    const pfx = ang === 'fr' ? 'Frt' : 'Aren';
+    customBundle.nodes['Body/Torso/Base'] = {
+      ...customBundle.nodes['Body/Torso/Base'],
+      x: torsoX,
+      y: 480,
+      w: 240,
+      h: 320,
+    };
+    customBundle.nodes[`${pfx}/Neck/Base/Color`] = {
+      ...customBundle.nodes[`${pfx}/Neck/Base/Color`],
+      x: neckX,
+      y: 390,
+      w: 80,
+      h: 110,
+    };
+
+    for (const extreme of ['minus1', 'plus1'] as const) {
+      const bodyPose = suggestFullBodyPose(customBundle, extreme, ang);
+      const solved = evaluateHierarchyChain(
+        {
+          torso: {
+            slotId: 'torso',
+            bounds: { x: torsoX, y: 480, w: 240, h: 320 },
+            localTransform: bodyPose.torso,
+          },
+          neck: {
+            slotId: 'neck',
+            bounds: { x: neckX, y: 390, w: 80, h: 110 },
+            localTransform: NEUTRAL_TRANSFORM,
+          },
+          headBase: {
+            slotId: 'headBase',
+            bounds: { x: neckX - 70, y: 180, w: 220, h: 240 },
+            localTransform: NEUTRAL_TRANSFORM,
+          },
+        },
+        DEFAULT_PARENT_HIERARCHY
+      );
+      assert.ok(
+        Math.abs(solved.neck.inheritedDx) < 0.05,
+        `${ang} ${extreme}: neck must not drift horizontally when torso turns (got ${solved.neck.inheritedDx})`
+      );
+      assert.ok(
+        Math.abs(solved.headBase.inheritedDx) < 0.05,
+        `${ang} ${extreme}: headBase must not drift horizontally when torso turns (got ${solved.headBase.inheritedDx})`
+      );
+    }
+  }
+});
+
+test('Universal Z-order places Back-Hair behind Neck and Neck behind Ears & Head-Base', () => {
+  const bundle = buildTestBundle();
+  const profile = createNeutralPoseProfile('test');
+
+  for (const ang of ['q3', 'fr'] as const) {
+    const order = getEffectiveHeadZOrder(bundle, profile, ang);
+    const iBackHair = order.indexOf('backHair');
+    const iNeck = order.indexOf('neck');
+    const iFarEar = order.indexOf('farEar');
+    const iHeadBase = order.indexOf('headBase');
+    const iNearEar = order.indexOf('nearEar');
+
+    assert.ok(iBackHair >= 0 && iNeck >= 0 && iHeadBase >= 0);
+    assert.ok(iBackHair < iNeck, `${ang}: Back-Hair must render behind Neck`);
+    assert.ok(iNeck < iFarEar, `${ang}: Neck must render behind farEar`);
+    assert.ok(iNeck < iHeadBase, `${ang}: Neck must render behind Head-Base`);
+    assert.ok(iNeck < iNearEar, `${ang}: Neck must render behind nearEar`);
+  }
+});
+
+test('computeSmartDefaultElbowPivotNorm locates upper-to-forearm overlap cleanly', () => {
+  // 0° resting arm hanging down: upper above forearm -> elbow at top of forearm
+  const restPivot = computeSmartDefaultElbowPivotNorm(
+    { x: 400, y: 300, w: 60, h: 120 },
+    { x: 402, y: 408, w: 58, h: 140 },
+    'F.rest',
+    'Shared/Arm-Left-Over/Fore-Arm/Resting-Down-0°'
+  );
+  assert.ok(restPivot.y < 0.2, `Expected top elbow pivot for 0° arm, got y=${restPivot.y}`);
+
+  // Raised 45°/75° arm: forearm starts near bottom-left elbow above and to left of forearm top
+  const raisedPivot = computeSmartDefaultElbowPivotNorm(
+    { x: 320, y: 350, w: 120, h: 90 },
+    { x: 250, y: 210, w: 95, h: 185 },
+    'F.45deg',
+    'Shared/Arm-Left-Over/Fore-Arm/Palm-Up-45°'
+  );
+  assert.ok(raisedPivot.y > 0.7, `Expected bottom elbow pivot for raised forearm, got y=${raisedPivot.y}`);
 });
 
 test('applyAutoRigWithProtection skips editedManually layers and honors multi-select scope', () => {
@@ -177,7 +400,7 @@ test('applyAutoRigWithProtection skips editedManually layers and honors multi-se
   assert.equal(scoped.next.backHair.dx, 3, 'Unselected layer must remain untouched');
 });
 
-test('applyRelativeTransformDelta preserves each layer pivot and marks editedManually', () => {
+test('applyRelativeTransformDelta preserves each layer pivot and restricts Rasgos quick group to mole & faceHair', () => {
   const ear = applyRelativeTransformDelta(
     { ...NEUTRAL_TRANSFORM, dx: 4, scaleX: 1.0, scaleY: 1.0, pivot9: 'middle-right' },
     { dx: 2, scaleDelta: 0.02, rotDelta: -1 }
@@ -188,6 +411,416 @@ test('applyRelativeTransformDelta preserves each layer pivot and marks editedMan
   assert.equal(ear.pivot9, 'middle-right');
   assert.equal(ear.editedManually, true);
 
-  const hair = getOutlinerQuickGroupSlots('ears', ['farEar', 'nearEar', 'headBase'], 'profile');
-  assert.deepEqual(hair, ['nearEar'], 'Profile view should omit farEar from quick ears group');
+  const ears = getOutlinerQuickGroupSlots('ears', ['farEar', 'nearEar', 'headBase'], 'profile');
+  assert.deepEqual(ears, ['nearEar'], 'Profile view should omit farEar from quick ears group');
+
+  const features = getOutlinerQuickGroupSlots(
+    'features',
+    ['headBase', 'nose', 'farEye', 'mole', 'faceHair'],
+    'q3'
+  );
+  assert.deepEqual(features, ['mole', 'faceHair'], 'Rasgos quick group must include only mole & faceHair');
+});
+
+test('shirtBack and neckBody default to torso parent; native 0° arm pose never transfers to 75° Upper-Arm', () => {
+  assert.equal(DEFAULT_PARENT_HIERARCHY.neckBody.parentSlotId, 'torso');
+  assert.equal(DEFAULT_PARENT_HIERARCHY.shirtBack.parentSlotId, 'torso');
+
+  const nativePoseId = 'split:Behind:0°|Resting-Down-0°';
+  const nativeUpper = 'Body/Right-Arm-Behind/Upper-Arm/0°';
+  const strayRigDef = createFlexibleRigDefinition('arm_lock', 'Arm Lock', {}, [], {
+    armRigConfig: {
+      forearmLinks: {
+        [`Right:${nativePoseId}`]: {
+          upperArmPath: 'Body/Right-Arm-Behind/Upper-Arm/75°',
+          elbowOrder: 'upper_over_forearm',
+        },
+        ['Right:custom_arm:Right:Behind:combo1']: {
+          upperArmPath: 'Body/Right-Arm-Behind/Upper-Arm/75°',
+          elbowOrder: 'forearm_over_upper',
+        },
+      },
+    },
+  });
+
+  const linkNative = resolveForearmLinkRule(strayRigDef, 'q3', null, nativeUpper, {
+    side: 'Right',
+    armPoseId: nativePoseId,
+  });
+  assert.equal(linkNative.upperArmPath, nativeUpper, 'Native PSD 0° pose must stay bound to 0° Upper-Arm');
+
+  const effNative = resolveArmEffectiveRule(
+    strayRigDef,
+    'q3',
+    nativePoseId,
+    'Body/Right-Arm-Behind/Fore-Arm/Resting-Down-0°',
+    'Behind',
+    false,
+    true,
+    nativeUpper,
+    'Right'
+  );
+  assert.equal(effNative.resolvedUpperArmPath, nativeUpper);
+
+  const linkCustom = resolveForearmLinkRule(strayRigDef, 'q3', null, nativeUpper, {
+    side: 'Right',
+    armPoseId: 'custom_arm:Right:Behind:combo1',
+  });
+  assert.equal(
+    linkCustom.upperArmPath,
+    'Body/Right-Arm-Behind/Upper-Arm/75°',
+    'Explicit custom_arm combinations preserve their chosen Upper-Arm'
+  );
+});
+
+test('getNodeTripletInfo & tripletNodesCount detect C/S/L automatically across Neck, Torso, and synthetic siblings without hardcoding', () => {
+  const makeAsset = (assetPath: string): RigLayerAsset => ({
+    name: assetPath.split('/').pop() || assetPath,
+    path: assetPath,
+    sourcePath: assetPath,
+    image: fakeImage,
+    x: 0,
+    y: 0,
+    w: 100,
+    h: 100,
+    zIndex: 1,
+    provenance: 'own',
+  });
+
+  const nodes: Record<string, RigLayerAsset> = {
+    'Aren/Neck/Base/Color': makeAsset('Aren/Neck/Base/Color'),
+    'Aren/Neck/Base/Shadow': makeAsset('Aren/Neck/Base/Shadow'),
+    'Aren/Neck/Base/Line': makeAsset('Aren/Neck/Base/Line'),
+    'Frt/Neck/Base/Line': makeAsset('Frt/Neck/Base/Line'),
+    'Frt/Neck/Base/Shadow': makeAsset('Frt/Neck/Base/Shadow'),
+    'Body/Torso/Base': makeAsset('Body/Torso/Base'),
+    'Body/Torso/Shadow': makeAsset('Body/Torso/Shadow'),
+    'Aren/Head-Base': makeAsset('Aren/Head-Base'),
+    'Aren/Head-Base__Shadow': makeAsset('Aren/Head-Base__Shadow'),
+    'Aren/Head-Base__Line': makeAsset('Aren/Head-Base__Line'),
+    'Aren/Face/Eyes/Normal/Left/Base': makeAsset('Aren/Face/Eyes/Normal/Left/Base'),
+    'Aren/Face/Eyes/Normal/Left/Sclera': makeAsset('Aren/Face/Eyes/Normal/Left/Sclera'),
+    'Aren/Face/Eyes/Normal/Left/Pupils': makeAsset('Aren/Face/Eyes/Normal/Left/Pupils'),
+    'Aren/Face/Eyes/Normal/Left/Eyelids': makeAsset('Aren/Face/Eyes/Normal/Left/Eyelids'),
+    'Custom/capa/0': makeAsset('Custom/capa/0'),
+    'Custom/capa/0__Line': makeAsset('Custom/capa/0__Line'),
+  };
+
+  const neckInfo = getNodeTripletInfo(nodes, 'Aren/Neck/Base/Color');
+  assert.equal(neckInfo.hasTriplet, true, 'Canonical Neck/Base/{Color,Shadow,Line} must be detected as C/S/L');
+  assert.equal(neckInfo.hasColor, true);
+  assert.equal(neckInfo.hasShadow, true);
+  assert.equal(neckInfo.hasLine, true);
+
+  assert.equal(hasNodeTriplet(nodes, 'Frt/Neck/Base/Line'), true, 'Neck Line+Shadow without Color still detects triplet');
+  assert.equal(hasNodeTriplet(nodes, 'Body/Torso/Base'), true, 'Canonical Torso Base+Shadow detects triplet');
+  assert.equal(hasNodeTriplet(nodes, 'Aren/Head-Base'), true, 'Synthetic __Shadow/__Line siblings detect triplet');
+  assert.equal(hasNodeTriplet(nodes, 'Custom/capa/0'), true, 'Custom layer with __Line detects triplet');
+
+  assert.equal(hasNodeTriplet(nodes, 'Aren/Neck/Base/Shadow'), false, 'Shadow sub-channel must not own C/S/L');
+  assert.equal(hasNodeTriplet(nodes, 'Aren/Neck/Base/Line'), false, 'Line sub-channel when Color exists must not duplicate badge');
+  assert.equal(hasNodeTriplet(nodes, 'Body/Torso/Shadow'), false, 'Torso Shadow sub-channel must not own C/S/L');
+  assert.equal(hasNodeTriplet(nodes, 'Aren/Face/Eyes/Normal/Left/Base'), false, 'Eye folder without Shadow/Line is not C/S/L');
+
+  const rawPaths = [
+    'View-3Q/Neck/Base/Color',
+    'View-3Q/Neck/Base/Shadow',
+    'View-3Q/Neck/Base/Line',
+    'View-3Q/Head-Base/Color',
+    'View-3Q/Head-Base/Line',
+    'Shared/Torso/Base',
+    'Shared/Torso/Shadow',
+  ];
+  const rawLayers: Record<string, RawLayerEntry> = {};
+  const rawImages: Record<string, HTMLImageElement | HTMLCanvasElement> = {};
+  rawPaths.forEach((p, idx) => {
+    rawLayers[p] = makeLayer(p, 100, 120, 120, 140, idx + 1);
+    rawImages[p] = fakeImage;
+  });
+  const def = createFlexibleRigDefinition('triplet_test', 'Triplet Test', {});
+  const slotMap: Record<string, string> = {
+    'Aren/Neck/Base/Color': 'View-3Q/Neck/Base/Color',
+    'Aren/Neck/Base/Shadow': 'View-3Q/Neck/Base/Shadow',
+    'Aren/Neck/Base/Line': 'View-3Q/Neck/Base/Line',
+    'Aren/Head-Base': 'View-3Q/Head-Base/Color',
+    'Body/Torso/Base': 'Shared/Torso/Base',
+    'Body/Torso/Shadow': 'Shared/Torso/Shadow',
+  };
+  const bundle = buildRigBundleFromRaw(
+    'triplet_test.psd',
+    true,
+    1200,
+    1200,
+    rawLayers,
+    rawImages,
+    slotMap,
+    def
+  );
+  const detectedTriplets = bundle.capabilities.tripletNodesCount ?? 0;
+  assert.ok(
+    detectedTriplets >= 2,
+    `Expected >=2 detected C/S/L triplet nodes (Neck, Torso, etc.), got ${detectedTriplets}`
+  );
+  assert.equal(hasNodeTriplet(bundle.nodes, 'Aren/Neck/Base/Color'), true);
+  assert.equal(hasNodeTriplet(bundle.nodes, 'Body/Torso/Base'), true);
+});
+
+test('stripFrontBackToken, detectFrontBackPairs, and findFrontBackPairForSelection handle Hair, Shirt Collar, and custom PSD pairs', () => {
+  assert.deepEqual(stripFrontBackToken('Bufanda Frente'), {
+    role: 'front',
+    stem: 'bufanda',
+    displayStem: 'Bufanda',
+  });
+  assert.deepEqual(stripFrontBackToken('Bufanda Trasero'), {
+    role: 'back',
+    stem: 'bufanda',
+    displayStem: 'Bufanda',
+  });
+  assert.deepEqual(stripFrontBackToken('Cape-Front'), {
+    role: 'front',
+    stem: 'cape',
+    displayStem: 'Cape',
+  });
+  assert.deepEqual(stripFrontBackToken('Cape-Back'), {
+    role: 'back',
+    stem: 'cape',
+    displayStem: 'Cape',
+  });
+
+  const customSlots: CustomRigSlotDef[] = [
+    {
+      id: 'custom_bufanda_frente',
+      label: 'Bufanda Frente',
+      axisGroup: 'body',
+      parentSlotId: 'torso',
+      zPosition: 'aboveParent',
+      defaultPivot9: 'top-center',
+      views: 'all',
+      sourcePaths: ['Shared/Bufanda Frente'],
+    },
+    {
+      id: 'custom_bufanda_trasero',
+      label: 'Bufanda Trasero',
+      axisGroup: 'body',
+      parentSlotId: 'torso',
+      zPosition: 'behindParent',
+      defaultPivot9: 'top-center',
+      views: 'all',
+      sourcePaths: ['Shared/Bufanda Trasero'],
+    },
+  ];
+
+  const pairs = detectFrontBackPairs(
+    ['headBase', 'frontHair', 'middleLock', 'backHair'],
+    ['torso', 'neckBody', 'shirtBack'],
+    customSlots
+  );
+
+  const hairPair = pairs.find((p) => p.pairId === 'hair');
+  assert.ok(hairPair, 'Hair Front+Back pair must be detected');
+  assert.equal(hairPair.frontSlot, 'frontHair');
+  assert.equal(hairPair.backSlot, 'backHair');
+  assert.deepEqual(hairPair.middleSlots, ['middleLock']);
+  assert.equal(
+    hairPair.shareHorizontalScale,
+    false,
+    'Hair must preserve independent Back horizontal compression (scaleX)'
+  );
+
+  const collarPair = pairs.find((p) => p.pairId === 'shirt_collar');
+  assert.ok(collarPair, 'Shirt collar Front+Back pair must be detected');
+  assert.equal(collarPair.shareHorizontalScale, true);
+
+  const scarfPair = pairs.find((p) => p.isCustom);
+  assert.ok(scarfPair, 'Custom Front+Back pair must be auto-detected from PSD names');
+  assert.equal(scarfPair.label, 'Bufanda');
+  assert.equal(scarfPair.frontSlot, 'custom_bufanda_frente');
+  assert.equal(scarfPair.backSlot, 'custom_bufanda_trasero');
+  assert.equal(scarfPair.shareHorizontalScale, false);
+
+  assert.equal(
+    findFrontBackPairForSelection(['frontHair', 'middleLock', 'backHair'], pairs)?.pairId,
+    'hair'
+  );
+  assert.equal(
+    findFrontBackPairForSelection(['frontHair'], pairs),
+    null,
+    'Single sublayer selection must edit individually without triggering pair sync'
+  );
+});
+
+test('getRiggedAxesForView detects all calibrated axes for Full-Rig Continuous Turntable', () => {
+  const neutral = createNeutralPoseProfile('turntable_test');
+  assert.deepEqual(
+    getRiggedAxesForView(neutral, 'q3'),
+    ['yaw', 'body'],
+    'Neutral uncalibrated profile falls back cleanly to yaw and body'
+  );
+
+  const withYawAndBody = createNeutralPoseProfile('turntable_test');
+  withYawAndBody.head3qYaw.plus1.frontHair = k_dx(withYawAndBody.head3qYaw.plus1.frontHair, 14);
+  withYawAndBody.bodyPose.minus1.torso = k_dx(withYawAndBody.bodyPose.minus1.torso, -8);
+
+  assert.deepEqual(
+    getRiggedAxesForView(withYawAndBody, 'q3'),
+    ['yaw', 'body'],
+    'Full-rig turntable must include every axis with calibrated deltas on that view'
+  );
+
+  withYawAndBody.headFrontPitch.plus1.faceGroup = {
+    ...NEUTRAL_TRANSFORM,
+    dy: 10,
+  };
+  assert.deepEqual(
+    getRiggedAxesForView(withYawAndBody, 'fr'),
+    ['pitch', 'body'],
+    'View-scoped check includes calibrated pitch on front view and calibrated body turn'
+  );
+});
+
+function k_dx(t: typeof NEUTRAL_TRANSFORM, dx: number) {
+  return { ...t, dx };
+}
+
+test('Spherical vertical pitch uses balanced Live2D-style counter-motion and asymmetric hemisphere foreshortening', () => {
+  const bundle = buildTestBundle();
+  const up = suggestFullHeadPose(bundle, 'fr', 'pitch', 'minus1');
+  const down = suggestFullHeadPose(bundle, 'fr', 'pitch', 'plus1');
+
+  // Strong visible vertical travel on front features (nose) in frontal view
+  assert.ok(up.nose.dy < -30, `Frontal pitch-up nose travel must feel pronounced (got ${up.nose.dy})`);
+  assert.ok(down.nose.dy > 30, `Frontal pitch-down nose travel must feel pronounced (got ${down.nose.dy})`);
+
+  // Counter-motion on ears & backHair (drop down when looking up, rise when looking down)
+  assert.ok(up.farEar.dy > 14 && up.nearEar.dy > 14, 'Ears drop noticeably when looking up');
+  assert.ok(down.farEar.dy < -14 && down.nearEar.dy < -14, 'Ears lift noticeably when looking down');
+  assert.ok(up.backHair.dy > 18 && down.backHair.dy < -18, 'Back hair counter-moves sharply');
+
+  // Asymmetric hemisphere foreshortening on bangs, nose, and eyes
+  assert.ok(up.frontHair.scaleY < 0.92 && down.frontHair.scaleY > 1.0, 'Bangs shorten upward and drape downward');
+  assert.ok(up.nose.scaleY < 0.92 && down.nose.scaleY > 1.03, 'Nose foreshortens upward and projects downward');
+  assert.ok(up.nearEye.scaleY < down.nearEye.scaleY, 'Eyes compress more strongly on upward tilt');
+  assert.ok(Math.abs(up.farBrow.dy) > Math.abs(up.farEye.dy), 'Brows travel further than eyes for brow-gap compression');
+
+  // Back-view pitch coherence
+  const backUp = suggestFullHeadPose(bundle, 'back0', 'pitch', 'minus1');
+  const backDown = suggestFullHeadPose(bundle, 'back0', 'pitch', 'plus1');
+  assert.ok(backUp.backHair.dy > 0 && backUp.backHair.scaleY > 1, 'Back view hair drops slightly when looking up');
+  assert.ok(backDown.backHair.dy < 0 && backDown.backHair.scaleY < 0.95, 'Back view hair lifts and foreshortens when looking down');
+});
+
+test('Unified global Z-stack separates arm passes, exposes face/custom layers, excludes clipped shadows, and supports visual D&D reorder', () => {
+  const bundle = buildTestBundle();
+  bundle.capabilities.customSlots = [
+    {
+      id: 'custom_scarf',
+      label: 'Bufanda',
+      parentSlotId: 'torso',
+      axisGroup: 'body',
+      zPosition: 'aboveParent',
+      views: 'all',
+      defaultPivot9: 'top-center',
+      sourcePaths: ['Custom/Scarf'],
+    },
+  ];
+  const profile = createNeutralPoseProfile('zstack_test');
+
+  const initial = resolveGlobalZStackOrder(bundle, profile, 'q3');
+  const ids = initial.map((e) => e.id);
+  assert.ok(ids.includes('armLeft:Behind') && ids.includes('armLeft:Front'), 'Arms split into Behind and Front passes');
+  assert.ok(ids.includes('custom:custom_scarf'), 'Custom slots participate directly in global Z-stack');
+  assert.ok(ids.includes('frontHair') && ids.includes('nearBrow') && ids.includes('nose'), 'Face items can interleave freely with hair');
+  assert.ok(!ids.includes('torsoShadow') && !ids.includes('neckShadow'), 'Clipped shadow masks are not standalone reorderable rows');
+
+  const torsoEntry = initial.find((e) => e.id === 'torso');
+  assert.equal(torsoEntry?.hasClippedShadow, true, 'Torso reports its clipped shadow mask metadata');
+
+  // Drag frontHair strictly below nearBrow in visual top-to-bottom list (so nearBrow draws on top of frontHair)
+  const reordered = reorderZStackVisual(ids, 'frontHair', 'nearBrow', 'below');
+  assert.ok(reordered.indexOf('frontHair') < reordered.indexOf('nearBrow'));
+
+  // Persist explicit order and verify newly added custom slot gets inserted automatically without losing user order
+  profile.zStackOrder = { q3: reordered };
+  bundle.capabilities.customSlots.push({
+    id: 'custom_hat',
+    label: 'Sombrero',
+    parentSlotId: 'headBase',
+    axisGroup: 'head',
+    zPosition: 'frontMost',
+    views: 'all',
+    defaultPivot9: 'bottom-center',
+    sourcePaths: ['Custom/Hat'],
+  });
+  const afterNewSlot = resolveGlobalZStackOrder(bundle, profile, 'q3').map((e) => e.id);
+  assert.ok(afterNewSlot.includes('custom:custom_hat'), 'New slot is auto-inserted into saved Z-stack');
+  assert.ok(
+    afterNewSlot.indexOf('frontHair') < afterNewSlot.indexOf('nearBrow'),
+    'User custom order between frontHair and nearBrow is preserved'
+  );
+
+  // Preview visibility checks
+  const hidden = new Set(['armLeft:Front', 'custom:custom_scarf']);
+  assert.equal(isSlotHiddenInPreview(hidden, 'armLeft:Front', 'Left', 'Front'), true);
+  assert.equal(isSlotHiddenInPreview(hidden, 'armLeft:Behind', 'Left', 'Behind'), false);
+  assert.equal(isSlotHiddenInPreview(hidden, 'custom_scarf'), false);
+  assert.equal(isSlotHiddenInPreview(hidden, 'custom:custom_scarf'), true);
+  assert.equal(isSlotHiddenInPreview(new Set(['armLeft']), 'armLeft:Behind', 'Left', 'Behind'), true);
+});
+
+test('stripFrontBackToken and detectFrontBackPairs support unified Front / Mid / Back and Over / Under conventions', () => {
+  assert.deepEqual(stripFrontBackToken('Bufanda Medio'), {
+    role: 'mid',
+    stem: 'bufanda',
+    displayStem: 'Bufanda',
+  });
+  assert.deepEqual(stripFrontBackToken('Hair-Over'), {
+    role: 'front',
+    stem: 'hair',
+    displayStem: 'Hair',
+  });
+  assert.deepEqual(stripFrontBackToken('Hair-Under'), {
+    role: 'back',
+    stem: 'hair',
+    displayStem: 'Hair',
+  });
+
+  const customSlots: CustomRigSlotDef[] = [
+    {
+      id: 'bufanda_front',
+      label: 'Bufanda Frente',
+      parentSlotId: 'torso',
+      axisGroup: 'body',
+      zPosition: 'aboveParent',
+      views: 'all',
+      defaultPivot9: 'top-center',
+      sourcePaths: ['Custom/Bufanda-Front'],
+    },
+    {
+      id: 'bufanda_mid',
+      label: 'Bufanda Medio',
+      parentSlotId: 'torso',
+      axisGroup: 'body',
+      zPosition: 'aboveParent',
+      views: 'all',
+      defaultPivot9: 'top-center',
+      sourcePaths: ['Custom/Bufanda-Mid'],
+    },
+    {
+      id: 'bufanda_back',
+      label: 'Bufanda Trasero',
+      parentSlotId: 'torso',
+      axisGroup: 'body',
+      zPosition: 'behindParent',
+      views: 'all',
+      defaultPivot9: 'top-center',
+      sourcePaths: ['Custom/Bufanda-Back'],
+    },
+  ];
+  const pairs = detectFrontBackPairs([], [], customSlots);
+  assert.equal(pairs.length, 1);
+  assert.deepEqual(pairs[0].middleSlots, ['bufanda_mid']);
+  assert.equal(
+    findFrontBackPairForSelection(['bufanda_front', 'bufanda_mid', 'bufanda_back'], pairs)?.pairId,
+    pairs[0].pairId
+  );
 });

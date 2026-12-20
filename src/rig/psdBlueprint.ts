@@ -130,10 +130,10 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         matchPrefixes: ['Shared/Facial-Features', 'Shared/Mole', 'Shared/Face-Hair', 'View-3Q/Facial-Features', 'View-Front/Facial-Features'],
       },
       {
-        path: 'Cualquier carpeta/[Color, Shadow, Line]',
-        tag: 'Triplete Dinámico C/S/L',
-        purpose: 'Orden en Photoshop: Color (abajo) → Shadow (medio) → Line (arriba). Sombra recortada con desplazamiento 2.5D.',
-        economyTip: 'Funciona en Torso, Cuello, Piernas, Cráneo, Cabello, Brazos, Capa y Custom Slots.',
+        path: 'Cualquier carpeta/[Color, Shadow, Line] · <Parte>-[Front, Mid, Back]',
+        tag: 'Triplete C/S/L y Frente / Medio / Trasero',
+        purpose: 'Orden de acabado: Color (abajo) → Shadow (medio) → Line (arriba). Para profundidad usa sufijos Front / Mid / Back (también Frente / Medio / Trasero u Over / Under).',
+        economyTip: 'Funciona en Torso, Cuello, Piernas, Cráneo, Cabello, Brazos, Capa y Custom Slots. El orden Z real de dibujo se organiza en Studio → Orden Z.',
         matchPrefixes: [
           'View-Front/Legs-Front/Color',
           'View-3Q/Legs-3Q/Color',
@@ -178,6 +178,8 @@ Reglas clave del estándar de Rigging:
 • Las vistas son de CUERPO COMPLETO y usan siempre el prefijo View-*: View-Front, View-3Q, View-Side, View-Back-3Q, View-Back-0.
 • Herencia Universal: todo lo que falte en una View-* se hereda automáticamente de Shared/. Si pones Torso/, Neck/ o Legs/ dentro de una View-*, sobreescribe a Shared/ solo en esa vista.
 • Triplete [Color, Shadow, Line]: en Photoshop apila siempre Color abajo, Shadow en medio y Line arriba. CUALQUIER carpeta (Torso, Neck, Legs, Head-Base, Hair-Over, Arms, Cloak, etc.) lo soporta.
+• Profundidad unificada Front / Mid / Back: para cualquier prenda o parte dividida por planos (cabello, cuello de camisa, bufandas, capas, capuchas), puedes usar Front/Mid/Back, Frente/Medio/Trasero u Over/Under. Studio los detecta y agrupa automáticamente manteniendo controles independientes por plano.
+• Orden Z real en Studio: el orden de carpetas en el .psd sirve solo como punto de partida al importar; la pila real de dibujo (incluyendo intercalar rostro, mechones y brazos Delante/Detrás) se edita arrastrando capas en la pestaña «Orden Z» de Estudio.
 • Nombres por forma/ángulo (sin emociones) + Variantes libres: los nombres canónicos son Open/Neutral/Lower-Lifted/Narrowed/Wide-Open/Softly-Closed/Closed (ojos), Neutral/Raised/Upward/Downward/Furrowed/Furrowed-Frown (cejas) y cualquier nombre adicional de ojo, ceja, boca en reposo o mouth-chart (ej. Teeth, Wide-Open, Downward) se importa y expone automáticamente.
 • Cejas (Brow-Left / Brow-Right en Frontal, Brow-Near / Brow-Far en 3/4): SIEMPRE van como carpetas hermanas FUERA de Eyes.
 • Dentro de cada ojo: Sclera (o Base), Lids (o Eyelids), Pupil (o Pupils).

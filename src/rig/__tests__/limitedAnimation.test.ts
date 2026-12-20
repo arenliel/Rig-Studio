@@ -341,6 +341,20 @@ test('(d) arm 0°->75° passes through clean stretched 45° smear (no ghost trai
   assert.equal(cleanSmear.scaleX, 0.91);
   assert.equal(cleanSmear.ghostPose, undefined);
 
+  // Drawn 45° intermediate split-arm smear must keep forearm aligned with upper-arm (no detachment)
+  const drawnSplitSmear = computeArmSmearOverride({
+    dir: 1,
+    progress: 0.5,
+    isSplit: true,
+    isDrawnIntermediate: true,
+    enableSmear: true,
+    enableGhostTrail: false,
+  });
+  assert.equal(drawnSplitSmear.forearmRotDeg, 0);
+  assert.equal(drawnSplitSmear.forearmScaleX, undefined);
+  assert.equal(drawnSplitSmear.forearmScaleY, undefined);
+  assert.equal(drawnSplitSmear.scaleY, 1.09);
+
   // Verify SceneDirector limitada mode uses clean intermediate 45° smear on arm transition
   const armScene = makeBaseScene({
     animationStyle: 'limitada',

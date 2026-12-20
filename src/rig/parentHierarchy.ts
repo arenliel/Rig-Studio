@@ -119,12 +119,12 @@ export const DEFAULT_PARENT_HIERARCHY: Record<string, SlotParentRule> = {
     socket: { mode: 'auto' },
   },
   mole: {
-    parentSlotId: 'headBase',
+    parentSlotId: 'faceGroup',
     inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: true },
     socket: { mode: 'auto' },
   },
   faceHair: {
-    parentSlotId: 'headBase',
+    parentSlotId: 'faceGroup',
     inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: true },
     socket: { mode: 'auto' },
   },
@@ -204,6 +204,19 @@ export function applyMat2DToPoint(
     x: m[0] * p.x + m[2] * p.y + m[4],
     y: m[1] * p.x + m[3] * p.y + m[5],
   };
+}
+
+export function invertMat2D(m: Mat2D): Mat2D | null {
+  const det = m[0] * m[3] - m[1] * m[2];
+  if (Math.abs(det) < 1e-8) return null;
+  const inv = 1 / det;
+  const a = m[3] * inv;
+  const b = -m[1] * inv;
+  const c = -m[2] * inv;
+  const d = m[0] * inv;
+  const tx = -(a * m[4] + c * m[5]);
+  const ty = -(b * m[4] + d * m[5]);
+  return [a, b, c, d, tx, ty];
 }
 
 /** Construye matriz 2D equivalente a applyPivotTransform(ctx, bounds, t) */

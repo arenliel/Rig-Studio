@@ -955,6 +955,7 @@ export function evaluateAnimatedGestureFrame(
               isSplit: midR.id.startsWith('split:') || Boolean(midR.forearmPath),
               enableSmear: true,
               enableGhostTrail: false,
+              isDrawnIntermediate: true,
             });
           } else {
             exprPatch.armR = targetR;
@@ -985,6 +986,7 @@ export function evaluateAnimatedGestureFrame(
               isSplit: midL.id.startsWith('split:') || Boolean(midL.forearmPath),
               enableSmear: true,
               enableGhostTrail: false,
+              isDrawnIntermediate: true,
             });
           } else {
             exprPatch.armL = targetL;

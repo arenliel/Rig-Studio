@@ -615,24 +615,35 @@ export function computeArmSmearOverride(opts: {
   enableSmear: boolean;
   enableGhostTrail?: boolean;
   ghostPose?: string;
+  isDrawnIntermediate?: boolean;
 }): ArmMotionOverride {
   const t = Math.max(0, Math.min(1, opts.progress));
-  const { dir, isSplit, enableSmear, enableGhostTrail, ghostPose } = opts;
+  const { dir, isSplit, enableSmear, enableGhostTrail, ghostPose, isDrawnIntermediate } = opts;
   if (enableSmear) {
+    if (isDrawnIntermediate) {
+      // Drawn 45° poses already depict the intermediate elbow bend; stretch cleanly along the arm without rotating or double-scaling the forearm.
+      return {
+        rotDeg: 4 * dir * (1 - t),
+        forearmRotDeg: 0,
+        scaleY: 1.09,
+        scaleX: 0.91,
+        ...(enableGhostTrail && ghostPose
+          ? { ghostPose, ghostAlpha: 0.34 * (1 - t * 0.4) }
+          : {}),
+      };
+    }
     return {
-      rotDeg: isSplit ? 5 * dir + (33 * dir) * t : -12 * dir + (18 * dir) * t,
-      forearmRotDeg: isSplit ? 28 * dir - (60 * dir) * t : 0,
+      rotDeg: isSplit ? 5 * dir + 18 * dir * t : -12 * dir + 18 * dir * t,
+      forearmRotDeg: isSplit ? 12 * dir * (1 - t) : 0,
       scaleY: 1.09,
       scaleX: 0.91,
-      forearmScaleY: 1.09,
-      forearmScaleX: 0.91,
       ...(enableGhostTrail && ghostPose
         ? { ghostPose, ghostAlpha: 0.34 * (1 - t * 0.4) }
         : {}),
     };
   }
   return {
-    rotDeg: -10 * dir + (10 * dir) * t,
+    rotDeg: -10 * dir + 10 * dir * t,
     forearmRotDeg: isSplit ? -18 * dir * t : 0,
     scaleX: 1,
     scaleY: 1,

@@ -15,6 +15,7 @@ import {
   scanMouthFolder,
   scanSimpleFolder,
 } from './nomenclature';
+import { hasNodeTriplet } from './slotMapping';
 import type {
   BodySlotId,
   CharacterView,
@@ -1747,8 +1748,7 @@ export function buildRigBundleFromRaw(
 
   let tripletNodesCount = 0;
   for (const k of nodeKeys) {
-    if (k.endsWith('__Shadow') || k.endsWith('__Line')) continue;
-    if (nodes[`${k}__Shadow`] || nodes[`${k}__Line`]) {
+    if (hasNodeTriplet(nodes, k)) {
       tripletNodesCount++;
     }
   }

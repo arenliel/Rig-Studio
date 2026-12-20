@@ -2,7 +2,6 @@ import { BookmarkPlus, ExternalLink, Lock, Unlock } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import {
   ARM_INTENT_LABELS,
-  auditStandardArmIntents,
   BODY_POSE_CATEGORY_LABEL,
   bodyPoseToExpressionPatch,
   describeArmRuleShort,
@@ -497,14 +496,16 @@ export function ExpressionControls({
           </div>
         )}
 
-        {/* Arms (Perspective-aware: Near/Far in 3/4, Under/Over grouped in Frontal 0) */}
+        {/* Arms for Full-Body Scene Posture Composition */}
         {(showArmsSection || showLegsOption) && (
           <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-200">Brazos y Codos</span>
+              <span className="text-xs font-medium text-slate-200">
+                Brazos de la Postura
+              </span>
               <span className="text-[10px] text-slate-400">
                 {expr.ang === 'q3' || expr.ang === 'back34'
-                  ? 'Por cercanía a cámara'
+                  ? 'Por cercanía · calibración en lista Z'
                   : 'Under = detrás · Over = apoyo'}
               </span>
             </div>
@@ -551,7 +552,6 @@ export function ExpressionControls({
                       const override =
                         bundle.rigDefinition.armPoseIntents?.[getArmPoseRuleKey(arm.side, activePose.id)];
                       const currentIntent = override?.intent ?? detectArmPoseIntent(activePose);
-                      const sideAudit = auditStandardArmIntents(caps).find((a) => a.side === arm.side);
                       return (
                         <div className="space-y-1">
                           <div className="flex items-center gap-1.5 text-[10px]">
@@ -591,11 +591,6 @@ export function ExpressionControls({
                               />
                             )}
                           </div>
-                          {sideAudit && sideAudit.missing.length > 0 && (
-                            <div className="text-[10px] text-amber-300/80">
-                              Faltan estándar: {sideAudit.missing.map((m) => ARM_INTENT_LABELS[m]).join(', ')} (respaldo automático).
-                            </div>
-                          )}
                         </div>
                       );
                     })()}

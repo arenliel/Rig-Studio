@@ -38,6 +38,7 @@ import { LayerPickerModal } from './components/LayerPickerModal';
 import { mirrorPivotX, PoseInspector } from './components/PoseInspector';
 import { ProjectImportModal } from './components/ProjectImportModal';
 import { StudioAiAssistant } from './components/StudioAiAssistant';
+import { ZStackOutliner } from './components/ZStackOutliner';
 import type {
   ExternalSceneLoadSignal,
   SceneGestureCommitSignal,
@@ -127,9 +128,11 @@ import {
   type ProjectImportConflictMode,
 } from './rig/projectArchive';
 import {
+  cssDeltaToRigDelta,
   findSlotAtCssPoint,
   getCameraViewsForBundle,
   getEffectiveHeadZOrder,
+  mapCssPointToForearmElbowNorm,
   paintRigStage,
   type RenderResult,
 } from './rig/renderer';
@@ -137,7 +140,6 @@ import { buildRigBundleFromRaw } from './rig/rigLoader';
 import {
   suggestFullBodyPose,
   suggestFullHeadPose,
-  suggestSingleSlotTransform,
 } from './rig/rigSuggestions';
 import {
   captureExpressionAsGesture,
@@ -155,16 +157,29 @@ import {
   type GestureEntryDynamic,
 } from './rig/sceneDirector';
 import {
+  detectFrontBackPairs,
+  findFrontBackPairForSelection,
+  formatTripletTooltip,
+  getNodeTripletInfo,
   inferOutlinerSlotFilterHint,
   resolveOutlinerSlotMapping,
+  type FrontBackPairInfo,
 } from './rig/slotMapping';
 import {
   applyAutoRigWithProtection,
   applyRelativeTransformDelta,
   getOutlinerQuickGroupSlots,
+  getRiggedAxesForView,
   type OutlinerQuickGroup,
   type RelativeMultiDelta,
 } from './rig/studioEditHelpers';
+import {
+  isSlotHiddenInPreview,
+  makeCustomEntryId,
+  reorderZStackVisual,
+  resolveGlobalZStackOrder,
+  type ZStackEntryInfo,
+} from './rig/zStack';
 import {
   loadAnimatedGestureLibrary,
   saveAnimatedGestureLibrary,
@@ -176,7 +191,6 @@ import type {
   ArmRigConfig,
   BodyPosePreset,
   BodySlotId,
-  BridgePoseConfig,
   CameraViewId,
   CharacterLibraryEntry,
   CustomArmCombination,
@@ -207,10 +221,8 @@ interface SceneGestureSession {
 type TopSection = 'studio' | 'matrix' | 'mouth' | 'sims' | 'scene' | 'psd' | 'export';
 type InspectorTab = 'poses' | 'expressions' | 'bodyPhysics' | 'ai';
 
-const FACE_SUB_SLOTS: HeadSlotId[] = [
+const CORE_FACE_SUB_SLOTS: HeadSlotId[] = [
   'faceGroup',
-  'mole',
-  'faceHair',
   'nose',
   'farEye',
   'nearEye',
@@ -218,14 +230,14 @@ const FACE_SUB_SLOTS: HeadSlotId[] = [
   'nearBrow',
 ];
 
+const SKIN_FEATURE_SUB_SLOTS: HeadSlotId[] = ['mole', 'faceHair'];
+
 const BODY_OUTLINER_SLOTS: BodySlotId[] = [
   'torso',
   'torsoShadow',
   'armRight',
   'armLeft',
   'legs',
-  'neckBody',
-  'shirtBack',
 ];
 
 const SECONDARY_OUTLINER_SLOTS: Array<HeadSlotId | BodySlotId> = [
@@ -243,8 +255,8 @@ const SEPARATED_SHADOW_MAP: Partial<
   Record<RigSlotId, Array<{ slot: HeadSlotId | BodySlotId; label: string }>>
 > = {
   headBase: [{ slot: 'foreheadShadow', label: 'Sombra de Frente' }],
+  neck: [{ slot: 'neckShadow', label: 'Sombra del Cuello' }],
   torso: [{ slot: 'torsoShadow', label: 'Sombra del Torso' }],
-  neckBody: [{ slot: 'neckShadow', label: 'Sombra del Cuello' }],
 };
 
 function anglePrefixForHead(ang: HeadAngle): 'Frt' | 'Aren' | 'Prof' | 'Back34' | 'Back0' {
@@ -396,7 +408,6 @@ export default function App() {
   const [activeCharacterId, setActiveCharIdState] = useState<string>(getActiveCharacterId);
   const [charDropdownOpen, setCharDropdownOpen] = useState(false);
   const charMenuRef = useRef<HTMLDivElement | null>(null);
-  const layerPngInputRef = useRef<HTMLInputElement | null>(null);
   const projectImportInputRef = useRef<HTMLInputElement | null>(null);
   const sceneSnapshotGetterRef = useRef<(() => LiveSceneMediaSnapshot) | null>(null);
 
@@ -430,18 +441,24 @@ export default function App() {
   const [editExtreme, setEditExtreme] = useState<KeyExtreme>('plus1');
   const [selectedSlot, setSelectedSlot] = useState<RigSlotId>('frontHair');
   const [selectedSlots, setSelectedSlots] = useState<RigSlotId[]>(['frontHair']);
-  const [includeHairArcRotation, setIncludeHairArcRotation] = useState(false);
   const [autoRigNotice, setAutoRigNotice] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<{
+    head?: boolean;
     face?: boolean;
+    features?: boolean;
+    neck?: boolean;
     body?: boolean;
     secondary?: boolean;
     custom?: boolean;
   }>({ secondary: true });
   const [expandedShadows, setExpandedShadows] = useState<Record<string, boolean>>({});
+  const [expandedFrontBackPairs, setExpandedFrontBackPairs] = useState<Record<string, boolean>>({});
   const [expandedArms, setExpandedArms] = useState<Record<string, boolean>>({});
   const [expandedUpperAngles, setExpandedUpperAngles] = useState<Record<string, boolean>>({});
+  const [outlinerMode, setOutlinerMode] = useState<'groups' | 'zstack'>('groups');
+  const [hiddenSlots, setHiddenSlots] = useState<Set<string>>(() => new Set());
   const [armEditTarget, setArmEditTarget] = useState<'upper' | 'forearm'>('upper');
+  const [pickingElbowPivot, setPickingElbowPivot] = useState(false);
   const [layerPickerOpen, setLayerPickerOpen] = useState(false);
   const [addArmComboContext, setAddArmComboContext] =
     useState<AddArmCombinationContext | null>(null);
@@ -453,6 +470,9 @@ export default function App() {
   const [autoBlink, setAutoBlink] = useState(false);
   const [blinkClosed, setBlinkClosed] = useState(false);
   const [turntablePlaying, setTurntablePlaying] = useState(false);
+  const [turntableMode, setTurntableMode] = useState<'full_rig' | 'active_axis' | 'orbit_3d'>(
+    'full_rig'
+  );
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
 
@@ -469,6 +489,95 @@ export default function App() {
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastRenderRef = useRef<RenderResult>({ slotBoxes: {}, hitOrder: [] });
   const panDragRef = useRef<{ active: boolean; startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const layerDragRef = useRef<{
+    active: boolean;
+    slot: RigSlotId;
+    axis: PoseAxis;
+    extreme: KeyExtreme;
+    startClientX: number;
+    startClientY: number;
+    startDx: number;
+    startDy: number;
+    moved: boolean;
+  } | null>(null);
+  const elbowDragRef = useRef(false);
+
+  useEffect(() => {
+    if (
+      pickingElbowPivot &&
+      (section !== 'studio' ||
+        armEditTarget !== 'forearm' ||
+        (selectedSlot !== 'armRight' && selectedSlot !== 'armLeft'))
+    ) {
+      setPickingElbowPivot(false);
+      elbowDragRef.current = false;
+    }
+  }, [pickingElbowPivot, section, armEditTarget, selectedSlot]);
+
+  const frontBackPairs = useMemo<FrontBackPairInfo[]>(
+    () =>
+      bundle
+        ? detectFrontBackPairs(
+            bundle.capabilities.availableHeadSlots,
+            bundle.capabilities.availableBodySlots,
+            bundle.capabilities.customSlots
+          )
+        : [],
+    [bundle]
+  );
+
+  const activeFrontBackPair = useMemo(
+    () => findFrontBackPairForSelection(selectedSlots, frontBackPairs),
+    [selectedSlots, frontBackPairs]
+  );
+
+  const activeSelectionSlots = selectedSlots.length > 0 ? selectedSlots : [selectedSlot];
+  const isFaceContext =
+    Boolean(sceneGestureSession) ||
+    activeSelectionSlots.some(
+      (s) =>
+        s === 'faceGroup' ||
+        s === 'nose' ||
+        s === 'farEye' ||
+        s === 'nearEye' ||
+        s === 'farBrow' ||
+        s === 'nearBrow' ||
+        s === 'mole' ||
+        s === 'faceHair' ||
+        s === 'blush' ||
+        s === 'foreheadShadow' ||
+        s === 'sweatDrop' ||
+        s === 'angerVein'
+    );
+  const isBodyGroupContext =
+    Boolean(sceneGestureSession) ||
+    activeSelectionSlots.some(
+      (s) =>
+        s === 'torso' ||
+        s === 'torsoShadow' ||
+        s === 'legs' ||
+        s === 'armRight' ||
+        s === 'armLeft' ||
+        s === 'neck' ||
+        s === 'neckShadow' ||
+        s === 'neckBody' ||
+        s === 'shirtBack' ||
+        s === 'frontHair' ||
+        s === 'backHair' ||
+        s === 'middleLock' ||
+        s === 'sideHairRight' ||
+        s === 'sideHairLeft' ||
+        s === 'cloak'
+    );
+
+  useEffect(() => {
+    if (section !== 'studio' || sceneGestureSession) return;
+    if (inspectorTab === 'expressions' && !isFaceContext) {
+      setInspectorTab('poses');
+    } else if (inspectorTab === 'bodyPhysics' && !isBodyGroupContext) {
+      setInspectorTab('poses');
+    }
+  }, [section, sceneGestureSession, inspectorTab, isFaceContext, isBodyGroupContext]);
 
   // Empty-start boot: restore saved custom character from IndexedDB if present, otherwise start in PSD Importer
   useEffect(() => {
@@ -846,6 +955,16 @@ export default function App() {
     };
   }, [autoBlink]);
 
+  const turntableActiveAxes = useMemo<PoseAxis[]>(() => {
+    if (!turntablePlaying) return [];
+    if (turntableMode === 'active_axis') return [editAxis];
+    if (turntableMode === 'orbit_3d') return ['yaw', 'pitch', 'body'];
+    return getRiggedAxesForView(profile, expr.ang);
+  }, [turntablePlaying, turntableMode, editAxis, profile, expr.ang]);
+
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+
   // Turntable playback loop (-1 -> 0 -> +1)
   useEffect(() => {
     if (!turntablePlaying) return;
@@ -854,16 +973,30 @@ export default function App() {
     const tick = (now: number) => {
       const t = (now - start) / 1000;
       const wave = Math.sin(t * 1.45);
+      const waveVal = Number(wave.toFixed(3));
       setExpr((prev) => {
-        if (editAxis === 'pitch') return { ...prev, pitch: Number(wave.toFixed(3)) };
-        if (editAxis === 'body') return { ...prev, bodyTurn: Number(wave.toFixed(3)) };
-        return { ...prev, yaw: Number(wave.toFixed(3)) };
+        if (turntableMode === 'active_axis') {
+          if (editAxis === 'pitch') return { ...prev, pitch: waveVal };
+          if (editAxis === 'body') return { ...prev, bodyTurn: waveVal };
+          return { ...prev, yaw: waveVal };
+        }
+        if (turntableMode === 'orbit_3d') {
+          const pitchWave = Number((Math.sin(t * 0.725) * 0.55).toFixed(3));
+          return { ...prev, yaw: waveVal, bodyTurn: waveVal, pitch: pitchWave };
+        }
+        const rigged = getRiggedAxesForView(profileRef.current, prev.ang);
+        return {
+          ...prev,
+          yaw: rigged.includes('yaw') ? waveVal : prev.yaw,
+          pitch: rigged.includes('pitch') ? waveVal : prev.pitch,
+          bodyTurn: rigged.includes('body') ? waveVal : prev.bodyTurn,
+        };
       });
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [turntablePlaying, editAxis]);
+  }, [turntablePlaying, turntableMode, editAxis]);
 
   const effectiveExpr = useMemo<ExpressionState>(() => {
     if (!blinkClosed || !bundle || bundle.capabilities.eyeStates.length === 0) return expr;
@@ -883,7 +1016,10 @@ export default function App() {
       onionSkinZero: sceneGestureSession ? false : onionSkinZero,
       showGizmo: sceneGestureSession ? false : showGizmo,
       selectedSlot: sceneGestureSession ? undefined : selectedSlot,
+      armEditTarget: sceneGestureSession ? undefined : armEditTarget,
+      pickingElbowPivot: sceneGestureSession ? false : pickingElbowPivot,
       hideHair,
+      hiddenSlots,
     });
   }, [
     bundle,
@@ -894,9 +1030,16 @@ export default function App() {
     onionSkinZero,
     showGizmo,
     selectedSlot,
+    armEditTarget,
+    pickingElbowPivot,
     hideHair,
+    hiddenSlots,
     sceneGestureSession,
   ]);
+
+  useEffect(() => {
+    setHiddenSlots(new Set());
+  }, [activeCharacterId]);
 
   useEffect(() => {
     if (section !== 'studio') return;
@@ -1260,6 +1403,47 @@ export default function App() {
 
     const coalesceKey = coalesce ? `${expr.ang}:${axis}:${extreme}:${slot}` : undefined;
     const customDef = customSlotMap.get(slot);
+    const activePairSync =
+      activeFrontBackPair && activeFrontBackPair.frontSlot === slot
+        ? activeFrontBackPair
+        : null;
+
+    const buildSyncedCompanionPatch = (
+      frontBefore: LayerKeyTransform,
+      frontAfter: LayerKeyTransform,
+      companionBefore: LayerKeyTransform,
+      shareHorizontalScale: boolean
+    ): LayerKeyTransform => {
+      const nextComp: LayerKeyTransform = {
+        ...companionBefore,
+        ...(effectivePatch.editedManually !== undefined
+          ? { editedManually: effectivePatch.editedManually }
+          : {}),
+      };
+      if (effectivePatch.dx !== undefined) {
+        const parallaxDx = companionBefore.dx - frontBefore.dx;
+        nextComp.dx = Math.round((frontAfter.dx + parallaxDx) * 100) / 100;
+      }
+      if (effectivePatch.dy !== undefined) {
+        const deltaDy = frontAfter.dy - frontBefore.dy;
+        nextComp.dy = Math.round((companionBefore.dy + deltaDy) * 100) / 100;
+      }
+      if (effectivePatch.scaleX !== undefined && shareHorizontalScale) {
+        nextComp.scaleX = Math.round(Math.min(frontAfter.scaleX, 1) * 1000) / 1000;
+      }
+      if (effectivePatch.scaleY !== undefined) {
+        const ratioY =
+          Math.abs(frontBefore.scaleY) > 0.01 ? frontAfter.scaleY / frontBefore.scaleY : 1;
+        nextComp.scaleY = Math.round(Math.max(0.5, Math.min(1.5, companionBefore.scaleY * ratioY)) * 1000) / 1000;
+      }
+      if (effectivePatch.rotation !== undefined) {
+        const deltaRot = frontAfter.rotation - frontBefore.rotation;
+        nextComp.rotation = Math.round((companionBefore.rotation + deltaRot) * 100) / 100;
+      }
+      if (effectivePatch.curve !== undefined) nextComp.curve = effectivePatch.curve;
+      if (effectivePatch.midRatio !== undefined) nextComp.midRatio = effectivePatch.midRatio;
+      return nextComp;
+    };
 
     commitProfileChange((prev) => {
       const next = { ...prev, updatedAt: new Date().toISOString() };
@@ -1269,12 +1453,27 @@ export default function App() {
           return updateCustomBodyPoseForCurrentView(prev, (curCustom) => {
             const curExt = curCustom[extreme] || {};
             const baseT = curExt[slot] || { ...NEUTRAL_TRANSFORM, pivot9: customDef.defaultPivot9 };
+            const frontAfter = { ...baseT, ...effectivePatch };
+            const nextExt: Record<string, LayerKeyTransform> = {
+              ...curExt,
+              [slot]: frontAfter,
+            };
+            if (activePairSync) {
+              const backDef = customSlotMap.get(activePairSync.backSlot);
+              const backBefore = curExt[activePairSync.backSlot] || {
+                ...NEUTRAL_TRANSFORM,
+                pivot9: backDef?.defaultPivot9 || 'middle-center',
+              };
+              nextExt[activePairSync.backSlot] = buildSyncedCompanionPatch(
+                baseT,
+                frontAfter,
+                backBefore,
+                activePairSync.shareHorizontalScale
+              );
+            }
             return {
               ...curCustom,
-              [extreme]: {
-                ...curExt,
-                [slot]: { ...baseT, ...effectivePatch },
-              },
+              [extreme]: nextExt,
             };
           });
         }
@@ -1287,14 +1486,29 @@ export default function App() {
         const curCustom = curMap.custom || {};
         const curExt = curCustom[extreme] || {};
         const baseT = curExt[slot] || { ...NEUTRAL_TRANSFORM, pivot9: customDef.defaultPivot9 };
+        const frontAfter = { ...baseT, ...effectivePatch };
+        const nextExt: Record<string, LayerKeyTransform> = {
+          ...curExt,
+          [slot]: frontAfter,
+        };
+        if (activePairSync) {
+          const backDef = customSlotMap.get(activePairSync.backSlot);
+          const backBefore = curExt[activePairSync.backSlot] || {
+            ...NEUTRAL_TRANSFORM,
+            pivot9: backDef?.defaultPivot9 || 'middle-center',
+          };
+          nextExt[activePairSync.backSlot] = buildSyncedCompanionPatch(
+            baseT,
+            frontAfter,
+            backBefore,
+            activePairSync.shareHorizontalScale
+          );
+        }
         next[mapKey] = {
           ...curMap,
           custom: {
             ...curCustom,
-            [extreme]: {
-              ...curExt,
-              [slot]: { ...baseT, ...effectivePatch },
-            },
+            [extreme]: nextExt,
           },
         };
         return next;
@@ -1304,12 +1518,27 @@ export default function App() {
         const bSlot = slot as BodySlotId;
         return updateBodyPoseForCurrentView(prev, (curBk) => {
           const curExtMap = curBk[extreme] || neutralBodyMap();
+          const frontBefore = curExtMap[bSlot] || NEUTRAL_TRANSFORM;
+          const nextSlotT = { ...frontBefore, ...effectivePatch };
+          const nextExtMap = {
+            ...curExtMap,
+            [bSlot]: nextSlotT,
+          };
+          if (activePairSync) {
+            const compIds = [activePairSync.backSlot, ...activePairSync.middleSlots] as BodySlotId[];
+            for (const cid of compIds) {
+              const compBefore = curExtMap[cid] || NEUTRAL_TRANSFORM;
+              nextExtMap[cid] = buildSyncedCompanionPatch(
+                frontBefore,
+                nextSlotT,
+                compBefore,
+                activePairSync.shareHorizontalScale
+              );
+            }
+          }
           return {
             ...curBk,
-            [extreme]: {
-              ...curExtMap,
-              [bSlot]: { ...(curExtMap[bSlot] || NEUTRAL_TRANSFORM), ...effectivePatch },
-            },
+            [extreme]: nextExtMap,
           };
         });
       }
@@ -1322,13 +1551,28 @@ export default function App() {
         plus1: neutralHeadMap(),
       };
       const curExtMap = curMap[extreme] || neutralHeadMap();
+      const frontBefore = curExtMap[hSlot] || NEUTRAL_TRANSFORM;
+      const nextSlotT = { ...frontBefore, ...effectivePatch };
+      const nextExtMap = {
+        ...curExtMap,
+        [hSlot]: nextSlotT,
+      };
+      if (activePairSync) {
+        const compIds = [activePairSync.backSlot, ...activePairSync.middleSlots] as HeadSlotId[];
+        for (const cid of compIds) {
+          const compBefore = curExtMap[cid] || NEUTRAL_TRANSFORM;
+          nextExtMap[cid] = buildSyncedCompanionPatch(
+            frontBefore,
+            nextSlotT,
+            compBefore,
+            activePairSync.shareHorizontalScale
+          );
+        }
+      }
 
       next[mapKey] = {
         ...curMap,
-        [extreme]: {
-          ...curExtMap,
-          [hSlot]: { ...(curExtMap[hSlot] || NEUTRAL_TRANSFORM), ...effectivePatch },
-        },
+        [extreme]: nextExtMap,
       };
       return next;
     }, coalesceKey);
@@ -1342,6 +1586,19 @@ export default function App() {
     if (fromExtreme === 'zero') return;
     const toExtreme: KeyExtreme = fromExtreme === 'plus1' ? 'minus1' : 'plus1';
     const customDef = customSlotMap.get(slot);
+    const activePairSync =
+      activeFrontBackPair && activeFrontBackPair.frontSlot === slot
+        ? activeFrontBackPair
+        : null;
+
+    const buildMirrored = (src: LayerKeyTransform, isHeadAxis: boolean): LayerKeyTransform => ({
+      ...src,
+      dx: !isHeadAxis || axis === 'yaw' ? -src.dx : src.dx,
+      dy: isHeadAxis && axis === 'pitch' ? -src.dy : src.dy,
+      rotation: !isHeadAxis || axis === 'yaw' ? -src.rotation : src.rotation,
+      pivot9: !isHeadAxis || axis === 'yaw' ? mirrorPivotX(src.pivot9) : src.pivot9,
+      editedManually: true,
+    });
 
     commitProfileChange((prev) => {
       const next = { ...prev, updatedAt: new Date().toISOString() };
@@ -1354,18 +1611,21 @@ export default function App() {
                 ...NEUTRAL_TRANSFORM,
                 pivot9: customDef.defaultPivot9,
               };
+            const nextTo: Record<string, LayerKeyTransform> = {
+              ...(curCustom[toExtreme] || {}),
+              [slot]: buildMirrored(src, false),
+            };
+            if (activePairSync) {
+              const backDef = customSlotMap.get(activePairSync.backSlot);
+              const backSrc = curCustom[fromExtreme]?.[activePairSync.backSlot] || {
+                ...NEUTRAL_TRANSFORM,
+                pivot9: backDef?.defaultPivot9 || 'middle-center',
+              };
+              nextTo[activePairSync.backSlot] = buildMirrored(backSrc, false);
+            }
             return {
               ...curCustom,
-              [toExtreme]: {
-                ...(curCustom[toExtreme] || {}),
-                [slot]: {
-                  ...src,
-                  dx: -src.dx,
-                  rotation: -src.rotation,
-                  pivot9: mirrorPivotX(src.pivot9),
-                  editedManually: true,
-                },
-              },
+              [toExtreme]: nextTo,
             };
           });
         }
@@ -1381,21 +1641,23 @@ export default function App() {
             ...NEUTRAL_TRANSFORM,
             pivot9: customDef.defaultPivot9,
           };
+        const nextTo: Record<string, LayerKeyTransform> = {
+          ...(curCustom[toExtreme] || {}),
+          [slot]: buildMirrored(src, true),
+        };
+        if (activePairSync) {
+          const backDef = customSlotMap.get(activePairSync.backSlot);
+          const backSrc = curCustom[fromExtreme]?.[activePairSync.backSlot] || {
+            ...NEUTRAL_TRANSFORM,
+            pivot9: backDef?.defaultPivot9 || 'middle-center',
+          };
+          nextTo[activePairSync.backSlot] = buildMirrored(backSrc, true);
+        }
         next[mapKey] = {
           ...curMap,
           custom: {
             ...curCustom,
-            [toExtreme]: {
-              ...(curCustom[toExtreme] || {}),
-              [slot]: {
-                ...src,
-                dx: axis === 'yaw' ? -src.dx : src.dx,
-                dy: axis === 'pitch' ? -src.dy : src.dy,
-                rotation: axis === 'yaw' ? -src.rotation : src.rotation,
-                pivot9: axis === 'yaw' ? mirrorPivotX(src.pivot9) : src.pivot9,
-                editedManually: true,
-              },
-            },
+            [toExtreme]: nextTo,
           },
         };
         return next;
@@ -1404,18 +1666,19 @@ export default function App() {
       if (axis === 'body') {
         return updateBodyPoseForCurrentView(prev, (curBk) => {
           const src = curBk[fromExtreme][slot as BodySlotId];
+          const nextToExt = {
+            ...curBk[toExtreme],
+            [slot]: buildMirrored(src, false),
+          };
+          if (activePairSync) {
+            for (const cid of [activePairSync.backSlot, ...activePairSync.middleSlots]) {
+              const compSrc = curBk[fromExtreme][cid as BodySlotId];
+              if (compSrc) nextToExt[cid as BodySlotId] = buildMirrored(compSrc, false);
+            }
+          }
           return {
             ...curBk,
-            [toExtreme]: {
-              ...curBk[toExtreme],
-              [slot]: {
-                ...src,
-                dx: -src.dx,
-                rotation: -src.rotation,
-                pivot9: mirrorPivotX(src.pivot9),
-                editedManually: true,
-              },
-            },
+            [toExtreme]: nextToExt,
           };
         });
       }
@@ -1427,38 +1690,22 @@ export default function App() {
         plus1: neutralHeadMap(),
       };
       const src = curMap[fromExtreme][slot as HeadSlotId];
+      const nextToExt = {
+        ...curMap[toExtreme],
+        [slot]: buildMirrored(src, true),
+      };
+      if (activePairSync) {
+        for (const cid of [activePairSync.backSlot, ...activePairSync.middleSlots]) {
+          const compSrc = curMap[fromExtreme][cid as HeadSlotId];
+          if (compSrc) nextToExt[cid as HeadSlotId] = buildMirrored(compSrc, true);
+        }
+      }
       next[mapKey] = {
         ...curMap,
-        [toExtreme]: {
-          ...curMap[toExtreme],
-          [slot]: {
-            ...src,
-            dx: axis === 'yaw' ? -src.dx : src.dx,
-            dy: axis === 'pitch' ? -src.dy : src.dy,
-            rotation: axis === 'yaw' ? -src.rotation : src.rotation,
-            pivot9: axis === 'yaw' ? mirrorPivotX(src.pivot9) : src.pivot9,
-            editedManually: true,
-          },
-        },
+        [toExtreme]: nextToExt,
       };
       return next;
     });
-  };
-
-  const handleSuggestLayer = (axis: PoseAxis, extreme: KeyExtreme, slot: RigSlotId) => {
-    if (!bundle) return;
-    const suggested = suggestSingleSlotTransform(bundle, expr.ang, axis, extreme, slot, {
-      includeHairArcRotation,
-    });
-    handleUpdateTransform(
-      axis,
-      extreme,
-      slot,
-      { ...suggested, editedManually: false },
-      false,
-      false
-    );
-    setAutoRigNotice(null);
   };
 
   const handleToggleEditedManually = (
@@ -1475,10 +1722,20 @@ export default function App() {
     const targets = selectedSlots.length > 0 ? selectedSlots : [selectedSlot];
     const axis = editAxis;
     const extreme = editExtreme;
+    const hasBodyTargets = targets.some((s) => {
+      const customDef = customSlotMap.get(s);
+      return customDef ? customDef.axisGroup === 'body' : s in BODY_SLOT_META;
+    });
+    const hasHeadTargets = targets.some((s) => {
+      const customDef = customSlotMap.get(s);
+      return customDef ? customDef.axisGroup === 'head' : s in HEAD_SLOT_META;
+    });
+
     commitProfileChange((prev) => {
-      const next = { ...prev, updatedAt: new Date().toISOString() };
-      if (axis === 'body') {
-        return updateBodyPoseForCurrentView(prev, (curBk) => {
+      let next = { ...prev, updatedAt: new Date().toISOString() };
+
+      if (hasBodyTargets) {
+        next = updateBodyPoseForCurrentView(next, (curBk) => {
           const curExt = { ...(curBk[extreme] || neutralBodyMap()) };
           const curCustom = {
             ...((curBk.custom as Record<KeyExtreme, Record<string, LayerKeyTransform>>) || {
@@ -1513,140 +1770,295 @@ export default function App() {
         });
       }
 
-      const mapKey = getProfileMapKey(expr.ang, axis);
-      const curMap = prev[mapKey] || {
-        minus1: neutralHeadMap(),
-        zero: neutralHeadMap(),
-        plus1: neutralHeadMap(),
-      };
-      const curExt = { ...(curMap[extreme] || neutralHeadMap()) };
-      const curCustom = { ...(curMap.custom || {}) };
-      const curCustomExt = { ...(curCustom[extreme] || {}) };
-      for (const slot of targets) {
-        const customDef = customSlotMap.get(slot);
-        if (customDef) {
-          if (customDef.axisGroup !== 'head') continue;
-          const base = curCustomExt[slot] || {
-            ...NEUTRAL_TRANSFORM,
-            pivot9: customDef.defaultPivot9,
-          };
-          curCustomExt[slot] = applyRelativeTransformDelta(base, delta);
-        } else if (slot in HEAD_SLOT_META) {
-          const hSlot = slot as HeadSlotId;
-          curExt[hSlot] = applyRelativeTransformDelta(curExt[hSlot], delta);
+      if (hasHeadTargets) {
+        const headAxis = axis === 'pitch' ? 'pitch' : 'yaw';
+        const mapKey = getProfileMapKey(expr.ang, headAxis);
+        const curMap = next[mapKey] || {
+          minus1: neutralHeadMap(),
+          zero: neutralHeadMap(),
+          plus1: neutralHeadMap(),
+        };
+        const curExt = { ...(curMap[extreme] || neutralHeadMap()) };
+        const curCustom = { ...(curMap.custom || {}) };
+        const curCustomExt = { ...(curCustom[extreme] || {}) };
+        for (const slot of targets) {
+          const customDef = customSlotMap.get(slot);
+          if (customDef) {
+            if (customDef.axisGroup !== 'head') continue;
+            const base = curCustomExt[slot] || {
+              ...NEUTRAL_TRANSFORM,
+              pivot9: customDef.defaultPivot9,
+            };
+            curCustomExt[slot] = applyRelativeTransformDelta(base, delta);
+          } else if (slot in HEAD_SLOT_META) {
+            const hSlot = slot as HeadSlotId;
+            curExt[hSlot] = applyRelativeTransformDelta(curExt[hSlot], delta);
+          }
         }
+        next[mapKey] = {
+          ...curMap,
+          [extreme]: curExt,
+          custom: {
+            ...curCustom,
+            [extreme]: curCustomExt,
+          },
+        };
       }
-      next[mapKey] = {
-        ...curMap,
-        [extreme]: curExt,
-        custom: {
-          ...curCustom,
-          [extreme]: curCustomExt,
-        },
-      };
       return next;
     });
   };
 
   const handleSuggestFullPose = (axis: PoseAxis, extreme: KeyExtreme) => {
-    if (!bundle || extreme === 'zero') return;
-    snapToKeyExtreme(axis, extreme);
+    if (!bundle) return;
+    if (extreme !== 'zero') {
+      snapToKeyExtreme(axis, extreme);
+    }
 
     const hasMulti = selectedSlots.length > 1;
-    const scopedTargets = hasMulti
-      ? selectedSlots.filter((s) => {
-          const customDef = customSlotMap.get(s);
-          const isBody = customDef ? customDef.axisGroup === 'body' : s in BODY_SLOT_META;
-          return axis === 'body' ? isBody : !isBody;
-        })
-      : undefined;
+    const isBodySlotItem = (s: RigSlotId) => {
+      const customDef = customSlotMap.get(s);
+      return customDef ? customDef.axisGroup === 'body' : s in BODY_SLOT_META;
+    };
+    const scopedBodyTargets = hasMulti ? selectedSlots.filter((s) => isBodySlotItem(s)) : undefined;
+    const scopedHeadTargets = hasMulti ? selectedSlots.filter((s) => !isBodySlotItem(s)) : undefined;
 
-    let appliedCount = 0;
-    let skippedCount = 0;
+    if (
+      hasMulti &&
+      axis !== 'body' &&
+      scopedHeadTargets &&
+      scopedHeadTargets.length === 0
+    ) {
+      setAutoRigNotice('La selección actual no pertenece a este eje (cabeza vs. cuerpo).');
+      return;
+    }
+    if (
+      hasMulti &&
+      axis === 'body' &&
+      (!scopedBodyTargets || scopedBodyTargets.length === 0) &&
+      (!scopedHeadTargets || scopedHeadTargets.length === 0)
+    ) {
+      setAutoRigNotice('La selección actual no contiene capas calibrables.');
+      return;
+    }
+
+    const appliedSlots = new Set<string>();
+    const skippedSlots = new Set<string>();
+    const extremesToFill: Array<'minus1' | 'plus1'> = ['minus1', 'plus1'];
+
+    const collectDiffStats = (
+      beforeMap: Record<string, LayerKeyTransform>,
+      suggestedMap: Record<string, LayerKeyTransform>,
+      nextMap: Record<string, LayerKeyTransform>,
+      targetList?: RigSlotId[]
+    ) => {
+      const targetSet =
+        targetList && targetList.length > 0 ? new Set<string>(targetList) : null;
+      for (const key of Object.keys(suggestedMap)) {
+        if (targetSet && !targetSet.has(key)) continue;
+        if (beforeMap[key]?.editedManually) {
+          skippedSlots.add(key);
+        } else if (nextMap[key]) {
+          appliedSlots.add(key);
+        }
+      }
+    };
 
     commitProfileChange((prev) => {
-      const next = { ...prev, updatedAt: new Date().toISOString() };
+      let next = { ...prev, updatedAt: new Date().toISOString() };
       if (axis === 'body') {
-        return updateBodyPoseForCurrentView(prev, (curBk) => {
-          const suggested = suggestFullBodyPose(bundle, extreme, expr.ang);
-          const merged = applyAutoRigWithProtection(curBk[extreme], suggested, scopedTargets);
-          appliedCount = merged.appliedCount;
-          skippedCount = merged.skippedCount;
-          return {
-            ...curBk,
-            [extreme]: merged.next,
+        if (!hasMulti || (scopedBodyTargets && scopedBodyTargets.length > 0)) {
+          next = updateBodyPoseForCurrentView(next, (curBk) => {
+            const updatedBk = { ...curBk };
+            for (const ex of extremesToFill) {
+              const suggested = suggestFullBodyPose(bundle, ex, expr.ang);
+              const merged = applyAutoRigWithProtection(curBk[ex], suggested, scopedBodyTargets);
+              collectDiffStats(curBk[ex], suggested, merged.next, scopedBodyTargets);
+              updatedBk[ex] = merged.next;
+            }
+            return updatedBk;
+          });
+        }
+        // When selecting the full Body group (including Neck / NeckShadow), auto-rig Neck on yaw too
+        if (hasMulti && scopedHeadTargets && scopedHeadTargets.length > 0) {
+          const mapKey = getProfileMapKey(expr.ang, 'yaw');
+          const curMap = next[mapKey] || {
+            minus1: neutralHeadMap(),
+            zero: neutralHeadMap(),
+            plus1: neutralHeadMap(),
           };
-        });
+          const updatedMap = { ...curMap };
+          for (const ex of extremesToFill) {
+            const suggested = suggestFullHeadPose(bundle, expr.ang, 'yaw', ex);
+            const merged = applyAutoRigWithProtection(curMap[ex], suggested, scopedHeadTargets);
+            collectDiffStats(curMap[ex], suggested, merged.next, scopedHeadTargets);
+            updatedMap[ex] = merged.next;
+          }
+          next[mapKey] = updatedMap;
+        }
+        return next;
       }
+
       const mapKey = getProfileMapKey(expr.ang, axis);
       const curMap = prev[mapKey] || {
         minus1: neutralHeadMap(),
         zero: neutralHeadMap(),
         plus1: neutralHeadMap(),
       };
-      const suggested = suggestFullHeadPose(bundle, expr.ang, axis, extreme, {
-        includeHairArcRotation,
-      });
-      const merged = applyAutoRigWithProtection(curMap[extreme], suggested, scopedTargets);
-      appliedCount = merged.appliedCount;
-      skippedCount = merged.skippedCount;
-      next[mapKey] = {
-        ...curMap,
-        [extreme]: merged.next,
-      };
+      const updatedMap = { ...curMap };
+      for (const ex of extremesToFill) {
+        const suggested = suggestFullHeadPose(bundle, expr.ang, axis, ex);
+        const merged = applyAutoRigWithProtection(curMap[ex], suggested, scopedHeadTargets);
+        collectDiffStats(curMap[ex], suggested, merged.next, scopedHeadTargets);
+        updatedMap[ex] = merged.next;
+      }
+      next[mapKey] = updatedMap;
       return next;
     });
 
+    const appliedCount = appliedSlots.size;
+    const skippedCount = skippedSlots.size;
+    const viewLabel = HEAD_ANGLE_LABELS[expr.ang];
+    const zeroHint = extreme === 'zero' ? ' (cambia a −1 o +1 para verlo)' : '';
+
     if (skippedCount > 0) {
       setAutoRigNotice(
-        `Auto-rig aplicado a ${appliedCount} capa(s). Se conservaron ${skippedCount} editada(s) manualmente.`
+        `Auto-rig −1 y +1 aplicado a ${appliedCount} capa(s) en ${viewLabel}. Se conservaron ${skippedCount} editada(s) manualmente.${zeroHint}`
       );
     } else if (hasMulti) {
-      setAutoRigNotice(`Auto-rig aplicado a la selección (${appliedCount} capa(s)).`);
+      setAutoRigNotice(
+        `Auto-rig −1 y +1 aplicado a la selección (${appliedCount} capa(s)) en ${viewLabel}.${zeroHint}`
+      );
     } else {
-      setAutoRigNotice(null);
+      setAutoRigNotice(`Auto-rig −1 y +1 aplicado en ${viewLabel}.${zeroHint}`);
     }
   };
 
   const handleResetSlot = (axis: PoseAxis, extreme: KeyExtreme, slot: RigSlotId) => {
-    const customDef = customSlotMap.get(slot);
-    handleUpdateTransform(
-      axis,
-      extreme,
-      slot,
-      { ...k(0, 0, 1, 1, 0, customDef?.defaultPivot9 || 'middle-center'), editedManually: false },
-      false,
-      false
-    );
+    const activePairSync =
+      activeFrontBackPair && activeFrontBackPair.frontSlot === slot
+        ? activeFrontBackPair
+        : null;
+    const resetTarget = (targetSlot: RigSlotId) => {
+      const cDef = customSlotMap.get(targetSlot);
+      handleUpdateTransform(
+        axis,
+        extreme,
+        targetSlot,
+        { ...k(0, 0, 1, 1, 0, cDef?.defaultPivot9 || 'middle-center'), editedManually: false },
+        false,
+        false
+      );
+    };
+    resetTarget(slot);
+    if (activePairSync) {
+      for (const cid of [activePairSync.backSlot, ...activePairSync.middleSlots]) {
+        resetTarget(cid);
+      }
+    }
     setAutoRigNotice(null);
   };
 
   const handleNudgeLayerZ = (slot: RigSlotId, delta: number) => {
+    if (!bundle) return;
     commitProfileChange((prev) => {
+      const targetEntryId = customSlotMap.has(slot) ? makeCustomEntryId(slot) : slot;
+      const curOrder = resolveGlobalZStackOrder(bundle, prev, expr.ang).map((e) => e.id);
+      const idx = curOrder.indexOf(targetEntryId);
+      if (idx !== -1) {
+        const nextIdx = Math.max(0, Math.min(curOrder.length - 1, idx + delta));
+        if (nextIdx === idx) return prev;
+        const nextOrder = [...curOrder];
+        const [moved] = nextOrder.splice(idx, 1);
+        nextOrder.splice(nextIdx, 0, moved);
+        return {
+          ...prev,
+          updatedAt: new Date().toISOString(),
+          zStackOrder: {
+            ...prev.zStackOrder,
+            [expr.ang]: nextOrder,
+          },
+        };
+      }
+      // Fallback for multi-pass arm rows when nudged from Grupos mode
       const curAngMap = prev.zOverrides?.[expr.ang] || {};
       const curVal = curAngMap[slot] ?? 0;
+      const nextOverrides = {
+        ...prev.zOverrides,
+        [expr.ang]: {
+          ...curAngMap,
+          [slot]: curVal + delta,
+        },
+      };
+      const nextStack = { ...(prev.zStackOrder || {}) };
+      delete nextStack[expr.ang];
       return {
         ...prev,
         updatedAt: new Date().toISOString(),
-        zOverrides: {
-          ...prev.zOverrides,
-          [expr.ang]: {
-            ...curAngMap,
-            [slot]: curVal + delta,
-          },
+        zOverrides: nextOverrides,
+        zStackOrder: nextStack,
+      };
+    });
+  };
+
+  const handleReorderZStack = (
+    draggedId: string,
+    targetId: string,
+    position: 'above' | 'below'
+  ) => {
+    if (!bundle) return;
+    commitProfileChange((prev) => {
+      const currentBottomToTop = resolveGlobalZStackOrder(bundle, prev, expr.ang).map((e) => e.id);
+      const nextOrder = reorderZStackVisual(currentBottomToTop, draggedId, targetId, position);
+      return {
+        ...prev,
+        updatedAt: new Date().toISOString(),
+        zStackOrder: {
+          ...prev.zStackOrder,
+          [expr.ang]: nextOrder,
         },
       };
     });
+  };
+
+  const handleToggleHideEntry = (entry: ZStackEntryInfo) => {
+    setHiddenSlots((prev) => {
+      const next = new Set(prev);
+      if (next.has(entry.id)) {
+        next.delete(entry.id);
+      } else {
+        next.add(entry.id);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleHideSlot = (slotId: RigSlotId) => {
+    setHiddenSlots((prev) => {
+      const next = new Set(prev);
+      if (next.has(slotId)) {
+        next.delete(slotId);
+      } else {
+        next.add(slotId);
+      }
+      return next;
+    });
+  };
+
+  const handleShowAllLayers = () => {
+    setHiddenSlots(new Set());
   };
 
   const handleResetZOverrides = () => {
     commitProfileChange((prev) => {
       const nextOverrides = { ...(prev.zOverrides || {}) };
       delete nextOverrides[expr.ang];
+      const nextStack = { ...(prev.zStackOrder || {}) };
+      delete nextStack[expr.ang];
       return {
         ...prev,
         updatedAt: new Date().toISOString(),
         zOverrides: nextOverrides,
+        zStackOrder: nextStack,
       };
     });
   };
@@ -1668,10 +2080,17 @@ export default function App() {
     return [...getEffectiveHeadZOrder(bundle, profile, expr.ang)].reverse();
   }, [bundle, profile, expr.ang]);
 
+  const globalZStackTopFirst = useMemo(() => {
+    if (!bundle) return [];
+    return [...resolveGlobalZStackOrder(bundle, profile, expr.ang)].reverse();
+  }, [bundle, profile, expr.ang]);
+
   const hasZOverridesForAng = useMemo(
     () =>
+      (Array.isArray(profile.zStackOrder?.[expr.ang]) &&
+        profile.zStackOrder![expr.ang]!.length > 0) ||
       Object.values(profile.zOverrides?.[expr.ang] || {}).some((v) => v !== undefined && v !== 0),
-    [profile.zOverrides, expr.ang]
+    [profile.zOverrides, profile.zStackOrder, expr.ang]
   );
 
   const handleRandomizeExpr = () => {
@@ -1806,13 +2225,22 @@ export default function App() {
       if (!bundle) return;
       const nextDef: RigDefinition = { ...bundle.rigDefinition };
 
+      const targetSlotIds: RigSlotId[] =
+        slotId === 'neckBody' &&
+        selectedSlots.includes('neckBody') &&
+        selectedSlots.includes('shirtBack')
+          ? ['neckBody', 'shirtBack']
+          : [slotId];
+
       if (scope === 'view') {
         const nextByView = { ...(nextDef.parentHierarchyByView || {}) };
         const viewMap = { ...(nextByView[expr.ang] || {}) };
-        if (rule === null) {
-          delete viewMap[slotId];
-        } else {
-          viewMap[slotId] = rule;
+        for (const tid of targetSlotIds) {
+          if (rule === null) {
+            delete viewMap[tid];
+          } else {
+            viewMap[tid] = rule;
+          }
         }
         if (Object.keys(viewMap).length === 0) {
           delete nextByView[expr.ang];
@@ -1822,10 +2250,12 @@ export default function App() {
         nextDef.parentHierarchyByView = nextByView;
       } else {
         const nextHierarchy = { ...(nextDef.parentHierarchy || {}) };
-        if (rule === null) {
-          delete nextHierarchy[slotId];
-        } else {
-          nextHierarchy[slotId] = rule;
+        for (const tid of targetSlotIds) {
+          if (rule === null) {
+            delete nextHierarchy[tid];
+          } else {
+            nextHierarchy[tid] = rule;
+          }
         }
         nextDef.parentHierarchy = nextHierarchy;
 
@@ -1853,7 +2283,7 @@ export default function App() {
       };
       applyViewOverrideAndRebuild(nextBundle);
     },
-    [bundle, expr.ang, applyViewOverrideAndRebuild]
+    [bundle, expr.ang, selectedSlots, applyViewOverrideAndRebuild]
   );
 
   const handleUpdateHierarchyMode = useCallback(
@@ -1871,26 +2301,6 @@ export default function App() {
     [bundle, applyViewOverrideAndRebuild]
   );
 
-  const handleUpdateBridgePose = useCallback(
-    (pairKey: string, config: BridgePoseConfig | null) => {
-      if (!bundle) return;
-      const nextBridge = { ...(bundle.rigDefinition.bridgePoses || {}) };
-      if (config === null) {
-        delete nextBridge[pairKey];
-      } else {
-        nextBridge[pairKey] = config;
-      }
-      const nextBundle: RigAssetBundle = {
-        ...bundle,
-        rigDefinition: {
-          ...bundle.rigDefinition,
-          bridgePoses: Object.keys(nextBridge).length > 0 ? nextBridge : undefined,
-        },
-      };
-      applyViewOverrideAndRebuild(nextBundle);
-    },
-    [bundle, applyViewOverrideAndRebuild]
-  );
 
   const handleUpdateArmIntent = useCallback(
     (
@@ -2303,6 +2713,66 @@ export default function App() {
     [bundle, applyViewOverrideAndRebuild, expr.armR, expr.armL, expr.ang, updateExpr]
   );
 
+  const applyCanvasElbowPick = (clientX: number, clientY: number) => {
+    const cv = stageCanvasRef.current;
+    if (!cv || !bundle || (selectedSlot !== 'armRight' && selectedSlot !== 'armLeft')) {
+      return false;
+    }
+    const armSlotId: 'armRight' | 'armLeft' = selectedSlot === 'armLeft' ? 'armLeft' : 'armRight';
+    const norm = mapCssPointToForearmElbowNorm(
+      cv,
+      clientX,
+      clientY,
+      lastRenderRef.current,
+      armSlotId,
+      expr.view,
+      zoom,
+      pan.x,
+      pan.y,
+      bundle,
+      Boolean(expr.flipX)
+    );
+    if (!norm) return false;
+    const armSide: 'Right' | 'Left' = armSlotId === 'armLeft' ? 'Left' : 'Right';
+    const poseId = armSide === 'Right' ? expr.armR : expr.armL;
+    const poseRuleKey = getArmPoseRuleKey(armSide, poseId);
+    const cfg = bundle.rigDefinition.armRigConfig || {};
+    const nextTransformsByView = { ...(cfg.forearmTransformsByView || {}) };
+    const viewMap = { ...(nextTransformsByView[expr.ang] || {}) };
+    viewMap[poseRuleKey] = {
+      ...(viewMap[poseRuleKey] || {}),
+      elbowPivotNorm: norm,
+    };
+    nextTransformsByView[expr.ang] = viewMap;
+    handleUpdateArmConfig({
+      ...cfg,
+      forearmTransformsByView: nextTransformsByView,
+    });
+    return true;
+  };
+
+  const readSlotTransform = (slotId: RigSlotId, axis: PoseAxis, extreme: KeyExtreme): LayerKeyTransform => {
+    const cDef = customSlotMap.get(slotId);
+    if (cDef) {
+      if (axis === 'body') {
+        return getBodyPoseKeys(profile, expr.ang).custom?.[extreme]?.[slotId] || {
+          ...NEUTRAL_TRANSFORM,
+          pivot9: cDef.defaultPivot9,
+        };
+      }
+      return getHeadAxisKeys(profile, expr.ang, axis).custom?.[extreme]?.[slotId] || {
+        ...NEUTRAL_TRANSFORM,
+        pivot9: cDef.defaultPivot9,
+      };
+    }
+    if (axis === 'body') {
+      const bk = getBodyPoseKeys(profile, expr.ang);
+      return (extreme === 'zero' ? bk.zero?.[slotId as BodySlotId] : bk[extreme]?.[slotId as BodySlotId]) || NEUTRAL_TRANSFORM;
+    }
+    const hk = getHeadAxisKeys(profile, expr.ang, axis);
+    return (extreme === 'zero' ? hk.zero?.[slotId as HeadSlotId] : hk[extreme]?.[slotId as HeadSlotId]) || NEUTRAL_TRANSFORM;
+  };
+
   const handleCanvasMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (e.button === 1 || e.shiftKey || e.altKey) {
       panDragRef.current = {
@@ -2315,6 +2785,10 @@ export default function App() {
       return;
     }
     if (sceneGestureSession) return;
+    if (pickingElbowPivot && e.button === 0) {
+      elbowDragRef.current = applyCanvasElbowPick(e.clientX, e.clientY);
+      return;
+    }
     const cv = stageCanvasRef.current;
     if (!cv) return;
     const hit = findSlotAtCssPoint(
@@ -2329,21 +2803,61 @@ export default function App() {
       bundle || undefined
     );
     if (hit) {
-      handleSelectSlot(hit);
+      const additive = Boolean(e.ctrlKey || e.metaKey || e.shiftKey);
+      handleSelectSlot(hit, e);
+      if (!additive && e.button === 0 && inspectorTab === 'poses') {
+        const cDef = customSlotMap.get(hit);
+        const isHitBody = cDef ? cDef.axisGroup === 'body' : hit in BODY_SLOT_META;
+        const dragAxis: PoseAxis = isHitBody ? 'body' : editAxis === 'pitch' ? 'pitch' : 'yaw';
+        const curT = readSlotTransform(hit, dragAxis, editExtreme);
+        layerDragRef.current = {
+          active: true,
+          slot: hit,
+          axis: dragAxis,
+          extreme: editExtreme,
+          startClientX: e.clientX,
+          startClientY: e.clientY,
+          startDx: curT.dx,
+          startDy: curT.dy,
+          moved: false,
+        };
+      }
     }
   };
 
   const handleCanvasMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!panDragRef.current?.active) return;
-    const dx = e.clientX - panDragRef.current.startX;
-    const dy = e.clientY - panDragRef.current.startY;
-    setPan({
-      x: panDragRef.current.origX + dx / zoom,
-      y: panDragRef.current.origY + dy / zoom,
-    });
+    if (elbowDragRef.current && pickingElbowPivot) {
+      applyCanvasElbowPick(e.clientX, e.clientY);
+      return;
+    }
+    if (panDragRef.current?.active) {
+      const dx = e.clientX - panDragRef.current.startX;
+      const dy = e.clientY - panDragRef.current.startY;
+      setPan({
+        x: panDragRef.current.origX + dx / zoom,
+        y: panDragRef.current.origY + dy / zoom,
+      });
+      return;
+    }
+    const drag = layerDragRef.current;
+    const cv = stageCanvasRef.current;
+    if (drag?.active && cv) {
+      const dxCss = e.clientX - drag.startClientX;
+      const dyCss = e.clientY - drag.startClientY;
+      if (!drag.moved && Math.hypot(dxCss, dyCss) < 3) return;
+      drag.moved = true;
+      const rigDelta = cssDeltaToRigDelta(cv, dxCss, dyCss, expr.view, zoom, bundle || undefined);
+      const signedDx = expr.flipX ? -rigDelta.dx : rigDelta.dx;
+      const roundHalf = (v: number) => Math.round(v * 2) / 2;
+      const nextDx = Math.max(-90, Math.min(90, roundHalf(drag.startDx + signedDx)));
+      const nextDy = Math.max(-90, Math.min(90, roundHalf(drag.startDy + rigDelta.dy)));
+      handleUpdateTransform(drag.axis, drag.extreme, drag.slot, { dx: nextDx, dy: nextDy }, true, true);
+    }
   };
 
   const handleCanvasMouseUp = () => {
+    elbowDragRef.current = false;
+    layerDragRef.current = null;
     if (panDragRef.current) panDragRef.current.active = false;
   };
 
@@ -2949,22 +3463,82 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-4">
+                <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-3">
+                  <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md">
+                    <button
+                      type="button"
+                      onClick={() => setOutlinerMode('groups')}
+                      className={`flex-1 py-1 px-2 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        outlinerMode === 'groups'
+                          ? 'bg-slate-800 text-slate-100'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Grupos
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOutlinerMode('zstack')}
+                      className={`flex-1 py-1 px-2 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                        outlinerMode === 'zstack'
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Orden Z
+                    </button>
+                  </div>
+
+                  {outlinerMode === 'zstack' ? (
+                    <ZStackOutliner
+                      entriesTopFirst={globalZStackTopFirst}
+                      selectedSlot={selectedSlot}
+                      selectedSlots={selectedSlots}
+                      hiddenSlots={hiddenSlots}
+                      hasCustomOrder={hasZOverridesForAng}
+                      onSelectEntry={(slotId, isAdditive, armPass) => {
+                        handleSelectSlot(slotId, {
+                          ctrlKey: isAdditive,
+                          metaKey: isAdditive,
+                        } as React.MouseEvent);
+                        if (armPass === 'Behind' || armPass === 'Front') {
+                          setArmEditTarget('upper');
+                        }
+                        setInspectorTab('poses');
+                      }}
+                      onToggleHide={handleToggleHideEntry}
+                      onShowAll={handleShowAllLayers}
+                      onReorder={handleReorderZStack}
+                      onResetOrder={handleResetZOverrides}
+                    />
+                  ) : (
+                  <div className="space-y-4">
                   <div className="space-y-1">
                     <div className="px-2 flex items-center justify-between text-[11px] font-medium text-slate-400">
-                      <span>Jerarquía Z · Vista</span>
-                      {hasZOverridesForAng ? (
-                        <button
-                          type="button"
-                          onClick={handleResetZOverrides}
-                          className="text-[10px] text-amber-400 hover:text-amber-300 cursor-pointer"
-                          title="Restaurar orden natural del PSD"
-                        >
-                          Z Auto
-                        </button>
-                      ) : (
-                        <span className="text-[10px] text-slate-500">Orden PSD</span>
-                      )}
+                      <span>Jerarquía · Grupos</span>
+                      <div className="flex items-center gap-2">
+                        {hiddenSlots.size > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleShowAllLayers}
+                            className="text-[10px] text-cyan-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap"
+                          >
+                            Mostrar todo ({hiddenSlots.size})
+                          </button>
+                        )}
+                        {hasZOverridesForAng ? (
+                          <button
+                            type="button"
+                            onClick={handleResetZOverrides}
+                            className="text-[10px] text-amber-400 hover:text-amber-300 cursor-pointer whitespace-nowrap"
+                            title="Restaurar orden anatómico automático"
+                          >
+                            Restaurar Z
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-500 whitespace-nowrap">Auto</span>
+                        )}
+                      </div>
                     </div>
                     <div
                       className="px-1 pt-1 flex flex-wrap items-center gap-1"
@@ -2973,21 +3547,29 @@ export default function App() {
                       {(
                         [
                           ['head', 'Cabeza'],
-                          ['hair', 'Cabello'],
                           ['features', 'Rasgos'],
                           ['ears', 'Orejas'],
                         ] as const
-                      ).map(([grpId, lbl]) => (
-                        <button
-                          key={grpId}
-                          type="button"
-                          onClick={() => handleSelectQuickGroup(grpId)}
-                          className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700/80 bg-[#0F172A] hover:bg-slate-800 text-slate-300 cursor-pointer whitespace-nowrap"
-                        >
-                          {lbl}
-                        </button>
-                      ))}
-                      {selectedSlots.length > 1 && (
+                      )
+                        .filter(
+                          ([grpId]) =>
+                            getOutlinerQuickGroupSlots(
+                              grpId,
+                              bundle.capabilities.availableHeadSlots,
+                              expr.ang
+                            ).length > 0
+                        )
+                        .map(([grpId, lbl]) => (
+                          <button
+                            key={grpId}
+                            type="button"
+                            onClick={() => handleSelectQuickGroup(grpId)}
+                            className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700/80 bg-[#0F172A] hover:bg-slate-800 text-slate-300 cursor-pointer whitespace-nowrap"
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      {selectedSlots.length > 1 ? (
                         <button
                           type="button"
                           onClick={handleClearMultiSelect}
@@ -2996,217 +3578,582 @@ export default function App() {
                         >
                           {selectedSlots.length} sel ×
                         </button>
+                      ) : (
+                        <span className="ml-auto text-[10px] text-slate-500 whitespace-nowrap">
+                          Ctrl+clic: multiselección
+                        </span>
                       )}
                     </div>
+
                     {(() => {
-                      const fullHeadSlots = getOutlinerQuickGroupSlots(
-                        'headFull',
+                      const headCollapsed = Boolean(collapsedGroups.head);
+                      const headGroupSlots = getOutlinerQuickGroupSlots(
+                        'head',
                         bundle.capabilities.availableHeadSlots,
                         expr.ang
                       );
-                      if (fullHeadSlots.length === 0) return null;
-                      const allHeadSelected =
-                        fullHeadSlots.length > 1 &&
-                        fullHeadSlots.every((s) => selectedSlots.includes(s));
                       return (
-                        <button
-                          type="button"
-                          onClick={() => handleSelectQuickGroup('headFull')}
-                          className={`mt-1 w-full px-2 py-1 flex items-center justify-between text-[10px] font-medium rounded border cursor-pointer transition-colors ${
-                            allHeadSelected
-                              ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-100'
-                              : 'border-slate-800/80 bg-[#0F172A]/70 text-slate-300 hover:bg-slate-800/60 hover:text-slate-100'
-                          }`}
-                          title="Seleccionar cráneo, cabello, orejas, rasgos faciales y cuello con un clic"
-                        >
-                          <span>Cabeza completa</span>
-                          <span className="text-[10px] font-mono tabular-nums text-slate-400">
-                            {fullHeadSlots.length}
-                          </span>
-                        </button>
-                      );
-                    })()}
+                        <>
+                          <div className="w-full px-1 py-0.5 mt-1 flex items-center justify-between text-[11px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                            <div className="flex items-center gap-0.5 min-w-0 flex-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setCollapsedGroups((prev) => ({ ...prev, head: !prev.head }))
+                                }
+                                className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                                aria-label={headCollapsed ? 'Desplegar cabeza' : 'Plegar cabeza'}
+                                title={headCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
+                              >
+                                {headCollapsed ? (
+                                  <ChevronRight className="w-3 h-3" />
+                                ) : (
+                                  <ChevronDown className="w-3 h-3" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSelectQuickGroup('head')}
+                                className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                                title="Seleccionar todas las piezas de la cabeza (cráneo, cabello, orejas y cara)"
+                              >
+                                Cabeza
+                              </button>
+                            </div>
+                            <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
+                              {headGroupSlots.length}
+                            </span>
+                          </div>
 
-                {effectiveHeadStackTopFirst.map((dSlot) => {
+                {!headCollapsed && effectiveHeadStackTopFirst.map((dSlot) => {
                   const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
                   const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
 
+                  const renderHeadSubSlotButton = (slot: HeadSlotId) => {
+                    const isSel = selectedSlot === slot;
+                    const isMultiSel = !isSel && selectedSlots.includes(slot);
+                    const ev = evaluateHeadSlot(slot, expr.yaw, expr.pitch, yawKeys, pitchKeys);
+                    const changed =
+                      Math.abs(ev.dx) > 0.2 ||
+                      Math.abs(ev.dy) > 0.2 ||
+                      Math.abs(ev.scaleX - 1) > 0.004;
+                    const subZOffset = profile.zOverrides?.[expr.ang]?.[slot] ?? 0;
+                    const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
+                    const node = bundle.nodes[mapping.activeNodeKey];
+                    const editedInView = hasSlotStudioEdits(slot, expr.ang, profile, false, false);
+                    const provTitle = node
+                      ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
+                      : 'Sin capa asignada en esta vista';
+                    const slotDepth = Math.min(getHierarchyDepth(slot, effectiveParentRules), 3);
+                    const faceDepthPad =
+                      slotDepth >= 3
+                        ? 'pl-6'
+                        : slotDepth === 2
+                          ? 'pl-4'
+                          : slotDepth === 1
+                            ? 'pl-3'
+                            : 'pl-2';
+                    const hasCustomParent = hasCustomParentOverride(
+                      bundle.rigDefinition,
+                      expr.ang,
+                      slot
+                    );
+                    const hasViewOverride = hasViewParentOverride(
+                      bundle.rigDefinition,
+                      expr.ang,
+                      slot
+                    );
+                    const customParentName = hasCustomParent
+                      ? getParentShortLabel(
+                          effectiveParentRules[slot]?.parentSlotId || 'root',
+                          bundle.capabilities.customSlots
+                        )
+                      : null;
+
+                    return (
+                      <div
+                        key={slot}
+                        title={provTitle}
+                        className={`group flex items-center justify-between gap-1 ${faceDepthPad} pr-2 py-1 rounded text-xs transition-colors ${
+                          isSel
+                            ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                            : isMultiSel
+                              ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
+                              : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            handleSelectSlot(slot, e);
+                            setInspectorTab('poses');
+                          }}
+                          className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
+                        >
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <span className="truncate">
+                              {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
+                            </span>
+                            {customParentName && (
+                              <span
+                                title={
+                                  hasViewOverride
+                                    ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
+                                    : `Padre personalizado: ${customParentName}`
+                                }
+                                className="text-[9px] text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
+                              >
+                                ↳{customParentName}
+                                {hasViewOverride ? '*' : ''}
+                              </span>
+                            )}
+                            {node?.provenance === 'png_custom' ? (
+                              <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                            ) : node?.provenance === 'mirrored' ? (
+                              <FlipHorizontal2 className="w-3 h-3 text-cyan-400 shrink-0" />
+                            ) : node?.provenance === 'shared' ? (
+                              <span
+                                title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
+                                className="inline-flex shrink-0"
+                              >
+                                <Link2
+                                  className={`w-3 h-3 ${
+                                    editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                  }`}
+                                />
+                              </span>
+                            ) : null}
+                            {(() => {
+                              const tripletInfo = node
+                                ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
+                                : null;
+                              return tripletInfo?.hasTriplet ? (
+                                <span
+                                  title={formatTripletTooltip(tripletInfo)}
+                                  className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                >
+                                  C/S/L
+                                </span>
+                              ) : null;
+                            })()}
+                          </span>
+                          <span className="flex items-center gap-1 shrink-0">
+                            {subZOffset !== 0 && (
+                              <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                Z{subZOffset > 0 ? `+${subZOffset}` : subZOffset}
+                              </span>
+                            )}
+                            {changed && (
+                              <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                                {Math.abs(ev.scaleX - 1) > 0.004
+                                  ? ` · ${Math.round(ev.scaleX * 100)}%`
+                                  : ''}
+                              </span>
+                            )}
+                          </span>
+                        </button>
+                        <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleHideSlot(slot)}
+                            title={
+                              isSlotHiddenInPreview(hiddenSlots, slot)
+                                ? 'Mostrar capa en vista previa'
+                                : 'Ocultar capa temporalmente'
+                            }
+                            aria-label={
+                              isSlotHiddenInPreview(hiddenSlots, slot)
+                                ? `Mostrar ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`
+                                : `Ocultar ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`
+                            }
+                            className={`p-0.5 rounded hover:bg-slate-700 cursor-pointer ${
+                              isSlotHiddenInPreview(hiddenSlots, slot)
+                                ? 'text-cyan-300 opacity-100'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {isSlotHiddenInPreview(hiddenSlots, slot) ? (
+                              <EyeOff className="w-3 h-3" />
+                            ) : (
+                              <Eye className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleNudgeLayerZ(slot, 1)}
+                            title="Subir capa en Z (más al frente)"
+                            aria-label={`Subir Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
+                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleNudgeLayerZ(slot, -1)}
+                            title="Bajar capa en Z (más atrás)"
+                            aria-label={`Bajar Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
+                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  };
+
                   if (dSlot === 'faceBlock') {
                     if (expr.ang === 'back34' || expr.ang === 'back0') return null;
-                    const visibleFaceSubs = FACE_SUB_SLOTS.filter((slot) => {
+                    const visibleCoreFaceSubs = CORE_FACE_SUB_SLOTS.filter((slot) => {
                       if (!bundle.capabilities.availableHeadSlots.includes(slot)) return false;
                       if (expr.ang === 'profile' && (slot === 'farEye' || slot === 'farBrow')) {
                         return false;
                       }
                       return true;
                     });
-                    if (visibleFaceSubs.length === 0) return null;
+                    const visibleSkinFeatures = SKIN_FEATURE_SUB_SLOTS.filter((slot) =>
+                      bundle.capabilities.availableHeadSlots.includes(slot)
+                    );
+                    if (visibleCoreFaceSubs.length === 0 && visibleSkinFeatures.length === 0) {
+                      return null;
+                    }
                     const faceCollapsed = Boolean(collapsedGroups.face);
+                    const featuresCollapsed = Boolean(collapsedGroups.features);
                     return (
-                      <div key="faceBlock" className="pt-1 pb-1 space-y-0.5">
-                        <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
-                          <div className="flex items-center gap-0.5 min-w-0 flex-1">
+                      <div key="faceBlock" className="pt-1 pb-1 space-y-1">
+                        {visibleCoreFaceSubs.length > 0 && (
+                          <div className="space-y-0.5">
+                            <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                              <div className="flex items-center gap-0.5 min-w-0 flex-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCollapsedGroups((prev) => ({ ...prev, face: !prev.face }))
+                                  }
+                                  className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                                  aria-label={faceCollapsed ? 'Desplegar cara' : 'Plegar cara'}
+                                  title={faceCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
+                                >
+                                  {faceCollapsed ? (
+                                    <ChevronRight className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditAxis((cur) => (cur === 'body' ? 'yaw' : cur));
+                                    setSelectedSlots(visibleCoreFaceSubs);
+                                    setSelectedSlot(visibleCoreFaceSubs[0]);
+                                    setAutoRigNotice(null);
+                                    setInspectorTab('poses');
+                                  }}
+                                  className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                                  title="Seleccionar ojos, cejas, nariz y boca/cara"
+                                >
+                                  {expr.ang === 'profile' ? 'Cara (Perfil 1 lado)' : 'Cara'}
+                                </button>
+                              </div>
+                              <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
+                                {visibleCoreFaceSubs.length}
+                              </span>
+                            </div>
+                            {!faceCollapsed && visibleCoreFaceSubs.map(renderHeadSubSlotButton)}
+                          </div>
+                        )}
+                        {visibleSkinFeatures.length > 0 && (
+                          <div className="space-y-0.5">
+                            <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                              <div className="flex items-center gap-0.5 min-w-0 flex-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setCollapsedGroups((prev) => ({
+                                      ...prev,
+                                      features: !prev.features,
+                                    }))
+                                  }
+                                  className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                                  aria-label={featuresCollapsed ? 'Desplegar rasgos' : 'Plegar rasgos'}
+                                  title={featuresCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
+                                >
+                                  {featuresCollapsed ? (
+                                    <ChevronRight className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditAxis((cur) => (cur === 'body' ? 'yaw' : cur));
+                                    setSelectedSlots(visibleSkinFeatures);
+                                    setSelectedSlot(visibleSkinFeatures[0]);
+                                    setAutoRigNotice(null);
+                                    setInspectorTab('poses');
+                                  }}
+                                  className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                                  title="Seleccionar lunar y vello facial"
+                                >
+                                  Rasgos
+                                </button>
+                              </div>
+                              <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
+                                {visibleSkinFeatures.length}
+                              </span>
+                            </div>
+                            {!featuresCollapsed && visibleSkinFeatures.map(renderHeadSubSlotButton)}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (dSlot === 'neck') {
+                    // En el Outliner el grupo unificado Cuello se muestra dentro de Cuerpo,
+                    // pero getEffectiveHeadZOrder mantiene su Z real sobre el cabello trasero.
+                    return null;
+                  }
+
+                  const hairPair = frontBackPairs.find((p) => p.pairId === 'hair') || null;
+                  if (hairPair && (dSlot === 'backHair' || dSlot === 'middleLock')) {
+                    return null;
+                  }
+                  if (hairPair && dSlot === 'frontHair') {
+                    const pairMembers = [
+                      hairPair.frontSlot,
+                      ...hairPair.middleSlots,
+                      hairPair.backSlot,
+                    ] as HeadSlotId[];
+                    const isHairPairSel =
+                      activeFrontBackPair?.pairId === 'hair' ||
+                      selectedSlot === 'frontHair';
+                    const isHairPairMulti =
+                      !isHairPairSel &&
+                      pairMembers.some((s) => selectedSlots.includes(s));
+                    const isHairOpen =
+                      Boolean(expandedFrontBackPairs.hair) ||
+                      (pairMembers.includes(selectedSlot as HeadSlotId) &&
+                        selectedSlots.length === 1);
+                    const fEv = evaluateHeadSlot(
+                      'frontHair',
+                      expr.yaw,
+                      expr.pitch,
+                      yawKeys,
+                      pitchKeys
+                    );
+                    const fChanged =
+                      Math.abs(fEv.dx) > 0.2 ||
+                      Math.abs(fEv.dy) > 0.2 ||
+                      Math.abs(fEv.scaleX - 1) > 0.004;
+                    const fZOffset = profile.zOverrides?.[expr.ang]?.frontHair ?? 0;
+                    const fMapping = resolveOutlinerSlotMapping('frontHair', bundle, expr, false);
+                    const fNode = bundle.nodes[fMapping.activeNodeKey];
+                    const fEdited = hasSlotStudioEdits('frontHair', expr.ang, profile, false, false);
+                    const fTriplet = fNode
+                      ? getNodeTripletInfo(bundle.nodes, fMapping.activeNodeKey)
+                      : null;
+                    return (
+                      <div key="hair-unified" className="space-y-0.5">
+                        <div
+                          title="Cabello unificado (Frontal + Trasero con compresión W% independiente)"
+                          className={`group flex items-center justify-between gap-1 pl-2 pr-2 py-1.5 rounded text-xs transition-colors ${
+                            isHairPairSel
+                              ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                              : isHairPairMulti
+                                ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
+                                : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                          }`}
+                        >
+                          <div className="flex-1 min-w-0 flex items-center gap-0.5">
                             <button
                               type="button"
                               onClick={() =>
-                                setCollapsedGroups((prev) => ({ ...prev, face: !prev.face }))
+                                setExpandedFrontBackPairs((prev) => ({
+                                  ...prev,
+                                  hair: !isHairOpen,
+                                }))
                               }
-                              className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
-                              aria-label={faceCollapsed ? 'Desplegar rasgos faciales' : 'Plegar rasgos faciales'}
-                              title={faceCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
+                              title="Mostrar/ocultar subcapas Frontal, Mechón y Trasero"
+                              aria-label="Desplegar Cabello"
+                              className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
                             >
-                              {faceCollapsed ? (
-                                <ChevronRight className="w-3 h-3" />
-                              ) : (
+                              {isHairOpen ? (
                                 <ChevronDown className="w-3 h-3" />
+                              ) : (
+                                <ChevronRight className="w-3 h-3" />
                               )}
                             </button>
                             <button
-                              type="button"
-                              onClick={() => {
-                                setEditAxis((cur) => (cur === 'body' ? 'yaw' : cur));
-                                setSelectedSlots(visibleFaceSubs);
-                                setSelectedSlot(visibleFaceSubs[0]);
-                                setAutoRigNotice(null);
-                                setInspectorTab('poses');
-                              }}
-                              className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
-                              title="Seleccionar todas las piezas de este grupo"
-                            >
-                              {expr.ang === 'profile' ? 'Rasgos de Perfil (1 lado)' : 'Rasgos Faciales'}
-                            </button>
-                          </div>
-                          <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
-                            {visibleFaceSubs.length}
-                          </span>
-                        </div>
-                        {!faceCollapsed && visibleFaceSubs.map((slot) => {
-                          const isSel = selectedSlot === slot;
-                          const isMultiSel = !isSel && selectedSlots.includes(slot);
-                          const ev = evaluateHeadSlot(
-                            slot,
-                            expr.yaw,
-                            expr.pitch,
-                            yawKeys,
-                            pitchKeys
-                          );
-                          const changed =
-                            Math.abs(ev.dx) > 0.2 ||
-                            Math.abs(ev.dy) > 0.2 ||
-                            Math.abs(ev.scaleX - 1) > 0.004;
-                          const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
-                          const node = bundle.nodes[mapping.activeNodeKey];
-                          const editedInView = hasSlotStudioEdits(
-                            slot,
-                            expr.ang,
-                            profile,
-                            false,
-                            false
-                          );
-                          const provTitle = node
-                            ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
-                            : 'Sin capa asignada en esta vista';
-                          const slotDepth = Math.min(
-                            getHierarchyDepth(slot, effectiveParentRules),
-                            3
-                          );
-                          const faceDepthPad =
-                            slotDepth >= 3
-                              ? 'pl-6'
-                              : slotDepth === 2
-                                ? 'pl-4'
-                                : slotDepth === 1
-                                  ? 'pl-3'
-                                  : 'pl-2';
-                          const hasCustomParent = hasCustomParentOverride(
-                            bundle.rigDefinition,
-                            expr.ang,
-                            slot
-                          );
-                          const hasViewOverride = hasViewParentOverride(
-                            bundle.rigDefinition,
-                            expr.ang,
-                            slot
-                          );
-                          const customParentName = hasCustomParent
-                            ? getParentShortLabel(
-                                effectiveParentRules[slot]?.parentSlotId || 'root',
-                                bundle.capabilities.customSlots
-                              )
-                            : null;
-
-                          return (
-                            <button
-                              key={slot}
                               type="button"
                               onClick={(e) => {
-                                handleSelectSlot(slot, e);
+                                if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                                  handleSelectSlot('frontHair', e);
+                                } else {
+                                  setEditAxis((cur) => (cur === 'body' ? 'yaw' : cur));
+                                  setSelectedSlots(pairMembers);
+                                  setSelectedSlot('frontHair');
+                                  setAutoRigNotice(null);
+                                }
                                 setInspectorTab('poses');
                               }}
-                              title={provTitle}
-                              className={`w-full flex items-center justify-between gap-2 ${faceDepthPad} pr-2 py-1 rounded text-xs transition-colors cursor-pointer ${
-                                isSel
-                                  ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
-                                  : isMultiSel
-                                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                                    : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
-                              }`}
+                              className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                             >
                               <span className="flex items-center gap-1.5 min-w-0">
-                                <span className="truncate">
-                                  {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
+                                <span className="truncate">Cabello</span>
+                                {fNode?.provenance === 'shared' && (
+                                  <Link2
+                                    className={`w-3 h-3 shrink-0 ${
+                                      fEdited ? 'text-amber-400' : 'text-cyan-400/90'
+                                    }`}
+                                  />
+                                )}
+                                <span className="px-1 py-px rounded border border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-200 shrink-0">
+                                  {hairPair.middleSlots.length > 0
+                                    ? 'Frente + Medio + Trasero'
+                                    : 'Frente + Trasero'}
                                 </span>
-                                {customParentName && (
+                                {fTriplet?.hasTriplet && (
                                   <span
-                                    title={
-                                      hasViewOverride
-                                        ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
-                                        : `Padre personalizado: ${customParentName}`
-                                    }
-                                    className="text-[9px] text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
+                                    title={formatTripletTooltip(fTriplet)}
+                                    className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
                                   >
-                                    ↳{customParentName}
-                                    {hasViewOverride ? '*' : ''}
+                                    C/S/L
                                   </span>
                                 )}
-                                {node?.provenance === 'png_custom' ? (
-                                  <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
-                                ) : node?.provenance === 'mirrored' ? (
-                                  <FlipHorizontal2 className="w-3 h-3 text-cyan-400 shrink-0" />
-                                ) : node?.provenance === 'shared' ? (
-                                  <span
-                                    title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
-                                    className="inline-flex shrink-0"
-                                  >
-                                    <Link2
-                                      className={`w-3 h-3 ${
-                                        editedInView ? 'text-amber-400' : 'text-cyan-400/90'
-                                      }`}
-                                    />
-                                  </span>
-                                ) : null}
-                                {node &&
-                                  (bundle.nodes[`${mapping.activeNodeKey}__Shadow`] ||
-                                    bundle.nodes[`${mapping.activeNodeKey}__Line`]) && (
-                                    <span
-                                      title="Capa con triplete Color / Sombra / Línea"
-                                      className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
-                                    >
-                                      C/S/L
-                                    </span>
-                                  )}
                               </span>
-                              {changed && (
-                                <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
-                                  {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
-                                  {Math.abs(ev.scaleX - 1) > 0.004
-                                    ? ` · ${Math.round(ev.scaleX * 100)}%`
-                                    : ''}
-                                </span>
-                              )}
+                              <span className="flex items-center gap-1 shrink-0">
+                                {fZOffset !== 0 && (
+                                  <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                    Z{fZOffset > 0 ? `+${fZOffset}` : fZOffset}
+                                  </span>
+                                )}
+                                {fChanged && (
+                                  <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                    {fEv.dx !== 0
+                                      ? `${fEv.dx > 0 ? '+' : ''}${Math.round(fEv.dx)}`
+                                      : ''}
+                                    {Math.abs(fEv.scaleX - 1) > 0.004
+                                      ? ` · ${Math.round(fEv.scaleX * 100)}%`
+                                      : ''}
+                                  </span>
+                                )}
+                              </span>
                             </button>
-                          );
-                        })}
+                          </div>
+                          <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleNudgeLayerZ('frontHair', 1)}
+                              title="Subir Frontal en Z"
+                              aria-label="Subir Z de Cabello Frontal"
+                              className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleNudgeLayerZ('frontHair', -1)}
+                              title="Bajar Frontal en Z"
+                              aria-label="Bajar Z de Cabello Frontal"
+                              className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {isHairOpen &&
+                          pairMembers.map((subSlot) => {
+                            const isSubSel = selectedSlot === subSlot && selectedSlots.length === 1;
+                            const subEv = evaluateHeadSlot(
+                              subSlot,
+                              expr.yaw,
+                              expr.pitch,
+                              yawKeys,
+                              pitchKeys
+                            );
+                            const subZ = profile.zOverrides?.[expr.ang]?.[subSlot] ?? 0;
+                            const subMap = resolveOutlinerSlotMapping(subSlot, bundle, expr, false);
+                            const subNode = bundle.nodes[subMap.activeNodeKey];
+                            const subTriplet = subNode
+                              ? getNodeTripletInfo(bundle.nodes, subMap.activeNodeKey)
+                              : null;
+                            const subLabel =
+                              subSlot === 'frontHair'
+                                ? 'Frontal'
+                                : subSlot === 'middleLock'
+                                  ? 'Mechón Medio'
+                                  : 'Trasero';
+                            return (
+                              <div
+                                key={subSlot}
+                                className={`group flex items-center justify-between gap-1 pl-7 pr-2 py-1 rounded text-[11px] transition-colors ${
+                                  isSubSel
+                                    ? 'bg-blue-600/25 text-blue-200 border border-blue-500/45'
+                                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                }`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    handleSelectSlot(subSlot, e);
+                                    setInspectorTab('poses');
+                                  }}
+                                  className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
+                                >
+                                  <span className="flex items-center gap-1 min-w-0">
+                                    <span className="truncate">↳ {subLabel}</span>
+                                    {subTriplet?.hasTriplet && (
+                                      <span
+                                        title={formatTripletTooltip(subTriplet)}
+                                        className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-300 shrink-0"
+                                      >
+                                        C/S/L
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="flex items-center gap-1 font-mono tabular-nums text-[9px] shrink-0">
+                                    {subZ !== 0 && (
+                                      <span className="text-amber-400">
+                                        Z{subZ > 0 ? `+${subZ}` : subZ}
+                                      </span>
+                                    )}
+                                    {(Math.abs(subEv.dx) > 0.2 ||
+                                      Math.abs(subEv.scaleX - 1) > 0.004) && (
+                                      <span className="text-slate-400">
+                                        {Math.abs(subEv.dx) > 0.2
+                                          ? `${subEv.dx > 0 ? '+' : ''}${Math.round(subEv.dx)}`
+                                          : ''}
+                                        {Math.abs(subEv.scaleX - 1) > 0.004
+                                          ? ` · ${Math.round(subEv.scaleX * 100)}%`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                                <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeLayerZ(subSlot, 1)}
+                                    title={`Subir ${subLabel} en Z`}
+                                    className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                  >
+                                    <ArrowUp className="w-2.5 h-2.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleNudgeLayerZ(subSlot, -1)}
+                                    title={`Bajar ${subLabel} en Z`}
+                                    className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                  >
+                                    <ArrowDown className="w-2.5 h-2.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
                       </div>
                     );
                   }
@@ -3345,16 +4292,19 @@ export default function App() {
                                   Sombra
                                 </span>
                               )}
-                              {node &&
-                                (bundle.nodes[`${mapping.activeNodeKey}__Shadow`] ||
-                                  bundle.nodes[`${mapping.activeNodeKey}__Line`]) && (
+                              {(() => {
+                                const tripletInfo = node
+                                  ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
+                                  : null;
+                                return tripletInfo?.hasTriplet ? (
                                   <span
-                                    title="Capa con triplete Color / Sombra / Línea"
+                                    title={formatTripletTooltip(tripletInfo)}
                                     className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
                                   >
                                     C/S/L
                                   </span>
-                                )}
+                                ) : null;
+                              })()}
                             </span>
                             <span className="flex items-center gap-1 shrink-0">
                               {zOffset !== 0 && (
@@ -3421,10 +4371,29 @@ export default function App() {
                     </div>
                   );
                 })}
+                        </>
+                      );
+                    })()}
               </div>
 
               <div className="space-y-1 pt-2 border-t border-slate-800/80">
                 {(() => {
+                  const hasNeckBase = bundle.capabilities.availableHeadSlots.includes('neck');
+                  const hasNeckShadow = bundle.capabilities.availableHeadSlots.includes('neckShadow');
+                  const collarSlots: BodySlotId[] = (['neckBody', 'shirtBack'] as const).filter((s) =>
+                    bundle.capabilities.availableBodySlots.includes(s)
+                  );
+                  const neckPartSlots: Array<HeadSlotId | BodySlotId> = [
+                    ...(hasNeckBase ? (['neck'] as const) : []),
+                    ...(hasNeckShadow ? (['neckShadow'] as const) : []),
+                    ...collarSlots,
+                  ];
+                  const zOffsetNeck = hasNeckBase
+                    ? profile.zOverrides?.[expr.ang]?.neck ?? 0
+                    : 0;
+                  const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
+                  const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
+
                   const visibleBodySlots = BODY_OUTLINER_SLOTS.filter((slot) => {
                     if (!bundle.capabilities.availableBodySlots.includes(slot)) return false;
                     // Ocultar torsoShadow del listado plano cuando su padre torso está visible (se muestra anidado)
@@ -3437,6 +4406,68 @@ export default function App() {
                     return true;
                   });
                   const bodyCollapsed = Boolean(collapsedGroups.body);
+                  const totalBodyCount =
+                    (hasNeckBase || hasNeckShadow ? 1 : 0) +
+                    (collarSlots.length > 0 ? 1 : 0) +
+                    visibleBodySlots.length;
+
+                  const isNeckShadowOpen =
+                    Boolean(expandedShadows.neck) || selectedSlot === 'neckShadow';
+                  const neckEv = hasNeckBase
+                    ? evaluateHeadSlot('neck', expr.yaw, expr.pitch, yawKeys, pitchKeys)
+                    : null;
+                  const neckChanged = Boolean(
+                    neckEv &&
+                      (Math.abs(neckEv.dx) > 0.2 ||
+                        Math.abs(neckEv.dy) > 0.2 ||
+                        Math.abs(neckEv.scaleX - 1) > 0.004)
+                  );
+                  const neckMapping = hasNeckBase
+                    ? resolveOutlinerSlotMapping('neck', bundle, expr, false)
+                    : null;
+                  const neckNode = neckMapping ? bundle.nodes[neckMapping.activeNodeKey] : undefined;
+                  const neckTripletInfo =
+                    neckNode && neckMapping
+                      ? getNodeTripletInfo(bundle.nodes, neckMapping.activeNodeKey)
+                      : null;
+                  const neckEditedInView = hasNeckBase
+                    ? hasSlotStudioEdits('neck', expr.ang, profile, false, false)
+                    : false;
+
+                  const primaryCollarSlot = collarSlots[0];
+                  const collarEv = primaryCollarSlot
+                    ? evaluateBodySlot(
+                        primaryCollarSlot,
+                        expr.bodyTurn,
+                        getBodyPoseKeys(profile, expr.ang)
+                      )
+                    : null;
+                  const collarChanged = Boolean(
+                    collarEv &&
+                      (Math.abs(collarEv.dx) > 0.2 ||
+                        Math.abs(collarEv.dy) > 0.2 ||
+                        Math.abs(collarEv.scaleX - 1) > 0.004)
+                  );
+                  const collarMapping = primaryCollarSlot
+                    ? resolveOutlinerSlotMapping(primaryCollarSlot, bundle, expr, false)
+                    : null;
+                  const collarNode = collarMapping
+                    ? bundle.nodes[collarMapping.activeNodeKey]
+                    : undefined;
+                  const collarTripletInfo =
+                    collarNode && collarMapping
+                      ? getNodeTripletInfo(bundle.nodes, collarMapping.activeNodeKey)
+                      : null;
+                  const collarEditedInView = collarSlots.some((cs) =>
+                    hasSlotStudioEdits(cs, expr.ang, profile, true, false)
+                  );
+                  const isCollarSelected = Boolean(
+                    collarSlots.length > 0 && collarSlots.includes(selectedSlot as BodySlotId)
+                  );
+                  const isCollarMultiSel =
+                    !isCollarSelected &&
+                    collarSlots.some((cs) => selectedSlots.includes(cs));
+
                   return (
                     <>
                       <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
@@ -3459,23 +4490,382 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              if (visibleBodySlots.length === 0) return;
+                              const allBodyGroupSlots: Array<HeadSlotId | BodySlotId> = [
+                                ...neckPartSlots,
+                                ...visibleBodySlots,
+                              ];
+                              if (allBodyGroupSlots.length === 0) return;
                               setEditAxis('body');
-                              setSelectedSlots(visibleBodySlots);
-                              setSelectedSlot(visibleBodySlots[0]);
+                              setSelectedSlots(allBodyGroupSlots);
+                              setSelectedSlot(visibleBodySlots[0] || allBodyGroupSlots[0]);
                               setAutoRigNotice(null);
                               setInspectorTab('poses');
                             }}
                             className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
-                            title="Seleccionar todas las piezas del cuerpo"
+                            title="Seleccionar todas las piezas del cuerpo (cuello, torso, brazos y piernas)"
                           >
                             Cuerpo
                           </button>
                         </div>
                         <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
-                          {visibleBodySlots.length}
+                          {totalBodyCount}
                         </span>
                       </div>
+
+                      {/* Cuello (mismo patrón visual que Torso: clic edita Cuello base, flecha despliega Sombra del Cuello) */}
+                      {!bodyCollapsed && (hasNeckBase || hasNeckShadow) && (
+                        <div key="neck-torso-style" className="space-y-0.5">
+                          {hasNeckBase ? (
+                            <div
+                              title={
+                                neckNode
+                                  ? `${neckNode.provenanceDetail || ''}${neckEditedInView ? ' · Editada en Estudio' : ''}`
+                                  : 'Cuello base'
+                              }
+                              className={`group flex items-center justify-between gap-1 pl-2 pr-2 py-1.5 rounded text-xs transition-colors ${
+                                selectedSlot === 'neck'
+                                  ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                  : selectedSlots.includes('neck')
+                                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
+                                    : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                              }`}
+                            >
+                              <div className="flex-1 min-w-0 flex items-center gap-0.5">
+                                {hasNeckShadow && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedShadows((prev) => ({
+                                        ...prev,
+                                        neck: !isNeckShadowOpen,
+                                      }))
+                                    }
+                                    title="Mostrar/ocultar sombra separada"
+                                    aria-label="Desplegar sombra de cuello"
+                                    className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                                  >
+                                    {isNeckShadowOpen ? (
+                                      <ChevronDown className="w-3 h-3" />
+                                    ) : (
+                                      <ChevronRight className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    handleSelectSlot('neck', e);
+                                    setInspectorTab('poses');
+                                  }}
+                                  className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    <span className={`truncate ${!neckNode ? 'text-slate-500' : ''}`}>
+                                      Cuello
+                                    </span>
+                                    {neckNode?.provenance === 'shared' && (
+                                      <Link2
+                                        className={`w-3 h-3 shrink-0 ${
+                                          neckEditedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                        }`}
+                                      />
+                                    )}
+                                    {hasNeckShadow && (
+                                      <span className="px-1 py-px rounded border border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-300 shrink-0">
+                                        Sombra
+                                      </span>
+                                    )}
+                                    {neckTripletInfo?.hasTriplet && (
+                                      <span
+                                        title={formatTripletTooltip(neckTripletInfo)}
+                                        className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                      >
+                                        C/S/L
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="flex items-center gap-1 shrink-0">
+                                    {zOffsetNeck !== 0 && (
+                                      <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                        Z{zOffsetNeck > 0 ? `+${zOffsetNeck}` : zOffsetNeck}
+                                      </span>
+                                    )}
+                                    {neckChanged && neckEv && (
+                                      <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                        {neckEv.dx !== 0
+                                          ? `${neckEv.dx > 0 ? '+' : ''}${Math.round(neckEv.dx)}`
+                                          : ''}
+                                        {Math.abs(neckEv.scaleX - 1) > 0.004
+                                          ? ` · ${Math.round(neckEv.scaleX * 100)}%`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleNudgeLayerZ('neck', 1)}
+                                  title="Subir Cuello en Z (más al frente)"
+                                  aria-label="Subir Z de Cuello"
+                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                  <ArrowUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleNudgeLayerZ('neck', -1)}
+                                  title="Bajar Cuello en Z (más atrás)"
+                                  aria-label="Bajar Z de Cuello"
+                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                  <ArrowDown className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          ) : null}
+
+                          {hasNeckShadow && (isNeckShadowOpen || !hasNeckBase) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                handleSelectSlot('neckShadow', e);
+                                setInspectorTab('poses');
+                              }}
+                              className={`w-full flex items-center justify-between gap-1.5 ${
+                                hasNeckBase ? 'pl-7' : 'pl-2'
+                              } pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
+                                selectedSlot === 'neckShadow'
+                                  ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                  : selectedSlots.includes('neckShadow')
+                                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
+                                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 border border-transparent'
+                              }`}
+                            >
+                              <span className="truncate">
+                                {hasNeckBase ? '↳ Sombra del Cuello' : 'Sombra del Cuello'}
+                              </span>
+                              <span className="text-[9px] font-mono text-indigo-300/80 shrink-0">
+                                Sombra
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Cuello de Camisa (unificado Frente + Trasero con subcapas desplegables) */}
+                      {!bodyCollapsed && collarSlots.length > 0 && primaryCollarSlot && (() => {
+                        const collarZ = profile.zOverrides?.[expr.ang]?.[primaryCollarSlot] ?? 0;
+                        const isCollarOpen =
+                          collarSlots.length > 1 &&
+                          (Boolean(expandedFrontBackPairs.shirt_collar) ||
+                            (collarSlots.includes(selectedSlot as BodySlotId) &&
+                              selectedSlots.length === 1));
+                        return (
+                          <div key="shirt-collar-unified" className="space-y-0.5">
+                            <div
+                              title="Cuello de camisa unificado (Frente y Trasero comparten padre y ajuste de paralaje)"
+                              className={`group flex items-center justify-between gap-1 pl-2 pr-2 py-1.5 rounded text-xs transition-colors ${
+                                isCollarSelected
+                                  ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                  : isCollarMultiSel
+                                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
+                                    : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                              }`}
+                            >
+                              <div className="flex-1 min-w-0 flex items-center gap-0.5">
+                                {collarSlots.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedFrontBackPairs((prev) => ({
+                                        ...prev,
+                                        shirt_collar: !isCollarOpen,
+                                      }))
+                                    }
+                                    title="Mostrar/ocultar subcapas Frente y Trasero"
+                                    aria-label="Desplegar Cuello de Camisa"
+                                    className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                                  >
+                                    {isCollarOpen ? (
+                                      <ChevronDown className="w-3 h-3" />
+                                    ) : (
+                                      <ChevronRight className="w-3 h-3" />
+                                    )}
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                                      handleSelectSlot(primaryCollarSlot, e);
+                                    } else {
+                                      setEditAxis('body');
+                                      setSelectedSlots(collarSlots);
+                                      setSelectedSlot(primaryCollarSlot);
+                                      setAutoRigNotice(null);
+                                    }
+                                    setInspectorTab('poses');
+                                  }}
+                                  className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    <span className={`truncate ${!collarNode ? 'text-slate-500' : ''}`}>
+                                      Cuello de Camisa
+                                    </span>
+                                    {collarNode?.provenance === 'shared' && (
+                                      <Link2
+                                        className={`w-3 h-3 shrink-0 ${
+                                          collarEditedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                        }`}
+                                      />
+                                    )}
+                                    {collarSlots.length > 1 && (
+                                      <span className="px-1 py-px rounded border border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-200 shrink-0">
+                                        Frente + Trasero
+                                      </span>
+                                    )}
+                                    {collarTripletInfo?.hasTriplet && (
+                                      <span
+                                        title={formatTripletTooltip(collarTripletInfo)}
+                                        className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                      >
+                                        C/S/L
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="flex items-center gap-1 shrink-0">
+                                    {collarZ !== 0 && (
+                                      <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                        Z{collarZ > 0 ? `+${collarZ}` : collarZ}
+                                      </span>
+                                    )}
+                                    {collarChanged && collarEv && (
+                                      <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                        {collarEv.dx !== 0
+                                          ? `${collarEv.dx > 0 ? '+' : ''}${Math.round(collarEv.dx)}`
+                                          : ''}
+                                        {Math.abs(collarEv.scaleX - 1) > 0.004
+                                          ? ` · ${Math.round(collarEv.scaleX * 100)}%`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleNudgeLayerZ(primaryCollarSlot, 1)}
+                                  title="Subir Cuello de Camisa en Z"
+                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                  <ArrowUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleNudgeLayerZ(primaryCollarSlot, -1)}
+                                  title="Bajar Cuello de Camisa en Z"
+                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                  <ArrowDown className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+
+                            {isCollarOpen &&
+                              collarSlots.map((cSlot) => {
+                                const isSubSel =
+                                  selectedSlot === cSlot && selectedSlots.length === 1;
+                                const subEv = evaluateBodySlot(
+                                  cSlot,
+                                  expr.bodyTurn,
+                                  getBodyPoseKeys(profile, expr.ang)
+                                );
+                                const subZ = profile.zOverrides?.[expr.ang]?.[cSlot] ?? 0;
+                                const subMap = resolveOutlinerSlotMapping(
+                                  cSlot,
+                                  bundle,
+                                  expr,
+                                  false
+                                );
+                                const subNode = bundle.nodes[subMap.activeNodeKey];
+                                const subTriplet = subNode
+                                  ? getNodeTripletInfo(bundle.nodes, subMap.activeNodeKey)
+                                  : null;
+                                const subLabel = cSlot === 'neckBody' ? 'Frente' : 'Trasero';
+                                return (
+                                  <div
+                                    key={cSlot}
+                                    className={`group flex items-center justify-between gap-1 pl-7 pr-2 py-1 rounded text-[11px] transition-colors ${
+                                      isSubSel
+                                        ? 'bg-blue-600/25 text-blue-200 border border-blue-500/45'
+                                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        handleSelectSlot(cSlot, e);
+                                        setInspectorTab('poses');
+                                      }}
+                                      className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
+                                    >
+                                      <span className="flex items-center gap-1 min-w-0">
+                                        <span className="truncate">↳ {subLabel}</span>
+                                        {subTriplet?.hasTriplet && (
+                                          <span
+                                            title={formatTripletTooltip(subTriplet)}
+                                            className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-300 shrink-0"
+                                          >
+                                            C/S/L
+                                          </span>
+                                        )}
+                                      </span>
+                                      <span className="flex items-center gap-1 font-mono tabular-nums text-[9px] shrink-0">
+                                        {subZ !== 0 && (
+                                          <span className="text-amber-400">
+                                            Z{subZ > 0 ? `+${subZ}` : subZ}
+                                          </span>
+                                        )}
+                                        {(Math.abs(subEv.dx) > 0.2 ||
+                                          Math.abs(subEv.scaleX - 1) > 0.004) && (
+                                          <span className="text-slate-400">
+                                            {Math.abs(subEv.dx) > 0.2
+                                              ? `${subEv.dx > 0 ? '+' : ''}${Math.round(subEv.dx)}`
+                                              : ''}
+                                            {Math.abs(subEv.scaleX - 1) > 0.004
+                                              ? ` · ${Math.round(subEv.scaleX * 100)}%`
+                                              : ''}
+                                          </span>
+                                        )}
+                                      </span>
+                                    </button>
+                                    <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleNudgeLayerZ(cSlot, 1)}
+                                        title={`Subir ${subLabel} en Z`}
+                                        className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                      >
+                                        <ArrowUp className="w-2.5 h-2.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleNudgeLayerZ(cSlot, -1)}
+                                        title={`Bajar ${subLabel} en Z`}
+                                        className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                      >
+                                        <ArrowDown className="w-2.5 h-2.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        );
+                      })()}
                       {!bodyCollapsed && visibleBodySlots.map((slot) => {
                   const isSel = selectedSlot === slot;
                   const isMultiSel = !isSel && selectedSlots.includes(slot);
@@ -3490,13 +4880,9 @@ export default function App() {
                     Math.abs(ev.scaleX - 1) > 0.004;
                   const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
                   const node = bundle.nodes[mapping.activeNodeKey];
-                  const hasTriplet = Boolean(
-                    node &&
-                      (bundle.nodes[`${mapping.activeNodeKey}__Shadow`] ||
-                        bundle.nodes[`${mapping.activeNodeKey}__Line`] ||
-                        (slot === 'torso' &&
-                          bundle.nodes[mapping.activeNodeKey.replace('/Base', '/Shadow')]))
-                  );
+                  const tripletInfo = node
+                    ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
+                    : null;
                   const editedInView = hasSlotStudioEdits(slot, expr.ang, profile, true, false);
                   const bodyDepth = Math.min(getHierarchyDepth(slot, effectiveParentRules), 3);
                   const hasCustomParent = hasCustomParentOverride(
@@ -3625,10 +5011,12 @@ export default function App() {
                       })()
                     : [];
 
+                  const bodyZOffset = profile.zOverrides?.[expr.ang]?.[slot] ?? 0;
+
                   return (
                     <div key={slot} className="space-y-0.5">
                       <div
-                        className={`flex items-center gap-0.5 ${bodyDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
+                        className={`group flex items-center gap-0.5 ${bodyDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
                           isSel
                             ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
                             : isMultiSel
@@ -3654,7 +5042,7 @@ export default function App() {
                             }}
                             title={
                               isArmNode
-                                ? 'Desplegar ángulos Upper-Arm y poses Forearm'
+                                ? 'Desplegar ángulos de Brazo Superior y poses de Antebrazo'
                                 : 'Mostrar/ocultar sombra separada'
                             }
                             aria-label={isArmNode ? 'Desplegar brazo' : 'Desplegar sombra'}
@@ -3720,24 +5108,79 @@ export default function App() {
                                 Sombra
                               </span>
                             )}
-                            {hasTriplet && (
+                            {tripletInfo?.hasTriplet && (
                               <span
-                                title="Capa con triplete Color / Sombra / Línea"
+                                title={formatTripletTooltip(tripletInfo)}
                                 className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
                               >
                                 C/S/L
                               </span>
                             )}
                           </span>
-                          {changed && (
-                            <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
-                              {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
-                            </span>
-                          )}
+                          <span className="flex items-center gap-1 shrink-0">
+                            {bodyZOffset !== 0 && (
+                              <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                Z{bodyZOffset > 0 ? `+${bodyZOffset}` : bodyZOffset}
+                              </span>
+                            )}
+                            {changed && (
+                              <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                                {Math.abs(ev.scaleX - 1) > 0.004
+                                  ? ` · ${Math.round(ev.scaleX * 100)}%`
+                                  : ''}
+                              </span>
+                            )}
+                          </span>
                         </button>
+                        <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleHideSlot(slot)}
+                            title={
+                              isSlotHiddenInPreview(hiddenSlots, slot)
+                                ? 'Mostrar capa en vista previa'
+                                : 'Ocultar capa temporalmente'
+                            }
+                            aria-label={
+                              isSlotHiddenInPreview(hiddenSlots, slot)
+                                ? `Mostrar ${armLabel}`
+                                : `Ocultar ${armLabel}`
+                            }
+                            className={`p-0.5 rounded hover:bg-slate-700 cursor-pointer ${
+                              isSlotHiddenInPreview(hiddenSlots, slot)
+                                ? 'text-cyan-300 opacity-100'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            {isSlotHiddenInPreview(hiddenSlots, slot) ? (
+                              <EyeOff className="w-3 h-3" />
+                            ) : (
+                              <Eye className="w-3 h-3" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleNudgeLayerZ(slot, 1)}
+                            title="Subir capa en Z (más al frente)"
+                            aria-label={`Subir Z de ${armLabel}`}
+                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleNudgeLayerZ(slot, -1)}
+                            title="Bajar capa en Z (más atrás)"
+                            aria-label={`Bajar Z de ${armLabel}`}
+                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
                       </div>
 
-                      {/* Hierarchical Arm Tree: Upper-Arm angles -> Forearm poses + inline F>U / U>F toggle */}
+                      {/* Hierarchical Arm Tree: Upper-Arm angles -> Forearm poses + inline Anteb. ↑ / Sup. ↑ toggle */}
                       {isArmExpanded && armAngleGroups.length > 0 && (
                         <div className="pl-3 space-y-1 pt-0.5 pb-1 border-l border-slate-800/90 ml-2.5">
                           {armAngleGroups.map((grp) => {
@@ -3746,30 +5189,62 @@ export default function App() {
                               expandedUpperAngles[angleStateKey] ??
                               (grp.poses.some((p) => p.id === activeArmPoseId) ||
                                 armAngleGroups.length <= 2);
+                            const isUpperGroupSelected =
+                              isSel &&
+                              armEditTarget === 'upper' &&
+                              grp.poses.some((p) => p.id === activeArmPoseId);
                             return (
                               <div key={grp.groupKey} className="space-y-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedUpperAngles((prev) => ({
-                                      ...prev,
-                                      [angleStateKey]: !isAngleOpen,
-                                    }))
-                                  }
-                                  className="w-full flex items-center justify-between gap-1 px-1.5 py-1 rounded text-[10px] font-medium text-slate-300 hover:bg-slate-800/70 cursor-pointer"
+                                <div
+                                  className={`flex items-center justify-between gap-1 px-1 py-1 rounded text-[10px] font-medium transition-colors ${
+                                    isUpperGroupSelected
+                                      ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                      : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                                  }`}
                                 >
-                                  <span className="flex items-center gap-1 min-w-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedUpperAngles((prev) => ({
+                                        ...prev,
+                                        [angleStateKey]: !isAngleOpen,
+                                      }))
+                                    }
+                                    title="Desplegar o plegar antebrazos de este ángulo"
+                                    className="p-0.5 rounded hover:bg-slate-700/70 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                                  >
                                     {isAngleOpen ? (
-                                      <ChevronDown className="w-2.5 h-2.5 text-slate-500 shrink-0" />
+                                      <ChevronDown className="w-2.5 h-2.5" />
                                     ) : (
-                                      <ChevronRight className="w-2.5 h-2.5 text-slate-500 shrink-0" />
+                                      <ChevronRight className="w-2.5 h-2.5" />
                                     )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleSelectSlot(slot);
+                                      if (
+                                        grp.poses.length > 0 &&
+                                        !grp.poses.some((p) => p.id === activeArmPoseId)
+                                      ) {
+                                        updateExpr(
+                                          armSide === 'Right'
+                                            ? { armR: grp.poses[0].id as ArmPoseCode }
+                                            : { armL: grp.poses[0].id as ArmPoseCode }
+                                        );
+                                      }
+                                      setArmEditTarget('upper');
+                                      setInspectorTab('poses');
+                                    }}
+                                    title="Seleccionar solo este ángulo de Brazo Superior (sin abrir antebrazo)"
+                                    className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
+                                  >
                                     <span className="truncate">{grp.label}</span>
-                                  </span>
-                                  <span className="text-[9px] font-mono text-slate-500 shrink-0">
-                                    {grp.poses.length}
-                                  </span>
-                                </button>
+                                    <span className="text-[9px] font-mono text-slate-500 shrink-0">
+                                      {grp.poses.length}
+                                    </span>
+                                  </button>
+                                </div>
                                 {isAngleOpen && (
                                   <div className="pl-3 space-y-0.5">
                                     {grp.poses.map((pose) => {
@@ -3858,7 +5333,7 @@ export default function App() {
                                                   : 'bg-amber-600/25 border-amber-500/45 text-amber-200 hover:bg-amber-600/40'
                                               }`}
                                             >
-                                              {isForearmOver ? 'F>U' : 'U>F'}
+                                              {isForearmOver ? 'Anteb. ↑' : 'Sup. ↑'}
                                             </button>
                                           )}
                                           {pose.id.startsWith('custom_arm:') && (
@@ -3942,10 +5417,11 @@ export default function App() {
                     ? bundle.capabilities.availableBodySlots.includes(slot as BodySlotId)
                     : bundle.capabilities.availableHeadSlots.includes(slot as HeadSlotId);
                   if (!present) return false;
-                  // Ocultar sombras ya mostradas como desplegable debajo de su componente dueño
+                  // Ocultar sombras ya mostradas dentro del grupo Cuello o debajo de su componente dueño
                   if (
                     slot === 'neckShadow' &&
-                    bundle.capabilities.availableBodySlots.includes('neckBody')
+                    (bundle.capabilities.availableHeadSlots.includes('neck') ||
+                      bundle.capabilities.availableBodySlots.includes('neckBody'))
                   ) {
                     return false;
                   }
@@ -4025,6 +5501,9 @@ export default function App() {
                           Math.abs(ev.scaleX - 1) > 0.004;
                         const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
                         const node = bundle.nodes[mapping.activeNodeKey];
+                        const tripletInfo = node
+                          ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
+                          : null;
                         const editedInView = hasSlotStudioEdits(
                           slot,
                           expr.ang,
@@ -4057,20 +5536,16 @@ export default function App() {
                               bundle.capabilities.customSlots
                             )
                           : null;
+                        const secZOffset = profile.zOverrides?.[expr.ang]?.[slot] ?? 0;
                         return (
-                          <button
+                          <div
                             key={slot}
-                            type="button"
-                            onClick={(e) => {
-                              handleSelectSlot(slot, e);
-                              setInspectorTab('poses');
-                            }}
                             title={
                               node
                                 ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
                                 : 'Capa opcional / reacción'
                             }
-                            className={`w-full flex items-center justify-between gap-2 ${secDepthPad} pr-2 py-1 rounded text-xs transition-colors cursor-pointer ${
+                            className={`group flex items-center justify-between gap-1 ${secDepthPad} pr-2 py-1 rounded text-xs transition-colors ${
                               isSel
                                 ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
                                 : isMultiSel
@@ -4078,44 +5553,89 @@ export default function App() {
                                   : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
                             }`}
                           >
-                            <span className="flex items-center gap-1.5 min-w-0">
-                              <span className="truncate">
-                                {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
-                              </span>
-                              {customParentName && (
-                                <span
-                                  title={
-                                    hasViewOverride
-                                      ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
-                                      : `Padre personalizado: ${customParentName}`
-                                  }
-                                  className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
-                                >
-                                  ↳{customParentName}
-                                  {hasViewOverride ? '*' : ''}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                handleSelectSlot(slot, e);
+                                setInspectorTab('poses');
+                              }}
+                              className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0">
+                                <span className="truncate">
+                                  {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
                                 </span>
-                              )}
-                              {node?.provenance === 'png_custom' ? (
-                                <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
-                              ) : node?.provenance === 'shared' ? (
-                                <span
-                                  title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
-                                  className="inline-flex shrink-0"
-                                >
-                                  <Link2
-                                    className={`w-3 h-3 ${
-                                      editedInView ? 'text-amber-400' : 'text-cyan-400/90'
-                                    }`}
-                                  />
-                                </span>
-                              ) : null}
-                            </span>
-                            {changed && (
-                              <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
-                                {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                                {customParentName && (
+                                  <span
+                                    title={
+                                      hasViewOverride
+                                        ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
+                                        : `Padre personalizado: ${customParentName}`
+                                    }
+                                    className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
+                                  >
+                                    ↳{customParentName}
+                                    {hasViewOverride ? '*' : ''}
+                                  </span>
+                                )}
+                                {node?.provenance === 'png_custom' ? (
+                                  <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                                ) : node?.provenance === 'shared' ? (
+                                  <span
+                                    title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
+                                    className="inline-flex shrink-0"
+                                  >
+                                    <Link2
+                                      className={`w-3 h-3 ${
+                                        editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                      }`}
+                                    />
+                                  </span>
+                                ) : null}
+                                {tripletInfo?.hasTriplet && (
+                                  <span
+                                    title={formatTripletTooltip(tripletInfo)}
+                                    className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                  >
+                                    C/S/L
+                                  </span>
+                                )}
                               </span>
-                            )}
-                          </button>
+                              <span className="flex items-center gap-1 shrink-0">
+                                {secZOffset !== 0 && (
+                                  <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                    Z{secZOffset > 0 ? `+${secZOffset}` : secZOffset}
+                                  </span>
+                                )}
+                                {changed && (
+                                  <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                    {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                                    {Math.abs(ev.scaleX - 1) > 0.004
+                                      ? ` · ${Math.round(ev.scaleX * 100)}%`
+                                      : ''}
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                            <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleNudgeLayerZ(slot, 1)}
+                                title="Subir capa en Z (más al frente)"
+                                className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleNudgeLayerZ(slot, -1)}
+                                title="Bajar capa en Z (más atrás)"
+                                className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
                         );
                       })}
                   </div>
@@ -4130,6 +5650,19 @@ export default function App() {
                     const visibleCustomSlots = bundle.capabilities.customSlots.filter(
                       (cs) => cs.views === 'all' || cs.views.includes(expr.ang)
                     );
+                    const visibleCustomIds = new Set(visibleCustomSlots.map((c) => c.id));
+                    const customFrontPairs = new Map<string, FrontBackPairInfo>();
+                    const customHiddenBackIds = new Set<string>();
+                    for (const pair of frontBackPairs) {
+                      if (
+                        pair.isCustom &&
+                        visibleCustomIds.has(pair.frontSlot) &&
+                        visibleCustomIds.has(pair.backSlot)
+                      ) {
+                        customFrontPairs.set(pair.frontSlot, pair);
+                        customHiddenBackIds.add(pair.backSlot);
+                      }
+                    }
                     const customCollapsed = Boolean(collapsedGroups.custom);
                     return (
                       <>
@@ -4173,6 +5706,11 @@ export default function App() {
                           </span>
                         </div>
                         {!customCollapsed && visibleCustomSlots.map((cs) => {
+                      if (customHiddenBackIds.has(cs.id)) return null;
+                      const pairedCustom = customFrontPairs.get(cs.id) || null;
+                      const customBackDef = pairedCustom
+                        ? visibleCustomSlots.find((c) => c.id === pairedCustom.backSlot) || null
+                        : null;
                       const isSel = selectedSlot === cs.id;
                       const isMultiSel = !isSel && selectedSlots.includes(cs.id);
                       const ev =
@@ -4195,6 +5733,7 @@ export default function App() {
                         Math.abs(ev.dx) > 0.2 ||
                         Math.abs(ev.dy) > 0.2 ||
                         Math.abs(ev.scaleX - 1) > 0.004;
+                      const customZOffset = profile.zOverrides?.[expr.ang]?.[cs.id] ?? 0;
                       const mapping = resolveOutlinerSlotMapping(cs.id, bundle, expr, true);
                       const node = bundle.nodes[mapping.activeNodeKey];
                       const editedInView = hasSlotStudioEdits(
@@ -4225,15 +5764,231 @@ export default function App() {
                         effectiveParentRules[cs.id]?.parentSlotId || cs.parentSlotId || 'root',
                         bundle.capabilities.customSlots
                       );
+
+                      if (pairedCustom && customBackDef) {
+                        const pairMembers = [pairedCustom.frontSlot, pairedCustom.backSlot];
+                        const isPairSel =
+                          activeFrontBackPair?.pairId === pairedCustom.pairId ||
+                          selectedSlot === pairedCustom.frontSlot;
+                        const isPairMulti =
+                          !isPairSel && pairMembers.some((s) => selectedSlots.includes(s));
+                        const isPairOpen =
+                          Boolean(expandedFrontBackPairs[pairedCustom.pairId]) ||
+                          (pairMembers.includes(selectedSlot) && selectedSlots.length === 1);
+                        return (
+                          <div key={pairedCustom.pairId} className="space-y-0.5">
+                            <div
+                              title={`${pairedCustom.label} (par Frente + Trasero detectado automáticamente)`}
+                              className={`group flex items-center justify-between gap-1 ${customDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
+                                isPairSel
+                                  ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                  : isPairMulti
+                                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
+                                    : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                              }`}
+                            >
+                              <div className="flex-1 min-w-0 flex items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedFrontBackPairs((prev) => ({
+                                      ...prev,
+                                      [pairedCustom.pairId]: !isPairOpen,
+                                    }))
+                                  }
+                                  title="Mostrar/ocultar subcapas Frente y Trasero"
+                                  className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                                >
+                                  {isPairOpen ? (
+                                    <ChevronDown className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronRight className="w-3 h-3" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+                                      handleSelectSlot(pairedCustom.frontSlot, e);
+                                    } else {
+                                      setEditAxis(cs.axisGroup === 'body' ? 'body' : 'yaw');
+                                      setSelectedSlots(pairMembers);
+                                      setSelectedSlot(pairedCustom.frontSlot);
+                                      setAutoRigNotice(null);
+                                    }
+                                    setInspectorTab('poses');
+                                  }}
+                                  className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0">
+                                    <span className="truncate">{pairedCustom.label}</span>
+                                    <span
+                                      title={
+                                        hasViewOverride
+                                          ? `Adjunto en ${HEAD_ANGLE_LABELS[expr.ang]} a: ${customParentName}`
+                                          : `Adjunto a: ${customParentName}`
+                                      }
+                                      className="text-[9px] text-amber-300/85 font-mono truncate max-w-[56px] shrink-0"
+                                    >
+                                      ↳{customParentName}
+                                      {hasViewOverride ? '*' : ''}
+                                    </span>
+                                    <span className="px-1 py-px rounded border border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-200 shrink-0">
+                                      {pairedCustom.middleSlots.length > 0
+                                        ? 'Frente + Medio + Trasero'
+                                        : 'Frente + Trasero'}
+                                    </span>
+                                  </span>
+                                  <span className="flex items-center gap-1 shrink-0">
+                                    {customZOffset !== 0 && (
+                                      <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                        Z{customZOffset > 0 ? `+${customZOffset}` : customZOffset}
+                                      </span>
+                                    )}
+                                    {changed && (
+                                      <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                        {ev.dx !== 0
+                                          ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}`
+                                          : ''}
+                                        {Math.abs(ev.scaleX - 1) > 0.004
+                                          ? ` · ${Math.round(ev.scaleX * 100)}%`
+                                          : ''}
+                                      </span>
+                                    )}
+                                  </span>
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleNudgeLayerZ(cs.id, 1)}
+                                  title="Subir Frente en Z"
+                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                  <ArrowUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleNudgeLayerZ(cs.id, -1)}
+                                  title="Bajar Frente en Z"
+                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                >
+                                  <ArrowDown className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                            {isPairOpen &&
+                              [
+                                { def: cs, roleLbl: 'Frente' },
+                                { def: customBackDef, roleLbl: 'Trasero' },
+                              ].map(({ def, roleLbl }) => {
+                                const isSubSel =
+                                  selectedSlot === def.id && selectedSlots.length === 1;
+                                const subEv =
+                                  def.axisGroup === 'body'
+                                    ? evaluateCustomBodySlot(
+                                        def.id,
+                                        expr.bodyTurn,
+                                        getBodyPoseKeys(profile, expr.ang).custom,
+                                        def.defaultPivot9
+                                      )
+                                    : evaluateCustomHeadSlot(
+                                        def.id,
+                                        expr.yaw,
+                                        expr.pitch,
+                                        getHeadAxisKeys(profile, expr.ang, 'yaw').custom,
+                                        getHeadAxisKeys(profile, expr.ang, 'pitch').custom,
+                                        def.defaultPivot9
+                                      );
+                                const subZ = profile.zOverrides?.[expr.ang]?.[def.id] ?? 0;
+                                const subMap = resolveOutlinerSlotMapping(
+                                  def.id,
+                                  bundle,
+                                  expr,
+                                  true
+                                );
+                                const subNode = bundle.nodes[subMap.activeNodeKey];
+                                const subTriplet = subNode
+                                  ? getNodeTripletInfo(bundle.nodes, subMap.activeNodeKey)
+                                  : null;
+                                return (
+                                  <div
+                                    key={def.id}
+                                    className={`group flex items-center justify-between gap-1 pl-7 pr-2 py-1 rounded text-[11px] transition-colors ${
+                                      isSubSel
+                                        ? 'bg-blue-600/25 text-blue-200 border border-blue-500/45'
+                                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                    }`}
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        handleSelectSlot(def.id, e);
+                                        setInspectorTab('poses');
+                                      }}
+                                      className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
+                                    >
+                                      <span className="flex items-center gap-1 min-w-0">
+                                        <span className="truncate">
+                                          ↳ {roleLbl} ({def.label})
+                                        </span>
+                                        {subTriplet?.hasTriplet && (
+                                          <span
+                                            title={formatTripletTooltip(subTriplet)}
+                                            className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-300 shrink-0"
+                                          >
+                                            C/S/L
+                                          </span>
+                                        )}
+                                      </span>
+                                      <span className="flex items-center gap-1 font-mono tabular-nums text-[9px] shrink-0">
+                                        {subZ !== 0 && (
+                                          <span className="text-amber-400">
+                                            Z{subZ > 0 ? `+${subZ}` : subZ}
+                                          </span>
+                                        )}
+                                        {(Math.abs(subEv.dx) > 0.2 ||
+                                          Math.abs(subEv.scaleX - 1) > 0.004) && (
+                                          <span className="text-slate-400">
+                                            {Math.abs(subEv.dx) > 0.2
+                                              ? `${subEv.dx > 0 ? '+' : ''}${Math.round(subEv.dx)}`
+                                              : ''}
+                                            {Math.abs(subEv.scaleX - 1) > 0.004
+                                              ? ` · ${Math.round(subEv.scaleX * 100)}%`
+                                              : ''}
+                                          </span>
+                                        )}
+                                      </span>
+                                    </button>
+                                    <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                                      <button
+                                        type="button"
+                                        onClick={() => handleNudgeLayerZ(def.id, 1)}
+                                        title={`Subir ${roleLbl} en Z`}
+                                        className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                      >
+                                        <ArrowUp className="w-2.5 h-2.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleNudgeLayerZ(def.id, -1)}
+                                        title={`Bajar ${roleLbl} en Z`}
+                                        className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                                      >
+                                        <ArrowDown className="w-2.5 h-2.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                          </div>
+                        );
+                      }
+
                       return (
-                        <button
+                        <div
                           key={cs.id}
-                          type="button"
-                          onClick={(e) => {
-                            handleSelectSlot(cs.id, e);
-                            setInspectorTab('poses');
-                          }}
-                          className={`w-full flex items-center justify-between gap-2 ${customDepthPad} pr-2 py-1.5 rounded text-xs transition-colors cursor-pointer ${
+                          className={`group flex items-center justify-between gap-1 ${customDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
                             isSel
                               ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
                               : isMultiSel
@@ -4241,52 +5996,92 @@ export default function App() {
                                 : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
                           }`}
                         >
-                          <span className="flex items-center gap-1.5 min-w-0">
-                            <span className="truncate">{cs.label}</span>
-                            <span
-                              title={
-                                hasViewOverride
-                                  ? `Adjunto en ${HEAD_ANGLE_LABELS[expr.ang]} a: ${customParentName}`
-                                  : `Adjunto a: ${customParentName}`
-                              }
-                              className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
-                            >
-                              ↳{customParentName}
-                              {hasViewOverride ? '*' : ''}
-                            </span>
-                            {node?.provenance === 'png_custom' ? (
-                              <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
-                            ) : node?.provenance === 'shared' ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              handleSelectSlot(cs.id, e);
+                              setInspectorTab('poses');
+                            }}
+                            className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <span className="truncate">{cs.label}</span>
                               <span
-                                title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
-                                className="inline-flex shrink-0"
+                                title={
+                                  hasViewOverride
+                                    ? `Adjunto en ${HEAD_ANGLE_LABELS[expr.ang]} a: ${customParentName}`
+                                    : `Adjunto a: ${customParentName}`
+                                }
+                                className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
                               >
-                                <Link2
-                                  className={`w-3 h-3 ${
-                                    editedInView ? 'text-amber-400' : 'text-cyan-400/90'
-                                  }`}
-                                />
+                                ↳{customParentName}
+                                {hasViewOverride ? '*' : ''}
                               </span>
-                            ) : editedInView ? (
-                              <Link2 className="w-3 h-3 text-amber-400 shrink-0" />
-                            ) : null}
-                            {node &&
-                              (bundle.nodes[`${mapping.activeNodeKey}__Shadow`] ||
-                                bundle.nodes[`${mapping.activeNodeKey}__Line`]) && (
+                              {node?.provenance === 'png_custom' ? (
+                                <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                              ) : node?.provenance === 'shared' ? (
                                 <span
-                                  title="Capa con triplete Color / Sombra / Línea"
-                                  className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                  title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
+                                  className="inline-flex shrink-0"
                                 >
-                                  C/S/L
+                                  <Link2
+                                    className={`w-3 h-3 ${
+                                      editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                    }`}
+                                  />
+                                </span>
+                              ) : editedInView ? (
+                                <Link2 className="w-3 h-3 text-amber-400 shrink-0" />
+                              ) : null}
+                              {(() => {
+                                const tripletInfo = node
+                                  ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
+                                  : null;
+                                return tripletInfo?.hasTriplet ? (
+                                  <span
+                                    title={formatTripletTooltip(tripletInfo)}
+                                    className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                  >
+                                    C/S/L
+                                  </span>
+                                ) : null;
+                              })()}
+                            </span>
+                            <span className="flex items-center gap-1 shrink-0">
+                              {customZOffset !== 0 && (
+                                <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                  Z{customZOffset > 0 ? `+${customZOffset}` : customZOffset}
                                 </span>
                               )}
-                          </span>
-                          {changed && (
-                            <span className="text-[10px] font-mono tabular-nums text-slate-400 shrink-0">
-                              {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                              {changed && (
+                                <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                  {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
+                                  {Math.abs(ev.scaleX - 1) > 0.004
+                                    ? ` · ${Math.round(ev.scaleX * 100)}%`
+                                    : ''}
+                                </span>
+                              )}
                             </span>
-                          )}
-                        </button>
+                          </button>
+                          <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleNudgeLayerZ(cs.id, 1)}
+                              title="Subir capa en Z (más al frente)"
+                              className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              <ArrowUp className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleNudgeLayerZ(cs.id, -1)}
+                              title="Bajar capa en Z (más atrás)"
+                              className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              <ArrowDown className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </div>
                       );
                     })}
                       </>
@@ -4294,95 +6089,9 @@ export default function App() {
                   })()}
                 </div>
               )}
-                </div>
-
-                {/* Selected Layer Quick Actions (PNG Swap + Cross-View Share + Origin Restore) */}
-                {selectedOutlinerMapping && (
-                  <div className="p-3 border-t border-slate-800/90 bg-[#0F172A]/85 space-y-2 shrink-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium text-slate-200 truncate">
-                        {activeSlotInfo.label.split(' (')[0]}
-                      </span>
-                      <span className="text-[10px] text-slate-400 shrink-0 truncate max-w-[125px]">
-                        {selectedOutlinerMapping.node
-                          ? selectedOutlinerMapping.node.provenance === 'mirrored'
-                            ? 'Espejada'
-                            : selectedOutlinerMapping.node.provenance === 'png_custom'
-                              ? 'PNG propio'
-                              : selectedOutlinerMapping.node.provenance === 'shared'
-                                ? selectedOutlinerMapping.edited
-                                  ? 'Compartida · Editada'
-                                  : 'Compartida'
-                                : 'Propia'
-                          : 'Sin capa'}
-                      </span>
-                    </div>
-
-                    <div
-                      title={selectedOutlinerMapping.overrideKey}
-                      className="text-[10px] text-slate-400 truncate"
-                    >
-                      Reemplazará:{' '}
-                      <span className="text-slate-200 font-medium">
-                        {selectedOutlinerMapping.targetLabel}
-                      </span>
-                    </div>
-
-                    <input
-                      ref={layerPngInputRef}
-                      type="file"
-                      accept="image/png,image/webp,image/jpeg"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) handleReplaceSelectedLayerPng(f);
-                        e.target.value = '';
-                      }}
-                    />
-
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => layerPngInputRef.current?.click()}
-                        className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
-                      >
-                        <ImagePlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                        <span>
-                          {selectedOutlinerMapping.node
-                            ? 'Reemplazar PNG'
-                            : 'Añadir PNG a esta pose'}
-                        </span>
-                      </button>
-                      {selectedOutlinerMapping.override && (
-                        <button
-                          type="button"
-                          onClick={handleRestoreSelectedLayerOrigin}
-                          title="Restaurar capa original del PSD"
-                          className="p-1.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 cursor-pointer shrink-0"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setLayerPickerOpen(true)}
-                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-[#141C2B] hover:bg-slate-800 border border-slate-700/90 rounded text-slate-200 cursor-pointer"
-                      title="Abrir selector visual con miniaturas del PSD o subir PNG"
-                    >
-                      <span className="flex items-center gap-1.5 min-w-0 truncate">
-                        <Layers className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                        <span className="truncate">
-                          {selectedOutlinerMapping.override?.sourceRawPath
-                            ? selectedOutlinerMapping.override.sourceRawPath
-                            : 'Compartir desde otra vista o capa…'}
-                        </span>
-                      </span>
-                      <span className="text-[10px] text-blue-300 shrink-0">Elegir</span>
-                    </button>
                   </div>
-                )}
+                  )}
+                </div>
               </>
             )}
           </aside>
@@ -4495,9 +6204,15 @@ export default function App() {
 
                 <button
                   type="button"
+                  disabled={expr.ang === 'back34' || expr.ang === 'back0'}
                   onClick={() => setAutoBlink((v) => !v)}
-                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                    autoBlink
+                  title={
+                    expr.ang === 'back34' || expr.ang === 'back0'
+                      ? 'Parpadeo no disponible en vistas de espalda'
+                      : 'Parpadeo automático natural'
+                  }
+                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:pointer-events-none ${
+                    autoBlink && expr.ang !== 'back34' && expr.ang !== 'back0'
                       ? 'border-blue-500/50 bg-blue-500/15 text-blue-300'
                       : 'border-slate-700/70 text-slate-400 hover:text-slate-200'
                   }`}
@@ -4563,14 +6278,6 @@ export default function App() {
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setSection('psd')}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer whitespace-nowrap ml-1"
-                >
-                  <FileUp className="w-3.5 h-3.5 text-blue-400" />
-                  Actualizar PSD
-                </button>
               </div>
             </div>
 
@@ -4583,7 +6290,9 @@ export default function App() {
                 onMouseUp={handleCanvasMouseUp}
                 onMouseLeave={handleCanvasMouseUp}
                 onWheel={handleCanvasWheel}
-                className="w-full h-full block cursor-crosshair"
+                className={`w-full h-full block cursor-crosshair ${
+                  pickingElbowPivot ? 'ring-2 ring-inset ring-cyan-400/70' : ''
+                }`}
               />
 
               {/* Quiet Unboxed Active Layer Readout */}
@@ -4633,7 +6342,9 @@ export default function App() {
               <div className="pointer-events-none absolute bottom-2.5 right-3 text-[11px] text-slate-500">
                 {sceneGestureSession
                   ? 'Rueda para zoom · Shift + Arrastrar para encuadrar · Ajusta expresión y lenguaje corporal a la derecha'
-                  : 'Clic en el personaje para seleccionar capa · Rueda para zoom · Shift + Arrastrar para mover vista'}
+                  : pickingElbowPivot
+                    ? 'Haz clic o arrastra sobre la articulación del codo · Shift + Arrastrar para mover vista'
+                    : 'Clic para seleccionar · Arrastrar capa para mover ΔX/ΔY · Rueda para zoom · Shift+Arrastrar para encuadrar'}
               </div>
             </div>
 
@@ -4664,36 +6375,66 @@ export default function App() {
                     Todo a 0
                   </button>
                   {!sceneGestureSession && (
-                    <button
-                      type="button"
-                      onClick={() => setTurntablePlaying((p) => !p)}
-                      className={`flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                        turntablePlaying
-                          ? 'bg-amber-600 text-white'
-                          : 'bg-blue-600 hover:bg-blue-500 text-white'
-                      }`}
-                    >
-                      {turntablePlaying ? (
-                        <>
-                          <Pause className="w-3.5 h-3.5" />
-                          Pausar Giro
-                        </>
-                      ) : (
-                        <>
-                          <Play className="w-3.5 h-3.5" />
-                          Probar Giro Continuo
-                        </>
-                      )}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={turntableMode}
+                        onChange={(e) =>
+                          setTurntableMode(
+                            e.target.value as 'full_rig' | 'active_axis' | 'orbit_3d'
+                          )
+                        }
+                        title="Alcance de la animación continua de giro"
+                        className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] text-slate-200 cursor-pointer"
+                      >
+                        <option value="full_rig">Todo el rig</option>
+                        <option value="active_axis">Solo eje actual</option>
+                        <option value="orbit_3d">Órbita 3D</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setTurntablePlaying((p) => !p)}
+                        className={`flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          turntablePlaying
+                            ? 'bg-amber-600 text-white'
+                            : 'bg-blue-600 hover:bg-blue-500 text-white'
+                        }`}
+                      >
+                        {turntablePlaying ? (
+                          <>
+                            <Pause className="w-3.5 h-3.5" />
+                            Pausar Giro
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-3.5 h-3.5" />
+                            Probar Giro Continuo
+                          </>
+                        )}
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {/* Yaw Scrubber */}
-                <div className="space-y-1">
+                <div
+                  className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
+                    turntableActiveAxes.includes('yaw')
+                      ? 'bg-blue-500/10 ring-1 ring-blue-500/35'
+                      : ''
+                  }`}
+                >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300">Yaw Horizontal</span>
+                    <span
+                      className={
+                        turntableActiveAxes.includes('yaw')
+                          ? 'text-blue-200 font-medium'
+                          : 'text-slate-300'
+                      }
+                    >
+                      Yaw Horizontal
+                    </span>
                     <div className="flex items-center gap-1 font-mono tabular-nums text-[11px]">
                       {!sceneGestureSession && (
                         <button
@@ -4747,9 +6488,23 @@ export default function App() {
                 </div>
 
                 {/* Pitch Scrubber */}
-                <div className="space-y-1">
+                <div
+                  className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
+                    turntableActiveAxes.includes('pitch')
+                      ? 'bg-blue-500/10 ring-1 ring-blue-500/35'
+                      : ''
+                  }`}
+                >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300">Pitch Vertical</span>
+                    <span
+                      className={
+                        turntableActiveAxes.includes('pitch')
+                          ? 'text-blue-200 font-medium'
+                          : 'text-slate-300'
+                      }
+                    >
+                      Pitch Vertical
+                    </span>
                     <div className="flex items-center gap-1 font-mono tabular-nums text-[11px]">
                       {!sceneGestureSession && (
                         <button
@@ -4803,9 +6558,23 @@ export default function App() {
                 </div>
 
                 {/* Body Turn Scrubber */}
-                <div className="space-y-1">
+                <div
+                  className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
+                    turntableActiveAxes.includes('body')
+                      ? 'bg-blue-500/10 ring-1 ring-blue-500/35'
+                      : ''
+                  }`}
+                >
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-slate-300">Giro Corporal</span>
+                    <span
+                      className={
+                        turntableActiveAxes.includes('body')
+                          ? 'text-blue-200 font-medium'
+                          : 'text-slate-300'
+                      }
+                    >
+                      Giro Corporal
+                    </span>
                     <div className="flex items-center gap-1 font-mono tabular-nums text-[11px]">
                       {!sceneGestureSession && (
                         <button
@@ -4865,49 +6634,56 @@ export default function App() {
 
           {/* Right Inspector */}
           <aside className="w-[356px] shrink-0 bg-[#141C2B] border-l border-slate-800/90 flex flex-col min-h-0">
-            <div className="p-2.5 border-b border-slate-800/80">
-              <div
-                className={`grid gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md ${
-                  sceneGestureSession ? 'grid-cols-2' : 'grid-cols-4'
-                }`}
-              >
-                {(
-                  (sceneGestureSession
-                    ? [
-                        ['expressions', 'Expresiones'],
-                        ['bodyPhysics', 'Brazos / Física'],
-                      ]
-                    : [
-                        ['poses', 'Poses Clave'],
-                        ['expressions', 'Expresiones'],
-                        ['bodyPhysics', 'Brazos / Física'],
-                        ['ai', 'IA Estudio'],
-                      ]) as readonly [InspectorTab, string][]
-                ).map(([id, lbl]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setInspectorTab(id)}
-                    className={`py-1.5 px-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                      inspectorTab === id
-                        ? id === 'ai'
-                          ? 'bg-blue-600 text-white'
-                          : 'bg-slate-800 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {id === 'ai' ? (
-                      <span className="inline-flex items-center gap-1">
-                        <Sparkles className="w-3 h-3 shrink-0" />
-                        <span>IA</span>
-                      </span>
-                    ) : (
-                      lbl
-                    )}
-                  </button>
-                ))}
-              </div>
-            </div>
+            {(() => {
+              const visibleInspectorTabs: Array<[InspectorTab, string]> = sceneGestureSession
+                ? [
+                    ['expressions', 'Expresiones'],
+                    ['bodyPhysics', 'Posturas y Física'],
+                  ]
+                : [
+                    ['poses', 'Poses Clave'],
+                    ...(isFaceContext ? ([['expressions', 'Expresiones']] as Array<[InspectorTab, string]>) : []),
+                    ...(isBodyGroupContext
+                      ? ([['bodyPhysics', 'Posturas y Física']] as Array<[InspectorTab, string]>)
+                      : []),
+                    ['ai', 'IA Estudio'],
+                  ];
+              const gridColsClass =
+                visibleInspectorTabs.length >= 4
+                  ? 'grid-cols-4'
+                  : visibleInspectorTabs.length === 3
+                    ? 'grid-cols-3'
+                    : 'grid-cols-2';
+              return (
+                <div className="p-2.5 border-b border-slate-800/80">
+                  <div className={`grid gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md ${gridColsClass}`}>
+                    {visibleInspectorTabs.map(([id, lbl]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setInspectorTab(id)}
+                        className={`py-1.5 px-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                          inspectorTab === id
+                            ? id === 'ai'
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-800 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {id === 'ai' ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Sparkles className="w-3 h-3 shrink-0" />
+                            <span>IA</span>
+                          </span>
+                        ) : (
+                          lbl
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="flex-1 overflow-y-auto studio-scroll p-4">
               {inspectorTab === 'ai' && !sceneGestureSession ? (
@@ -4924,37 +6700,32 @@ export default function App() {
                   extreme={editExtreme}
                   selectedSlot={selectedSlot}
                   selectedSlots={selectedSlots}
+                  activeFrontBackPair={activeFrontBackPair}
                   profile={profile}
                   capabilities={bundle.capabilities}
                   rigDefinition={bundle.rigDefinition}
                   bundle={bundle}
                   expr={expr}
                   activeNodeKey={selectedOutlinerMapping?.activeNodeKey || ''}
-                  includeHairArcRotation={includeHairArcRotation}
+                  layerMapping={selectedOutlinerMapping}
                   autoRigNotice={autoRigNotice}
                   onAxisChange={handleAxisChange}
                   onExtremeChange={(ext) => snapToKeyExtreme(editAxis, ext)}
                   onSelectSlot={handleSelectSlot}
-                  onToggleHairArcRotation={setIncludeHairArcRotation}
                   onClearMultiSelect={handleClearMultiSelect}
                   onApplyRelativeMultiDelta={handleApplyRelativeMultiDelta}
                   onToggleEditedManually={handleToggleEditedManually}
                   onUpdateTransform={handleUpdateTransform}
                   onUpdateParentRule={handleUpdateParentRule}
                   onUpdateHierarchyMode={handleUpdateHierarchyMode}
-                  onUpdateBridgePose={handleUpdateBridgePose}
                   onUpdateArmConfig={handleUpdateArmConfig}
+                  onChangeExpr={updateExpr}
+                  onUpdateArmIntent={handleUpdateArmIntent}
                   armEditTarget={armEditTarget}
                   onArmEditTargetChange={setArmEditTarget}
-                  onChangeArmPose={(side, poseId) =>
-                    updateExpr(
-                      side === 'Right'
-                        ? { armR: poseId as ArmPoseCode }
-                        : { armL: poseId as ArmPoseCode }
-                    )
-                  }
+                  pickingElbowPivot={pickingElbowPivot}
+                  onTogglePickingElbowPivot={() => setPickingElbowPivot((p) => !p)}
                   onMirrorToOpposite={handleMirrorToOpposite}
-                  onSuggestLayer={handleSuggestLayer}
                   onSuggestFullPose={handleSuggestFullPose}
                   onResetSlot={handleResetSlot}
                   onResetProfileToDefault={() => {
@@ -4963,6 +6734,11 @@ export default function App() {
                     );
                     setAutoRigNotice(null);
                   }}
+                  onReplaceLayerPng={handleReplaceSelectedLayerPng}
+                  onOpenLayerPicker={() => setLayerPickerOpen(true)}
+                  onRestoreLayerOrigin={handleRestoreSelectedLayerOrigin}
+                  onOpenAddArmCombo={(ctx) => setAddArmComboContext(ctx)}
+                  onJumpToPhysicsTab={() => setInspectorTab('bodyPhysics')}
                 />
               ) : (
                 <ExpressionControls

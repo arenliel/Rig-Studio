@@ -4051,6 +4051,7 @@ export function evaluateSceneFrame(
           isSplit: midR.id.startsWith('split:') || Boolean(midR.forearmPath),
           enableSmear: true,
           enableGhostTrail: false,
+          isDrawnIntermediate: true,
         });
         transitionNote = transitionNote || 'Smear brazo 45°';
       }
@@ -4063,6 +4064,7 @@ export function evaluateSceneFrame(
           isSplit: midL.id.startsWith('split:') || Boolean(midL.forearmPath),
           enableSmear: true,
           enableGhostTrail: false,
+          isDrawnIntermediate: true,
         });
         transitionNote = transitionNote || 'Smear brazo 45°';
       }

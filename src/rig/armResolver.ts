@@ -597,6 +597,50 @@ export interface ResolvedArmEffectiveRule extends ArmPoseSegmentRule {
   ruleSource: 'pose_link' | 'view_link' | 'view+pose' | 'forearm' | 'pose' | 'view_default' | 'engine_default';
 }
 
+/**
+ * Computes a geometry-aware normalized [0..1] elbow pivot inside `foreBounds` by locating
+ * the overlap/contact region with `upperBounds` in bind coordinates (or pose angle tokens
+ * if no upper-arm node exists). Fixes raised 45°/75° forearms defaulting to the fingertips.
+ */
+export function computeSmartDefaultElbowPivotNorm(
+  upperBounds: { x: number; y: number; w: number; h: number } | null | undefined,
+  foreBounds: { x: number; y: number; w: number; h: number } | null | undefined,
+  armPoseId?: string,
+  forearmPath?: string
+): { x: number; y: number } {
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  if (foreBounds && foreBounds.w > 0 && foreBounds.h > 0 && upperBounds && upperBounds.w > 0 && upperBounds.h > 0) {
+    const ox1 = Math.max(upperBounds.x, foreBounds.x);
+    const oy1 = Math.max(upperBounds.y, foreBounds.y);
+    const ox2 = Math.min(upperBounds.x + upperBounds.w, foreBounds.x + foreBounds.w);
+    const oy2 = Math.min(upperBounds.y + upperBounds.h, foreBounds.y + foreBounds.h);
+    const ow = ox2 - ox1;
+    const oh = oy2 - oy1;
+
+    let px: number;
+    let py: number;
+    if (ow >= 4 && oh >= 4 && oh <= foreBounds.h * 0.65) {
+      px = (ox1 + ox2) * 0.5;
+      py = (oy1 + oy2) * 0.5;
+    } else {
+      const upperDistalX = upperBounds.x + upperBounds.w * 0.5;
+      const upperDistalY = upperBounds.y + upperBounds.h * 0.86;
+      px = Math.max(foreBounds.x, Math.min(foreBounds.x + foreBounds.w, upperDistalX));
+      py = Math.max(foreBounds.y, Math.min(foreBounds.y + foreBounds.h, upperDistalY));
+    }
+    return {
+      x: Math.round(clamp01((px - foreBounds.x) / foreBounds.w) * 1000) / 1000,
+      y: Math.round(clamp01((py - foreBounds.y) / foreBounds.h) * 1000) / 1000,
+    };
+  }
+
+  const token = `${armPoseId || ''} ${forearmPath || ''}`.toLowerCase();
+  if (/45|75|palm|point|waist|up|wave|raised/.test(token)) {
+    return { x: 0.5, y: 0.85 };
+  }
+  return { x: 0.5, y: 0.12 };
+}
+
 export interface ForearmLinkLookupContext {
   side?: 'Right' | 'Left';
   armPoseId?: string;
@@ -650,11 +694,20 @@ export function resolveForearmLinkRule(
 
   // Vínculo Upper-Arm y orden del codo se resuelven UNA VEZ POR POSE (forearmLinks),
   // usando legacyViewLink solo si no existe aún entrada a nivel pose.
-  const upperArmPath =
+  // Las poses nativas del PSD con Upper-Arm propio conservan su ángulo original (no se transfieren a otro ángulo);
+  // nuevas combinaciones se crean como custom_arm:* desde "+ Añadir".
+  const isCustomArmCombo = Boolean(ctx?.armPoseId?.startsWith('custom_arm:'));
+  const overrideUpper =
     poseLink?.upperArmPath !== undefined
       ? poseLink.upperArmPath
-      : legacyViewLink?.upperArmPath !== undefined
-        ? legacyViewLink.upperArmPath
+      : legacyViewLink?.upperArmPath;
+  const upperArmPath =
+    !isCustomArmCombo && defaultUpperArmPath
+      ? overrideUpper === 'none'
+        ? 'none'
+        : defaultUpperArmPath
+      : overrideUpper !== undefined
+        ? overrideUpper
         : defaultUpperArmPath;
 
   const elbowOrder =
@@ -786,11 +839,18 @@ export function resolveArmEffectiveRule(
       ? merged.elbowOrder
       : getSuggestedElbowOrder(armPoseId, forearmPath, poseLabel);
 
-  const resolvedUpperArmPath =
+  const isCustomArmCombo = armPoseId.startsWith('custom_arm:');
+  const overrideUpper =
     poseLink?.upperArmPath !== undefined
       ? poseLink.upperArmPath
-      : legacyViewLink?.upperArmPath !== undefined
-        ? legacyViewLink.upperArmPath
+      : legacyViewLink?.upperArmPath;
+  const resolvedUpperArmPath =
+    !isCustomArmCombo && defaultUpperArmPath
+      ? overrideUpper === 'none'
+        ? 'none'
+        : defaultUpperArmPath
+      : overrideUpper !== undefined
+        ? overrideUpper
         : defaultUpperArmPath;
 
   return {
