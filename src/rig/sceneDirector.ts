@@ -31,7 +31,13 @@ import {
   resolveChannelCadenceTable,
   resolveSceneAnimationStyle,
 } from './limitedAnimation';
+import {
+  DEFAULT_ANIMATED_GESTURES,
+  evaluateAnimatedGestureFrame,
+  isAnimatedGestureSupportedByRig,
+} from './animatedGestures';
 import type {
+  AnimatedGesturePreset,
   AnimationChannelId,
   AnimationStyle,
   ArmMotionOverride,
@@ -202,8 +208,11 @@ export interface GestureBeat {
 export interface SceneAccentMarker {
   id: string;
   timeSec: number;
-  kind: 'blink' | 'head_bob' | 'squash_pop' | 'impact_bw';
+  kind: 'blink' | 'head_bob' | 'squash_pop' | 'impact_bw' | 'animated_gesture';
   durationSec: number;
+  /** Used when kind === 'animated_gesture' (references Taller de gestos preset id). */
+  gesturePresetId?: string;
+  repeatCount?: number;
 }
 
 export type SceneOutputPresetId = '16:9' | '9:16' | '1:1' | '4:5' | 'custom';
@@ -3450,7 +3459,8 @@ export function evaluateSceneFrame(
   rawTimeSec: number,
   gestures: GestureAction[],
   capabilities: RigCapabilities | undefined,
-  rigDefinition?: RigDefinition
+  rigDefinition?: RigDefinition,
+  animatedGestures: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES
 ): EvaluatedSceneFrame {
   const animStyle = resolveSceneAnimationStyle(scene);
   const isLimited = animStyle !== 'fluida';
@@ -3878,13 +3888,105 @@ export function evaluateSceneFrame(
     ? resolveMatchingRestMouthForChart(mouthChart, capabilities, curPatch.restMouth)
     : curPatch.restMouth;
 
-  // 5. Scene Accent Markers (Blinks on eye clock, Head Bob, Squash Pop)
+  // 5. Scene Accent Markers & Animated Gestures (unified evaluator, pauses auto-blink when gesture owns eyes)
   let eyeR: EyeState = curPatch.eyeR;
   let eyeL: EyeState = curPatch.eyeL;
+  let gx = curPatch.gx;
+  let gy = curPatch.gy;
+  let browR: BrowState = curPatch.browR;
+  let browL: BrowState = curPatch.browL;
   let impactInvert = false;
+  let suppressAutoBlink = false;
+  let effectiveMouthMode: 'rest' | MouthChartId = chosenLetter === 'X' ? 'rest' : mouthChart;
+  let effectiveRestName: string = effectiveRestRequest;
+  let animArmR: ArmPoseCode | undefined;
+  let animArmL: ArmPoseCode | undefined;
+  let animArmOverrideR: ArmMotionOverride | undefined;
+  let animArmOverrideL: ArmMotionOverride | undefined;
+  const isSpeakingNow = chosenLetter !== 'X';
 
+  // Pass 5a: evaluate animated_gesture markers first so we know if eyes/mouth are claimed
   for (const ac of scene.accents) {
+    if (ac.kind !== 'animated_gesture' || !ac.gesturePresetId) continue;
+    const preset = animatedGestures.find((p) => p.id === ac.gesturePresetId);
+    if (!preset || !isAnimatedGestureSupportedByRig(preset, capabilities)) continue;
+    const dt = t - ac.timeSec;
+    if (dt < 0 || dt > ac.durationSec + 0.05) continue;
+
+    const agRes = evaluateAnimatedGestureFrame({
+      preset,
+      elapsedSec: dt,
+      baseExpr: {
+        ...DEFAULT_EXPRESSION,
+        ang,
+        flipX,
+        yaw,
+        pitch,
+        bodyTurn,
+        eyeR,
+        eyeL,
+        browR,
+        browL,
+        armR: curPatch.armR,
+        armL: curPatch.armL,
+      },
+      capabilities,
+      animationStyle: animStyle,
+      isSpeaking: isSpeakingNow,
+      repeatCount: ac.repeatCount ?? preset.defaultRepeats ?? 1,
+      view: ang,
+      flipX,
+    });
+    if (!agRes.active) continue;
+
+    if (agRes.suppressAutoBlink) suppressAutoBlink = true;
+    yaw += agRes.deltas.headYaw;
+    pitch += agRes.deltas.headPitch;
+    headDy += agRes.deltas.headDy;
+    bodyTurn += agRes.deltas.bodyTurn;
+    bodyDy += agRes.deltas.bodyDy;
+    gx += agRes.deltas.gx;
+    gy += agRes.deltas.gy;
+    browRy += agRes.deltas.browRy;
+    browLy += agRes.deltas.browLy;
+    browRr += agRes.deltas.browRr;
+    browLr += agRes.deltas.browLr;
+    headSquashX *= agRes.deltas.headSquashX;
+    headSquashY *= agRes.deltas.headSquashY;
+    bodySquashX *= agRes.deltas.bodySquashX;
+    bodySquashY *= agRes.deltas.bodySquashY;
+    if (agRes.deltas.impactInvert) impactInvert = true;
+    if (agRes.deltas.camShake > 0) {
+      camShakeX += Math.sin(tCam * 90) * agRes.deltas.camShake;
+      camShakeY += Math.cos(tCam * 105) * agRes.deltas.camShake * 0.65;
+    }
+    if (agRes.deltas.hairImpulseYaw || agRes.deltas.hairImpulseDy) {
+      if (isLimited) pushHairEvent(tHair - ac.timeSec, agRes.deltas.hairImpulseYaw, agRes.deltas.hairImpulseDy);
+      else if (scene.enableHairLag) {
+        hairX += agRes.deltas.hairImpulseYaw * 0.5;
+        hairDy += agRes.deltas.hairImpulseDy * 0.5;
+      }
+    }
+    if (agRes.exprPatch.eyeR) eyeR = agRes.exprPatch.eyeR;
+    if (agRes.exprPatch.eyeL) eyeL = agRes.exprPatch.eyeL;
+    if (agRes.exprPatch.browR) browR = agRes.exprPatch.browR;
+    if (agRes.exprPatch.browL) browL = agRes.exprPatch.browL;
+    if (agRes.claimedMouth) {
+      if (agRes.exprPatch.mouthMode) effectiveMouthMode = agRes.exprPatch.mouthMode;
+      if (agRes.exprPatch.rest) effectiveRestName = agRes.exprPatch.rest;
+    }
+    if (agRes.exprPatch.armR) animArmR = agRes.exprPatch.armR;
+    if (agRes.exprPatch.armL) animArmL = agRes.exprPatch.armL;
+    if (agRes.armOverrideR) animArmOverrideR = agRes.armOverrideR;
+    if (agRes.armOverrideL) animArmOverrideL = agRes.armOverrideL;
+    transitionNote = transitionNote || agRes.phaseNote;
+  }
+
+  // Pass 5b: classic accent markers (blinks skipped if an animated gesture owns eyes)
+  for (const ac of scene.accents) {
+    if (ac.kind === 'animated_gesture') continue;
     if (ac.kind === 'blink' && scene.enableAutoBlink) {
+      if (suppressAutoBlink) continue;
       if (isLimited) {
         const blinkState = evaluateDiscreteBlinkState(channels.frameOjos, ac.timeSec, ac.durationSec);
         if (blinkState) {
@@ -3928,10 +4030,10 @@ export function evaluateSceneFrame(
   const allowedFrameViews = getAvailableAnglesFromCapabilities(capabilities);
   const safeAng: HeadAngle = allowedFrameViews.includes(ang) ? ang : allowedFrameViews[0];
 
-  let resolvedArmR = resolveAvailableArm(curPatch.armR, capabilities, 'Right', safeAng);
-  let resolvedArmL = resolveAvailableArm(curPatch.armL, capabilities, 'Left', safeAng);
-  let armOverrideR: ArmMotionOverride | undefined;
-  let armOverrideL: ArmMotionOverride | undefined;
+  let resolvedArmR = animArmR ?? resolveAvailableArm(curPatch.armR, capabilities, 'Right', safeAng);
+  let resolvedArmL = animArmL ?? resolveAvailableArm(curPatch.armL, capabilities, 'Left', safeAng);
+  let armOverrideR: ArmMotionOverride | undefined = animArmOverrideR;
+  let armOverrideL: ArmMotionOverride | undefined = animArmOverrideL;
 
   // Shared Arm Smear Ladder (0° -> 45° -> 75°) in limitada/personalizada:
   // Clean stretched intermediate pose (no ghost trail), ONLY if 45° exists with matching forearm & Over/Under pass.
@@ -4013,16 +4115,16 @@ export function evaluateSceneFrame(
     eyeL: resolveEyeForBundle(capabilities, eyeL),
     pupR: curPatch.pupR,
     pupL: curPatch.pupL,
-    gx: curPatch.gx,
-    gy: curPatch.gy,
-    browR: resolveBrowForBundle(capabilities, curPatch.browR),
-    browL: resolveBrowForBundle(capabilities, curPatch.browL),
+    gx,
+    gy,
+    browR: resolveBrowForBundle(capabilities, browR),
+    browL: resolveBrowForBundle(capabilities, browL),
     browRy,
     browLy,
     browRr,
     browLr,
-    mouthMode: chosenLetter === 'X' ? 'rest' : mouthChart,
-    rest: resolveRestMouthForBundle(capabilities, effectiveRestRequest),
+    mouthMode: effectiveMouthMode,
+    rest: resolveRestMouthForBundle(capabilities, effectiveRestName),
     letter: chosenLetter === 'X' ? 'A' : chosenLetter,
     tears: curPatch.tears,
     armR: resolvedArmR,

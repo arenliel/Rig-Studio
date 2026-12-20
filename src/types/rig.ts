@@ -608,6 +608,7 @@ export interface RigCapabilities {
   hasNose: boolean;
   hasEars: boolean;
   hasBrows: boolean;
+  hasSeparatePupils?: boolean;
   hasLegsFront?: boolean;
   hasLegsQ3?: boolean;
   hasLegsSide?: boolean;
@@ -718,4 +719,100 @@ export interface PhotoshopPoseExport {
   coordinateNotes: string;
   layers: PhotoshopTransformEntry[];
 }
+
+// ---------------------------------------------------------------------------
+// Taller de gestos: Data-driven Animated Gesture Presets
+// ---------------------------------------------------------------------------
+
+export type AnimatedGestureChannel =
+  | 'headBody'
+  | 'eyes'
+  | 'brows'
+  | 'mouth'
+  | 'arms'
+  | 'effects';
+
+export type AnimatedGestureMouthMode = 'none' | 'silence_only' | 'override';
+
+export type AnimatedGestureTransition = 'hold' | 'cut' | 'smear' | 'bounce';
+
+export type AnimatedGestureExitMode = 'return_to_base' | 'hold';
+
+export type AnimatedGestureCategory =
+  | 'Reacción'
+  | 'Cuerpo'
+  | 'Muletilla'
+  | 'Ciclo'
+  | 'Personalizado';
+
+export interface AnimatedGestureKeyframe {
+  id: string;
+  label: string;
+  /** Duration held/animated in 24fps frames (1..48). */
+  durationFrames: number;
+  transition: AnimatedGestureTransition;
+  // Relative continuous deltas (auto-mirrored on flipX where horizontal)
+  headYawDelta?: number;
+  headPitchDelta?: number;
+  headDy?: number;
+  bodyTurnDelta?: number;
+  bodyDy?: number;
+  gxDelta?: number;
+  gyDelta?: number;
+  browRyDelta?: number;
+  browLyDelta?: number;
+  browRrDelta?: number;
+  browLrDelta?: number;
+  // Discrete semantic/state overrides (applied only when channel is active)
+  eyeR?: EyeState;
+  eyeL?: EyeState;
+  pupR?: PupilChoice;
+  pupL?: PupilChoice;
+  browR?: BrowState;
+  browL?: BrowState;
+  mouthChart?: MouthChartId;
+  restMouth?: string;
+  armIntentR?: StandardArmIntent;
+  armIntentL?: StandardArmIntent;
+  // Effects
+  headSquashX?: number;
+  headSquashY?: number;
+  bodySquashX?: number;
+  bodySquashY?: number;
+  impactInvert?: boolean;
+  camShake?: number;
+}
+
+export interface AnimatedGestureRequirements {
+  /** If true, gesture is hidden when the character does not have separate pupils from sclera. */
+  requireSeparatePupils?: boolean;
+  requireEyes?: boolean;
+  requireBrows?: boolean;
+  requireMouth?: boolean;
+  requireArms?: boolean;
+  /** If true, requires at least one 0° -> 45° -> 75° arm ladder on the same Over/Under pass. */
+  requireArmSmear45?: boolean;
+  requiredEyeStates?: string[];
+  requiredMouthCharts?: string[];
+  requiredRestMouths?: string[];
+}
+
+export interface AnimatedGesturePreset {
+  id: string;
+  name: string;
+  category: AnimatedGestureCategory;
+  description: string;
+  isBuiltIn: boolean;
+  channels: AnimatedGestureChannel[];
+  mouthMode: AnimatedGestureMouthMode;
+  exitMode: AnimatedGestureExitMode;
+  loopable: boolean;
+  defaultRepeats?: number;
+  /** Preview-only hints; never lock runtime to a specific view. */
+  defaultView?: HeadAngle;
+  defaultFraming?: CameraViewId;
+  requires?: AnimatedGestureRequirements;
+  keyframes: AnimatedGestureKeyframe[];
+}
+
 

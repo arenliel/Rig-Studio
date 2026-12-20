@@ -1753,6 +1753,10 @@ export function buildRigBundleFromRaw(
     }
   }
 
+  const hasSeparatePupils = Object.keys(nodes).some((nodeKey) =>
+    /\/Face\/Eyes\/[^/]+\/(?:Right|Left)\/(?:Pupils|Thin-Pupils|Thin-Pupils-2)$/.test(nodeKey)
+  );
+
   const anyHeadActive = hasQ3 || hasFront || hasProfile || hasBack34 || hasBack0;
   const capabilities: RigCapabilities = {
     hasQ3,
@@ -1771,6 +1775,7 @@ export function buildRigBundleFromRaw(
     hasNose,
     hasEars,
     hasBrows,
+    hasSeparatePupils,
     hasLegsFront,
     hasLegsQ3,
     hasLegsSide,

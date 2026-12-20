@@ -165,7 +165,12 @@ import {
   type OutlinerQuickGroup,
   type RelativeMultiDelta,
 } from './rig/studioEditHelpers';
+import {
+  loadAnimatedGestureLibrary,
+  saveAnimatedGestureLibrary,
+} from './rig/animatedGestures';
 import type {
+  AnimatedGesturePreset,
   ArmElbowOrder,
   ArmPoseCode,
   ArmRigConfig,
@@ -412,6 +417,9 @@ export default function App() {
     createNeutralPoseProfile('Nuevo Personaje')
   );
   const [expressionLibrary, setExpressionLibrary] = useState<GestureAction[]>(loadGestureLibrary);
+  const [animatedGestures, setAnimatedGestures] = useState<AnimatedGesturePreset[]>(
+    loadAnimatedGestureLibrary
+  );
   const [historyPast, setHistoryPast] = useState<RigPoseProfile[]>([]);
   const [historyFuture, setHistoryFuture] = useState<RigPoseProfile[]>([]);
   const lastCoalesceRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
@@ -589,6 +597,23 @@ export default function App() {
   useEffect(() => {
     saveGestureLibrary(expressionLibrary);
   }, [expressionLibrary]);
+
+  // Persist Taller de gestos animated gesture presets
+  useEffect(() => {
+    saveAnimatedGestureLibrary(animatedGestures);
+  }, [animatedGestures]);
+
+  const handleUpsertAnimatedGesture = useCallback((preset: AnimatedGesturePreset) => {
+    setAnimatedGestures((prev) =>
+      prev.some((p) => p.id === preset.id)
+        ? prev.map((p) => (p.id === preset.id ? preset : p))
+        : [...prev, preset]
+    );
+  }, []);
+
+  const handleDeleteAnimatedGesture = useCallback((id: string) => {
+    setAnimatedGestures((prev) => prev.filter((p) => p.isBuiltIn || p.id !== id));
+  }, []);
 
   // Auto-dismiss transient project export/import banner
   useEffect(() => {
@@ -2474,7 +2499,7 @@ export default function App() {
               ['studio', 'Estudio'],
               ['matrix', 'Guía de Personaje'],
               ['mouth', 'Boca en Acción'],
-              ['sims', 'Simulaciones'],
+              ['sims', 'Taller de gestos'],
               ['scene', 'Escenas'],
               ['psd', 'Importar PSD'],
             ] as const
@@ -2539,6 +2564,7 @@ export default function App() {
               profile={profile}
               studioExpr={expr}
               library={expressionLibrary}
+              animatedGestures={animatedGestures}
               onEditGestureInStudio={handleStartSceneGestureEdit}
               pendingGestureCommit={sceneCommitSignal}
               externalSceneLoad={externalSceneLoad}
@@ -2684,8 +2710,15 @@ export default function App() {
         </main>
       ) : section === 'sims' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
-          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Simulaciones…</div>}>
-            <AnimationSimView bundle={bundle} profile={profile} baseExpr={expr} />
+          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Taller de gestos…</div>}>
+            <AnimationSimView
+              bundle={bundle}
+              profile={profile}
+              baseExpr={expr}
+              animatedGestures={animatedGestures}
+              onUpsertAnimatedGesture={handleUpsertAnimatedGesture}
+              onDeleteAnimatedGesture={handleDeleteAnimatedGesture}
+            />
           </Suspense>
         </main>
       ) : section === 'export' ? (

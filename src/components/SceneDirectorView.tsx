@@ -114,7 +114,13 @@ import {
   resolveSceneAnimationStyle,
   VALID_ANIMATION_STYLES,
 } from '../rig/limitedAnimation';
+import {
+  DEFAULT_ANIMATED_GESTURES,
+  filterSupportedAnimatedGestures,
+  getAnimatedGestureDurationSec,
+} from '../rig/animatedGestures';
 import type {
+  AnimatedGesturePreset,
   AnimationChannelId,
   AnimationStyle,
   BrowState,
@@ -158,6 +164,7 @@ interface SceneDirectorViewProps {
   profile: RigPoseProfile;
   studioExpr: ExpressionState;
   library: GestureAction[];
+  animatedGestures?: AnimatedGesturePreset[];
   onEditGestureInStudio: (req: SceneGestureEditRequest) => void;
   pendingGestureCommit: SceneGestureCommitSignal | null;
   externalSceneLoad?: ExternalSceneLoadSignal | null;
@@ -313,6 +320,7 @@ export function SceneDirectorView({
   profile,
   studioExpr,
   library,
+  animatedGestures,
   onEditGestureInStudio,
   pendingGestureCommit,
   externalSceneLoad,
@@ -672,9 +680,27 @@ export function SceneDirectorView({
     }
   };
 
+  const supportedAnimatedGestures = useMemo(
+    () =>
+      filterSupportedAnimatedGestures(
+        animatedGestures ?? DEFAULT_ANIMATED_GESTURES,
+        bundle.capabilities,
+        bundle.nodes
+      ),
+    [animatedGestures, bundle.capabilities, bundle.nodes]
+  );
+
   const frameEval = useMemo(
-    () => evaluateSceneFrame(scene, timeSec, effectiveGestures, bundle.capabilities, bundle.rigDefinition),
-    [scene, timeSec, effectiveGestures, bundle.capabilities, bundle.rigDefinition]
+    () =>
+      evaluateSceneFrame(
+        scene,
+        timeSec,
+        effectiveGestures,
+        bundle.capabilities,
+        bundle.rigDefinition,
+        supportedAnimatedGestures
+      ),
+    [scene, timeSec, effectiveGestures, bundle.capabilities, bundle.rigDefinition, supportedAnimatedGestures]
   );
 
   // Paint exact aspect-ratio composition stage canvas
@@ -1302,6 +1328,35 @@ export function SceneDirectorView({
     }));
   };
 
+  const handleAddAnimatedGestureAtPlayhead = (presetId: string) => {
+    const preset = supportedAnimatedGestures.find((p) => p.id === presetId);
+    if (!preset) return;
+    const reps = preset.defaultRepeats ?? 1;
+    const dur = Number(getAnimatedGestureDurationSec(preset, reps).toFixed(3));
+    setScene((prev) => ({
+      ...prev,
+      accents: [
+        ...prev.accents,
+        {
+          id: `ag_ac_${Date.now()}`,
+          timeSec: Number(timeSec.toFixed(3)),
+          kind: 'animated_gesture',
+          gesturePresetId: preset.id,
+          repeatCount: reps,
+          durationSec: dur,
+        },
+      ],
+    }));
+    setNotice(`Acción "${preset.name}" añadida en ${formatTimecode(timeSec)}.`);
+  };
+
+  const handleDeleteAccent = (id: string) => {
+    setScene((prev) => ({
+      ...prev,
+      accents: prev.accents.filter((a) => a.id !== id),
+    }));
+  };
+
   const handleTimelineScrub = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = timelineRef.current;
     if (!el) return;
@@ -1329,7 +1384,7 @@ export function SceneDirectorView({
   };
 
   const handleDownloadAiPackage = () => {
-    const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine');
+    const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine', supportedAnimatedGestures);
     const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
     downloadBlob(blob, `${scene.name.replace(/\s+/g, '_')}.ai_package.json`);
   };
@@ -1341,7 +1396,7 @@ export function SceneDirectorView({
   };
 
   const handleCopyAiPackage = async () => {
-    const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine');
+    const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine', supportedAnimatedGestures);
     const text = buildDynamicAiPromptText(pkg, aiInstruction);
     try {
       await navigator.clipboard.writeText(text);
@@ -1361,7 +1416,7 @@ export function SceneDirectorView({
     setAiLoading(true);
     setAiError(null);
     try {
-      const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine');
+      const pkg = buildAiContextPackage(scene, bundle, effectiveGestures, aiMode === 'refine', supportedAnimatedGestures);
       const res = await fetch('/api/scene/direct', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4166,6 +4221,25 @@ export function SceneDirectorView({
               >
                 + Impacto B/N
               </button>
+              {supportedAnimatedGestures.length > 0 && (
+                <select
+                  aria-label="Añadir gesto animado en el cabezal"
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) handleAddAnimatedGestureAtPlayhead(e.target.value);
+                  }}
+                  className="px-2 py-1 text-[11px] rounded border border-violet-500/45 bg-violet-600/15 hover:bg-violet-600/25 text-violet-100 cursor-pointer whitespace-nowrap"
+                >
+                  <option value="" className="bg-[#0F172A] text-slate-200">
+                    + Acción (Taller)…
+                  </option>
+                  {supportedAnimatedGestures.map((ag) => (
+                    <option key={ag.id} value={ag.id} className="bg-[#0F172A] text-slate-100">
+                      {ag.name} ({getAnimatedGestureDurationSec(ag).toFixed(2)}s)
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
           </div>
 
@@ -4300,14 +4374,42 @@ export function SceneDirectorView({
               </div>
             </div>
 
-            {/* Track 3: Accents (Blinks, Squash, Impact) */}
+            {/* Track 3: Unified Actions & Accents (Blinks, Squash, Impact, Animated Gestures) */}
             <div className="space-y-0.5">
-              <div className="text-[10px] text-slate-400 font-medium">
-                Pista 3 · Acentos (Parpadeos, Head Bob y Golpes)
+              <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
+                <span>Pista 3 · Acciones y Acentos (clic en acción para eliminar)</span>
+                <span className="text-slate-500">
+                  {scene.accents.filter((a) => a.kind === 'animated_gesture').length} acciones
+                </span>
               </div>
-              <div className="relative h-4 bg-slate-900/80 rounded overflow-hidden">
+              <div className="relative h-6 bg-slate-900/80 rounded overflow-hidden">
                 {scene.accents.map((ac) => {
                   const leftPct = (ac.timeSec / scene.durationSec) * 100;
+                  if (ac.kind === 'animated_gesture') {
+                    const widthPct = Math.max(
+                      1.8,
+                      (ac.durationSec / Math.max(0.1, scene.durationSec)) * 100
+                    );
+                    const preset = supportedAnimatedGestures.find(
+                      (p) => p.id === ac.gesturePresetId
+                    );
+                    const label = preset?.name ?? ac.gesturePresetId ?? 'Acción';
+                    return (
+                      <button
+                        key={ac.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteAccent(ac.id);
+                        }}
+                        title={`${label} (${ac.timeSec.toFixed(2)}s · ${ac.durationSec.toFixed(2)}s) — clic para quitar`}
+                        style={{ left: `${leftPct}%`, width: `${Math.min(widthPct, 100 - leftPct)}%` }}
+                        className="absolute top-0.5 bottom-0.5 px-1 rounded bg-violet-600/80 hover:bg-rose-600/85 border border-violet-300/40 text-[9px] font-medium text-white truncate flex items-center cursor-pointer transition-colors"
+                      >
+                        {label}
+                      </button>
+                    );
+                  }
                   const color =
                     ac.kind === 'impact_bw'
                       ? 'bg-rose-400'
@@ -4321,7 +4423,7 @@ export function SceneDirectorView({
                       key={ac.id}
                       title={`${ac.kind} (${ac.timeSec.toFixed(2)}s)`}
                       style={{ left: `${leftPct}%` }}
-                      className={`absolute top-0.5 bottom-0.5 w-1 rounded-full ${color}`}
+                      className={`absolute top-1 bottom-1 w-1 rounded-full ${color}`}
                     />
                   );
                 })}

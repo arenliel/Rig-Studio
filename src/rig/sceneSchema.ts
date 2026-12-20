@@ -35,7 +35,13 @@ import {
   validateChannelCadenceTable,
   VALID_ANIMATION_STYLES,
 } from './limitedAnimation';
+import {
+  DEFAULT_ANIMATED_GESTURES,
+  filterSupportedAnimatedGestures,
+  getAnimatedGestureDurationSec,
+} from './animatedGestures';
 import type {
+  AnimatedGesturePreset,
   AnimationCadenceTable,
   AnimationStyle,
   CameraViewId,
@@ -310,6 +316,15 @@ export interface AiSceneContextPackage {
   bridgePoses: ReturnType<typeof buildBridgePosesSummaryForAi>;
   armAngleLadder: ReturnType<typeof buildArmAngleLadderSummary>;
   actionTimingTables: typeof ACTION_TIMING_TABLES;
+  animatedGesturesCatalog: Array<{
+    id: string;
+    name: string;
+    category: string;
+    durationSec: number;
+    channels: string[];
+    mouthMode: string;
+    loopable: boolean;
+  }>;
   rules: string[];
   morphologyGuidance: ReturnType<typeof buildMorphologyGuidanceForAi>;
   rigDimensions: RigReferenceProportions;
@@ -398,7 +413,8 @@ export function buildAiContextPackage(
   scene: SceneProject,
   bundle: RigAssetBundle,
   gestures: GestureAction[],
-  includeCurrentScene = true
+  includeCurrentScene = true,
+  animatedGestures: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES
 ): AiSceneContextPackage {
   const caps = bundle.capabilities;
   const availableViews = getAvailableViewsFromCapabilities(caps).map((id) => ({
@@ -538,6 +554,19 @@ export function buildAiContextPackage(
     bridgePoses: buildBridgePosesSummaryForAi(bundle.rigDefinition, caps),
     armAngleLadder: buildArmAngleLadderSummary(caps),
     actionTimingTables: ACTION_TIMING_TABLES,
+    animatedGesturesCatalog: filterSupportedAnimatedGestures(
+      animatedGestures,
+      caps,
+      bundle.nodes
+    ).map((ag) => ({
+      id: ag.id,
+      name: ag.name,
+      category: ag.category,
+      durationSec: Number(getAnimatedGestureDurationSec(ag).toFixed(2)),
+      channels: ag.channels,
+      mouthMode: ag.mouthMode,
+      loopable: ag.loopable,
+    })),
     rules: [
       'Responde ÚNICAMENTE con un objeto JSON válido que cumpla outputJsonSchema.',
       'Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats controla actuación reutilizable independiente de la vista.',

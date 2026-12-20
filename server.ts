@@ -818,6 +818,125 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.post('/api/studio/suggest-gesture', aiRateLimiter, express.json({ limit: '512kb' }), async (req: Request, res: Response) => {
+    const apiKey = getGeminiApiKeyOrRespond(
+      res,
+      'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets para crear gestos con IA.'
+    );
+    if (!apiKey) return;
+
+    const body = (isPlainObject(req.body) ? req.body : {}) as {
+      instruction?: unknown;
+      rigSnapshot?: unknown;
+    };
+
+    const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
+    if (!instruction || instruction.length > 1000) {
+      res.status(400).json({
+        error: 'Describe el gesto o animación que deseas crear (entre 1 y 1000 caracteres).',
+      });
+      return;
+    }
+
+    const snapCheck = validateJsonObjectPayload(body.rigSnapshot, MAX_RIG_SNAPSHOT_BYTES);
+    if (!snapCheck.ok) {
+      res.status(400).json({ error: `Snapshot del rig inválido: ${snapCheck.error}` });
+      return;
+    }
+
+    const gestureSchema = {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        category: {
+          type: 'string',
+          enum: ['Reacción', 'Cuerpo', 'Muletilla', 'Ciclo', 'Personalizado'],
+        },
+        description: { type: 'string' },
+        channels: {
+          type: 'array',
+          items: {
+            type: 'string',
+            enum: ['headBody', 'eyes', 'brows', 'mouth', 'arms', 'effects'],
+          },
+        },
+        mouthMode: { type: 'string', enum: ['none', 'silence_only', 'override'] },
+        exitMode: { type: 'string', enum: ['return_to_base', 'hold'] },
+        loopable: { type: 'boolean' },
+        defaultRepeats: { type: 'integer' },
+        keyframes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              label: { type: 'string' },
+              durationFrames: { type: 'integer' },
+              transition: { type: 'string', enum: ['hold', 'cut', 'smear', 'bounce'] },
+              headYawDelta: { type: 'number' },
+              headPitchDelta: { type: 'number' },
+              headDy: { type: 'number' },
+              bodyTurnDelta: { type: 'number' },
+              bodyDy: { type: 'number' },
+              gxDelta: { type: 'number' },
+              gyDelta: { type: 'number' },
+              browRyDelta: { type: 'number' },
+              browLyDelta: { type: 'number' },
+              browRrDelta: { type: 'number' },
+              browLrDelta: { type: 'number' },
+              eyeR: { type: 'string' },
+              eyeL: { type: 'string' },
+              browR: { type: 'string' },
+              browL: { type: 'string' },
+              mouthChart: { type: 'string' },
+              restMouth: { type: 'string' },
+              armIntentR: { type: 'string', enum: ['rest', 'palm', 'point', 'waist'] },
+              armIntentL: { type: 'string', enum: ['rest', 'palm', 'point', 'waist'] },
+              headSquashX: { type: 'number' },
+              headSquashY: { type: 'number' },
+              bodySquashX: { type: 'number' },
+              bodySquashY: { type: 'number' },
+              impactInvert: { type: 'boolean' },
+              camShake: { type: 'number' },
+            },
+            required: ['label', 'durationFrames', 'transition'],
+          },
+        },
+      },
+      required: ['name', 'category', 'description', 'channels', 'mouthMode', 'exitMode', 'loopable', 'keyframes'],
+    };
+
+    const systemInstruction = [
+      'Eres un animador 2D y rigger senior especializado en animación limitada (24 fps, en 2s/3s).',
+      'Propón UN preset de gesto animado (2 a 6 poses clave, máximo 8) usando SOLO las capacidades reales del personaje indicadas en el snapshot.',
+      'Reglas estrictas:',
+      '1. Declara únicamente los canales que este gesto realmente controla (ej. risa: headBody, eyes, mouth, effects; saludo: arms, headBody).',
+      '2. Para la boca usa mouthMode: "none" si no la necesita, "silence_only" para muletillas en pausa, o "override" si pisa el habla (ej. carcajada).',
+      '3. Todos los valores continuos son deltas relativos (headYawDelta/headPitchDelta/bodyTurnDelta entre -1 y 1; headDy/bodyDy en px; gxDelta/gyDelta solo si hasSeparatePupils=true).',
+      '4. Para brazos usa SOLO intenciones semánticas ("rest", "palm", "point", "waist"), nunca nombres de capas ni códigos de vista.',
+      '5. Si es un gesto repetible como risa o respiración, marca loopable=true y defaultRepeats=2.',
+      '6. Usa SOLO nombres exactos de eyeStates, browStates, mouthCharts y restingMouths que aparezcan en el snapshot.',
+      '7. Responde en español claro y conciso.',
+    ].join('\n');
+
+    const userPrompt = [
+      `Gesto solicitado: ${instruction}`,
+      'Capacidades reales del personaje (JSON):',
+      JSON.stringify(snapCheck.obj),
+    ].join('\n\n');
+
+    try {
+      const parsed = await runStructuredGeminiJson({
+        apiKey,
+        systemInstruction,
+        userPrompt,
+        schema: gestureSchema as Record<string, unknown>,
+      });
+      res.json({ result: parsed, model: GEMINI_MODEL });
+    } catch (err) {
+      sendGeminiError(res, err);
+    }
+  });
+
   app.post('/api/export/mp4/session', exportSessionRateLimiter, express.json({ limit: '64kb' }), (req: Request, res: Response) => {
     if (!ffmpegCaps.available || !ffmpegCaps.hasLibx264) {
       res.status(503).json({

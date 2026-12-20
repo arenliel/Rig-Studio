@@ -14,6 +14,7 @@ import {
   buildDynamicAiPromptText,
   SCENE_SCHEMA_VERSION,
 } from './sceneSchema';
+import { loadAnimatedGestureLibrary } from './animatedGestures';
 import type { CameraViewId, RigAssetBundle, RigPoseProfile } from '../types/rig';
 
 export type ExportFramingMode = 'auto' | CameraViewId;
@@ -185,7 +186,7 @@ export function buildBakedSceneExportJson(
 
   for (let i = 0; i < totalFrames; i++) {
     const t = i / fps;
-    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition, loadAnimatedGestureLibrary());
     frames.push({
       frame: i,
       timeSec: Number(t.toFixed(4)),
@@ -214,7 +215,7 @@ export function buildBakedSceneExportJson(
   ).sort((a, b) => a - b);
 
   const sampledKeyTransforms = keyTimes.map((t, idx) => {
-    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+    const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition, loadAnimatedGestureLibrary());
     const psPose = buildPhotoshopPoseExport(bundle, profile, {
       kind: 'live',
       ang: ev.expr.ang,
@@ -371,7 +372,7 @@ export async function exportLosslessPngZip(params: {
         throw new Error('Exportación cancelada por el usuario.');
       }
       const t = i / fps;
-      const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+      const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition, loadAnimatedGestureLibrary());
       const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
       paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
 
@@ -548,7 +549,7 @@ export async function exportWebmAlphaVideo(params: {
         throw new Error('Exportación WebM cancelada.');
       }
       const t = i / fps;
-      const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+      const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition, loadAnimatedGestureLibrary());
       const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
       paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
       onProgress?.(i + 1, totalFrames);
@@ -659,7 +660,7 @@ export async function exportMp4WithAudio(params: {
           throw new Error('Exportación MP4 cancelada por el usuario.');
         }
         const t = i / fps;
-        const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition);
+        const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition, loadAnimatedGestureLibrary());
         const compOpts = buildCompositionOpts(
           scene,
           ev.expr.view,

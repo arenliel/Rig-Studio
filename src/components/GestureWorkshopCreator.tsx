@@ -1,0 +1,934 @@
+import {
+  ArrowDown,
+  ArrowUp,
+  Copy,
+  Plus,
+  Save,
+  Sparkles,
+  Trash2,
+  Wand2,
+} from 'lucide-react';
+import { useState } from 'react';
+import {
+  ANIMATED_GESTURE_CATEGORIES,
+  ANIMATED_GESTURE_CHANNEL_LABELS,
+  ANIMATED_GESTURE_EXIT_LABELS,
+  ANIMATED_GESTURE_MOUTH_MODE_LABELS,
+  ANIMATED_GESTURE_TRANSITION_LABELS,
+  getAnimatedGestureDurationSec,
+  hasSeparatePupils,
+  MAX_ANIMATED_GESTURE_KEYFRAMES,
+  validateAndNormalizeAnimatedGesture,
+} from '../rig/animatedGestures';
+import { HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
+import { getAvailableAnglesFromCapabilities } from '../rig/armResolver';
+import type {
+  AnimatedGestureCategory,
+  AnimatedGestureChannel,
+  AnimatedGestureExitMode,
+  AnimatedGestureKeyframe,
+  AnimatedGestureMouthMode,
+  AnimatedGesturePreset,
+  AnimatedGestureTransition,
+  HeadAngle,
+  RigAssetBundle,
+  StandardArmIntent,
+} from '../types/rig';
+
+interface GestureWorkshopCreatorProps {
+  bundle: RigAssetBundle;
+  draft: AnimatedGesturePreset;
+  onChangeDraft: (next: AnimatedGesturePreset) => void;
+  previewAng: HeadAngle;
+  previewFlipX: boolean;
+  onChangePreviewAng: (ang: HeadAngle) => void;
+  onTogglePreviewFlipX: () => void;
+  activeKeyframeIndex: number;
+  onJumpToKeyframe: (idx: number) => void;
+  onSavePreset: (preset: AnimatedGesturePreset) => void;
+}
+
+const AI_QUICK_IDEAS = [
+  'Risa nerviosa corta',
+  'Suspiro de alivio',
+  'Saludo rápido con la mano',
+  'Doble vistazo sorprendido',
+  'Muletilla pensando',
+];
+
+const ARM_INTENT_LABELS: Record<StandardArmIntent, string> = {
+  rest: 'Reposo (0°)',
+  palm: 'Palma (45°)',
+  point: 'Señalar / Alta (75°)',
+  waist: 'Cintura',
+};
+
+export function createEmptyGestureDraft(): AnimatedGesturePreset {
+  return {
+    id: `ag_custom_${Date.now().toString(36)}`,
+    name: 'Nuevo gesto',
+    category: 'Personalizado',
+    description: '',
+    isBuiltIn: false,
+    channels: ['headBody'],
+    mouthMode: 'none',
+    exitMode: 'return_to_base',
+    loopable: false,
+    defaultRepeats: 1,
+    keyframes: [
+      {
+        id: `kf_${Date.now()}_0`,
+        label: 'Anticipación',
+        durationFrames: 4,
+        transition: 'bounce',
+        headPitchDelta: -0.18,
+        headDy: -4,
+      },
+      {
+        id: `kf_${Date.now()}_1`,
+        label: 'Pose clave',
+        durationFrames: 6,
+        transition: 'smear',
+        headPitchDelta: 0.32,
+        headDy: 6,
+      },
+    ],
+  };
+}
+
+export function GestureWorkshopCreator({
+  bundle,
+  draft,
+  onChangeDraft,
+  previewAng,
+  previewFlipX,
+  onChangePreviewAng,
+  onTogglePreviewFlipX,
+  activeKeyframeIndex,
+  onJumpToKeyframe,
+  onSavePreset,
+}: GestureWorkshopCreatorProps) {
+  const [subMode, setSubMode] = useState<'ai' | 'manual'>('ai');
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiNotices, setAiNotices] = useState<string[]>([]);
+
+  const caps = bundle.capabilities;
+  const pupilsOk = hasSeparatePupils(caps, bundle.nodes);
+  const availableAngles = getAvailableAnglesFromCapabilities(caps);
+  const hasArms = caps.armPosesRight.length > 0 || caps.armPosesLeft.length > 0;
+  const hasEyes = caps.eyeStates.length > 0;
+  const hasBrows = caps.hasBrows && caps.browStates.length > 0;
+  const hasMouth = caps.restingMouths.length > 0 || caps.mouthCharts.length > 0;
+
+  const updateDraft = (patch: Partial<AnimatedGesturePreset>) => {
+    onChangeDraft({ ...draft, ...patch });
+  };
+
+  const toggleChannel = (ch: AnimatedGestureChannel) => {
+    const exists = draft.channels.includes(ch);
+    const next = exists
+      ? draft.channels.filter((c) => c !== ch)
+      : [...draft.channels, ch];
+    if (next.length === 0) return;
+    const nextMouthMode =
+      ch === 'mouth' && !exists && draft.mouthMode === 'none'
+        ? 'silence_only'
+        : ch === 'mouth' && exists
+          ? 'none'
+          : draft.mouthMode;
+    updateDraft({ channels: next, mouthMode: nextMouthMode });
+  };
+
+  const updateKeyframe = (idx: number, patch: Partial<AnimatedGestureKeyframe>) => {
+    const next = draft.keyframes.map((kf, i) => (i === idx ? { ...kf, ...patch } : kf));
+    updateDraft({ keyframes: next });
+  };
+
+  const addKeyframe = () => {
+    if (draft.keyframes.length >= MAX_ANIMATED_GESTURE_KEYFRAMES) return;
+    const last = draft.keyframes[draft.keyframes.length - 1];
+    const nextKf: AnimatedGestureKeyframe = last
+      ? { ...last, id: `kf_${Date.now()}_${draft.keyframes.length}`, label: `Pose ${draft.keyframes.length + 1}` }
+      : {
+          id: `kf_${Date.now()}_0`,
+          label: 'Pose 1',
+          durationFrames: 4,
+          transition: 'hold',
+        };
+    const next = [...draft.keyframes, nextKf];
+    updateDraft({ keyframes: next });
+    onJumpToKeyframe(next.length - 1);
+  };
+
+  const duplicateKeyframe = (idx: number) => {
+    if (draft.keyframes.length >= MAX_ANIMATED_GESTURE_KEYFRAMES) return;
+    const src = draft.keyframes[idx];
+    const copy: AnimatedGestureKeyframe = {
+      ...src,
+      id: `kf_${Date.now()}_dup`,
+      label: `${src.label} (copia)`,
+    };
+    const next = [...draft.keyframes];
+    next.splice(idx + 1, 0, copy);
+    updateDraft({ keyframes: next });
+    onJumpToKeyframe(idx + 1);
+  };
+
+  const removeKeyframe = (idx: number) => {
+    if (draft.keyframes.length <= 1) return;
+    updateDraft({ keyframes: draft.keyframes.filter((_, i) => i !== idx) });
+  };
+
+  const moveKeyframe = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= draft.keyframes.length) return;
+    const next = [...draft.keyframes];
+    [next[idx], next[target]] = [next[target], next[idx]];
+    updateDraft({ keyframes: next });
+    onJumpToKeyframe(target);
+  };
+
+  const handleGenerateWithAi = async () => {
+    const text = aiPrompt.trim();
+    if (!text) return;
+    setAiBusy(true);
+    setAiError(null);
+    setAiNotices([]);
+    try {
+      const rigSnapshot = {
+        rigName: bundle.rigDefinition.name,
+        availableViews: availableAngles,
+        hasSeparatePupils: pupilsOk,
+        hasBrows,
+        hasArms,
+        eyeStates: caps.eyeStates,
+        browStates: caps.browStates,
+        mouthCharts: caps.mouthCharts,
+        restingMouths: caps.restingMouths,
+        armIntents: ['rest', 'palm', 'point', 'waist'],
+      };
+      const res = await fetch('/api/studio/suggest-gesture', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ instruction: text, rigSnapshot }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        result?: unknown;
+      };
+      if (!res.ok) {
+        setAiError(data.error || 'No se pudo generar el gesto con IA.');
+        return;
+      }
+      const checked = validateAndNormalizeAnimatedGesture(data.result, bundle);
+      if (!checked.ok) {
+        setAiError(checked.error);
+        return;
+      }
+      onChangeDraft(checked.preset);
+      setAiNotices(checked.notices);
+      onJumpToKeyframe(0);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Error de red al consultar IA.');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
+  const handleSave = () => {
+    const trimmed = draft.name.trim() || 'Gesto personalizado';
+    const usesPupils =
+      draft.channels.includes('eyes') &&
+      draft.keyframes.some(
+        (kf) => Math.abs(kf.gxDelta ?? 0) > 0.1 || Math.abs(kf.gyDelta ?? 0) > 0.1
+      );
+    const toSave: AnimatedGesturePreset = {
+      ...draft,
+      id: draft.isBuiltIn ? `ag_copy_${Date.now().toString(36)}` : draft.id,
+      name: trimmed,
+      isBuiltIn: false,
+      requires: {
+        ...(usesPupils ? { requireSeparatePupils: true, requireEyes: true } : {}),
+        ...(draft.channels.includes('eyes') ? { requireEyes: true } : {}),
+        ...(draft.channels.includes('brows') ? { requireBrows: true } : {}),
+        ...(draft.channels.includes('mouth') ? { requireMouth: true } : {}),
+        ...(draft.channels.includes('arms') ? { requireArms: true } : {}),
+      },
+    };
+    onSavePreset(toSave);
+  };
+
+  const channelAvailability: Record<AnimatedGestureChannel, boolean> = {
+    headBody: true,
+    eyes: hasEyes,
+    brows: hasBrows,
+    mouth: hasMouth,
+    arms: hasArms,
+    effects: true,
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* Sub-mode switch: AI vs Poses clave */}
+      <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+        <button
+          type="button"
+          onClick={() => setSubMode('ai')}
+          className={`flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors ${
+            subMode === 'ai' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          Crear con IA
+        </button>
+        <button
+          type="button"
+          onClick={() => setSubMode('manual')}
+          className={`flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors ${
+            subMode === 'manual' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+          }`}
+        >
+          <Wand2 className="w-3.5 h-3.5" />
+          Por poses clave
+        </button>
+      </div>
+
+      {/* Preview-only view picker */}
+      <div className="p-2.5 rounded-md border border-slate-800 bg-[#0F172A] space-y-1.5">
+        <div className="flex items-center justify-between text-[11px] text-slate-400">
+          <span>Vista previa (no se fija en el gesto)</span>
+          <button
+            type="button"
+            onClick={onTogglePreviewFlipX}
+            className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+              previewFlipX
+                ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                : 'border-slate-700 text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            {previewFlipX ? 'Espejado' : 'Original'}
+          </button>
+        </div>
+        <div className="flex flex-wrap gap-1">
+          {availableAngles.map((a) => (
+            <button
+              key={a}
+              type="button"
+              onClick={() => onChangePreviewAng(a)}
+              className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
+                previewAng === a
+                  ? 'border-blue-500 bg-blue-600/20 text-blue-100'
+                  : 'border-slate-700 text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              {HEAD_ANGLE_LABELS[a]}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {subMode === 'ai' && (
+        <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3 space-y-2.5">
+          <div className="text-xs font-medium text-slate-200">
+            Describe la animación o muletilla
+          </div>
+          <textarea
+            rows={2}
+            value={aiPrompt}
+            onChange={(e) => setAiPrompt(e.target.value)}
+            placeholder="Ej.: risa nerviosa corta mirando a un lado y volviendo..."
+            className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100 placeholder:text-slate-500 resize-none"
+          />
+          <div className="flex flex-wrap gap-1">
+            {AI_QUICK_IDEAS.map((idea) => (
+              <button
+                key={idea}
+                type="button"
+                onClick={() => setAiPrompt(idea)}
+                className="px-2 py-0.5 text-[10px] rounded border border-slate-700 bg-[#0F172A] text-slate-300 hover:bg-slate-800 cursor-pointer"
+              >
+                {idea}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            disabled={aiBusy || !aiPrompt.trim()}
+            onClick={handleGenerateWithAi}
+            className="w-full py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            {aiBusy ? 'Generando propuesta…' : 'Proponer con IA'}
+          </button>
+          {aiError && (
+            <div className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded px-2.5 py-1.5">
+              {aiError}
+            </div>
+          )}
+          {aiNotices.length > 0 && (
+            <div className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded px-2.5 py-1.5 space-y-0.5">
+              {aiNotices.map((n, i) => (
+                <div key={i}>• {n}</div>
+              ))}
+            </div>
+          )}
+          <div className="text-[10px] text-slate-400">
+            La propuesta se reproduce al instante a la derecha; ajústala en «Por poses clave» antes de guardar.
+          </div>
+        </div>
+      )}
+
+      {/* Common preset metadata & channel rules */}
+      <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3 space-y-3">
+        <div className="grid grid-cols-[1fr_118px] gap-2">
+          <label className="space-y-1">
+            <span className="text-[10px] text-slate-400">Nombre</span>
+            <input
+              type="text"
+              value={draft.name}
+              onChange={(e) => updateDraft({ name: e.target.value })}
+              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-[10px] text-slate-400">Categoría</span>
+            <select
+              value={draft.category}
+              onChange={(e) => updateDraft({ category: e.target.value as AnimatedGestureCategory })}
+              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+            >
+              {ANIMATED_GESTURE_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="space-y-1.5">
+          <span className="text-[10px] text-slate-400 block">
+            Canales que controla este gesto
+          </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(Object.keys(ANIMATED_GESTURE_CHANNEL_LABELS) as AnimatedGestureChannel[]).map(
+              (ch) => {
+                const available = channelAvailability[ch];
+                if (!available) return null;
+                const checked = draft.channels.includes(ch);
+                return (
+                  <label
+                    key={ch}
+                    className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] cursor-pointer ${
+                      checked
+                        ? 'border-blue-500/60 bg-blue-600/15 text-blue-100'
+                        : 'border-slate-800 bg-[#0F172A] text-slate-400'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleChannel(ch)}
+                      className="accent-blue-500"
+                    />
+                    <span className="truncate">{ANIMATED_GESTURE_CHANNEL_LABELS[ch]}</span>
+                  </label>
+                );
+              }
+            )}
+          </div>
+          {draft.channels.includes('eyes') && !pupilsOk && (
+            <div className="text-[10px] text-amber-300">
+              Este personaje no tiene pupila separada: usa estados de párpado, no desplazamiento de pupila.
+            </div>
+          )}
+        </div>
+
+        {draft.channels.includes('mouth') && (
+          <label className="space-y-1 block">
+            <span className="text-[10px] text-slate-400">Boca frente al lip-sync</span>
+            <select
+              value={draft.mouthMode}
+              onChange={(e) =>
+                updateDraft({ mouthMode: e.target.value as AnimatedGestureMouthMode })
+              }
+              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+            >
+              {(Object.keys(ANIMATED_GESTURE_MOUTH_MODE_LABELS) as AnimatedGestureMouthMode[]).map(
+                (m) => (
+                  <option key={m} value={m}>
+                    {ANIMATED_GESTURE_MOUTH_MODE_LABELS[m]}
+                  </option>
+                )
+              )}
+            </select>
+          </label>
+        )}
+
+        <div className="grid grid-cols-2 gap-2">
+          <label className="space-y-1">
+            <span className="text-[10px] text-slate-400">Al terminar</span>
+            <select
+              value={draft.exitMode}
+              onChange={(e) => updateDraft({ exitMode: e.target.value as AnimatedGestureExitMode })}
+              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+            >
+              {(Object.keys(ANIMATED_GESTURE_EXIT_LABELS) as AnimatedGestureExitMode[]).map((m) => (
+                <option key={m} value={m}>
+                  {ANIMATED_GESTURE_EXIT_LABELS[m]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex items-center gap-2 pt-4 text-[11px] text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={draft.loopable}
+              onChange={(e) => updateDraft({ loopable: e.target.checked })}
+              className="accent-blue-500"
+            />
+            <span>Repetible (ciclo)</span>
+          </label>
+        </div>
+      </div>
+
+      {/* Keyframe cards (compact vertical strip, max 8) */}
+      {subMode === 'manual' && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-slate-200">
+              Poses clave ({draft.keyframes.length}/{MAX_ANIMATED_GESTURE_KEYFRAMES}) ·{' '}
+              {getAnimatedGestureDurationSec(draft, 1).toFixed(2)}s
+            </span>
+            <button
+              type="button"
+              disabled={draft.keyframes.length >= MAX_ANIMATED_GESTURE_KEYFRAMES}
+              onClick={addKeyframe}
+              className="px-2 py-1 text-[11px] rounded border border-blue-500/50 bg-blue-600/15 hover:bg-blue-600/25 disabled:opacity-40 text-blue-100 flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3 h-3" />
+              Añadir pose clave
+            </button>
+          </div>
+
+          <div className="space-y-2 max-h-[340px] overflow-y-auto studio-scroll pr-1">
+            {draft.keyframes.map((kf, idx) => {
+              const isActive = idx === activeKeyframeIndex;
+              return (
+                <div
+                  key={kf.id}
+                  onClick={() => onJumpToKeyframe(idx)}
+                  className={`p-2.5 rounded-lg border space-y-2 cursor-pointer transition-colors ${
+                    isActive
+                      ? 'bg-[#182235] border-blue-500/70'
+                      : 'bg-[#141C2B] border-slate-800 hover:border-slate-700'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] font-mono text-slate-400 w-5">#{idx + 1}</span>
+                    <input
+                      type="text"
+                      value={kf.label}
+                      onChange={(e) => updateKeyframe(idx, { label: e.target.value })}
+                      className="flex-1 min-w-0 px-1.5 py-0.5 text-[11px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        moveKeyframe(idx, -1);
+                      }}
+                      disabled={idx === 0}
+                      className="p-1 text-slate-400 hover:text-slate-100 disabled:opacity-30 cursor-pointer"
+                      title="Subir"
+                    >
+                      <ArrowUp className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        moveKeyframe(idx, 1);
+                      }}
+                      disabled={idx === draft.keyframes.length - 1}
+                      className="p-1 text-slate-400 hover:text-slate-100 disabled:opacity-30 cursor-pointer"
+                      title="Bajar"
+                    >
+                      <ArrowDown className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        duplicateKeyframe(idx);
+                      }}
+                      disabled={draft.keyframes.length >= MAX_ANIMATED_GESTURE_KEYFRAMES}
+                      className="p-1 text-slate-400 hover:text-slate-100 disabled:opacity-30 cursor-pointer"
+                      title="Duplicar pose"
+                    >
+                      <Copy className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeKeyframe(idx);
+                      }}
+                      disabled={draft.keyframes.length <= 1}
+                      className="p-1 text-rose-400 hover:text-rose-200 disabled:opacity-30 cursor-pointer"
+                      title="Eliminar pose"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-[78px_1fr] gap-2">
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-slate-400">Duración (f)</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={48}
+                        value={kf.durationFrames}
+                        onChange={(e) =>
+                          updateKeyframe(idx, {
+                            durationFrames: Math.max(1, Math.min(48, Number(e.target.value) || 2)),
+                          })
+                        }
+                        className="w-full px-1.5 py-0.5 text-[11px] font-mono bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      />
+                    </label>
+                    <label className="space-y-0.5">
+                      <span className="text-[10px] text-slate-400">Entrada</span>
+                      <select
+                        value={kf.transition}
+                        onChange={(e) =>
+                          updateKeyframe(idx, {
+                            transition: e.target.value as AnimatedGestureTransition,
+                          })
+                        }
+                        className="w-full px-1.5 py-0.5 text-[11px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      >
+                        {(
+                          Object.keys(
+                            ANIMATED_GESTURE_TRANSITION_LABELS
+                          ) as AnimatedGestureTransition[]
+                        ).map((tr) => (
+                          <option key={tr} value={tr}>
+                            {ANIMATED_GESTURE_TRANSITION_LABELS[tr]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {draft.channels.includes('headBody') && (
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 pt-1 border-t border-slate-800/70">
+                      <label className="text-[10px] text-slate-400">
+                        Δ Yaw {(kf.headYawDelta ?? 0).toFixed(2)}
+                        <input
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={kf.headYawDelta ?? 0}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { headYawDelta: Number(e.target.value) })
+                          }
+                          className="studio-slider"
+                        />
+                      </label>
+                      <label className="text-[10px] text-slate-400">
+                        Δ Pitch {(kf.headPitchDelta ?? 0).toFixed(2)}
+                        <input
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={kf.headPitchDelta ?? 0}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { headPitchDelta: Number(e.target.value) })
+                          }
+                          className="studio-slider"
+                        />
+                      </label>
+                      <label className="text-[10px] text-slate-400">
+                        Cabeza Y {Math.round(kf.headDy ?? 0)}px
+                        <input
+                          type="range"
+                          min={-20}
+                          max={20}
+                          step={1}
+                          value={kf.headDy ?? 0}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { headDy: Number(e.target.value) })
+                          }
+                          className="studio-slider"
+                        />
+                      </label>
+                      <label className="text-[10px] text-slate-400">
+                        Cuerpo Y {Math.round(kf.bodyDy ?? 0)}px
+                        <input
+                          type="range"
+                          min={-16}
+                          max={16}
+                          step={1}
+                          value={kf.bodyDy ?? 0}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { bodyDy: Number(e.target.value) })
+                          }
+                          className="studio-slider"
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  {draft.channels.includes('eyes') && hasEyes && (
+                    <div className="space-y-1.5 pt-1 border-t border-slate-800/70">
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Ojo Der</span>
+                          <select
+                            value={kf.eyeR ?? ''}
+                            onChange={(e) =>
+                              updateKeyframe(idx, { eyeR: e.target.value || undefined })
+                            }
+                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          >
+                            <option value="">(Base)</option>
+                            {caps.eyeStates.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Ojo Izq</span>
+                          <select
+                            value={kf.eyeL ?? ''}
+                            onChange={(e) =>
+                              updateKeyframe(idx, { eyeL: e.target.value || undefined })
+                            }
+                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          >
+                            <option value="">(Base)</option>
+                            {caps.eyeStates.map((st) => (
+                              <option key={st} value={st}>
+                                {st}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                      {pupilsOk && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="text-[10px] text-slate-400">
+                            Pupila X {Math.round(kf.gxDelta ?? 0)}
+                            <input
+                              type="range"
+                              min={-12}
+                              max={12}
+                              step={1}
+                              value={kf.gxDelta ?? 0}
+                              onChange={(e) =>
+                                updateKeyframe(idx, { gxDelta: Number(e.target.value) })
+                              }
+                              className="studio-slider"
+                            />
+                          </label>
+                          <label className="text-[10px] text-slate-400">
+                            Pupila Y {Math.round(kf.gyDelta ?? 0)}
+                            <input
+                              type="range"
+                              min={-12}
+                              max={12}
+                              step={1}
+                              value={kf.gyDelta ?? 0}
+                              onChange={(e) =>
+                                updateKeyframe(idx, { gyDelta: Number(e.target.value) })
+                              }
+                              className="studio-slider"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {draft.channels.includes('brows') && hasBrows && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/70">
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Ceja Der</span>
+                        <select
+                          value={kf.browR ?? ''}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { browR: e.target.value || undefined })
+                          }
+                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        >
+                          <option value="">(Base)</option>
+                          {caps.browStates.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Ceja Izq</span>
+                        <select
+                          value={kf.browL ?? ''}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { browL: e.target.value || undefined })
+                          }
+                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        >
+                          <option value="">(Base)</option>
+                          {caps.browStates.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
+
+                  {draft.channels.includes('mouth') && hasMouth && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/70">
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Mouth Chart</span>
+                        <select
+                          value={kf.mouthChart ?? ''}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { mouthChart: e.target.value || undefined })
+                          }
+                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        >
+                          <option value="">(Base)</option>
+                          {caps.mouthCharts.map((ch) => (
+                            <option key={ch} value={ch}>
+                              {ch}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Boca reposo</span>
+                        <select
+                          value={kf.restMouth ?? ''}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { restMouth: e.target.value || undefined })
+                          }
+                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        >
+                          <option value="">(Base)</option>
+                          {caps.restingMouths.map((rm) => (
+                            <option key={rm} value={rm}>
+                              {rm}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
+
+                  {draft.channels.includes('arms') && hasArms && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/70">
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Brazo Der</span>
+                        <select
+                          value={kf.armIntentR ?? ''}
+                          onChange={(e) =>
+                            updateKeyframe(idx, {
+                              armIntentR: (e.target.value || undefined) as
+                                | StandardArmIntent
+                                | undefined,
+                            })
+                          }
+                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        >
+                          <option value="">(Base)</option>
+                          {(Object.keys(ARM_INTENT_LABELS) as StandardArmIntent[]).map((intent) => (
+                            <option key={intent} value={intent}>
+                              {ARM_INTENT_LABELS[intent]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="space-y-0.5">
+                        <span className="text-[10px] text-slate-400">Brazo Izq</span>
+                        <select
+                          value={kf.armIntentL ?? ''}
+                          onChange={(e) =>
+                            updateKeyframe(idx, {
+                              armIntentL: (e.target.value || undefined) as
+                                | StandardArmIntent
+                                | undefined,
+                            })
+                          }
+                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        >
+                          <option value="">(Base)</option>
+                          {(Object.keys(ARM_INTENT_LABELS) as StandardArmIntent[]).map((intent) => (
+                            <option key={intent} value={intent}>
+                              {ARM_INTENT_LABELS[intent]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
+
+                  {draft.channels.includes('effects') && (
+                    <div className="flex items-center gap-3 pt-1 border-t border-slate-800/70 text-[10px] text-slate-300">
+                      <label className="flex items-center gap-1 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(kf.impactInvert)}
+                          onChange={(e) => updateKeyframe(idx, { impactInvert: e.target.checked })}
+                          className="accent-rose-500"
+                        />
+                        Impacto B/N
+                      </label>
+                      <label className="flex-1 text-[10px] text-slate-400">
+                        Squash X {(kf.headSquashX ?? 1).toFixed(2)}
+                        <input
+                          type="range"
+                          min={0.85}
+                          max={1.15}
+                          step={0.01}
+                          value={kf.headSquashX ?? 1}
+                          onChange={(e) => {
+                            const sx = Number(e.target.value);
+                            updateKeyframe(idx, {
+                              headSquashX: sx,
+                              headSquashY: Number((2 - sx).toFixed(2)),
+                            });
+                          }}
+                          className="studio-slider"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={handleSave}
+        className="w-full py-2 text-xs font-medium rounded-md bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center gap-1.5 cursor-pointer"
+      >
+        <Save className="w-3.5 h-3.5" />
+        Guardar en Biblioteca
+      </button>
+    </div>
+  );
+}
