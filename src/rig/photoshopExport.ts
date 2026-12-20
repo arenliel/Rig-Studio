@@ -6,6 +6,7 @@ import {
 } from './armResolver';
 import {
   BODY_SLOT_META,
+  getBodyPitchKeys,
   getBodyPoseKeys,
   getHeadAxisKeys,
   HEAD_ANGLE_LABELS,
@@ -17,15 +18,18 @@ import { getEffectiveHeadZOrder } from './renderer';
 import {
   computeTransformedBounds,
   evaluateBodySlot,
+  evaluateBodySlotAxes,
   evaluateCustomBodySlot,
-  evaluateCustomHeadSlot,
-  evaluateHeadSlot,
+  evaluateCustomBodySlotAxes,
+  evaluateCustomHeadSlotAxes,
+  evaluateHeadSlotAxes,
   getPivotPointPx,
   NEUTRAL_TRANSFORM,
   PIVOT_LABELS,
   pivotLocalFraction,
 } from './interpolation';
 import {
+  buildDualAxisMat2D,
   buildPivotMat2D,
   evaluateHierarchyChain,
   hasCustomParentOverride,
@@ -50,7 +54,7 @@ import type {
 export type ExportTargetPreset =
   | { kind: 'head'; ang: HeadAngle; axis: 'yaw' | 'pitch'; extreme: KeyExtreme }
   | { kind: 'body'; ang?: HeadAngle; extreme: KeyExtreme }
-  | { kind: 'live'; ang: HeadAngle; yaw: number; pitch: number; bodyTurn: number };
+  | { kind: 'live'; ang: HeadAngle; yaw: number; pitch: number; bodyTurn: number; bodyPitch?: number };
 
 const FACE_BLOCK_Z_ORDER: HeadSlotId[] = [
   'faceGroup',
@@ -850,6 +854,8 @@ export function buildPhotoshopPoseExport(
       bundle.capabilities.availableHeadSlots.includes(slot)
   );
   const liveBodyKeys = getBodyPoseKeys(profile, target.ang);
+  const liveBodyPitchKeys = getBodyPitchKeys(profile, target.ang);
+  const liveBodyPitch = target.bodyPitch ?? 0;
   const bodyOrder = BODY_Z_ORDER.filter(
     (slot) =>
       bundle.capabilities.availableBodySlots.length === 0 ||
@@ -870,15 +876,17 @@ export function buildPhotoshopPoseExport(
 
   const headLiveInfo = headOrder
     .map((slot) => {
-      const ev = evaluateHeadSlot(slot, target.yaw, target.pitch, yawKeys, pitchKeys);
-      const evZero = evaluateHeadSlot(slot, 0, 0, yawKeys, pitchKeys);
+      const axes = evaluateHeadSlotAxes(slot, target.yaw, target.pitch, yawKeys, pitchKeys);
+      const ev = axes.combined;
+      const zeroAxes = evaluateHeadSlotAxes(slot, 0, 0, yawKeys, pitchKeys);
       const metaBounds = getHeadSlotBoundsInPsd(bundle, target.ang, slot);
       if (!metaBounds) return null;
       liveInputs[slot] = {
         slotId: slot,
         bounds: metaBounds.bounds,
         localTransform: ev,
-        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, evZero),
+        localMatrixOverride: buildDualAxisMat2D(metaBounds.bounds, axes.yawT, axes.pitchT),
+        baselineParentMatrix: buildDualAxisMat2D(metaBounds.bounds, zeroAxes.yawT, zeroAxes.pitchT),
         skipParentLocalTransform:
           !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
       };
@@ -888,7 +896,7 @@ export function buildPhotoshopPoseExport(
 
   const customHeadLiveInfo = activeCustomHead
     .map((cSlot) => {
-      const ev = evaluateCustomHeadSlot(
+      const axes = evaluateCustomHeadSlotAxes(
         cSlot.id,
         target.yaw,
         target.pitch,
@@ -896,12 +904,14 @@ export function buildPhotoshopPoseExport(
         pitchKeys.custom,
         cSlot.defaultPivot9
       );
+      const ev = axes.combined;
       const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
       if (!metaBounds) return null;
       liveInputs[cSlot.id] = {
         slotId: cSlot.id,
         bounds: metaBounds.bounds,
         localTransform: ev,
+        localMatrixOverride: buildDualAxisMat2D(metaBounds.bounds, axes.yawT, axes.pitchT),
       };
       return { cSlot, ev, ...metaBounds };
     })
@@ -909,15 +919,23 @@ export function buildPhotoshopPoseExport(
 
   const bodyLiveInfo = bodyOrder
     .map((slot) => {
-      const ev = evaluateBodySlot(slot, target.bodyTurn, liveBodyKeys);
-      const evZero = evaluateBodySlot(slot, 0, liveBodyKeys);
+      const axes = evaluateBodySlotAxes(
+        slot,
+        target.bodyTurn,
+        liveBodyPitch,
+        liveBodyKeys,
+        liveBodyPitchKeys
+      );
+      const ev = axes.combined;
+      const zeroAxes = evaluateBodySlotAxes(slot, 0, 0, liveBodyKeys, liveBodyPitchKeys);
       const metaBounds = getBodySlotBoundsInPsd(bundle, slot, target.ang);
       if (!metaBounds) return null;
       liveInputs[slot] = {
         slotId: slot,
         bounds: metaBounds.bounds,
         localTransform: ev,
-        baselineParentMatrix: buildPivotMat2D(metaBounds.bounds, evZero),
+        localMatrixOverride: buildDualAxisMat2D(metaBounds.bounds, axes.turnT, axes.pitchT),
+        baselineParentMatrix: buildDualAxisMat2D(metaBounds.bounds, zeroAxes.turnT, zeroAxes.pitchT),
         skipParentLocalTransform:
           !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, target.ang, slot),
       };
@@ -927,18 +945,22 @@ export function buildPhotoshopPoseExport(
 
   const customBodyLiveInfo = activeCustomBody
     .map((cSlot) => {
-      const ev = evaluateCustomBodySlot(
+      const axes = evaluateCustomBodySlotAxes(
         cSlot.id,
         target.bodyTurn,
+        liveBodyPitch,
         liveBodyKeys.custom,
+        liveBodyPitchKeys.custom,
         cSlot.defaultPivot9
       );
+      const ev = axes.combined;
       const metaBounds = getCustomSlotBoundsInPsd(bundle, cSlot);
       if (!metaBounds) return null;
       liveInputs[cSlot.id] = {
         slotId: cSlot.id,
         bounds: metaBounds.bounds,
         localTransform: ev,
+        localMatrixOverride: buildDualAxisMat2D(metaBounds.bounds, axes.turnT, axes.pitchT),
       };
       return { cSlot, ev, ...metaBounds };
     })
@@ -1007,22 +1029,31 @@ export function buildPhotoshopPoseExport(
   });
 
   const primaryAxis: PoseAxis =
-    Math.abs(target.bodyTurn) > Math.max(Math.abs(target.yaw), Math.abs(target.pitch))
-      ? 'body'
-      : Math.abs(target.pitch) > Math.abs(target.yaw)
-        ? 'pitch'
-        : 'yaw';
+    Math.abs(liveBodyPitch) >
+    Math.max(Math.abs(target.bodyTurn), Math.abs(target.yaw), Math.abs(target.pitch))
+      ? 'bodyPitch'
+      : Math.abs(target.bodyTurn) > Math.max(Math.abs(target.yaw), Math.abs(target.pitch))
+        ? 'body'
+        : Math.abs(target.pitch) > Math.abs(target.yaw)
+          ? 'pitch'
+          : 'yaw';
 
   return {
     schemaVersion: '1.0.0',
     exporter: bundle.rigDefinition.name || 'Rig Studio',
     exportedAt,
     poseId: `live-snapshot-${target.ang}`,
-    poseTitle: `Pose Interpolada Actual (${viewLabel} · Yaw ${round2(target.yaw)} / Pitch ${round2(target.pitch)} / Body ${round2(target.bodyTurn)})`,
+    poseTitle: `Pose Interpolada Actual (${viewLabel} · Yaw ${round2(target.yaw)} / Pitch ${round2(target.pitch)} / Body ${round2(target.bodyTurn)} / BodyPitch ${round2(liveBodyPitch)})`,
     characterView: viewLabel,
     axis: primaryAxis,
     targetValue: round2(
-      primaryAxis === 'body' ? target.bodyTurn : primaryAxis === 'pitch' ? target.pitch : target.yaw
+      primaryAxis === 'bodyPitch'
+        ? liveBodyPitch
+        : primaryAxis === 'body'
+          ? target.bodyTurn
+          : primaryAxis === 'pitch'
+            ? target.pitch
+            : target.yaw
     ),
     psdCanvas: {
       width: bundle.canvasWidth,

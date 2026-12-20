@@ -222,6 +222,7 @@ export function buildBakedSceneExportJson(
       yaw: ev.expr.yaw,
       pitch: ev.expr.pitch,
       bodyTurn: ev.expr.bodyTurn,
+      bodyPitch: ev.expr.bodyPitch ?? 0,
     });
     return {
       keyIndex: idx,

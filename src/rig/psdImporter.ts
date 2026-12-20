@@ -745,6 +745,7 @@ export async function importPsdFile(
         customArmCombinations: prevDef.customArmCombinations,
         bodyPoses: prevDef.bodyPoses,
         bridgePoses: prevDef.bridgePoses,
+        clipToHeadBase: prevDef.clipToHeadBase,
       }
     );
   } else {

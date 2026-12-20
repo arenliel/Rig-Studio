@@ -17,6 +17,7 @@ import {
 } from '../rig/armResolver';
 import {
   BODY_SLOT_META,
+  getBodyPitchKeys,
   getBodyPoseKeys,
   getHeadAxisKeys,
   getSlotMeta,
@@ -92,7 +93,12 @@ interface PoseInspectorProps {
     dy?: number;
     scaleDelta?: number;
     rotDelta?: number;
+    mirrorArms?: boolean;
   }) => void;
+  syncBothArms?: boolean;
+  syncArmsMirror?: boolean;
+  onToggleSyncBothArms?: () => void;
+  onToggleSyncArmsMirror?: () => void;
   onToggleEditedManually?: (
     axis: PoseAxis,
     extreme: KeyExtreme,
@@ -123,6 +129,7 @@ interface PoseInspectorProps {
   pickingElbowPivot?: boolean;
   onTogglePickingElbowPivot?: () => void;
   onUpdateHierarchyMode?: (mode: HierarchyCompensationMode) => void;
+  onUpdateClipToHeadBase?: (slotId: 'faceHair' | 'mole', enabled: boolean) => void;
   onMirrorToOpposite: (axis: PoseAxis, fromExtreme: KeyExtreme, slot: RigSlotId) => void;
   onSuggestFullPose: (axis: PoseAxis, extreme: KeyExtreme) => void;
   onResetSlot: (axis: PoseAxis, extreme: KeyExtreme, slot: RigSlotId) => void;
@@ -217,6 +224,10 @@ export function PoseInspector({
   onSelectSlot,
   onClearMultiSelect,
   onApplyRelativeMultiDelta,
+  syncBothArms = false,
+  syncArmsMirror = true,
+  onToggleSyncBothArms,
+  onToggleSyncArmsMirror,
   onToggleEditedManually,
   onUpdateTransform,
   onUpdateParentRule,
@@ -228,6 +239,7 @@ export function PoseInspector({
   pickingElbowPivot = false,
   onTogglePickingElbowPivot,
   onUpdateHierarchyMode,
+  onUpdateClipToHeadBase,
   onMirrorToOpposite,
   onSuggestFullPose,
   onResetSlot,
@@ -238,7 +250,7 @@ export function PoseInspector({
   onOpenAddArmCombo,
   onJumpToPhysicsTab,
 }: PoseInspectorProps) {
-  const isBodyAxis = axis === 'body';
+  const isBodyAxis = axis === 'body' || axis === 'bodyPitch';
   const customSlots = capabilities?.customSlots || [];
   const matchingCustom = customSlots.find((c) => c.id === selectedSlot);
 
@@ -262,12 +274,24 @@ export function PoseInspector({
       pivot9: slotCustomDef?.defaultPivot9 || 'middle-center',
     };
     if (slotIsCustom) {
+      if (axis === 'bodyPitch') {
+        const bodyPitchKeys = getBodyPitchKeys(profile, ang);
+        return bodyPitchKeys.custom?.[extreme]?.[slotId] || fb;
+      }
       if (isBodyAxis) {
         const bodyKeys = getBodyPoseKeys(profile, ang);
         return bodyKeys.custom?.[extreme]?.[slotId] || fb;
       }
       const axisKeys = getHeadAxisKeys(profile, ang, axis);
       return axisKeys.custom?.[extreme]?.[slotId] || fb;
+    }
+    if (axis === 'bodyPitch') {
+      const bodyPitchKeys = getBodyPitchKeys(profile, ang);
+      return (
+        (extreme === 'zero'
+          ? bodyPitchKeys.zero?.[slotId as BodySlotId]
+          : bodyPitchKeys[extreme]?.[slotId as BodySlotId]) || NEUTRAL_TRANSFORM
+      );
     }
     if (isBodyAxis) {
       const bodyKeys = getBodyPoseKeys(profile, ang);
@@ -341,11 +365,16 @@ export function PoseInspector({
     onUpdateTransform(axis, extreme, effectiveSlot, patch);
   };
 
+  const isVerticalAxis = axis === 'pitch' || axis === 'bodyPitch';
   const pairFrontTransform = unifiedPair ? readTransformForSlot(unifiedPair.frontSlot) : null;
   const pairBackTransform = unifiedPair ? readTransformForSlot(unifiedPair.backSlot) : null;
   const pairParallaxPx =
     pairFrontTransform && pairBackTransform
-      ? Math.round((pairBackTransform.dx - pairFrontTransform.dx) * 10) / 10
+      ? Math.round(
+          ((isVerticalAxis ? pairBackTransform.dy : pairBackTransform.dx) -
+            (isVerticalAxis ? pairFrontTransform.dy : pairFrontTransform.dx)) *
+            10
+        ) / 10
       : 0;
 
   return (
@@ -354,9 +383,11 @@ export function PoseInspector({
       <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-slate-300 truncate">
-            {isBodyAxis
-              ? `Giro Corporal (${HEAD_ANGLE_LABELS[ang]})`
-              : `Eje de Cabeza (${HEAD_ANGLE_LABELS[ang]})`}
+            {axis === 'bodyPitch'
+              ? `Inclinación Corporal (${HEAD_ANGLE_LABELS[ang]})`
+              : isBodyAxis
+                ? `Giro Corporal (${HEAD_ANGLE_LABELS[ang]})`
+                : `Eje de Cabeza (${HEAD_ANGLE_LABELS[ang]})`}
           </span>
           {!confirmResetProfile ? (
             <button
@@ -390,29 +421,32 @@ export function PoseInspector({
           )}
         </div>
 
-        {!isBodyAxis && (
-          <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
-            {(
-              [
-                ['yaw', 'Giro (Yaw)'],
-                ['pitch', 'Asentir (Pitch)'],
-              ] as const
-            ).map(([id, lbl]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => onAxisChange(id)}
-                className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  axis === id
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                }`}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+          {(
+            (isBodyAxis
+              ? [
+                  ['body', 'Giro (Body)'],
+                  ['bodyPitch', 'Inclinación (Pitch)'],
+                ]
+              : [
+                  ['yaw', 'Giro (Yaw)'],
+                  ['pitch', 'Asentir (Pitch)'],
+                ]) as Array<[PoseAxis, string]>
+          ).map(([id, lbl]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onAxisChange(id)}
+              className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                axis === id
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
 
         <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
           <button
@@ -582,6 +616,58 @@ export function PoseInspector({
                     Rot +1°
                   </button>
                 </div>
+                {selectedSlots?.includes('armRight') && selectedSlots?.includes('armLeft') && (
+                  <div className="space-y-1.5 pt-1.5 border-t border-cyan-500/25">
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-cyan-200">
+                      <span>Simetría de ambos brazos</span>
+                      {onToggleSyncBothArms && (
+                        <label className="flex items-center gap-1 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={syncBothArms}
+                            onChange={onToggleSyncBothArms}
+                            className="accent-cyan-500 w-3 h-3"
+                          />
+                          <span>Vincular</span>
+                        </label>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => onApplyRelativeMultiDelta({ dx: 2, mirrorArms: true })}
+                        className="py-1 text-[10px] font-mono rounded bg-cyan-950/80 hover:bg-cyan-900 text-cyan-100 border border-cyan-500/40 cursor-pointer"
+                        title="Abrir ambos brazos hacia afuera de forma simétrica"
+                      >
+                        Abrir
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onApplyRelativeMultiDelta({ dx: -2, mirrorArms: true })}
+                        className="py-1 text-[10px] font-mono rounded bg-cyan-950/80 hover:bg-cyan-900 text-cyan-100 border border-cyan-500/40 cursor-pointer"
+                        title="Cerrar ambos brazos hacia el centro de forma simétrica"
+                      >
+                        Cerrar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1, mirrorArms: true })}
+                        className="py-1 text-[10px] font-mono rounded bg-cyan-950/80 hover:bg-cyan-900 text-cyan-100 border border-cyan-500/40 cursor-pointer"
+                        title="Rotación opuesta (-1° / +1°)"
+                      >
+                        ∠ −/+
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onApplyRelativeMultiDelta({ rotDelta: 1, mirrorArms: true })}
+                        className="py-1 text-[10px] font-mono rounded bg-cyan-950/80 hover:bg-cyan-900 text-cyan-100 border border-cyan-500/40 cursor-pointer"
+                        title="Rotación opuesta (+1° / -1°)"
+                      >
+                        ∠ +/−
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -624,9 +710,11 @@ export function PoseInspector({
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed mt-1">
                   {unifiedPair
-                    ? unifiedPair.shareHorizontalScale
-                      ? 'Frente y borde trasero comparten padre y compresión horizontal, con ajuste de paralaje relativo.'
-                      : 'Frontal y Trasero se mueven juntos manteniendo el paralaje y conservando el encogimiento horizontal independiente del trasero.'
+                    ? isVerticalAxis
+                      ? 'Frente y Trasero se mueven juntos en este eje vertical manteniendo el paralaje vertical (arriba/abajo) entre ambos planos.'
+                      : unifiedPair.shareHorizontalScale
+                        ? 'Frente y borde trasero comparten padre y compresión horizontal, con ajuste de paralaje horizontal relativo.'
+                        : 'Frontal y Trasero se mueven juntos manteniendo el paralaje horizontal y conservando el encogimiento horizontal independiente del trasero.'
                     : meta.tip}
                 </p>
               </div>
@@ -681,7 +769,10 @@ export function PoseInspector({
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="text-slate-300">
-                          Paralaje frente ↔ trasero ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
+                          {isVerticalAxis
+                            ? 'Paralaje vertical frente ↔ trasero'
+                            : 'Paralaje horizontal frente ↔ trasero'}{' '}
+                          ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
                         </span>
                         <div className="flex items-center gap-1.5">
                           <span className="font-mono tabular-nums text-cyan-300">
@@ -691,9 +782,14 @@ export function PoseInspector({
                             <button
                               type="button"
                               onClick={() =>
-                                onUpdateTransform(axis, extreme, unifiedPair.backSlot, {
-                                  dx: Math.round(pairFrontTransform.dx * 100) / 100,
-                                })
+                                onUpdateTransform(
+                                  axis,
+                                  extreme,
+                                  unifiedPair.backSlot,
+                                  isVerticalAxis
+                                    ? { dy: Math.round(pairFrontTransform.dy * 100) / 100 }
+                                    : { dx: Math.round(pairFrontTransform.dx * 100) / 100 }
+                                )
                               }
                               className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
                             >
@@ -710,9 +806,14 @@ export function PoseInspector({
                         value={pairParallaxPx}
                         onChange={(e) => {
                           const offset = parseFloat(e.target.value);
-                          onUpdateTransform(axis, extreme, unifiedPair.backSlot, {
-                            dx: Math.round((pairFrontTransform.dx + offset) * 100) / 100,
-                          });
+                          onUpdateTransform(
+                            axis,
+                            extreme,
+                            unifiedPair.backSlot,
+                            isVerticalAxis
+                              ? { dy: Math.round((pairFrontTransform.dy + offset) * 100) / 100 }
+                              : { dx: Math.round((pairFrontTransform.dx + offset) * 100) / 100 }
+                          );
                         }}
                         className="studio-slider"
                       />
@@ -1185,6 +1286,30 @@ export function PoseInspector({
                   </p>
                 )}
 
+                {isArmSlot && onToggleSyncBothArms && (
+                  <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-slate-900/70 border border-slate-800 text-[10px]">
+                    <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={syncBothArms}
+                        onChange={onToggleSyncBothArms}
+                        className="accent-cyan-500 w-3 h-3"
+                      />
+                      <span>Editar ambos brazos a la vez</span>
+                    </label>
+                    {syncBothArms && onToggleSyncArmsMirror && (
+                      <button
+                        type="button"
+                        onClick={onToggleSyncArmsMirror}
+                        className="px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
+                        title="Alternar entre espejo (opuesto en X/rotación) o mismo sentido"
+                      >
+                        {syncArmsMirror ? 'Espejo ↔' : 'Igual →'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* Strict segment-separated live controls:
                     - Forearm segment: Prueba de ángulo de codo (vista previa) + Mano PSD (split)
                     - Whole arm / Upper-Arm: Uso en Escenas + Mano PSD (solo 1 pieza) */}
@@ -1386,7 +1511,12 @@ export function PoseInspector({
           return null;
         }
 
-        const bodyKeysForCollar = getBodyPoseKeys(profile, ang);
+        const collarAxis: PoseAxis = axis === 'bodyPitch' ? 'bodyPitch' : 'body';
+        const collarIsVertical = collarAxis === 'bodyPitch';
+        const bodyKeysForCollar =
+          collarAxis === 'bodyPitch'
+            ? getBodyPitchKeys(profile, ang)
+            : getBodyPoseKeys(profile, ang);
         const collarFrontT =
           (extreme === 'zero'
             ? bodyKeysForCollar.zero?.neckBody
@@ -1395,7 +1525,12 @@ export function PoseInspector({
           (extreme === 'zero'
             ? bodyKeysForCollar.zero?.shirtBack
             : bodyKeysForCollar[extreme]?.shirtBack) || NEUTRAL_TRANSFORM;
-        const collarParallaxPx = Math.round((collarBackT.dx - collarFrontT.dx) * 10) / 10;
+        const collarParallaxPx =
+          Math.round(
+            ((collarIsVertical ? collarBackT.dy : collarBackT.dx) -
+              (collarIsVertical ? collarFrontT.dy : collarFrontT.dx)) *
+              10
+          ) / 10;
 
         return (
           <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-3">
@@ -1430,7 +1565,10 @@ export function PoseInspector({
               <div className="space-y-2 pt-1 border-t border-slate-800/70 first:pt-0 first:border-t-0">
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="text-slate-300">
-                    Paralaje cuello de camisa ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
+                    {collarIsVertical
+                      ? 'Paralaje vertical cuello de camisa'
+                      : 'Paralaje horizontal cuello de camisa'}{' '}
+                    ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
                   </span>
                   <div className="flex items-center gap-1.5">
                     <span className="font-mono tabular-nums text-cyan-300">
@@ -1440,9 +1578,14 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() =>
-                          onUpdateTransform('body', extreme, 'shirtBack', {
-                            dx: Math.round(collarFrontT.dx * 100) / 100,
-                          })
+                          onUpdateTransform(
+                            collarAxis,
+                            extreme,
+                            'shirtBack',
+                            collarIsVertical
+                              ? { dy: Math.round(collarFrontT.dy * 100) / 100 }
+                              : { dx: Math.round(collarFrontT.dx * 100) / 100 }
+                          )
                         }
                         className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
                       >
@@ -1453,15 +1596,20 @@ export function PoseInspector({
                 </div>
                 <input
                   type="range"
-                  min={-25}
-                  max={25}
+                  min={-35}
+                  max={35}
                   step={0.5}
                   value={collarParallaxPx}
                   onChange={(e) => {
                     const offset = parseFloat(e.target.value);
-                    onUpdateTransform('body', extreme, 'shirtBack', {
-                      dx: Math.round((collarFrontT.dx + offset) * 100) / 100,
-                    });
+                    onUpdateTransform(
+                      collarAxis,
+                      extreme,
+                      'shirtBack',
+                      collarIsVertical
+                        ? { dy: Math.round((collarFrontT.dy + offset) * 100) / 100 }
+                        : { dx: Math.round((collarFrontT.dx + offset) * 100) / 100 }
+                    );
                   }}
                   className="studio-slider"
                 />
@@ -1828,6 +1976,34 @@ export function PoseInspector({
                     <span>Heredar también poses ±1 del padre (modo estricto)</span>
                   </label>
                 )}
+
+                {onUpdateClipToHeadBase &&
+                  (effectiveSlot === 'faceHair' || effectiveSlot === 'mole') && (
+                    <label
+                      title="Recorta esta capa usando la silueta de la Cabeza Base para que nunca se salga hacia el cuello ni fuera del contorno en 3/4 o diagonales. Desactívalo si el personaje lleva barba larga colgante."
+                      className="flex items-center gap-1.5 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-300 cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={
+                          effectiveSlot === 'faceHair'
+                            ? rigDefinition?.clipToHeadBase?.faceHair ?? true
+                            : rigDefinition?.clipToHeadBase?.mole ?? false
+                        }
+                        onChange={(e) =>
+                          onUpdateClipToHeadBase(
+                            effectiveSlot as 'faceHair' | 'mole',
+                            e.target.checked
+                          )
+                        }
+                        className="rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-0"
+                      />
+                      <span>
+                        Recortar a la silueta de la Cabeza Base
+                        {effectiveSlot === 'faceHair' ? ' (desactivar para barba larga)' : ''}
+                      </span>
+                    </label>
+                  )}
               </>
             );
           })()}

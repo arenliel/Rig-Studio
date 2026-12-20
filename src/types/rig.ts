@@ -1,7 +1,7 @@
 export type CharacterView = 'q3' | 'fr' | 'profile' | 'back34' | 'back0';
 export type HeadAngle = CharacterView;
 
-export type PoseAxis = 'yaw' | 'pitch' | 'body';
+export type PoseAxis = 'yaw' | 'pitch' | 'body' | 'bodyPitch';
 
 export type KeyExtreme = 'minus1' | 'zero' | 'plus1';
 
@@ -100,6 +100,17 @@ export interface BodyPoseKeySet {
   neckFollowHeadRot: number;
 }
 
+export interface BodyAxisKeySet {
+  minus1: BodyKeyMap;
+  zero?: BodyKeyMap;
+  plus1: BodyKeyMap;
+  custom?: {
+    minus1?: Record<string, LayerKeyTransform>;
+    zero?: Record<string, LayerKeyTransform>;
+    plus1?: Record<string, LayerKeyTransform>;
+  };
+}
+
 export interface RigPoseProfile {
   name: string;
   updatedAt: string;
@@ -116,6 +127,10 @@ export interface RigPoseProfile {
   bodyPose: BodyPoseKeySet;
   /** Per-view body calibration (overrides shared bodyPose for a specific view) */
   bodyPoseByView?: Partial<Record<CharacterView, BodyPoseKeySet>>;
+  /** Optional vertical body pitch/lean (-1 back .. +1 forward) */
+  bodyPitch?: BodyAxisKeySet;
+  /** Per-view vertical body pitch calibration */
+  bodyPitchByView?: Partial<Record<CharacterView, BodyAxisKeySet>>;
   /** Manual Z-order overrides per view (legacy stacking rank offsets, kept for backward compatibility) */
   zOverrides?: Partial<Record<CharacterView, Partial<Record<string, number>>>>;
   /** Unified global draw order per view (bottom-to-top / backmost-to-frontmost ZStackEntryId list) */
@@ -182,6 +197,10 @@ export interface ExpressionState {
   yaw: number; // -1..1
   pitch: number; // -1..1
   bodyTurn: number; // -1..1
+  bodyPitch?: number; // -1 (atrás) .. +1 (adelante)
+  bodyPitchFollowHead?: boolean;
+  headRoll?: number; // -1..1 lateral Z tilt around skull/neck joint (~±22°)
+  bodyRoll?: number; // -1..1 lateral Z torso sway around waist, legs fixed (~±14°)
   neck: number; // -1..1
   hairX: number; // -1..1
   hairY: number; // -1..1
@@ -582,6 +601,8 @@ export interface RigDefinition {
   armPoseIntents?: Record<string, { intent?: StandardArmIntent; label?: string }>;
   /** Poses puente opcionales por par de vistas (ej. "q3->fr", "fr->q3") para animación limitada */
   bridgePoses?: Record<string, BridgePoseConfig>;
+  /** Máscara de recorte contra la silueta de headBase (por defecto faceHair: true, mole: false) */
+  clipToHeadBase?: Partial<Record<'faceHair' | 'mole', boolean>>;
 }
 
 export interface DiscoveredUpperArm {
@@ -745,6 +766,7 @@ export type AnimatedGestureCategory =
   | 'Cuerpo'
   | 'Muletilla'
   | 'Ciclo'
+  | 'Expresión'
   | 'Personalizado';
 
 export interface AnimatedGestureKeyframe {
@@ -758,6 +780,9 @@ export interface AnimatedGestureKeyframe {
   headPitchDelta?: number;
   headDy?: number;
   bodyTurnDelta?: number;
+  bodyPitchDelta?: number;
+  headRollDelta?: number;
+  bodyRollDelta?: number;
   bodyDy?: number;
   gxDelta?: number;
   gyDelta?: number;

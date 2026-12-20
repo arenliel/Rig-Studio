@@ -357,6 +357,13 @@ export function summarizeTurnCoefficientsForAi() {
       nose: TURN_ROLE_COEFFICIENTS.pitch.noseShiftZ,
       eyesAndBrows: TURN_ROLE_COEFFICIENTS.pitch.eyeBrowShiftZ,
     },
+    bodyPitchPerspective: {
+      range: [-1, 1],
+      meaning: { '-1': 'lean_back_chest_up', '0': 'neutral', '1': 'lean_forward_bow' },
+      waistLocked: true,
+      facingSignByView: { fr: 0, back0: 0, q3: -1, profile: -1, back34: -1 },
+      note: 'Waist stays pinned to legs while shoulders use perspective trapezoid warp, arms follow drop/spread with foreshortening, collar front/back uses vertical parallax, and neck follows a cervical spine arc.',
+    },
     aiClampBounds: { ...TURN_ROLE_COEFFICIENTS.aiClampBounds },
   };
 }
@@ -616,16 +623,18 @@ export function suggestHeadLayerTransform(
       }
 
       case 'faceHair': {
+        const dx = round2(sign * 0.22 * R * sinT);
+        const scaleX = round2(1 - (1 - cosT) * 0.45);
         return {
-          dx: 0,
+          dx,
           dy: 0,
-          scaleX: 1,
+          scaleX,
           scaleY: 1,
           rotation: 0,
-          pivot9: 'middle-center',
+          pivot9: sign > 0 ? 'middle-left' : 'middle-right',
           curve: 'smoothstep',
           midRatio: 0.5,
-          note: 'Hereda el desplazamiento y escorzo directo del bloque Boca/Mentón sin doble recorrido.',
+          note: 'Anclado al contorno mandibular de la cabeza base con paralaje suave al girar.',
         };
       }
 
@@ -648,14 +657,36 @@ export function suggestHeadLayerTransform(
       case 'sideHairRight':
       case 'sideHairLeft':
       case 'blush':
-      case 'foreheadShadow':
       case 'sweatDrop':
       case 'angerVein':
-      case 'neckShadow':
         return {
           ...NEUTRAL_TRANSFORM,
           pivot9: 'middle-center',
           note: 'Hereda el movimiento de su padre en la jerarquía; ajusta ΔX/ΔY si deseas paralaje extra.',
+        };
+      case 'foreheadShadow':
+        return {
+          dx: round2(sign * 0.08 * R * sinT),
+          dy: 0,
+          scaleX: 1,
+          scaleY: 1,
+          rotation: 0,
+          pivot9: 'top-center',
+          curve: 'smoothstep',
+          midRatio: 0.5,
+          note: 'Sombra de frente acompaña suavemente el giro del flequillo sin salirse del cráneo.',
+        };
+      case 'neckShadow':
+        return {
+          dx: round2(sign * 0.1 * R * sinT),
+          dy: 0,
+          scaleX: ang === 'fr' ? 0.98 : sign > 0 ? 1.04 : 0.95,
+          scaleY: 1,
+          rotation: 0,
+          pivot9: 'top-center',
+          curve: 'smoothstep',
+          midRatio: 0.5,
+          note: 'Sombra bajo la mandíbula se desplaza suavemente siguiendo el giro horizontal de la cabeza.',
         };
 
       case 'nose': {
@@ -875,14 +906,14 @@ export function suggestHeadLayerTransform(
     case 'faceHair':
       return {
         dx: 0,
-        dy: 0,
-        scaleX: 1,
-        scaleY: 1,
+        dy: round2(sign * 0.22 * Rv * sinP),
+        scaleX: up ? 0.98 : 0.99,
+        scaleY: up ? 0.94 : 0.97,
         rotation: 0,
-        pivot9: 'middle-center',
+        pivot9: up ? 'top-center' : 'bottom-center',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Hereda la inclinación vertical del bloque Boca/Mentón sin doble desplazamiento.',
+        note: 'Anclado a la mandíbula de la cabeza base con seguimiento sutil vertical para evitar salirse hacia el cuello.',
       };
     case 'mole':
       return {
@@ -945,6 +976,18 @@ export function suggestHeadLayerTransform(
         curve: 'smoothstep',
         midRatio: 0.5,
         note: 'Sombra bajo la mandíbula se recoge al mirar arriba y se proyecta hacia abajo al inclinar el mentón.',
+      };
+    case 'foreheadShadow':
+      return {
+        dx: 0,
+        dy: round2(sign * 0.18 * Rv * sinP),
+        scaleX: up ? 0.98 : 1.02,
+        scaleY: up ? 0.88 : 1.12,
+        rotation: 0,
+        pivot9: 'top-center',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Sombra bajo el flequillo se comprime al mirar arriba y se extiende suavemente al bajar el rostro.',
       };
     default:
       return {
@@ -1138,6 +1181,256 @@ export function suggestBodyLayerTransform(
   }
 }
 
+export interface BodyPitchPerspectiveParams {
+  /** −1 cuando el personaje mira hacia la izquierda de pantalla (q3/profile/back34), 0 en frontal/trasera 0° */
+  facingSign: number;
+  /** Cambio relativo de ancho en la parte superior del torso (hombros) en +1 (la cintura queda clavada al 100%) */
+  topScaleXDelta: number;
+  /** Desplazamiento horizontal del borde superior del torso como fracción de torsoW en +1 */
+  topShiftFracW: number;
+  /** Desplazamiento horizontal adicional del eje cervical (cuello + cabeza) como fracción de torsoW en +1 */
+  spineArcDxFracW: number;
+  /** Compresión/extensión vertical del torso alrededor de la cintura */
+  torsoScaleYFwd: number;
+  torsoScaleYBack: number;
+  /** Caída/tuck cervical adicional en cuello respecto a torsoH */
+  cervicalDropFracH: number;
+  /** Escorzo vertical relativo del cilindro cervical en +1 */
+  cervicalScaleYDelta: number;
+  /** Rotación cervical sutil (radianes positivos en sentido horario; se multiplica por facingSign) */
+  cervicalRotRad: number;
+}
+
+/**
+ * Parámetros compartidos entre el warp trapecial en renderer.ts y el auto-rig
+ * de inclinación vertical corporal (bodyPitch) para garantizar alineación exacta
+ * de cintura fija, hombros, brazos, cuello y solapas de camisa.
+ */
+export function getBodyPitchPerspectiveParams(ang: HeadAngle): BodyPitchPerspectiveParams {
+  switch (ang) {
+    case 'fr':
+      return {
+        facingSign: 0,
+        topScaleXDelta: 0.085,
+        topShiftFracW: 0,
+        spineArcDxFracW: 0,
+        torsoScaleYFwd: 0.88,
+        torsoScaleYBack: 1.05,
+        cervicalDropFracH: 0.038,
+        cervicalScaleYDelta: -0.085,
+        cervicalRotRad: 0,
+      };
+    case 'q3':
+      return {
+        facingSign: -1,
+        topScaleXDelta: 0.075,
+        topShiftFracW: 0.065,
+        spineArcDxFracW: 0.075,
+        torsoScaleYFwd: 0.89,
+        torsoScaleYBack: 1.05,
+        cervicalDropFracH: 0.036,
+        cervicalScaleYDelta: -0.08,
+        cervicalRotRad: 0.07,
+      };
+    case 'profile':
+      return {
+        facingSign: -1,
+        topScaleXDelta: 0.04,
+        topShiftFracW: 0.12,
+        spineArcDxFracW: 0.135,
+        torsoScaleYFwd: 0.9,
+        torsoScaleYBack: 1.04,
+        cervicalDropFracH: 0.03,
+        cervicalScaleYDelta: -0.065,
+        cervicalRotRad: 0.12,
+      };
+    case 'back34':
+      return {
+        facingSign: -1,
+        topScaleXDelta: -0.065,
+        topShiftFracW: 0.055,
+        spineArcDxFracW: 0.062,
+        torsoScaleYFwd: 0.9,
+        torsoScaleYBack: 1.05,
+        cervicalDropFracH: 0.032,
+        cervicalScaleYDelta: -0.07,
+        cervicalRotRad: 0.06,
+      };
+    case 'back0':
+      return {
+        facingSign: 0,
+        topScaleXDelta: -0.07,
+        topShiftFracW: 0,
+        spineArcDxFracW: 0,
+        torsoScaleYFwd: 0.89,
+        torsoScaleYBack: 1.05,
+        cervicalDropFracH: 0.032,
+        cervicalScaleYDelta: -0.07,
+        cervicalRotRad: 0,
+      };
+  }
+}
+
+export function suggestBodyPitchLayerTransform(
+  bundle: RigAssetBundle,
+  extreme: KeyExtreme,
+  slot: BodySlotId,
+  ang: HeadAngle = 'q3'
+): LayerKeyTransform {
+  if (extreme === 'zero') {
+    return {
+      ...NEUTRAL_TRANSFORM,
+      pivot9:
+        slot === 'torso' || slot === 'neckBody' || slot === 'shirtBack'
+          ? 'bottom-center'
+          : slot === 'armRight'
+            ? 'top-right'
+            : slot === 'armLeft'
+              ? 'top-left'
+              : slot === 'legs'
+                ? 'top-center'
+                : 'middle-center',
+      note: 'Pose neutra corporal vertical (0): postura erguida sin inclinación.',
+    };
+  }
+
+  const fwd = extreme === 'plus1';
+  const sign = fwd ? 1 : -1;
+  const pfx = getViewPrefix(ang);
+  const props = getRigReferenceProportions(bundle, ang);
+  const torsoNode =
+    bundle.nodes[`${pfx}/Body/Torso/Base`] ||
+    bundle.nodes['Body/Torso/Base'] ||
+    bundle.nodes['Shared/Body/Torso/Base'];
+  const torsoH = Math.max(180, torsoNode?.h || props.torsoR * 2.2);
+  const torsoW = Math.max(140, torsoNode?.w || props.torsoR * 2);
+  const torsoR = props.torsoR;
+
+  const isAngled = ang === 'q3' || ang === 'back34';
+  const isBack = ang === 'back34' || ang === 'back0';
+  const params = getBodyPitchPerspectiveParams(ang);
+
+  const torsoScaleY = fwd ? params.torsoScaleYFwd : params.torsoScaleYBack;
+  // La cintura/base queda 100% clavada a las piernas: el ensanchamiento y la inclinación
+  // superior los aplica el warp trapecial en renderer.ts sin despegar la cadera.
+  const shoulderDropY = round2((1 - torsoScaleY) * torsoH);
+  const shoulderShiftX = round2(sign * params.facingSign * params.topShiftFracW * torsoW);
+  const shoulderSpreadX = round2(sign * params.topScaleXDelta * torsoR * 0.72);
+
+  switch (slot) {
+    case 'legs':
+      return {
+        dx: 0,
+        dy: 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotation: 0,
+        pivot9: 'top-center',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Piernas ancladas fijas al suelo/cadera: no giran ni bajan al inclinar el torso.',
+      };
+    case 'torso':
+      return {
+        dx: 0,
+        dy: 0,
+        scaleX: 1,
+        scaleY: torsoScaleY,
+        rotation: 0,
+        pivot9: 'bottom-center',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: fwd
+          ? 'Inclinación hacia adelante con cintura fija: el warp trapecial acerca los hombros a cámara y comprime la altura del pecho.'
+          : 'Inclinación hacia atrás con cintura fija: los hombros se estrechan/alejan y el pecho se abre ligeramente.',
+      };
+    case 'torsoShadow':
+      return {
+        dx: round2(shoulderShiftX * 0.45),
+        dy: round2(sign * (isBack ? -0.025 : 0.048) * torsoH),
+        scaleX: round2(1 + sign * params.topScaleXDelta * 0.4),
+        scaleY: isBack ? (fwd ? 0.92 : 1.06) : fwd ? 1.1 : 0.9,
+        rotation: 0,
+        pivot9: fwd ? 'top-center' : 'bottom-center',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Sombra del pecho acompaña la inclinación y se acentúa bajo el cuello al inclinarse adelante.',
+      };
+    case 'armRight': {
+      // Brazo derecho (pantalla izquierda; lejano en 3/4) sigue caída + apertura lateral del hombro trapecial
+      const scaleY = fwd ? (isAngled ? 0.94 : 0.92) : 1.03;
+      const scaleX = round2(1 + sign * params.topScaleXDelta * 0.3);
+      const dy = round2(shoulderDropY * (isAngled ? 0.92 : 1));
+      const dx = round2(shoulderShiftX - shoulderSpreadX);
+      return {
+        dx,
+        dy,
+        scaleX,
+        scaleY,
+        rotation: 0,
+        pivot9: 'top-right',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Brazo derecho acompaña caída, apertura lateral y leve escorzo del hombro.',
+      };
+    }
+    case 'armLeft': {
+      // Brazo izquierdo (pantalla derecha; cercano en 3/4) acentúa ligeramente el escorzo y descenso
+      const scaleY = fwd ? (isAngled ? 0.91 : 0.92) : 1.04;
+      const scaleX = round2(1 + sign * params.topScaleXDelta * 0.38);
+      const dy = round2(shoulderDropY * (isAngled ? 1.05 : 1));
+      const dx = round2(shoulderShiftX + shoulderSpreadX);
+      return {
+        dx,
+        dy,
+        scaleX,
+        scaleY,
+        rotation: 0,
+        pivot9: 'top-left',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Brazo izquierdo acompaña el hombro trapecial con escorzo vertical (más marcado en lado cercano 3/4).',
+      };
+    }
+    case 'neckBody':
+      return {
+        dx: shoulderShiftX,
+        dy: round2((isBack ? -0.015 : 0.022) * torsoH * sign),
+        scaleX: round2(1 + sign * params.topScaleXDelta * 0.72),
+        scaleY: fwd ? 0.9 : 1.05,
+        rotation: 0,
+        pivot9: 'bottom-center',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Cuello de camisa delantero sigue el avance lateral del pecho y se comprime ligeramente.',
+      };
+    case 'shirtBack':
+      return {
+        dx: round2(shoulderShiftX * 0.85),
+        dy: round2((isBack ? 0.028 : -0.042) * torsoH * sign),
+        scaleX: round2(1 + sign * params.topScaleXDelta * 0.55),
+        scaleY: fwd ? 0.94 : 1.04,
+        rotation: 0,
+        pivot9: 'bottom-center',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Contramovimiento de solapa trasera: se eleva detrás del cuello al inclinarse adelante.',
+      };
+    case 'cloak':
+      return {
+        dx: round2(shoulderShiftX * 0.6),
+        dy: round2(shoulderDropY * 0.52),
+        scaleX: round2(1 + sign * params.topScaleXDelta * 0.4),
+        scaleY: fwd ? 0.96 : 1.03,
+        rotation: 0,
+        pivot9: 'top-center',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Capa/chaqueta trasera con contramovimiento suave y apertura proporcional en inclinación.',
+      };
+  }
+}
+
 export function suggestSingleSlotTransform(
   bundle: RigAssetBundle,
   ang: HeadAngle,
@@ -1157,6 +1450,9 @@ export function suggestSingleSlotTransform(
   }
   if (axis === 'body') {
     return suggestBodyLayerTransform(bundle, extreme, slot as BodySlotId, ang);
+  }
+  if (axis === 'bodyPitch') {
+    return suggestBodyPitchLayerTransform(bundle, extreme, slot as BodySlotId, ang);
   }
   return suggestHeadLayerTransform(bundle, ang, axis, extreme, slot as HeadSlotId);
 }
@@ -1216,6 +1512,28 @@ export function suggestFullBodyPose(
   const result = {} as BodyKeyMap;
   for (const s of slots) {
     result[s] = suggestBodyLayerTransform(bundle, extreme, s, ang);
+  }
+  return result;
+}
+
+export function suggestFullBodyPitchPose(
+  bundle: RigAssetBundle,
+  extreme: KeyExtreme,
+  ang: HeadAngle = 'q3'
+): BodyKeyMap {
+  const slots: BodySlotId[] = [
+    'torso',
+    'torsoShadow',
+    'armRight',
+    'armLeft',
+    'legs',
+    'neckBody',
+    'shirtBack',
+    'cloak',
+  ];
+  const result = {} as BodyKeyMap;
+  for (const s of slots) {
+    result[s] = suggestBodyPitchLayerTransform(bundle, extreme, s, ang);
   }
   return result;
 }

@@ -134,6 +134,9 @@ export interface GestureRigPatch {
   headDx: number;
   headDy: number;
   bodyTurn: number;
+  bodyPitch?: number;
+  headRoll?: number;
+  bodyRoll?: number;
 }
 
 /**
@@ -2491,6 +2494,9 @@ export function gestureToExpressionPatch(
     headDx: p.headDx,
     headDy: p.headDy,
     bodyTurn: p.bodyTurn,
+    bodyPitch: p.bodyPitch ?? 0,
+    headRoll: p.headRoll ?? 0,
+    bodyRoll: p.bodyRoll ?? 0,
   };
 }
 
@@ -2615,6 +2621,15 @@ export function captureExpressionAsGesture(
       headDx: expr.headDx,
       headDy: expr.headDy,
       bodyTurn: expr.bodyTurn,
+      ...(typeof expr.bodyPitch === 'number' && Math.abs(expr.bodyPitch) > 1e-3
+        ? { bodyPitch: expr.bodyPitch }
+        : {}),
+      ...(typeof expr.headRoll === 'number' && Math.abs(expr.headRoll) > 1e-3
+        ? { headRoll: expr.headRoll }
+        : {}),
+      ...(typeof expr.bodyRoll === 'number' && Math.abs(expr.bodyRoll) > 1e-3
+        ? { bodyRoll: expr.bodyRoll }
+        : {}),
     },
   };
 }
@@ -3575,6 +3590,9 @@ export function evaluateSceneFrame(
   let headDx = lerp(oldPatch.headDx, curPatch.headDx, gEaseHead);
   let headDy = lerp(oldPatch.headDy, curPatch.headDy, gEaseHead);
   let bodyTurn = lerp(oldPatch.bodyTurn, curPatch.bodyTurn, gEaseBody);
+  let bodyPitch = lerp(oldPatch.bodyPitch ?? 0, curPatch.bodyPitch ?? 0, gEaseBody);
+  let headRoll = lerp(oldPatch.headRoll ?? 0, curPatch.headRoll ?? 0, gEaseHead);
+  let bodyRoll = lerp(oldPatch.bodyRoll ?? 0, curPatch.bodyRoll ?? 0, gEaseBody);
   let browRy = lerp(oldPatch.browRy, curPatch.browRy, gEaseHead);
   let browLy = lerp(oldPatch.browLy, curPatch.browLy, gEaseHead);
   let browRr = lerp(oldPatch.browRr, curPatch.browRr, gEaseHead);
@@ -3922,7 +3940,10 @@ export function evaluateSceneFrame(
         flipX,
         yaw,
         pitch,
+        headRoll,
         bodyTurn,
+        bodyPitch,
+        bodyRoll,
         eyeR,
         eyeL,
         browR,
@@ -3942,8 +3963,11 @@ export function evaluateSceneFrame(
     if (agRes.suppressAutoBlink) suppressAutoBlink = true;
     yaw += agRes.deltas.headYaw;
     pitch += agRes.deltas.headPitch;
+    headRoll += agRes.deltas.headRoll;
     headDy += agRes.deltas.headDy;
     bodyTurn += agRes.deltas.bodyTurn;
+    bodyPitch += agRes.deltas.bodyPitch;
+    bodyRoll += agRes.deltas.bodyRoll;
     bodyDy += agRes.deltas.bodyDy;
     gx += agRes.deltas.gx;
     gy += agRes.deltas.gy;
@@ -4106,7 +4130,10 @@ export function evaluateSceneFrame(
     preserveMoleSide: true,
     yaw: Math.max(-1, Math.min(1, yaw)),
     pitch: Math.max(-1, Math.min(1, pitch)),
+    headRoll: Math.max(-1, Math.min(1, headRoll)),
     bodyTurn: Math.max(-1, Math.min(1, bodyTurn)),
+    bodyPitch: Math.max(-1, Math.min(1, bodyPitch)),
+    bodyRoll: Math.max(-1, Math.min(1, bodyRoll)),
     hairX: scene.enableHairLag ? Math.max(-1, Math.min(1, hairX)) : 0,
     hairY: scene.enableHairLag ? Math.max(-1, Math.min(1, hairY)) : 0,
     hairDy: scene.enableHairLag ? hairDy : 0,

@@ -6,7 +6,7 @@ import type {
   RigPoseProfile,
   RigSlotId,
 } from '../types/rig';
-import { getBodyPoseKeys, getHeadAxisKeys } from './defaultProfiles';
+import { getBodyPitchKeys, getBodyPoseKeys, getHeadAxisKeys } from './defaultProfiles';
 import { NEUTRAL_TRANSFORM } from './interpolation';
 
 export interface RelativeMultiDelta {
@@ -14,6 +14,7 @@ export interface RelativeMultiDelta {
   dy?: number;
   scaleDelta?: number;
   rotDelta?: number;
+  mirrorArms?: boolean;
 }
 
 export type OutlinerQuickGroup = 'head' | 'headFull' | 'hair' | 'features' | 'ears';
@@ -173,6 +174,7 @@ export function getRiggedAxesForView(profile: RigPoseProfile, ang: HeadAngle): P
   if (mapHasRiggedMotion(getHeadAxisKeys(profile, ang, 'yaw'))) axes.push('yaw');
   if (mapHasRiggedMotion(getHeadAxisKeys(profile, ang, 'pitch'))) axes.push('pitch');
   if (mapHasRiggedMotion(getBodyPoseKeys(profile, ang))) axes.push('body');
+  if (mapHasRiggedMotion(getBodyPitchKeys(profile, ang))) axes.push('bodyPitch');
   return axes.length > 0 ? axes : ['yaw', 'body'];
 }
 

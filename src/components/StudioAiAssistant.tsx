@@ -368,6 +368,9 @@ export function StudioAiAssistant({
         headDx: 0,
         headDy: 0,
         bodyTurn: expr.bodyTurn,
+        bodyPitch: expr.bodyPitch ?? 0,
+        headRoll: expr.headRoll ?? 0,
+        bodyRoll: expr.bodyRoll ?? 0,
       },
     };
     onSaveToLibrary(gesture);

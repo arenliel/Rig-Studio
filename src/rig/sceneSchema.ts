@@ -182,6 +182,33 @@ export function buildAiDirectionJsonSchema(
   }
   if (caps.handsRight.length > 0) overridesProps.handR = { type: 'string', enum: caps.handsRight };
   if (caps.handsLeft.length > 0) overridesProps.handL = { type: 'string', enum: caps.handsLeft };
+  overridesProps.headYaw = {
+    type: 'number',
+    description: 'Optional head horizontal turn offset (-1..1).',
+  };
+  overridesProps.headPitch = {
+    type: 'number',
+    description: 'Optional head vertical tilt offset (-1 up .. +1 down).',
+  };
+  overridesProps.bodyTurn = {
+    type: 'number',
+    description: 'Optional torso horizontal turn offset (-1..1).',
+  };
+  overridesProps.bodyPitch = {
+    type: 'number',
+    description:
+      'Optional torso vertical perspective lean (-1 lean back .. 0 neutral .. +1 lean forward/bow). Waist stays pinned to legs; arms and neck follow automatically.',
+  };
+  overridesProps.headRoll = {
+    type: 'number',
+    description:
+      'Optional rigid lateral head tilt / Z-rotation (-1 left .. 0 neutral .. +1 right). Ideal for curious tilts in Frontal and natural nods in 3/4. Zero conflict with yaw/pitch.',
+  };
+  overridesProps.bodyRoll = {
+    type: 'number',
+    description:
+      'Optional rigid lateral torso tilt / Z-rotation around the waist (-1 left .. 0 neutral .. +1 right). Legs stay strictly planted on the ground.',
+  };
 
   return {
     type: 'object',
@@ -582,6 +609,7 @@ export function buildAiContextPackage(
       'Nunca inventes IDs no soportados dentro de viewBeats o gestureBeats. Si una vista, gesto o recurso faltante mejoraría la escena, repórtalo dentro del array suggestions.',
       'Respeta las proporciones reales (rigDimensions), los límites relativos de giro (turnCoefficientsSummary) y las intenciones estándar de brazo (standardArmIntents). Si falta una intención estándar de brazo en algún lado, no inventes IDs: elige una pose existente o repórtalo en suggestions.',
       'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
+      'Inclinación y ladeo lateral (overrides opcionales en gestureBeats): puedes usar headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 ladeo izq..+1 der, ideal para duda en Frontal o asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 ladeo izq..+1 der del torso alrededor de la cintura). Las piernas permanecen firmes y el motor aplica automáticamente la perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
       'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
     ],
     morphologyGuidance: buildMorphologyGuidanceForAi(caps),
@@ -979,6 +1007,18 @@ export function validateSceneAgainstRig(
             suggestion: 'Eliminar forearmRotR y forearmRotL de overrides.',
           });
         }
+        for (const axisKey of ['headYaw', 'headPitch', 'headRoll', 'bodyTurn', 'bodyPitch', 'bodyRoll'] as const) {
+          const v = ov[axisKey];
+          if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < -1 || v > 1)) {
+            warnings.push({
+              severity: 'warning',
+              code: 'axis_override_out_of_range',
+              path: `${path}.overrides.${axisKey}`,
+              message: `El valor de ${axisKey} (${String(v)}) debe estar entre -1 y 1; se ajustará automáticamente.`,
+              suggestion: 'Usar un número entre -1 y 1.',
+            });
+          }
+        }
       }
     });
   }
@@ -1143,6 +1183,16 @@ export function normalizeDirectionForRig(
             // Task 7: La IA nunca mueve ni rota el antebrazo por su cuenta
             delete ov.forearmRotR;
             delete ov.forearmRotL;
+            for (const axisKey of ['headYaw', 'headPitch', 'headRoll', 'bodyTurn', 'bodyPitch', 'bodyRoll'] as const) {
+              const val = ov[axisKey];
+              if (val !== undefined) {
+                if (typeof val === 'number' && Number.isFinite(val)) {
+                  ov[axisKey] = Number(Math.max(-1, Math.min(1, val)).toFixed(3));
+                } else {
+                  delete ov[axisKey];
+                }
+              }
+            }
           }
           const cleanOv = ov && Object.keys(ov).length > 0 ? ov : undefined;
           return {

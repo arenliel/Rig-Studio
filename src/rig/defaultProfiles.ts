@@ -257,6 +257,10 @@ export const DEFAULT_EXPRESSION: ExpressionState = {
   yaw: 0,
   pitch: 0,
   bodyTurn: 0,
+  bodyPitch: 0,
+  bodyPitchFollowHead: false,
+  headRoll: 0,
+  bodyRoll: 0,
   neck: 0,
   hairX: 0,
   hairY: 0,
@@ -431,6 +435,31 @@ export function getBodyPoseKeys(
   ang: HeadAngle
 ): RigPoseProfile['bodyPose'] {
   return profile.bodyPoseByView?.[ang] || profile.bodyPose;
+}
+
+export function getBodyPitchKeys(
+  profile: RigPoseProfile,
+  ang: HeadAngle
+): NonNullable<RigPoseProfile['bodyPitch']> {
+  return (
+    profile.bodyPitchByView?.[ang] ||
+    profile.bodyPitch || {
+      minus1: neutralBodyMap(),
+      zero: neutralBodyMap(),
+      plus1: neutralBodyMap(),
+    }
+  );
+}
+
+/** Natural coupling fraction when bodyPitchFollowHead is enabled */
+export const BODY_PITCH_FOLLOW_HEAD_FACTOR = 0.42;
+
+export function resolveEffectiveBodyPitch(
+  expr: Pick<ExpressionState, 'bodyPitch' | 'bodyPitchFollowHead' | 'pitch'>
+): number {
+  const manual = expr.bodyPitch ?? 0;
+  const follow = expr.bodyPitchFollowHead ? (expr.pitch || 0) * BODY_PITCH_FOLLOW_HEAD_FACTOR : 0;
+  return Math.max(-1, Math.min(1, manual + follow));
 }
 
 export function getProfileMapKey(

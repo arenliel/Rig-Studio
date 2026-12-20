@@ -124,7 +124,7 @@ export const DEFAULT_PARENT_HIERARCHY: Record<string, SlotParentRule> = {
     socket: { mode: 'auto' },
   },
   faceHair: {
-    parentSlotId: 'faceGroup',
+    parentSlotId: 'headBase',
     inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: true },
     socket: { mode: 'auto' },
   },
@@ -234,6 +234,18 @@ export function buildPivotMat2D(bounds: LayerBounds, t: EvaluatedTransform): Mat
   const tx = piv.x + t.dx - (a * piv.x + c * piv.y);
   const ty = piv.y + t.dy - (b * piv.x + d * piv.y);
   return [a, b, c, d, tx, ty];
+}
+
+/**
+ * Compone de forma continua Yaw (en su pivote) × Pitch (en su pivote).
+ * Evita saltos bruscos cuando |yaw| cruza |pitch| con escala activa en ambos ejes.
+ */
+export function buildDualAxisMat2D(
+  bounds: LayerBounds,
+  yawT: EvaluatedTransform,
+  pitchT: EvaluatedTransform
+): Mat2D {
+  return mulMat2D(buildPivotMat2D(bounds, yawT), buildPivotMat2D(bounds, pitchT));
 }
 
 /** Construye matriz de Squash/Rotación respecto a un pivote arbitrario en px del canvas */
@@ -481,6 +493,11 @@ export interface HierarchicalSlotInput {
    * extremos ±1 pre-calibrados en Yaw/Pitch/Body legacy.
    */
   skipParentLocalTransform?: boolean;
+  /**
+   * Matriz local precompuesta opcional (p. ej. composición continua M_yaw * M_pitch
+   * que evita saltos de pivote en diagonales). Si está presente, reemplaza buildPivotMat2D(bounds, localTransform).
+   */
+  localMatrixOverride?: Mat2D;
 }
 
 /**
@@ -497,7 +514,7 @@ export function evaluateHierarchyChain(
   for (const id of orderedIds) {
     const item = inputs[id];
     const rule = rules[id];
-    const localMat = buildPivotMat2D(item.bounds, item.localTransform);
+    const localMat = item.localMatrixOverride ?? buildPivotMat2D(item.bounds, item.localTransform);
     const ownGlobalMat = item.globalExtraMatrix
       ? mulMat2D(item.globalExtraMatrix, localMat)
       : localMat;

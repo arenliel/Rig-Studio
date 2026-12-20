@@ -92,6 +92,7 @@ import {
   BODY_SLOT_META,
   createNeutralPoseProfile,
   DEFAULT_EXPRESSION,
+  getBodyPitchKeys,
   getBodyPoseKeys,
   getHeadAxisKeys,
   getProfileMapKey,
@@ -101,11 +102,14 @@ import {
   k,
   neutralBodyMap,
   neutralHeadMap,
+  resolveEffectiveBodyPitch,
   RIG_CONSTANTS,
 } from './rig/defaultProfiles';
 import {
   evaluateBodySlot,
+  evaluateBodySlotAxes,
   evaluateCustomBodySlot,
+  evaluateCustomBodySlotAxes,
   evaluateCustomHeadSlot,
   evaluateHeadSlot,
   NEUTRAL_TRANSFORM,
@@ -138,6 +142,7 @@ import {
 } from './rig/renderer';
 import { buildRigBundleFromRaw } from './rig/rigLoader';
 import {
+  suggestFullBodyPitchPose,
   suggestFullBodyPose,
   suggestFullHeadPose,
 } from './rig/rigSuggestions';
@@ -470,9 +475,17 @@ export default function App() {
   const [autoBlink, setAutoBlink] = useState(false);
   const [blinkClosed, setBlinkClosed] = useState(false);
   const [turntablePlaying, setTurntablePlaying] = useState(false);
-  const [turntableMode, setTurntableMode] = useState<'full_rig' | 'active_axis' | 'orbit_3d'>(
-    'full_rig'
-  );
+  const [turntableMode, setTurntableMode] = useState<
+    | 'full_rig'
+    | 'active_axis'
+    | 'orbit_3d'
+    | 'body_pitch_stress'
+    | 'bow_combo'
+    | 'roll_nod_combo'
+    | 'full_3axis_stress'
+  >('full_rig');
+  const [syncBothArms, setSyncBothArms] = useState(false);
+  const [syncArmsMirror, setSyncArmsMirror] = useState(true);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
 
@@ -958,7 +971,9 @@ export default function App() {
   const turntableActiveAxes = useMemo<PoseAxis[]>(() => {
     if (!turntablePlaying) return [];
     if (turntableMode === 'active_axis') return [editAxis];
-    if (turntableMode === 'orbit_3d') return ['yaw', 'pitch', 'body'];
+    if (turntableMode === 'orbit_3d' || turntableMode === 'body_pitch_stress' || turntableMode === 'bow_combo') {
+      return ['yaw', 'pitch', 'body', 'bodyPitch'];
+    }
     return getRiggedAxesForView(profile, expr.ang);
   }, [turntablePlaying, turntableMode, editAxis, profile, expr.ang]);
 
@@ -978,11 +993,70 @@ export default function App() {
         if (turntableMode === 'active_axis') {
           if (editAxis === 'pitch') return { ...prev, pitch: waveVal };
           if (editAxis === 'body') return { ...prev, bodyTurn: waveVal };
+          if (editAxis === 'bodyPitch') return { ...prev, bodyPitch: waveVal };
           return { ...prev, yaw: waveVal };
         }
         if (turntableMode === 'orbit_3d') {
           const pitchWave = Number((Math.sin(t * 0.725) * 0.55).toFixed(3));
-          return { ...prev, yaw: waveVal, bodyTurn: waveVal, pitch: pitchWave };
+          const bodyPitchWave = Number((Math.sin(t * 0.725) * 0.35).toFixed(3));
+          return {
+            ...prev,
+            yaw: waveVal,
+            bodyTurn: waveVal,
+            pitch: pitchWave,
+            bodyPitch: prev.bodyPitchFollowHead ? prev.bodyPitch : bodyPitchWave,
+          };
+        }
+        if (turntableMode === 'body_pitch_stress') {
+          const cycle = (t * 0.45) % 2;
+          const extremePitch = cycle < 1 ? 1 : -1;
+          const headPitchVal = Number((extremePitch * 0.65).toFixed(3));
+          return {
+            ...prev,
+            yaw: waveVal,
+            bodyTurn: waveVal,
+            pitch: headPitchVal,
+            bodyPitch: prev.bodyPitchFollowHead ? prev.bodyPitch : extremePitch,
+          };
+        }
+        if (turntableMode === 'bow_combo') {
+          const leanWave = Number((Math.sin(t * 1.15) * 0.85).toFixed(3));
+          const gentleTurn = Number((Math.sin(t * 0.58) * 0.5).toFixed(3));
+          const headPitchWave = Number((leanWave * 0.48).toFixed(3));
+          return {
+            ...prev,
+            yaw: gentleTurn,
+            bodyTurn: Number((gentleTurn * 0.75).toFixed(3)),
+            pitch: headPitchWave,
+            bodyPitch: prev.bodyPitchFollowHead ? prev.bodyPitch : leanWave,
+          };
+        }
+        if (turntableMode === 'roll_nod_combo') {
+          const nodWave = Number((Math.sin(t * 1.65) * 0.65).toFixed(3));
+          const rollWave = Number((Math.sin(t * 1.05) * 0.78).toFixed(3));
+          const swayWave = Number((Math.sin(t * 0.52) * 0.72).toFixed(3));
+          return {
+            ...prev,
+            pitch: nodWave,
+            headRoll: rollWave,
+            bodyRoll: swayWave,
+            bodyPitch: prev.bodyPitchFollowHead ? prev.bodyPitch : Number((nodWave * 0.25).toFixed(3)),
+          };
+        }
+        if (turntableMode === 'full_3axis_stress') {
+          const slowWave = Number(Math.sin(t * 0.62).toFixed(3));
+          const fastRoll = Number(Math.sin(t * 1.35).toFixed(3));
+          const cycle = (t * 0.42) % 2;
+          const extremePitch = cycle < 1 ? 0.85 : -0.85;
+          return {
+            ...prev,
+            yaw: waveVal,
+            bodyTurn: waveVal,
+            pitch: Number((extremePitch * 0.65).toFixed(3)),
+            bodyPitch: prev.bodyPitchFollowHead ? prev.bodyPitch : extremePitch,
+            headRoll: fastRoll,
+            bodyRoll: slowWave,
+          };
         }
         const rigged = getRiggedAxesForView(profileRef.current, prev.ang);
         return {
@@ -990,6 +1064,10 @@ export default function App() {
           yaw: rigged.includes('yaw') ? waveVal : prev.yaw,
           pitch: rigged.includes('pitch') ? waveVal : prev.pitch,
           bodyTurn: rigged.includes('body') ? waveVal : prev.bodyTurn,
+          bodyPitch:
+            rigged.includes('bodyPitch') && !prev.bodyPitchFollowHead
+              ? Number((waveVal * 0.7).toFixed(3))
+              : prev.bodyPitch,
         };
       });
       rafId = requestAnimationFrame(tick);
@@ -1263,11 +1341,12 @@ export default function App() {
       ? customDef.axisGroup === 'body'
       : selectedSlot in BODY_SLOT_META;
 
-    if (nextAxis === 'body' && !isCurrentBody) {
+    const isNextBodyAxis = nextAxis === 'body' || nextAxis === 'bodyPitch';
+    if (isNextBodyAxis && !isCurrentBody) {
       const nextSlot = bundle?.capabilities.availableBodySlots[0] || 'torso';
       setSelectedSlot(nextSlot);
       setSelectedSlots([nextSlot]);
-    } else if (nextAxis !== 'body' && isCurrentBody) {
+    } else if (!isNextBodyAxis && isCurrentBody) {
       const nextSlot = bundle?.capabilities.availableHeadSlots[0] || 'headBase';
       setSelectedSlot(nextSlot);
       setSelectedSlots([nextSlot]);
@@ -1282,6 +1361,7 @@ export default function App() {
     const val = extreme === 'plus1' ? 1 : extreme === 'minus1' ? -1 : 0;
     if (axis === 'yaw') updateExpr({ yaw: val });
     else if (axis === 'pitch') updateExpr({ pitch: val });
+    else if (axis === 'bodyPitch') updateExpr({ bodyPitch: val });
     else updateExpr({ bodyTurn: val });
   };
 
@@ -1315,8 +1395,8 @@ export default function App() {
     }
 
     if (isBody) {
-      setEditAxis('body');
-    } else if (editAxis === 'body' && !additive) {
+      setEditAxis((cur) => (cur === 'bodyPitch' ? 'bodyPitch' : 'body'));
+    } else if ((editAxis === 'body' || editAxis === 'bodyPitch') && !additive) {
       setEditAxis('yaw');
     }
   };
@@ -1329,7 +1409,7 @@ export default function App() {
       expr.ang
     );
     if (slots.length === 0) return;
-    setEditAxis((cur) => (cur === 'body' ? 'yaw' : cur));
+    setEditAxis((cur) => (cur === 'body' || cur === 'bodyPitch' ? 'yaw' : cur));
     setSelectedSlots(slots);
     setSelectedSlot(slots[0]);
     setAutoRigNotice(null);
@@ -1374,6 +1454,40 @@ export default function App() {
     }));
   };
 
+  const updateBodyPitchForCurrentView = (
+    prev: RigPoseProfile,
+    updater: (bk: NonNullable<RigPoseProfile['bodyPitch']>) => NonNullable<RigPoseProfile['bodyPitch']>
+  ) => {
+    const curBk = getBodyPitchKeys(prev, expr.ang);
+    const updatedBk = updater(curBk);
+    const bodyPitchByView = {
+      ...(prev.bodyPitchByView || {}),
+      [expr.ang]: updatedBk,
+    };
+    const bodyPitch = expr.ang === 'q3' ? updatedBk : prev.bodyPitch;
+    return {
+      ...prev,
+      bodyPitch,
+      bodyPitchByView,
+    };
+  };
+
+  const updateCustomBodyPitchForCurrentView = (
+    prev: RigPoseProfile,
+    updater: (customMap: Record<KeyExtreme, Record<string, LayerKeyTransform>>) => Record<KeyExtreme, Record<string, LayerKeyTransform>>
+  ) => {
+    return updateBodyPitchForCurrentView(prev, (bk) => ({
+      ...bk,
+      custom: updater(
+        (bk.custom as Record<KeyExtreme, Record<string, LayerKeyTransform>>) ||
+          ({ minus1: {}, zero: {}, plus1: {} } as Record<
+            KeyExtreme,
+            Record<string, LayerKeyTransform>
+          >)
+      ),
+    }));
+  };
+
   const handleUpdateTransform = (
     axis: PoseAxis,
     extreme: KeyExtreme,
@@ -1388,7 +1502,13 @@ export default function App() {
         : patch;
     // Snap preview to the edited keyframe (minus1, zero, or plus1) so user sees live sculpting immediately
     const curAxisVal =
-      axis === 'yaw' ? expr.yaw : axis === 'pitch' ? expr.pitch : expr.bodyTurn;
+      axis === 'yaw'
+        ? expr.yaw
+        : axis === 'pitch'
+          ? expr.pitch
+          : axis === 'bodyPitch'
+            ? (expr.bodyPitch ?? 0)
+            : expr.bodyTurn;
     const targetVal = extreme === 'plus1' ? 1 : extreme === 'minus1' ? -1 : 0;
     const needsSnap =
       extreme === 'zero'
@@ -1398,6 +1518,7 @@ export default function App() {
       setTurntablePlaying(false);
       if (axis === 'yaw') updateExpr({ yaw: targetVal });
       else if (axis === 'pitch') updateExpr({ pitch: targetVal });
+      else if (axis === 'bodyPitch') updateExpr({ bodyPitch: targetVal });
       else updateExpr({ bodyTurn: targetVal });
     }
 
@@ -1449,8 +1570,12 @@ export default function App() {
       const next = { ...prev, updatedAt: new Date().toISOString() };
 
       if (customDef) {
-        if (axis === 'body') {
-          return updateCustomBodyPoseForCurrentView(prev, (curCustom) => {
+        if (axis === 'body' || axis === 'bodyPitch') {
+          const updaterFn =
+            axis === 'bodyPitch'
+              ? updateCustomBodyPitchForCurrentView
+              : updateCustomBodyPoseForCurrentView;
+          return updaterFn(prev, (curCustom) => {
             const curExt = curCustom[extreme] || {};
             const baseT = curExt[slot] || { ...NEUTRAL_TRANSFORM, pivot9: customDef.defaultPivot9 };
             const frontAfter = { ...baseT, ...effectivePatch };
@@ -1514,9 +1639,9 @@ export default function App() {
         return next;
       }
 
-      if (axis === 'body') {
+      if (axis === 'body' || axis === 'bodyPitch') {
         const bSlot = slot as BodySlotId;
-        return updateBodyPoseForCurrentView(prev, (curBk) => {
+        const applyBodySlotEdit = <T extends { minus1: typeof prev.bodyPose.minus1; zero?: typeof prev.bodyPose.zero; plus1: typeof prev.bodyPose.plus1 }>(curBk: T): T => {
           const curExtMap = curBk[extreme] || neutralBodyMap();
           const frontBefore = curExtMap[bSlot] || NEUTRAL_TRANSFORM;
           const nextSlotT = { ...frontBefore, ...effectivePatch };
@@ -1536,11 +1661,60 @@ export default function App() {
               );
             }
           }
+          // Symmetric dual-arm editing: mirror dx/rotation/pivotX in mirror mode or copy delta in same-direction mode
+          if (syncBothArms && (bSlot === 'armRight' || bSlot === 'armLeft')) {
+            const oppSlot: BodySlotId = bSlot === 'armRight' ? 'armLeft' : 'armRight';
+            const oppBefore = curExtMap[oppSlot] || {
+              ...NEUTRAL_TRANSFORM,
+              pivot9: oppSlot === 'armRight' ? 'top-right' : 'top-left',
+            };
+            const useMirror = syncArmsMirror;
+            const nextOpp: LayerKeyTransform = {
+              ...oppBefore,
+              ...(effectivePatch.editedManually !== undefined
+                ? { editedManually: effectivePatch.editedManually }
+                : {}),
+            };
+            if (effectivePatch.dx !== undefined) {
+              const ddx = nextSlotT.dx - frontBefore.dx;
+              nextOpp.dx = Math.round((oppBefore.dx + (useMirror ? -ddx : ddx)) * 100) / 100;
+            }
+            if (effectivePatch.dy !== undefined) {
+              const ddy = nextSlotT.dy - frontBefore.dy;
+              nextOpp.dy = Math.round((oppBefore.dy + ddy) * 100) / 100;
+            }
+            if (effectivePatch.scaleX !== undefined) {
+              const rx =
+                Math.abs(frontBefore.scaleX) > 0.01 ? nextSlotT.scaleX / frontBefore.scaleX : 1;
+              nextOpp.scaleX =
+                Math.round(Math.max(0.5, Math.min(1.5, oppBefore.scaleX * rx)) * 1000) / 1000;
+            }
+            if (effectivePatch.scaleY !== undefined) {
+              const ry =
+                Math.abs(frontBefore.scaleY) > 0.01 ? nextSlotT.scaleY / frontBefore.scaleY : 1;
+              nextOpp.scaleY =
+                Math.round(Math.max(0.5, Math.min(1.5, oppBefore.scaleY * ry)) * 1000) / 1000;
+            }
+            if (effectivePatch.rotation !== undefined) {
+              const drot = nextSlotT.rotation - frontBefore.rotation;
+              nextOpp.rotation =
+                Math.round((oppBefore.rotation + (useMirror ? -drot : drot)) * 100) / 100;
+            }
+            if (effectivePatch.pivot9 !== undefined) {
+              nextOpp.pivot9 = useMirror ? mirrorPivotX(nextSlotT.pivot9) : nextSlotT.pivot9;
+            }
+            if (effectivePatch.curve !== undefined) nextOpp.curve = effectivePatch.curve;
+            if (effectivePatch.midRatio !== undefined) nextOpp.midRatio = effectivePatch.midRatio;
+            nextExtMap[oppSlot] = nextOpp;
+          }
           return {
             ...curBk,
             [extreme]: nextExtMap,
           };
-        });
+        };
+        return axis === 'bodyPitch'
+          ? updateBodyPitchForCurrentView(prev, applyBodySlotEdit)
+          : updateBodyPoseForCurrentView(prev, applyBodySlotEdit);
       }
 
       const hSlot = slot as HeadSlotId;
@@ -1591,12 +1765,13 @@ export default function App() {
         ? activeFrontBackPair
         : null;
 
-    const buildMirrored = (src: LayerKeyTransform, isHeadAxis: boolean): LayerKeyTransform => ({
+    const isVerticalAxis = axis === 'pitch' || axis === 'bodyPitch';
+    const buildMirrored = (src: LayerKeyTransform, _isHeadAxis: boolean): LayerKeyTransform => ({
       ...src,
-      dx: !isHeadAxis || axis === 'yaw' ? -src.dx : src.dx,
-      dy: isHeadAxis && axis === 'pitch' ? -src.dy : src.dy,
-      rotation: !isHeadAxis || axis === 'yaw' ? -src.rotation : src.rotation,
-      pivot9: !isHeadAxis || axis === 'yaw' ? mirrorPivotX(src.pivot9) : src.pivot9,
+      dx: !isVerticalAxis ? -src.dx : src.dx,
+      dy: isVerticalAxis ? -src.dy : src.dy,
+      rotation: !isVerticalAxis ? -src.rotation : src.rotation,
+      pivot9: !isVerticalAxis ? mirrorPivotX(src.pivot9) : src.pivot9,
       editedManually: true,
     });
 
@@ -1604,8 +1779,12 @@ export default function App() {
       const next = { ...prev, updatedAt: new Date().toISOString() };
 
       if (customDef) {
-        if (axis === 'body') {
-          return updateCustomBodyPoseForCurrentView(prev, (curCustom) => {
+        if (axis === 'body' || axis === 'bodyPitch') {
+          const updaterFn =
+            axis === 'bodyPitch'
+              ? updateCustomBodyPitchForCurrentView
+              : updateCustomBodyPoseForCurrentView;
+          return updaterFn(prev, (curCustom) => {
             const src =
               curCustom[fromExtreme]?.[slot] || {
                 ...NEUTRAL_TRANSFORM,
@@ -1663,8 +1842,8 @@ export default function App() {
         return next;
       }
 
-      if (axis === 'body') {
-        return updateBodyPoseForCurrentView(prev, (curBk) => {
+      if (axis === 'body' || axis === 'bodyPitch') {
+        const applyMirror = <T extends { minus1: typeof prev.bodyPose.minus1; zero?: typeof prev.bodyPose.zero; plus1: typeof prev.bodyPose.plus1 }>(curBk: T): T => {
           const src = curBk[fromExtreme][slot as BodySlotId];
           const nextToExt = {
             ...curBk[toExtreme],
@@ -1680,7 +1859,10 @@ export default function App() {
             ...curBk,
             [toExtreme]: nextToExt,
           };
-        });
+        };
+        return axis === 'bodyPitch'
+          ? updateBodyPitchForCurrentView(prev, applyMirror)
+          : updateBodyPoseForCurrentView(prev, applyMirror);
       }
 
       const mapKey = getProfileMapKey(expr.ang, axis);
@@ -1735,7 +1917,7 @@ export default function App() {
       let next = { ...prev, updatedAt: new Date().toISOString() };
 
       if (hasBodyTargets) {
-        next = updateBodyPoseForCurrentView(next, (curBk) => {
+        const applyRelative = <T extends { minus1: typeof next.bodyPose.minus1; zero?: typeof next.bodyPose.zero; plus1: typeof next.bodyPose.plus1; custom?: typeof next.bodyPose.custom }>(curBk: T): T => {
           const curExt = { ...(curBk[extreme] || neutralBodyMap()) };
           const curCustom = {
             ...((curBk.custom as Record<KeyExtreme, Record<string, LayerKeyTransform>>) || {
@@ -1756,7 +1938,17 @@ export default function App() {
               curCustomExt[slot] = applyRelativeTransformDelta(base, delta);
             } else if (slot in BODY_SLOT_META) {
               const bSlot = slot as BodySlotId;
-              curExt[bSlot] = applyRelativeTransformDelta(curExt[bSlot], delta);
+              const isSymmetricArmDelta =
+                delta.mirrorArms && (bSlot === 'armRight' || bSlot === 'armLeft');
+              const sign = bSlot === 'armRight' ? -1 : 1;
+              const effDelta = isSymmetricArmDelta
+                ? {
+                    ...delta,
+                    dx: delta.dx !== undefined ? delta.dx * sign : undefined,
+                    rotDelta: delta.rotDelta !== undefined ? delta.rotDelta * sign : undefined,
+                  }
+                : delta;
+              curExt[bSlot] = applyRelativeTransformDelta(curExt[bSlot], effDelta);
             }
           }
           return {
@@ -1767,11 +1959,15 @@ export default function App() {
               [extreme]: curCustomExt,
             },
           };
-        });
+        };
+        next =
+          axis === 'bodyPitch'
+            ? updateBodyPitchForCurrentView(next, applyRelative)
+            : updateBodyPoseForCurrentView(next, applyRelative);
       }
 
       if (hasHeadTargets) {
-        const headAxis = axis === 'pitch' ? 'pitch' : 'yaw';
+        const headAxis = axis === 'pitch' || axis === 'bodyPitch' ? 'pitch' : 'yaw';
         const mapKey = getProfileMapKey(expr.ang, headAxis);
         const curMap = next[mapKey] || {
           minus1: neutralHeadMap(),
@@ -1822,9 +2018,10 @@ export default function App() {
     const scopedBodyTargets = hasMulti ? selectedSlots.filter((s) => isBodySlotItem(s)) : undefined;
     const scopedHeadTargets = hasMulti ? selectedSlots.filter((s) => !isBodySlotItem(s)) : undefined;
 
+    const isBodyAxis = axis === 'body' || axis === 'bodyPitch';
     if (
       hasMulti &&
-      axis !== 'body' &&
+      !isBodyAxis &&
       scopedHeadTargets &&
       scopedHeadTargets.length === 0
     ) {
@@ -1833,7 +2030,7 @@ export default function App() {
     }
     if (
       hasMulti &&
-      axis === 'body' &&
+      isBodyAxis &&
       (!scopedBodyTargets || scopedBodyTargets.length === 0) &&
       (!scopedHeadTargets || scopedHeadTargets.length === 0)
     ) {
@@ -1865,22 +2062,30 @@ export default function App() {
 
     commitProfileChange((prev) => {
       let next = { ...prev, updatedAt: new Date().toISOString() };
-      if (axis === 'body') {
+      if (isBodyAxis) {
         if (!hasMulti || (scopedBodyTargets && scopedBodyTargets.length > 0)) {
-          next = updateBodyPoseForCurrentView(next, (curBk) => {
+          const applySuggested = <T extends { minus1: typeof next.bodyPose.minus1; zero?: typeof next.bodyPose.zero; plus1: typeof next.bodyPose.plus1 }>(curBk: T): T => {
             const updatedBk = { ...curBk };
             for (const ex of extremesToFill) {
-              const suggested = suggestFullBodyPose(bundle, ex, expr.ang);
+              const suggested =
+                axis === 'bodyPitch'
+                  ? suggestFullBodyPitchPose(bundle, ex, expr.ang)
+                  : suggestFullBodyPose(bundle, ex, expr.ang);
               const merged = applyAutoRigWithProtection(curBk[ex], suggested, scopedBodyTargets);
               collectDiffStats(curBk[ex], suggested, merged.next, scopedBodyTargets);
               updatedBk[ex] = merged.next;
             }
             return updatedBk;
-          });
+          };
+          next =
+            axis === 'bodyPitch'
+              ? updateBodyPitchForCurrentView(next, applySuggested)
+              : updateBodyPoseForCurrentView(next, applySuggested);
         }
-        // When selecting the full Body group (including Neck / NeckShadow), auto-rig Neck on yaw too
+        // When selecting the full Body group (including Neck / NeckShadow), auto-rig Neck on matching head axis too
         if (hasMulti && scopedHeadTargets && scopedHeadTargets.length > 0) {
-          const mapKey = getProfileMapKey(expr.ang, 'yaw');
+          const linkedHeadAxis = axis === 'bodyPitch' ? 'pitch' : 'yaw';
+          const mapKey = getProfileMapKey(expr.ang, linkedHeadAxis);
           const curMap = next[mapKey] || {
             minus1: neutralHeadMap(),
             zero: neutralHeadMap(),
@@ -1888,7 +2093,7 @@ export default function App() {
           };
           const updatedMap = { ...curMap };
           for (const ex of extremesToFill) {
-            const suggested = suggestFullHeadPose(bundle, expr.ang, 'yaw', ex);
+            const suggested = suggestFullHeadPose(bundle, expr.ang, linkedHeadAxis, ex);
             const merged = applyAutoRigWithProtection(curMap[ex], suggested, scopedHeadTargets);
             collectDiffStats(curMap[ex], suggested, merged.next, scopedHeadTargets);
             updatedMap[ex] = merged.next;
@@ -2137,17 +2342,21 @@ export default function App() {
   // Current active layer summary for outliner & stage bar
   const activeSlotInfo = useMemo(() => {
     const customDef = customSlotMap.get(selectedSlot);
+    const effectiveBodyPitch = resolveEffectiveBodyPitch(expr);
     if (customDef) {
       const meta = getSlotMeta(selectedSlot, bundle?.capabilities.customSlots, expr.ang);
       if (customDef.axisGroup === 'body') {
         const bodyKeys = getBodyPoseKeys(profile, expr.ang);
-        const ev = evaluateCustomBodySlot(
+        const bodyPitchKeys = getBodyPitchKeys(profile, expr.ang);
+        const ev = evaluateCustomBodySlotAxes(
           selectedSlot,
           expr.bodyTurn,
+          effectiveBodyPitch,
           bodyKeys.custom,
+          bodyPitchKeys.custom,
           customDef.defaultPivot9
         );
-        return { label: meta.label, ...ev };
+        return { label: meta.label, ...ev.combined };
       }
       const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
       const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
@@ -2164,14 +2373,17 @@ export default function App() {
 
     if (selectedSlot in BODY_SLOT_META) {
       const bodyKeys = getBodyPoseKeys(profile, expr.ang);
-      const ev = evaluateBodySlot(
+      const bodyPitchKeys = getBodyPitchKeys(profile, expr.ang);
+      const ev = evaluateBodySlotAxes(
         selectedSlot as BodySlotId,
         expr.bodyTurn,
-        bodyKeys
+        effectiveBodyPitch,
+        bodyKeys,
+        bodyPitchKeys
       );
       return {
         label: BODY_SLOT_META[selectedSlot as BodySlotId].label,
-        ...ev,
+        ...ev.combined,
       };
     }
     const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
@@ -2195,6 +2407,8 @@ export default function App() {
     expr.yaw,
     expr.pitch,
     expr.bodyTurn,
+    expr.bodyPitch,
+    expr.bodyPitchFollowHead,
     profile,
   ]);
 
@@ -2294,6 +2508,24 @@ export default function App() {
         rigDefinition: {
           ...bundle.rigDefinition,
           hierarchyCompensation: mode,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleUpdateClipToHeadBase = useCallback(
+    (slotId: 'faceHair' | 'mole', enabled: boolean) => {
+      if (!bundle) return;
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          clipToHeadBase: {
+            ...(bundle.rigDefinition.clipToHeadBase || {}),
+            [slotId]: enabled,
+          },
         },
       };
       applyViewOverrideAndRebuild(nextBundle);
@@ -2754,8 +2986,12 @@ export default function App() {
   const readSlotTransform = (slotId: RigSlotId, axis: PoseAxis, extreme: KeyExtreme): LayerKeyTransform => {
     const cDef = customSlotMap.get(slotId);
     if (cDef) {
-      if (axis === 'body') {
-        return getBodyPoseKeys(profile, expr.ang).custom?.[extreme]?.[slotId] || {
+      if (axis === 'body' || axis === 'bodyPitch') {
+        const bk =
+          axis === 'bodyPitch'
+            ? getBodyPitchKeys(profile, expr.ang)
+            : getBodyPoseKeys(profile, expr.ang);
+        return bk.custom?.[extreme]?.[slotId] || {
           ...NEUTRAL_TRANSFORM,
           pivot9: cDef.defaultPivot9,
         };
@@ -2765,8 +3001,11 @@ export default function App() {
         pivot9: cDef.defaultPivot9,
       };
     }
-    if (axis === 'body') {
-      const bk = getBodyPoseKeys(profile, expr.ang);
+    if (axis === 'body' || axis === 'bodyPitch') {
+      const bk =
+        axis === 'bodyPitch'
+          ? getBodyPitchKeys(profile, expr.ang)
+          : getBodyPoseKeys(profile, expr.ang);
       return (extreme === 'zero' ? bk.zero?.[slotId as BodySlotId] : bk[extreme]?.[slotId as BodySlotId]) || NEUTRAL_TRANSFORM;
     }
     const hk = getHeadAxisKeys(profile, expr.ang, axis);
@@ -2808,7 +3047,13 @@ export default function App() {
       if (!additive && e.button === 0 && inspectorTab === 'poses') {
         const cDef = customSlotMap.get(hit);
         const isHitBody = cDef ? cDef.axisGroup === 'body' : hit in BODY_SLOT_META;
-        const dragAxis: PoseAxis = isHitBody ? 'body' : editAxis === 'pitch' ? 'pitch' : 'yaw';
+        const dragAxis: PoseAxis = isHitBody
+          ? editAxis === 'bodyPitch'
+            ? 'bodyPitch'
+            : 'body'
+          : editAxis === 'pitch'
+            ? 'pitch'
+            : 'yaw';
         const curT = readSlotTransform(hit, dragAxis, editExtreme);
         layerDragRef.current = {
           active: true,
@@ -3843,7 +4088,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setEditAxis((cur) => (cur === 'body' ? 'yaw' : cur));
+                                    setEditAxis((cur) => (cur === 'body' || cur === 'bodyPitch' ? 'yaw' : cur));
                                     setSelectedSlots(visibleCoreFaceSubs);
                                     setSelectedSlot(visibleCoreFaceSubs[0]);
                                     setAutoRigNotice(null);
@@ -3887,7 +4132,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setEditAxis((cur) => (cur === 'body' ? 'yaw' : cur));
+                                    setEditAxis((cur) => (cur === 'body' || cur === 'bodyPitch' ? 'yaw' : cur));
                                     setSelectedSlots(visibleSkinFeatures);
                                     setSelectedSlot(visibleSkinFeatures[0]);
                                     setAutoRigNotice(null);
@@ -3991,7 +4236,7 @@ export default function App() {
                                 if (e.shiftKey || e.ctrlKey || e.metaKey) {
                                   handleSelectSlot('frontHair', e);
                                 } else {
-                                  setEditAxis((cur) => (cur === 'body' ? 'yaw' : cur));
+                                  setEditAxis((cur) => (cur === 'body' || cur === 'bodyPitch' ? 'yaw' : cur));
                                   setSelectedSlots(pairMembers);
                                   setSelectedSlot('frontHair');
                                   setAutoRigNotice(null);
@@ -4495,7 +4740,7 @@ export default function App() {
                                 ...visibleBodySlots,
                               ];
                               if (allBodyGroupSlots.length === 0) return;
-                              setEditAxis('body');
+                              setEditAxis((cur) => (cur === 'bodyPitch' ? 'bodyPitch' : 'body'));
                               setSelectedSlots(allBodyGroupSlots);
                               setSelectedSlot(visibleBodySlots[0] || allBodyGroupSlots[0]);
                               setAutoRigNotice(null);
@@ -4507,6 +4752,28 @@ export default function App() {
                             Cuerpo
                           </button>
                         </div>
+                        {visibleBodySlots.includes('armRight') && visibleBodySlots.includes('armLeft') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditAxis((cur) => (cur === 'bodyPitch' ? 'bodyPitch' : 'body'));
+                              setSelectedSlots(['armRight', 'armLeft']);
+                              setSelectedSlot('armRight');
+                              setSyncBothArms(true);
+                              setSyncArmsMirror(expr.ang === 'fr' || expr.ang === 'back0');
+                              setAutoRigNotice(null);
+                              setInspectorTab('poses');
+                            }}
+                            title="Seleccionar y editar ambos brazos a la vez (simetría automática en frontal/trasera)"
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                              selectedSlots.includes('armRight') && selectedSlots.includes('armLeft')
+                                ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
+                                : 'bg-slate-800/80 border-slate-700/70 text-slate-400 hover:text-cyan-200 hover:border-cyan-500/40'
+                            }`}
+                          >
+                            Brazos
+                          </button>
+                        )}
                         <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
                           {totalBodyCount}
                         </span>
@@ -4701,7 +4968,7 @@ export default function App() {
                                     if (e.shiftKey || e.ctrlKey || e.metaKey) {
                                       handleSelectSlot(primaryCollarSlot, e);
                                     } else {
-                                      setEditAxis('body');
+                                      setEditAxis((cur) => (cur === 'bodyPitch' ? 'bodyPitch' : 'body'));
                                       setSelectedSlots(collarSlots);
                                       setSelectedSlot(primaryCollarSlot);
                                       setAutoRigNotice(null);
@@ -5461,7 +5728,9 @@ export default function App() {
                           onClick={() => {
                             if (visibleSecondary.length === 0) return;
                             const hasBody = visibleSecondary.some((s) => s in BODY_SLOT_META);
-                            setEditAxis((cur) => (hasBody && cur === 'body' ? 'body' : 'yaw'));
+                            setEditAxis((cur) =>
+                              hasBody && (cur === 'body' || cur === 'bodyPitch') ? cur : 'yaw'
+                            );
                             setSelectedSlots(visibleSecondary);
                             setSelectedSlot(visibleSecondary[0]);
                             setAutoRigNotice(null);
@@ -5689,7 +5958,15 @@ export default function App() {
                                 if (visibleCustomSlots.length === 0) return;
                                 const ids = visibleCustomSlots.map((c) => c.id);
                                 const firstAxis = visibleCustomSlots[0].axisGroup;
-                                setEditAxis(firstAxis === 'body' ? 'body' : 'yaw');
+                                setEditAxis((cur) =>
+                                  firstAxis === 'body'
+                                    ? cur === 'bodyPitch'
+                                      ? 'bodyPitch'
+                                      : 'body'
+                                    : cur === 'pitch'
+                                      ? 'pitch'
+                                      : 'yaw'
+                                );
                                 setSelectedSlots(ids);
                                 setSelectedSlot(ids[0]);
                                 setAutoRigNotice(null);
@@ -5811,7 +6088,15 @@ export default function App() {
                                     if (e.shiftKey || e.ctrlKey || e.metaKey) {
                                       handleSelectSlot(pairedCustom.frontSlot, e);
                                     } else {
-                                      setEditAxis(cs.axisGroup === 'body' ? 'body' : 'yaw');
+                                      setEditAxis((cur) =>
+                                        cs.axisGroup === 'body'
+                                          ? cur === 'bodyPitch'
+                                            ? 'bodyPitch'
+                                            : 'body'
+                                          : cur === 'pitch'
+                                            ? 'pitch'
+                                            : 'yaw'
+                                      );
                                       setSelectedSlots(pairMembers);
                                       setSelectedSlot(pairedCustom.frontSlot);
                                       setAutoRigNotice(null);
@@ -6368,7 +6653,14 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setTurntablePlaying(false);
-                      updateExpr({ yaw: 0, pitch: 0, bodyTurn: 0 });
+                      updateExpr({
+                        yaw: 0,
+                        pitch: 0,
+                        bodyTurn: 0,
+                        bodyPitch: 0,
+                        headRoll: 0,
+                        bodyRoll: 0,
+                      });
                     }}
                     className="px-2.5 py-1 text-[11px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
                   >
@@ -6380,7 +6672,14 @@ export default function App() {
                         value={turntableMode}
                         onChange={(e) =>
                           setTurntableMode(
-                            e.target.value as 'full_rig' | 'active_axis' | 'orbit_3d'
+                            e.target.value as
+                              | 'full_rig'
+                              | 'active_axis'
+                              | 'orbit_3d'
+                              | 'body_pitch_stress'
+                              | 'bow_combo'
+                              | 'roll_nod_combo'
+                              | 'full_3axis_stress'
                           )
                         }
                         title="Alcance de la animación continua de giro"
@@ -6389,6 +6688,10 @@ export default function App() {
                         <option value="full_rig">Todo el rig</option>
                         <option value="active_axis">Solo eje actual</option>
                         <option value="orbit_3d">Órbita 3D</option>
+                        <option value="bow_combo">Inclinación + Giro</option>
+                        <option value="roll_nod_combo">Ladeo + Asentir</option>
+                        <option value="body_pitch_stress">Estrés doble eje</option>
+                        <option value="full_3axis_stress">Estrés 3 ejes</option>
                       </select>
                       <button
                         type="button"
@@ -6416,7 +6719,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                 {/* Yaw Scrubber */}
                 <div
                   className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
@@ -6628,7 +6931,194 @@ export default function App() {
                     className="studio-slider"
                   />
                 </div>
+
+                {/* Body Pitch Scrubber */}
+                {(() => {
+                  const bpRaw = expr.bodyPitch ?? 0;
+                  const bpEff = resolveEffectiveBodyPitch(expr);
+                  return (
+                    <div
+                      className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
+                        turntableActiveAxes.includes('bodyPitch')
+                          ? 'bg-emerald-500/10 ring-1 ring-emerald-500/35'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-xs gap-1">
+                        <span
+                          className={
+                            turntableActiveAxes.includes('bodyPitch')
+                              ? 'text-emerald-200 font-medium truncate'
+                              : 'text-slate-300 truncate'
+                          }
+                          title="Inclinación vertical del torso (−1 atrás · +1 adelante)"
+                        >
+                          Inclinación Cuerpo
+                        </span>
+                        <div className="flex items-center gap-1 font-mono tabular-nums text-[11px] shrink-0">
+                          {!sceneGestureSession && (
+                            <button
+                              type="button"
+                              onClick={() => snapToKeyExtreme('bodyPitch', 'minus1')}
+                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white cursor-pointer"
+                            >
+                              −1
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (sceneGestureSession) {
+                                setTurntablePlaying(false);
+                                updateExpr({ bodyPitch: 0 });
+                              } else {
+                                snapToKeyExtreme('bodyPitch', 'zero');
+                              }
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                          >
+                            0
+                          </button>
+                          {!sceneGestureSession && (
+                            <button
+                              type="button"
+                              onClick={() => snapToKeyExtreme('bodyPitch', 'plus1')}
+                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-emerald-600 text-slate-300 hover:text-white cursor-pointer"
+                            >
+                              +1
+                            </button>
+                          )}
+                          <span
+                            className="w-11 text-right text-emerald-300"
+                            title={
+                              expr.bodyPitchFollowHead
+                                ? `Manual ${bpRaw.toFixed(2)} + seguimiento de cabeza = ${bpEff.toFixed(2)}`
+                                : undefined
+                            }
+                          >
+                            {bpEff >= 0 ? `+${bpEff.toFixed(2)}` : bpEff.toFixed(2)}
+                          </span>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.02}
+                        value={bpRaw}
+                        onChange={(e) => {
+                          setTurntablePlaying(false);
+                          updateExpr({ bodyPitch: parseFloat(e.target.value) });
+                        }}
+                        className="studio-slider"
+                      />
+                      <label className="flex items-center gap-1.5 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer select-none pt-0.5">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(expr.bodyPitchFollowHead)}
+                          onChange={(e) =>
+                            updateExpr({ bodyPitchFollowHead: e.target.checked })
+                          }
+                          className="accent-emerald-500 cursor-pointer w-3 h-3"
+                        />
+                        <span>Seguir cabeza</span>
+                        {expr.bodyPitchFollowHead && Math.abs(expr.pitch) > 0.01 && (
+                          <span className="ml-auto font-mono text-[9px] text-emerald-400/90 tabular-nums">
+                            {bpRaw.toFixed(2)}→{bpEff.toFixed(2)}
+                          </span>
+                        )}
+                      </label>
+                    </div>
+                  );
+                })()}
               </div>
+
+              {/* Clean secondary strip for rigid Z lateral tilt (headRoll & bodyRoll — zero layer calibration needed) */}
+              {(() => {
+                const headRollVal = expr.headRoll ?? 0;
+                const bodyRollVal = expr.bodyRoll ?? 0;
+                const headMaxDeg = expr.ang === 'profile' ? 20 : 22;
+                const bodyMaxDeg = expr.ang === 'profile' ? 11 : 14;
+                const headDeg = Math.round(headRollVal * headMaxDeg);
+                const bodyDeg = Math.round(bodyRollVal * bodyMaxDeg);
+                const rollActive =
+                  turntablePlaying &&
+                  (turntableMode === 'roll_nod_combo' || turntableMode === 'full_3axis_stress');
+                return (
+                  <div
+                    className={`flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800/70 transition-colors ${
+                      rollActive ? 'rounded-md bg-violet-500/8 px-2 pb-1 -mx-2' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400 shrink-0">
+                      <span className="font-medium text-violet-200">Ladeo lateral (⟳)</span>
+                      <span className="hidden lg:inline text-[10px] text-slate-500">
+                        · rotación libre con piernas y pivotes fijos
+                      </span>
+                    </div>
+
+                    <div className="flex-1 min-w-[160px] flex items-center gap-2">
+                      <span className="text-[11px] text-slate-300 shrink-0">Cabeza</span>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.02}
+                        value={headRollVal}
+                        onChange={(e) => {
+                          setTurntablePlaying(false);
+                          updateExpr({ headRoll: parseFloat(e.target.value) });
+                        }}
+                        className="studio-slider flex-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTurntablePlaying(false);
+                          updateExpr({ headRoll: 0 });
+                        }}
+                        className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                        title="Centrar ladeo de cabeza"
+                      >
+                        0
+                      </button>
+                      <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-300">
+                        {headDeg > 0 ? `+${headDeg}°` : `${headDeg}°`}
+                      </span>
+                    </div>
+
+                    <div className="flex-1 min-w-[160px] flex items-center gap-2">
+                      <span className="text-[11px] text-slate-300 shrink-0">Torso</span>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.02}
+                        value={bodyRollVal}
+                        onChange={(e) => {
+                          setTurntablePlaying(false);
+                          updateExpr({ bodyRoll: parseFloat(e.target.value) });
+                        }}
+                        className="studio-slider flex-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTurntablePlaying(false);
+                          updateExpr({ bodyRoll: 0 });
+                        }}
+                        className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                        title="Centrar ladeo de torso"
+                      >
+                        0
+                      </button>
+                      <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-300">
+                        {bodyDeg > 0 ? `+${bodyDeg}°` : `${bodyDeg}°`}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
           </main>
 
@@ -6714,10 +7204,15 @@ export default function App() {
                   onSelectSlot={handleSelectSlot}
                   onClearMultiSelect={handleClearMultiSelect}
                   onApplyRelativeMultiDelta={handleApplyRelativeMultiDelta}
+                  syncBothArms={syncBothArms}
+                  syncArmsMirror={syncArmsMirror}
+                  onToggleSyncBothArms={() => setSyncBothArms((v) => !v)}
+                  onToggleSyncArmsMirror={() => setSyncArmsMirror((v) => !v)}
                   onToggleEditedManually={handleToggleEditedManually}
                   onUpdateTransform={handleUpdateTransform}
                   onUpdateParentRule={handleUpdateParentRule}
                   onUpdateHierarchyMode={handleUpdateHierarchyMode}
+                  onUpdateClipToHeadBase={handleUpdateClipToHeadBase}
                   onUpdateArmConfig={handleUpdateArmConfig}
                   onChangeExpr={updateExpr}
                   onUpdateArmIntent={handleUpdateArmIntent}

@@ -175,6 +175,12 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
   if (armLIds.length > 0) overridesProps.armL = { type: 'string', enum: armLIds };
   if (handsRight.length > 0) overridesProps.handR = { type: 'string', enum: handsRight };
   if (handsLeft.length > 0) overridesProps.handL = { type: 'string', enum: handsLeft };
+  overridesProps.headYaw = { type: 'number' };
+  overridesProps.headPitch = { type: 'number' };
+  overridesProps.bodyTurn = { type: 'number' };
+  overridesProps.bodyPitch = { type: 'number' };
+  overridesProps.headRoll = { type: 'number' };
+  overridesProps.bodyRoll = { type: 'number' };
 
   const gestureItemProps: Record<string, unknown> = {
     id: { type: 'string' },
@@ -603,6 +609,7 @@ async function startServer(): Promise<void> {
         ? '10. Estás REFINANDO una escena ya creada por el usuario (currentScene): mejora lo que pide la instrucción conservando los buenos cortes y tiempos existentes.'
         : '10. Estás creando la PRIMERA VERSIÓN dirigida por IA de la escena para que el usuario luego la edite manualmente en la línea de tiempo.',
       '11. Animación limitada: puedes asignar cadence (3=reposo, 2=gesto normal, 1=golpe/impacto) en gestureBeats usando los presets y tablas del contexto (animationStyle, channelCadence, bridgePoses, armAngleLadder, actionTimingTables). NUNCA inventes fórmulas ni cadencias fuera de 1..3.',
+      '12. Desplazamientos expresivos de torso y cabeza: puedes usar opcionalmente en gestureBeats.overrides los ejes continuos headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 ladeo izq..+1 der, ideal para curiosidad en Frontal y asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 ladeo izq..+1 der desde la cintura). Las piernas se mantienen fijas y el motor aplica automáticamente la perspectiva del torso, brazos, solapas de cuello y arco cervical.',
     ].join('\n');
 
     const promptContext = { ...pkg };
@@ -874,8 +881,11 @@ async function startServer(): Promise<void> {
               transition: { type: 'string', enum: ['hold', 'cut', 'smear', 'bounce'] },
               headYawDelta: { type: 'number' },
               headPitchDelta: { type: 'number' },
+              headRollDelta: { type: 'number' },
               headDy: { type: 'number' },
               bodyTurnDelta: { type: 'number' },
+              bodyPitchDelta: { type: 'number' },
+              bodyRollDelta: { type: 'number' },
               bodyDy: { type: 'number' },
               gxDelta: { type: 'number' },
               gyDelta: { type: 'number' },
@@ -911,7 +921,7 @@ async function startServer(): Promise<void> {
       'Reglas estrictas:',
       '1. Declara únicamente los canales que este gesto realmente controla (ej. risa: headBody, eyes, mouth, effects; saludo: arms, headBody).',
       '2. Para la boca usa mouthMode: "none" si no la necesita, "silence_only" para muletillas en pausa, o "override" si pisa el habla (ej. carcajada).',
-      '3. Todos los valores continuos son deltas relativos (headYawDelta/headPitchDelta/bodyTurnDelta entre -1 y 1; headDy/bodyDy en px; gxDelta/gyDelta solo si hasSeparatePupils=true).',
+      '3. Todos los valores continuos son deltas relativos (headYawDelta/headPitchDelta/headRollDelta/bodyTurnDelta/bodyPitchDelta/bodyRollDelta entre -1 y 1; en bodyPitchDelta: -1 inclina el torso atrás y +1 adelante/reverencia; en headRollDelta/bodyRollDelta: rotación lateral rígida, -1 izquierda y +1 derecha, con piernas fijas; headDy/bodyDy en px; gxDelta/gyDelta solo si hasSeparatePupils=true).',
       '4. Para brazos usa SOLO intenciones semánticas ("rest", "palm", "point", "waist"), nunca nombres de capas ni códigos de vista.',
       '5. Si es un gesto repetible como risa o respiración, marca loopable=true y defaultRepeats=2.',
       '6. Usa SOLO nombres exactos de eyeStates, browStates, mouthCharts y restingMouths que aparezcan en el snapshot.',

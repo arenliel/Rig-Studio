@@ -8,23 +8,51 @@ import {
   resolveArmPoseId,
   resolveForearmLinkRule,
 } from '../armResolver';
-import { createNeutralPoseProfile } from '../defaultProfiles';
+import {
+  BODY_PITCH_FOLLOW_HEAD_FACTOR,
+  createNeutralPoseProfile,
+  DEFAULT_EXPRESSION,
+  getBodyPitchKeys,
+  resolveEffectiveBodyPitch,
+} from '../defaultProfiles';
 import {
   buildRigBundleFromRaw,
   createFlexibleRigDefinition,
   type RawLayerEntry,
 } from '../rigLoader';
-import { DEFAULT_PARENT_HIERARCHY, evaluateHierarchyChain } from '../parentHierarchy';
+import {
+  applyMat2DToPoint,
+  buildDualAxisMat2D,
+  DEFAULT_PARENT_HIERARCHY,
+  evaluateHierarchyChain,
+} from '../parentHierarchy';
 import { getEffectiveHeadZOrder } from '../renderer';
-import { suggestFullBodyPose, suggestFullHeadPose } from '../rigSuggestions';
-import { DEFAULT_GESTURES, gestureToExpressionPatch } from '../sceneDirector';
+import {
+  applyAnimatedGestureToExpression,
+  DEFAULT_ANIMATED_GESTURES,
+  evaluateAnimatedGestureFrame,
+  validateAndNormalizeAnimatedGesture,
+} from '../animatedGestures';
+import {
+  getBodyPitchPerspectiveParams,
+  suggestFullBodyPitchPose,
+  suggestFullBodyPose,
+  suggestFullHeadPose,
+  summarizeTurnCoefficientsForAi,
+} from '../rigSuggestions';
+import { DEFAULT_GESTURES, evaluateSceneFrame, gestureToExpressionPatch } from '../sceneDirector';
+import { buildAiDirectionJsonSchema, normalizeDirectionForRig } from '../sceneSchema';
 import {
   applyAutoRigWithProtection,
   applyRelativeTransformDelta,
   getOutlinerQuickGroupSlots,
   getRiggedAxesForView,
 } from '../studioEditHelpers';
-import { NEUTRAL_TRANSFORM } from '../interpolation';
+import {
+  evaluateBodySlotAxes,
+  evaluateHeadSlotAxes,
+  NEUTRAL_TRANSFORM,
+} from '../interpolation';
 import {
   detectFrontBackPairs,
   findFrontBackPairForSelection,
@@ -197,18 +225,24 @@ test('built-in legacy gestures infer named bodyPoseId and respect frontal view r
   );
 });
 
-test('Auto-rig head keeps zero hair arc rotation, parents mole/faceHair to faceGroup, and avoids double-displacement', () => {
+test('Auto-rig head keeps zero hair arc rotation, anchors faceHair to headBase with gentle jaw follow, and avoids mole double-displacement', () => {
   const bundle = buildTestBundle();
 
   assert.equal(DEFAULT_PARENT_HIERARCHY.mole.parentSlotId, 'faceGroup');
-  assert.equal(DEFAULT_PARENT_HIERARCHY.faceHair.parentSlotId, 'faceGroup');
+  assert.equal(DEFAULT_PARENT_HIERARCHY.faceHair.parentSlotId, 'headBase');
 
   const yawPlus = suggestFullHeadPose(bundle, 'q3', 'yaw', 'plus1');
   assert.equal(yawPlus.frontHair.rotation, 0, 'frontHair rotation must always be 0°');
   assert.equal(yawPlus.middleLock.rotation, 0, 'middleLock rotation must always be 0°');
 
-  assert.equal(yawPlus.faceHair.dx, 0, 'faceHair inherits faceGroup yaw without double-moving');
-  assert.equal(yawPlus.faceHair.scaleX, 1, 'faceHair inherits faceGroup horizontal scale');
+  assert.ok(
+    yawPlus.faceHair.dx > 0 && yawPlus.faceHair.dx < yawPlus.faceGroup.dx,
+    'faceHair adds gentle jawline yaw follow well below faceGroup travel'
+  );
+  assert.ok(
+    yawPlus.faceHair.scaleX < 1 && yawPlus.faceHair.scaleX > yawPlus.faceGroup.scaleX,
+    'faceHair scales moderately with jawline curvature'
+  );
   assert.ok(
     yawPlus.mole.dx > 0 && yawPlus.mole.dx < yawPlus.faceGroup.dx,
     'mole adds subtle cheek curvature parallax on top of faceGroup yaw'
@@ -222,7 +256,14 @@ test('Auto-rig head keeps zero hair arc rotation, parents mole/faceHair to faceG
     pitchPlus.mole.dy > 0 && pitchPlus.mole.dy < pitchPlus.faceGroup.dy,
     'mole moves down subtly on pitch +1'
   );
-  assert.equal(pitchPlus.faceHair.dy, 0, 'faceHair inherits faceGroup pitch without double-moving');
+  assert.ok(
+    pitchMinus.faceHair.dy < 0 && pitchPlus.faceHair.dy > 0,
+    'faceHair follows subtle vertical pitch on jaw plane'
+  );
+  assert.ok(
+    pitchPlus.faceHair.dy < pitchPlus.faceGroup.dy * 0.5,
+    'faceHair vertical travel stays far below faceGroup to avoid spilling onto neck'
+  );
 });
 
 test('Frontal 0° Auto-rig ears compress asymmetrically as mirror opposites on ±1 yaw', () => {
@@ -824,3 +865,395 @@ test('stripFrontBackToken and detectFrontBackPairs support unified Front / Mid /
     pairs[0].pairId
   );
 });
+
+test('Dual-axis matrix composition has zero discontinuity across |yaw| === |pitch| on headBase', () => {
+  const bundle = buildTestBundle();
+  const yawKeys = {
+    minus1: suggestFullHeadPose(bundle, 'q3', 'yaw', 'minus1'),
+    plus1: suggestFullHeadPose(bundle, 'q3', 'yaw', 'plus1'),
+  };
+  const pitchKeys = {
+    minus1: suggestFullHeadPose(bundle, 'q3', 'pitch', 'minus1'),
+    plus1: suggestFullHeadPose(bundle, 'q3', 'pitch', 'plus1'),
+  };
+  const hb = { x: 400, y: 180, w: 320, h: 360 };
+  const sampleCorners = [
+    { x: hb.x, y: hb.y },
+    { x: hb.x + hb.w, y: hb.y },
+    { x: hb.x + hb.w, y: hb.y + hb.h },
+    { x: hb.x, y: hb.y + hb.h },
+  ];
+
+  // Sweep yaw through |yaw| = |pitch| while holding pitch at +1 and -1
+  for (const pitch of [-1, 1] as const) {
+    let prevPts: Array<{ x: number; y: number }> | null = null;
+    for (let i = -100; i <= 100; i++) {
+      const yaw = i / 100;
+      const axes = evaluateHeadSlotAxes('headBase', yaw, pitch, yawKeys, pitchKeys);
+      const mat = buildDualAxisMat2D(hb, axes.yawT, axes.pitchT);
+      const pts = sampleCorners.map((pt) => applyMat2DToPoint(mat, pt));
+      if (prevPts) {
+        for (let c = 0; c < pts.length; c++) {
+          const stepDist = Math.hypot(pts[c].x - prevPts[c].x, pts[c].y - prevPts[c].y);
+          assert.ok(
+            stepDist < 1.5,
+            `Discontinuity jump of ${stepDist.toFixed(2)}px at pitch=${pitch}, yaw=${yaw}`
+          );
+        }
+      }
+      prevPts = pts;
+    }
+  }
+});
+
+test('Body pitch keeps waist/legs strictly fixed, uses trapezoidal perspective params, arcs neck forward in 3/4/profile, and lifts shirtBack', () => {
+  const bundle = buildTestBundle();
+  const views = ['fr', 'q3', 'profile', 'back34', 'back0'] as const;
+
+  for (const ang of views) {
+    const back = suggestFullBodyPitchPose(bundle, 'minus1', ang);
+    const fwd = suggestFullBodyPitchPose(bundle, 'plus1', ang);
+    const params = getBodyPitchPerspectiveParams(ang);
+
+    // Legs and torso waist anchor NEVER shift or widen horizontally on vertical body pitch
+    for (const pose of [back, fwd]) {
+      assert.equal(pose.legs.dx, 0, `${ang}: legs dx must stay 0`);
+      assert.equal(pose.legs.dy, 0, `${ang}: legs dy must stay 0`);
+      assert.equal(pose.legs.scaleX, 1, `${ang}: legs scaleX must stay 1`);
+      assert.equal(pose.legs.scaleY, 1, `${ang}: legs scaleY must stay 1`);
+      assert.equal(pose.legs.rotation, 0, `${ang}: legs rotation must stay 0`);
+      assert.equal(pose.torso.pivot9, 'bottom-center', `${ang}: torso must pivot bottom-center`);
+      assert.equal(pose.torso.dx, 0, `${ang}: torso dx stays 0 (trapezoid warp leans only the top)`);
+      assert.equal(pose.torso.dy, 0, `${ang}: torso dy stays 0 (waist stays pinned to legs)`);
+      assert.equal(pose.torso.scaleX, 1, `${ang}: torso scaleX stays 1 (trapezoid warp widens only shoulders)`);
+    }
+
+    // Forward lean (+1) compresses torso vertically; arms drop with foreshortening
+    assert.ok(fwd.torso.scaleY < 1, `${ang}: forward lean compresses torso height`);
+    assert.ok(back.torso.scaleY > 1, `${ang}: backward lean extends torso height slightly`);
+    assert.ok(fwd.armRight.dy > 0 && fwd.armLeft.dy > 0, `${ang}: arms drop with forward shoulder tilt`);
+    assert.ok(fwd.armRight.scaleY < 1 && fwd.armLeft.scaleY < 1, `${ang}: arms foreshorten vertically forward`);
+    assert.ok(back.armRight.dy < 0 && back.armLeft.dy < 0, `${ang}: arms rise with backward shoulder tilt`);
+
+    // Back collar counter-motion rises on front/3/4/profile forward lean
+    if (ang === 'fr' || ang === 'q3' || ang === 'profile') {
+      assert.ok(params.topScaleXDelta > 0, `${ang}: forward lean widens shoulders toward camera`);
+      assert.ok(fwd.shirtBack.dy < 0, `${ang}: shirtBack must rise in counter-motion behind neck on forward lean`);
+      assert.ok(fwd.neckBody.dy > 0, `${ang}: front collar dips down slightly on forward lean`);
+    }
+  }
+
+  // 3/4 and profile lean toward viewer-left (facingSign === -1) with real spine arc & cervical tilt
+  const q3Params = getBodyPitchPerspectiveParams('q3');
+  const profParams = getBodyPitchPerspectiveParams('profile');
+  const frParams = getBodyPitchPerspectiveParams('fr');
+  assert.equal(frParams.facingSign, 0);
+  assert.equal(frParams.cervicalRotRad, 0);
+  assert.equal(q3Params.facingSign, -1);
+  assert.ok(q3Params.spineArcDxFracW > q3Params.topShiftFracW && q3Params.cervicalRotRad > 0);
+  assert.ok(profParams.spineArcDxFracW > q3Params.spineArcDxFracW, 'Profile has stronger diagonal spine arc than 3/4');
+
+  // 3/4 near arm (armLeft) foreshortens slightly stronger than far arm (armRight)
+  const q3Fwd = suggestFullBodyPitchPose(bundle, 'plus1', 'q3');
+  assert.ok(
+    q3Fwd.armLeft.scaleY < q3Fwd.armRight.scaleY,
+    `Expected near armLeft (${q3Fwd.armLeft.scaleY}) to foreshorten more than far armRight (${q3Fwd.armRight.scaleY}) in 3/4`
+  );
+  assert.ok(
+    q3Fwd.armLeft.dy >= q3Fwd.armRight.dy,
+    'Near armLeft shoulder drops at least as far as far armRight in 3/4'
+  );
+});
+
+test('Body dual-axis matrix composition (bodyTurn x bodyPitch) is continuous across |turn| === |pitch|', () => {
+  const bundle = buildTestBundle();
+  const bodyKeys = {
+    minus1: suggestFullBodyPose(bundle, 'minus1', 'q3'),
+    zero: getBodyPitchKeys(createNeutralPoseProfile('t'), 'q3').zero,
+    plus1: suggestFullBodyPose(bundle, 'plus1', 'q3'),
+  };
+  const bodyPitchKeys = {
+    minus1: suggestFullBodyPitchPose(bundle, 'minus1', 'q3'),
+    zero: getBodyPitchKeys(createNeutralPoseProfile('t'), 'q3').zero,
+    plus1: suggestFullBodyPitchPose(bundle, 'plus1', 'q3'),
+  };
+  const torsoBounds = { x: 360, y: 420, w: 280, h: 360 };
+  const sampleCorners = [
+    { x: torsoBounds.x, y: torsoBounds.y },
+    { x: torsoBounds.x + torsoBounds.w, y: torsoBounds.y },
+    { x: torsoBounds.x + torsoBounds.w, y: torsoBounds.y + torsoBounds.h },
+    { x: torsoBounds.x, y: torsoBounds.y + torsoBounds.h },
+  ];
+
+  for (const bodyPitch of [-1, 1] as const) {
+    let prevPts: Array<{ x: number; y: number }> | null = null;
+    for (let i = -100; i <= 100; i++) {
+      const bodyTurn = i / 100;
+      const axes = evaluateBodySlotAxes('torso', bodyTurn, bodyPitch, bodyKeys, bodyPitchKeys);
+      const mat = buildDualAxisMat2D(torsoBounds, axes.turnT, axes.pitchT);
+      const pts = sampleCorners.map((pt) => applyMat2DToPoint(mat, pt));
+      if (prevPts) {
+        for (let c = 0; c < pts.length; c++) {
+          const stepDist = Math.hypot(pts[c].x - prevPts[c].x, pts[c].y - prevPts[c].y);
+          assert.ok(
+            stepDist < 1.5,
+            `Body discontinuity jump of ${stepDist.toFixed(2)}px at bodyPitch=${bodyPitch}, bodyTurn=${bodyTurn}`
+          );
+        }
+      }
+      prevPts = pts;
+    }
+  }
+});
+
+test('bodyPitch backward compatibility, follow-head coupling, and rigged-axis detection work cleanly', () => {
+  const legacyProfile = createNeutralPoseProfile('legacy_bp');
+  delete (legacyProfile as { bodyPitch?: unknown }).bodyPitch;
+  delete (legacyProfile as { bodyPitchByView?: unknown }).bodyPitchByView;
+
+  const fallbackKeys = getBodyPitchKeys(legacyProfile, 'q3');
+  assert.equal(fallbackKeys.plus1.torso.dx, 0);
+  assert.equal(fallbackKeys.plus1.torso.dy, 0);
+  assert.equal(fallbackKeys.plus1.torso.scaleY, 1);
+  assert.ok(!getRiggedAxesForView(legacyProfile, 'q3').includes('bodyPitch'));
+
+  // Calibrated bodyPitch appears in rigged axes
+  legacyProfile.bodyPitchByView = {
+    q3: {
+      ...fallbackKeys,
+      plus1: {
+        ...fallbackKeys.plus1,
+        torso: { ...NEUTRAL_TRANSFORM, scaleY: 0.94, pivot9: 'bottom-center' },
+      },
+    },
+  };
+  assert.ok(getRiggedAxesForView(legacyProfile, 'q3').includes('bodyPitch'));
+
+  // Follow-head coupling clamps cleanly to [-1, 1]
+  assert.equal(
+    resolveEffectiveBodyPitch({ ...DEFAULT_EXPRESSION, bodyPitch: 0.25, pitch: 0.5, bodyPitchFollowHead: false }),
+    0.25
+  );
+  const coupled = resolveEffectiveBodyPitch({
+    ...DEFAULT_EXPRESSION,
+    bodyPitch: 0.2,
+    pitch: 0.5,
+    bodyPitchFollowHead: true,
+  });
+  assert.ok(
+    Math.abs(coupled - (0.2 + 0.5 * BODY_PITCH_FOLLOW_HEAD_FACTOR)) < 0.001,
+    `Expected coupled bodyPitch ≈ ${(0.2 + 0.5 * BODY_PITCH_FOLLOW_HEAD_FACTOR).toFixed(3)}, got ${coupled}`
+  );
+  assert.equal(
+    resolveEffectiveBodyPitch({
+      ...DEFAULT_EXPRESSION,
+      bodyPitch: 0.9,
+      pitch: 1,
+      bodyPitchFollowHead: true,
+    }),
+    1
+  );
+});
+
+test('animated gestures validate, evaluate, and compose bodyPitchDelta including new torso-lean presets', () => {
+  const rawPaths = [
+    'Aren/Torso/Base',
+    'Aren/Face/Eyes/Open/Right',
+    'Aren/Face/Eyes/Open/Left',
+    'Aren/Face/Eyes/Closed/Right',
+    'Aren/Face/Eyes/Closed/Left',
+    'Aren/Face/Brows/Neutral/Right',
+    'Aren/Face/Brows/Neutral/Left',
+    'Aren/Face/Mouth/Neutral/A',
+    'Aren/Face/Mouth/Rest/Neutral',
+  ];
+  const rawLayers: Record<string, RawLayerEntry> = {};
+  const rawImages: Record<string, HTMLImageElement | HTMLCanvasElement> = {};
+  const slotMap: Record<string, string> = {};
+  rawPaths.forEach((p, idx) => {
+    rawLayers[p] = makeLayer(p, 200, 200, 120, 160, idx + 1);
+    rawImages[p] = fakeImage;
+    slotMap[p] = p;
+  });
+  const rigDef = createFlexibleRigDefinition('bp_ag_rig', 'BP AG Rig', {});
+  const bundle = buildRigBundleFromRaw(
+    'bp_ag_rig.psd',
+    true,
+    600,
+    800,
+    rawLayers,
+    rawImages,
+    slotMap,
+    rigDef
+  );
+
+  // Validation preserves and clamps bodyPitchDelta in [-1, 1]
+  const norm = validateAndNormalizeAnimatedGesture(
+    {
+      name: 'Prueba Inclinación',
+      category: 'Cuerpo',
+      channels: ['headBody'],
+      mouthMode: 'none',
+      exitMode: 'return_to_base',
+      loopable: false,
+      keyframes: [
+        { label: 'Adelante', durationFrames: 6, transition: 'hold', bodyPitchDelta: 1.8 },
+        { label: 'Atrás', durationFrames: 6, transition: 'hold', bodyPitchDelta: -1.4 },
+      ],
+    },
+    bundle
+  );
+  assert.ok(norm.ok);
+  assert.equal(norm.preset.keyframes[0].bodyPitchDelta, 1);
+  assert.equal(norm.preset.keyframes[1].bodyPitchDelta, -1);
+
+  const res = evaluateAnimatedGestureFrame({
+    preset: norm.preset,
+    elapsedSec: 0.05,
+    baseExpr: { ...DEFAULT_EXPRESSION, bodyPitch: -0.2 },
+    capabilities: bundle.capabilities,
+    animationStyle: 'limitada',
+    view: 'q3',
+  });
+  assert.ok(res.active);
+  assert.equal(res.deltas.bodyPitch, 1);
+  const applied = applyAnimatedGestureToExpression(
+    { ...DEFAULT_EXPRESSION, bodyPitch: -0.2 },
+    res,
+    0.05
+  );
+  assert.ok(Math.abs((applied.bodyPitch ?? 0) - 0.8) < 1e-6);
+
+  // Verify all 5 new built-in gestures exist and use bodyPitchDelta
+  const newIds = [
+    'inclinacion_saludo',
+    'suspiro_desanimo',
+    'curiosidad_acercarse',
+    'sobresalto_atras',
+    'carcajada_inclinada',
+  ];
+  for (const id of newIds) {
+    const preset = DEFAULT_ANIMATED_GESTURES.find((p) => p.id === id);
+    assert.ok(preset, `Missing built-in gesture ${id}`);
+    assert.ok(
+      preset.keyframes.some((kf) => typeof kf.bodyPitchDelta === 'number' && Math.abs(kf.bodyPitchDelta) > 0.2),
+      `Expected ${id} to animate bodyPitchDelta`
+    );
+    const sample = evaluateAnimatedGestureFrame({
+      preset,
+      elapsedSec: 0.45,
+      baseExpr: DEFAULT_EXPRESSION,
+      capabilities: bundle.capabilities,
+      animationStyle: 'fluida',
+      view: 'q3',
+    });
+    assert.ok(sample.active, `Expected ${id} to evaluate cleanly`);
+  }
+
+  // Verify AI direction schema and normalizer expose & clamp bodyPitch and related axes
+  const schema = buildAiDirectionJsonSchema(
+    bundle.capabilities,
+    DEFAULT_GESTURES.map((g) => g.id),
+    bundle.rigDefinition
+  ) as {
+    properties: {
+      gestureBeats: {
+        items: { properties: { overrides: { properties: Record<string, unknown> } } };
+      };
+    };
+  };
+  const ovProps = schema.properties.gestureBeats.items.properties.overrides.properties;
+  assert.ok(ovProps.bodyPitch);
+  assert.ok(ovProps.bodyTurn);
+  assert.ok(ovProps.headYaw);
+  assert.ok(ovProps.headPitch);
+  assert.ok(summarizeTurnCoefficientsForAi().bodyPitchPerspective.waistLocked);
+
+  const normalized = normalizeDirectionForRig(
+    {
+      viewBeats: [
+        {
+          id: 'vb1',
+          startSec: 0,
+          endSec: 2,
+          ang: 'q3',
+          flipX: false,
+          framing: 'full',
+          transition: 'cut',
+          transitionFrames: 2,
+        },
+      ],
+      gestureBeats: [
+        {
+          id: 'gb1',
+          startSec: 0,
+          endSec: 2,
+          gestureId: DEFAULT_GESTURES[0].id,
+          overrides: { bodyPitch: 1.5, headPitch: -1.8 },
+        },
+      ],
+    },
+    bundle,
+    DEFAULT_GESTURES,
+    2
+  );
+  assert.equal(normalized.gestureBeats[0].overrides?.bodyPitch, 1);
+  assert.equal(normalized.gestureBeats[0].overrides?.headPitch, -1);
+
+  // Verify sceneDirector composes animated gesture bodyPitchDelta onto scene frame
+  const richCaps = {
+    ...bundle.capabilities,
+    eyeStates: ['Open', 'Closed', 'Softly-Closed', 'Upper-Closed', 'Tight-Closed', 'Wide-Open', 'Lower-Lifted'],
+    hasBrows: true,
+    browStates: ['Neutral', 'Raised', 'Sad'],
+    mouthCharts: ['Neutral', 'Wide-Open', 'Smirk'],
+    restingMouths: ['Neutral', 'Wide-Smile', 'Smile-Teeth'],
+  };
+  const sceneFrame = evaluateSceneFrame(
+    {
+      id: 'sc_bp_test',
+      version: '1.0',
+      name: 'BP Scene',
+      durationSec: 2,
+      fps: 24,
+      animationStyle: 'fluida',
+      audioName: '',
+      transcriptName: '',
+      transcript: { words: [] },
+      enableHairLag: false,
+      enableAutoBlink: false,
+      updatedAt: 0,
+      lipSync: [],
+      viewBeats: normalized.viewBeats,
+      gestureBeats: [
+        {
+          id: 'gb1',
+          startSec: 0,
+          endSec: 2,
+          gestureId: DEFAULT_GESTURES[0].id,
+          overrides: { bodyPitch: 0.1 },
+        },
+      ],
+      accents: [
+        {
+          id: 'ac_bow',
+          timeSec: 0,
+          durationSec: 1.25,
+          kind: 'animated_gesture',
+          gesturePresetId: 'inclinacion_saludo',
+        },
+      ],
+    } as unknown as Parameters<typeof evaluateSceneFrame>[0],
+    0.55,
+    DEFAULT_GESTURES,
+    richCaps,
+    bundle.rigDefinition,
+    DEFAULT_ANIMATED_GESTURES
+  );
+  assert.ok(
+    (sceneFrame.expr.bodyPitch ?? 0) > 0.5,
+    `Expected bow gesture to lean torso forward in scene, got ${sceneFrame.expr.bodyPitch}`
+  );
+});
+
+

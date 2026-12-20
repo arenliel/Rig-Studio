@@ -52,7 +52,14 @@ interface AnimationSimViewProps {
   onDeleteAnimatedGesture?: (id: string) => void;
 }
 
-type DiagnosticId = 'turnaround' | 'inverted34';
+type DiagnosticId =
+  | 'turnaround'
+  | 'inverted34'
+  | 'torso_pitch_arc'
+  | 'dual_axis_full'
+  | 'turnaround_lean'
+  | 'roll_3axis_stress'
+  | 'roll_nod_demo';
 type PreviewBaseMood = 'neutral' | 'smile' | 'speaking';
 
 function clamp01(v: number): number {
@@ -107,7 +114,10 @@ function evaluateDiagnosticFrame(
     ...base,
     yaw: 0,
     pitch: 0,
+    headRoll: 0,
     bodyTurn: 0,
+    bodyPitch: 0,
+    bodyRoll: 0,
     hairX: 0,
     hairY: 0,
     headDy: 0,
@@ -121,6 +131,267 @@ function evaluateDiagnosticFrame(
     camShakeY: 0,
     preserveMoleSide: opts.preserveMoleSide,
   };
+
+  if (diagId === 'torso_pitch_arc') {
+    let ang: HeadAngle = pickAng('fr');
+    let localF = f;
+    let viewLabel = 'Frontal';
+    if (f >= 24 && f < 48) {
+      ang = pickAng('q3');
+      localF = f - 24;
+      viewLabel = '3/4';
+    } else if (f >= 48) {
+      ang = availableAngles.includes('profile') ? 'profile' : pickAng('q3');
+      localF = f - 48;
+      viewLabel = availableAngles.includes('profile') ? 'Perfil' : '3/4 Inv.';
+    }
+    const flipX = f >= 48 && !availableAngles.includes('profile');
+    const bodyPitch = keySpline(localF, [
+      { f: 0, v: 0 },
+      { f: 6, v: 1 },
+      { f: 12, v: 0 },
+      { f: 18, v: -1 },
+      { f: 23, v: 0 },
+    ]);
+    const headPitch = bodyPitch * 0.42;
+    return {
+      expr: {
+        ...cleanBase,
+        ang,
+        flipX,
+        bodyPitch,
+        pitch: headPitch,
+        armR: rArm('rest', ang),
+        armL: lArm('rest', ang),
+      },
+      phaseLabel: `Arco de inclinación · ${viewLabel}`,
+      phaseTip: `Inclinación ${bodyPitch >= 0 ? '+' : ''}${bodyPitch.toFixed(2)} · Pitch cabeza ${headPitch >= 0 ? '+' : ''}${headPitch.toFixed(2)}`,
+    };
+  }
+
+  if (diagId === 'dual_axis_full') {
+    const ang: HeadAngle = pickAng('q3');
+    let bodyPitch = 0;
+    let sweep = 0;
+    let label = 'Centro neutro';
+    if (f < 24) {
+      bodyPitch = 1;
+      sweep = keySpline(f, [
+        { f: 0, v: -1 },
+        { f: 12, v: 1 },
+        { f: 23, v: -1 },
+      ]);
+      label = 'Estrés adelante (+1) + giro';
+    } else if (f < 36) {
+      bodyPitch = keySpline(f, [
+        { f: 24, v: 1 },
+        { f: 35, v: -1 },
+      ]);
+      sweep = 0.65;
+      label = 'Barrido vertical + giro cruzado';
+    } else if (f < 60) {
+      bodyPitch = -1;
+      sweep = keySpline(f, [
+        { f: 36, v: -1 },
+        { f: 48, v: 1 },
+        { f: 59, v: -1 },
+      ]);
+      label = 'Estrés atrás (-1) + giro';
+    } else {
+      bodyPitch = keySpline(f, [
+        { f: 60, v: -1 },
+        { f: 71, v: 0 },
+      ]);
+      sweep = keySpline(f, [
+        { f: 60, v: -1 },
+        { f: 71, v: 0 },
+      ]);
+      label = 'Asentamiento a neutro';
+    }
+    return {
+      expr: {
+        ...cleanBase,
+        ang,
+        yaw: sweep,
+        bodyTurn: sweep,
+        pitch: bodyPitch * 0.55,
+        bodyPitch,
+        armR: rArm('rest', ang),
+        armL: lArm('palm', ang),
+      },
+      phaseLabel: label,
+      phaseTip: `Incl. ${bodyPitch >= 0 ? '+' : ''}${bodyPitch.toFixed(2)} · Giro ${sweep >= 0 ? '+' : ''}${sweep.toFixed(2)} · Pitch ${(bodyPitch * 0.55).toFixed(2)}`,
+    };
+  }
+
+  if (diagId === 'turnaround_lean') {
+    const isFront = f >= 23;
+    const targetAng: HeadAngle = isFront ? pickAng('fr') : pickAng('q3');
+    const yaw = isFront
+      ? keySpline(f, [
+          { f: 23, v: -0.75 },
+          { f: 34, v: 0.45 },
+          { f: 47, v: 0 },
+        ])
+      : keySpline(f, [
+          { f: 0, v: 0 },
+          { f: 11, v: 0.65 },
+          { f: 22, v: 1 },
+        ]);
+    const bodyPitch = keySpline(f, [
+      { f: 0, v: 0 },
+      { f: 14, v: 0.72 },
+      { f: 26, v: 0.25 },
+      { f: 38, v: -0.48 },
+      { f: 47, v: 0 },
+    ]);
+    const blink = f >= 21 && f <= 25;
+    const eyeR = blink ? eye('Closed') : cleanBase.eyeR;
+    const eyeL = blink ? eye('Closed') : cleanBase.eyeL;
+    return {
+      expr: {
+        ...cleanBase,
+        ang: targetAng,
+        yaw,
+        bodyTurn: yaw * 0.85,
+        bodyPitch,
+        pitch: bodyPitch * 0.45,
+        eyeR,
+        eyeL,
+        legsMode: isFront ? 'front' : 'side',
+        armR: rArm('rest', targetAng),
+        armL: lArm(isFront ? 'rest' : 'palm', targetAng),
+      },
+      phaseLabel:
+        f < 21
+          ? '3/4 inclinando adelante'
+          : f <= 25
+            ? 'Cruce 3/4 → Frontal (parpadeo)'
+            : f < 40
+              ? 'Frontal echando torso atrás'
+              : 'Regreso a neutro',
+      phaseTip: `${HEAD_ANGLE_LABELS[targetAng]} · Incl. ${bodyPitch >= 0 ? '+' : ''}${bodyPitch.toFixed(2)}`,
+    };
+  }
+
+  if (diagId === 'roll_3axis_stress') {
+    const q3 = pickAng('q3');
+    const fr = pickAng('fr');
+    const isFront = f >= 36;
+    const targetAng = isFront ? fr : q3;
+    const lf = f % 36;
+    const yaw = keySpline(lf, [
+      { f: 0, v: 0 },
+      { f: 9, v: 0.9 },
+      { f: 18, v: -0.9 },
+      { f: 27, v: 0.5 },
+      { f: 35, v: 0 },
+    ]);
+    const pitch = keySpline(lf, [
+      { f: 0, v: 0 },
+      { f: 12, v: 0.7 },
+      { f: 24, v: -0.6 },
+      { f: 35, v: 0 },
+    ]);
+    const bodyTurn = keySpline(lf, [
+      { f: 0, v: 0 },
+      { f: 10, v: 0.65 },
+      { f: 22, v: -0.65 },
+      { f: 35, v: 0 },
+    ]);
+    const bodyPitch = keySpline(lf, [
+      { f: 0, v: 0 },
+      { f: 14, v: 0.55 },
+      { f: 26, v: -0.45 },
+      { f: 35, v: 0 },
+    ]);
+    const headRoll = keySpline(lf, [
+      { f: 0, v: -0.85 },
+      { f: 18, v: 0.85 },
+      { f: 35, v: -0.85 },
+    ]);
+    const bodyRoll = keySpline(lf, [
+      { f: 0, v: 0.6 },
+      { f: 18, v: -0.6 },
+      { f: 35, v: 0.6 },
+    ]);
+    const blink = f === 35 || f === 36;
+    return {
+      expr: {
+        ...cleanBase,
+        ang: targetAng,
+        yaw,
+        pitch,
+        headRoll,
+        bodyTurn,
+        bodyPitch,
+        bodyRoll,
+        eyeR: blink ? eye('Closed') : cleanBase.eyeR,
+        eyeL: blink ? eye('Closed') : cleanBase.eyeL,
+        legsMode: isFront ? 'front' : 'side',
+        armR: rArm('rest', targetAng),
+        armL: lArm('rest', targetAng),
+      },
+      phaseLabel: isFront
+        ? 'Frontal · 3 ejes (giro + incl. + ladeo)'
+        : '3/4 · 3 ejes (giro + incl. + ladeo)',
+      phaseTip: `Ladeo C:${headRoll.toFixed(2)} T:${bodyRoll.toFixed(2)} · Giro:${yaw.toFixed(2)} · Piernas fijas`,
+    };
+  }
+
+  if (diagId === 'roll_nod_demo') {
+    const q3 = pickAng('q3');
+    const fr = pickAng('fr');
+    const isFront = f >= 24;
+    const targetAng = isFront ? fr : q3;
+    const lf = f % 24;
+    const headRoll = isFront
+      ? keySpline(lf, [
+          { f: 0, v: 0 },
+          { f: 6, v: 0.78 },
+          { f: 14, v: 0.72 },
+          { f: 23, v: 0 },
+        ])
+      : keySpline(lf, [
+          { f: 0, v: -0.22 },
+          { f: 6, v: 0.45 },
+          { f: 12, v: -0.15 },
+          { f: 18, v: 0.32 },
+          { f: 23, v: 0 },
+        ]);
+    const bodyRoll = isFront
+      ? headRoll * 0.38
+      : keySpline(lf, [
+          { f: 0, v: -0.08 },
+          { f: 6, v: 0.2 },
+          { f: 12, v: -0.06 },
+          { f: 18, v: 0.14 },
+          { f: 23, v: 0 },
+        ]);
+    const pitch = isFront
+      ? -0.06 * Math.abs(headRoll)
+      : keySpline(lf, [
+          { f: 0, v: -0.12 },
+          { f: 6, v: 0.32 },
+          { f: 12, v: -0.08 },
+          { f: 18, v: 0.22 },
+          { f: 23, v: 0 },
+        ]);
+    return {
+      expr: {
+        ...cleanBase,
+        ang: targetAng,
+        headRoll,
+        bodyRoll,
+        pitch,
+        legsMode: isFront ? 'front' : 'side',
+        armR: rArm('rest', targetAng),
+        armL: lArm('rest', targetAng),
+      },
+      phaseLabel: isFront ? 'Frontal · Ladeo de duda (?)' : '3/4 · Asentir con ladeo (sí)',
+      phaseTip: `Ladeo C:${headRoll.toFixed(2)} T:${bodyRoll.toFixed(2)} · Pitch:${pitch.toFixed(2)}`,
+    };
+  }
 
   if (diagId === 'inverted34') {
     let ang: HeadAngle = 'q3';
@@ -347,7 +618,13 @@ export function AnimationSimView({
   }, [tab, draft, supportedPresets, selectedPresetId]);
 
   const totalFrames = useMemo(() => {
-    if (tab === 'library' && activeDiag) return 48;
+    if (tab === 'library' && activeDiag) {
+      return activeDiag === 'torso_pitch_arc' ||
+        activeDiag === 'dual_axis_full' ||
+        activeDiag === 'roll_3axis_stress'
+        ? 72
+        : 48;
+    }
     if (!activePreset) return 24;
     const reps = activePreset.defaultRepeats ?? 1;
     return Math.max(1, getAnimatedGestureCycleFrames(activePreset) * reps);
@@ -399,7 +676,10 @@ export function AnimationSimView({
       flipX: previewFlipX,
       yaw: 0,
       pitch: 0,
+      headRoll: 0,
       bodyTurn: 0,
+      bodyPitch: 0,
+      bodyRoll: 0,
       headDy: 0,
       bodyDy: 0,
       gx: 0,
@@ -829,6 +1109,86 @@ export function AnimationSimView({
                           Mantener lunar en mejilla izquierda
                         </label>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveDiag('torso_pitch_arc');
+                          setView('full');
+                          setFrameFloat(0);
+                          setPlaying(true);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                          activeDiag === 'torso_pitch_arc'
+                            ? 'border-blue-500 bg-blue-600/15 text-white'
+                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        Arco de inclinación corporal y cuello
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveDiag('dual_axis_full');
+                          setView('full');
+                          setFrameFloat(0);
+                          setPlaying(true);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                          activeDiag === 'dual_axis_full'
+                            ? 'border-blue-500 bg-blue-600/15 text-white'
+                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        Estrés doble eje (giro + inclinación)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveDiag('turnaround_lean');
+                          setView('full');
+                          setFrameFloat(0);
+                          setPlaying(true);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                          activeDiag === 'turnaround_lean'
+                            ? 'border-blue-500 bg-blue-600/15 text-white'
+                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        Giro 3/4 ↔ Frontal con inclinación
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveDiag('roll_nod_demo');
+                          setView('full');
+                          setFrameFloat(0);
+                          setPlaying(true);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                          activeDiag === 'roll_nod_demo'
+                            ? 'border-cyan-500 bg-cyan-600/15 text-white'
+                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        Ladeo de duda (Frontal) y asentir (3/4)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveDiag('roll_3axis_stress');
+                          setView('full');
+                          setFrameFloat(0);
+                          setPlaying(true);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                          activeDiag === 'roll_3axis_stress'
+                            ? 'border-cyan-500 bg-cyan-600/15 text-white'
+                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        Estrés 3 ejes (giro + incl. + ladeo)
+                      </button>
                     </div>
                   )}
                 </div>

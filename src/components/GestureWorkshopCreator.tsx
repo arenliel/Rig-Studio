@@ -50,7 +50,12 @@ interface GestureWorkshopCreatorProps {
 
 const AI_QUICK_IDEAS = [
   'Risa nerviosa corta',
-  'Suspiro de alivio',
+  'Ladeo de duda curioso',
+  'Asentir expresivo en 3/4',
+  'Balanceo lateral alegre',
+  'Reverencia rápida de saludo',
+  'Suspiro echando hombros adelante',
+  'Sobresalto echándose atrás',
   'Saludo rápido con la mano',
   'Doble vistazo sorprendido',
   'Muletilla pensando',
@@ -650,6 +655,62 @@ export function GestureWorkshopCreator({
                           value={kf.headPitchDelta ?? 0}
                           onChange={(e) =>
                             updateKeyframe(idx, { headPitchDelta: Number(e.target.value) })
+                          }
+                          className="studio-slider"
+                        />
+                      </label>
+                      <label className="text-[10px] text-slate-400">
+                        Δ Giro Cuerpo {(kf.bodyTurnDelta ?? 0).toFixed(2)}
+                        <input
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={kf.bodyTurnDelta ?? 0}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { bodyTurnDelta: Number(e.target.value) })
+                          }
+                          className="studio-slider"
+                        />
+                      </label>
+                      <label className="text-[10px] text-slate-400">
+                        Δ Incl. Cuerpo {(kf.bodyPitchDelta ?? 0).toFixed(2)}
+                        <input
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={kf.bodyPitchDelta ?? 0}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { bodyPitchDelta: Number(e.target.value) })
+                          }
+                          className="studio-slider"
+                        />
+                      </label>
+                      <label className="text-[10px] text-cyan-300/90">
+                        Δ Ladeo Cabeza {(kf.headRollDelta ?? 0).toFixed(2)}
+                        <input
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={kf.headRollDelta ?? 0}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { headRollDelta: Number(e.target.value) })
+                          }
+                          className="studio-slider"
+                        />
+                      </label>
+                      <label className="text-[10px] text-cyan-300/90">
+                        Δ Ladeo Torso {(kf.bodyRollDelta ?? 0).toFixed(2)}
+                        <input
+                          type="range"
+                          min={-1}
+                          max={1}
+                          step={0.05}
+                          value={kf.bodyRollDelta ?? 0}
+                          onChange={(e) =>
+                            updateKeyframe(idx, { bodyRollDelta: Number(e.target.value) })
                           }
                           className="studio-slider"
                         />
