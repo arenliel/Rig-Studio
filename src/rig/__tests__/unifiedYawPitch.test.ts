@@ -1,0 +1,460 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createNeutralPoseProfile, getBodyPitchKeys, getBodyPoseKeys, getHeadAxisKeys } from '../defaultProfiles';
+import { evaluateBodyPitchNeckRotation, evaluateBodyYawNeckAdjust } from '../studioEditHelpers';
+import {
+  applyGroupDeltaToProfile,
+  buildUnifiedAxisPreviewPatch,
+  computeGroupSummary,
+  evaluateTurntableTickPatch,
+  getVisibleControlsForAxis,
+  mirrorStudioGroupInProfile,
+  resolveContextualTurntablePlan,
+  resolveLiveTurntableExtreme,
+  resolveStudioGroups,
+  snapValueToKeyExtreme,
+  updateBodyPitchCervicalAdjustInProfile,
+  updateBodyPitchForearmOverlapInProfile,
+  updateBodyYawNeckAdjustInProfile,
+} from '../studioGroups';
+import type { RigCapabilities } from '../../types/rig';
+
+function makeTestCapabilities(): RigCapabilities {
+  return {
+    availableHeadSlots: [
+      'headBase',
+      'backHair',
+      'frontHair',
+      'middleLock',
+      'sideHairRight',
+      'sideHairLeft',
+      'farEar',
+      'nearEar',
+      'faceGroup',
+      'farEye',
+      'nearEye',
+      'farBrow',
+      'nearBrow',
+      'nose',
+      'mole',
+      'faceHair',
+      'blush',
+      'foreheadShadow',
+      'sweatDrop',
+      'angerVein',
+      'neck',
+      'neckShadow',
+    ],
+    availableBodySlots: [
+      'torso',
+      'torsoShadow',
+      'armRight',
+      'armLeft',
+      'legs',
+      'neckBody',
+      'shirtBack',
+      'cloak',
+    ],
+    hasFront: true,
+    hasQ3: true,
+    hasProfile: false,
+    hasBack34: false,
+    hasBack0: false,
+    hasSplitArmsRight: false,
+    hasSplitArmsLeft: false,
+    handsRight: [],
+    handsLeft: [],
+    reactions: [],
+    hasSideHair: true,
+    hasCloak: true,
+    hasNose: true,
+    hasEars: true,
+    hasBrows: true,
+    hasLegsSide: false,
+    eyeStates: ['Open'],
+    closedEyeStates: [],
+    browStates: ['Neutral'],
+    mouthLetters: ['A'],
+    mouthCharts: ['Neutral'],
+    restingMouths: ['Neutral'],
+    armPosesRight: [],
+    armPosesLeft: [],
+    customSlots: [],
+  };
+}
+
+test('resolveStudioGroups exposes the 7 canonical anatomical groups with parallax classification', () => {
+  const groups = resolveStudioGroups(makeTestCapabilities(), 'q3');
+  assert.deepEqual(
+    groups.map((g) => g.id),
+    ['headBase', 'hair', 'face', 'shadows', 'neck', 'body', 'arms']
+  );
+  const hair = groups.find((g) => g.id === 'hair')!;
+  assert.ok(hair.hasParallax);
+  assert.ok(hair.frontSlots.includes('frontHair'));
+  assert.ok(hair.midSlots.includes('middleLock'));
+  assert.ok(hair.backSlots.includes('backHair'));
+
+  const neck = groups.find((g) => g.id === 'neck')!;
+  assert.deepEqual(neck.slots, ['neck', 'neckBody', 'shirtBack']);
+  assert.equal(neck.hasParallax, true);
+
+  const body = groups.find((g) => g.id === 'body')!;
+  assert.equal(body.slots.includes('neckBody'), false);
+  assert.equal(body.slots.includes('shirtBack'), false);
+  assert.equal(body.slots.includes('legs'), true);
+});
+
+test('getVisibleControlsForAxis hides vertical sliders on Yaw -1/+1 and hides horizontal sliders on Pitch -1/+1', () => {
+  const yawPlus = getVisibleControlsForAxis('yaw', 'plus1');
+  assert.equal(yawPlus.showHorizontal, true);
+  assert.equal(yawPlus.showVertical, false);
+  assert.equal(yawPlus.showParallaxX, true);
+  assert.equal(yawPlus.showParallaxY, false);
+  assert.equal(yawPlus.showArmForeshorten, true);
+
+  const pitchMinus = getVisibleControlsForAxis('pitch', 'minus1');
+  assert.equal(pitchMinus.showHorizontal, false);
+  assert.equal(pitchMinus.showVertical, true);
+  assert.equal(pitchMinus.showParallaxX, false);
+  assert.equal(pitchMinus.showParallaxY, true);
+  assert.equal(pitchMinus.showArmForeshorten, false);
+  assert.equal(pitchMinus.showArmFollowRot, true);
+});
+
+test('applyGroupDeltaToProfile updates only visible axis without wiping perpendicular data and adjusts Front-Back parallax cleanly', () => {
+  const caps = makeTestCapabilities();
+  const groups = resolveStudioGroups(caps, 'q3');
+  const hairGroup = groups.find((g) => g.id === 'hair')!;
+
+  let profile = createNeutralPoseProfile('unified_test');
+  // Seed perpendicular Pitch values that must remain untouched when editing Yaw
+  profile.head3qPitch.plus1.frontHair = {
+    ...profile.head3qPitch.plus1.frontHair,
+    dy: 14,
+    scaleY: 0.91,
+    pivot9: 'top-center',
+  };
+  profile.head3qYaw.plus1.frontHair = {
+    ...profile.head3qYaw.plus1.frontHair,
+    dy: 5,
+    scaleY: 0.95,
+    pivot9: 'bottom-center',
+  };
+
+  profile = applyGroupDeltaToProfile(
+    profile,
+    hairGroup,
+    'q3',
+    'yaw',
+    'plus1',
+    { dispDelta: 10, scaleFactor: 0.9, parallaxDelta: 8 },
+    caps
+  );
+
+  const yawKeys = getHeadAxisKeys(profile, 'q3', 'yaw');
+  const pitchKeys = getHeadAxisKeys(profile, 'q3', 'pitch');
+
+  // Front moves forward (+10 + 4 = +14), Mid moves +10, Back moves (+10 - 4 = +6)
+  assert.equal(yawKeys.plus1.frontHair.dx, 14);
+  assert.equal(yawKeys.plus1.middleLock.dx, 10);
+  assert.equal(yawKeys.plus1.backHair.dx, 6);
+  // Perpendicular dy & scaleY & custom pivot9 remain preserved
+  assert.equal(yawKeys.plus1.frontHair.dy, 5);
+  assert.equal(yawKeys.plus1.frontHair.scaleY, 0.95);
+  assert.equal(yawKeys.plus1.frontHair.pivot9, 'bottom-center');
+  assert.equal(pitchKeys.plus1.frontHair.dy, 14);
+
+  const summary = computeGroupSummary(hairGroup, profile, 'q3', 'yaw', 'plus1', caps);
+  assert.equal(summary.parallaxPx, 8);
+});
+
+test('Dual Additive Neck Channel preserves head neck keyframes and mirrors both channels on Cuello', () => {
+  const caps = makeTestCapabilities();
+  const neckGroup = resolveStudioGroups(caps, 'q3').find((g) => g.id === 'neck')!;
+
+  let profile = createNeutralPoseProfile('neck_dual_test');
+  profile.head3qYaw.plus1.neck = {
+    ...profile.head3qYaw.plus1.neck,
+    dx: 7,
+    scaleX: 0.94,
+    editedManually: true,
+  };
+  profile = updateBodyYawNeckAdjustInProfile(profile, 'q3', 'plus1', {
+    dx: 4,
+    scaleX: 0.96,
+    rotation: 2,
+  });
+  profile = updateBodyPitchCervicalAdjustInProfile(profile, 'q3', 'plus1', {
+    dy: 11,
+    scaleY: 0.9,
+    rotation: 3,
+  });
+
+  // Head and Body channels remain completely independent
+  assert.equal(getHeadAxisKeys(profile, 'q3', 'yaw').plus1.neck.dx, 7);
+  assert.deepEqual(evaluateBodyYawNeckAdjust(getBodyPoseKeys(profile, 'q3'), 1), {
+    dx: 4,
+    scaleX: 0.96,
+    rotation: 2,
+  });
+  assert.equal(evaluateBodyPitchNeckRotation(getBodyPitchKeys(profile, 'q3'), 1), 3);
+
+  // Mirroring neck group in Yaw flips both Head neck & Body clavicle neck to -1 cleanly
+  profile = mirrorStudioGroupInProfile(profile, neckGroup, 'q3', 'yaw', 'plus1', caps);
+  assert.equal(getHeadAxisKeys(profile, 'q3', 'yaw').minus1.neck.dx, -7);
+  assert.deepEqual(evaluateBodyYawNeckAdjust(getBodyPoseKeys(profile, 'q3'), -1), {
+    dx: -4,
+    scaleX: 0.96,
+    rotation: -2,
+  });
+});
+
+test('buildUnifiedAxisPreviewPatch isolates head or body while keeping yaw & bodyTurn strictly independent', () => {
+  assert.deepEqual(buildUnifiedAxisPreviewPatch('yaw', 1, 'both', true), {
+    yaw: 1,
+    bodyTurn: 1,
+    pitch: 0,
+    bodyPitch: 0,
+  });
+  assert.deepEqual(buildUnifiedAxisPreviewPatch('yaw', -1, 'head', true), {
+    yaw: -1,
+    bodyTurn: 0,
+    pitch: 0,
+    bodyPitch: 0,
+  });
+  assert.deepEqual(buildUnifiedAxisPreviewPatch('pitch', 1, 'body', true), {
+    pitch: 0,
+    bodyPitch: 1,
+    yaw: 0,
+    bodyTurn: 0,
+  });
+});
+
+test('resolveContextualTurntablePlan and evaluateTurntableTickPatch adapt cleanly to studioAxis, previewScope, and inspectorMode', () => {
+  // Unified Groups · Yaw + Ambos tests full-rig horizontal turn (yaw + bodyTurn)
+  const yawBothPlan = resolveContextualTurntablePlan({
+    mode: 'active_axis',
+    studioAxis: 'yaw',
+    previewScope: 'both',
+    inspectorMode: 'groups',
+    editAxis: 'yaw',
+    riggedAxes: ['yaw', 'pitch', 'body', 'bodyPitch'],
+  });
+  assert.deepEqual(yawBothPlan.primaryAxes, ['yaw', 'body']);
+
+  // Unified Groups · Pitch + Ambos tests full-rig vertical pitch (pitch + bodyPitch)
+  const pitchBothPlan = resolveContextualTurntablePlan({
+    mode: 'active_axis',
+    studioAxis: 'pitch',
+    previewScope: 'both',
+    inspectorMode: 'groups',
+    editAxis: 'yaw',
+    riggedAxes: ['yaw', 'pitch', 'body', 'bodyPitch'],
+  });
+  assert.deepEqual(pitchBothPlan.primaryAxes, ['pitch', 'bodyPitch']);
+
+  // Scoped to Cabeza isolates yaw/pitch; scoped to Cuerpo isolates body/bodyPitch
+  assert.deepEqual(
+    resolveContextualTurntablePlan({
+      mode: 'active_axis',
+      studioAxis: 'pitch',
+      previewScope: 'head',
+      inspectorMode: 'groups',
+      editAxis: 'pitch',
+      riggedAxes: ['yaw', 'pitch', 'body', 'bodyPitch'],
+    }).primaryAxes,
+    ['pitch']
+  );
+  assert.deepEqual(
+    resolveContextualTurntablePlan({
+      mode: 'active_axis',
+      studioAxis: 'yaw',
+      previewScope: 'body',
+      inspectorMode: 'groups',
+      editAxis: 'yaw',
+      riggedAxes: ['yaw', 'pitch', 'body', 'bodyPitch'],
+    }).primaryAxes,
+    ['body']
+  );
+
+  // Piece mode probes only the selected piece axis
+  assert.deepEqual(
+    resolveContextualTurntablePlan({
+      mode: 'active_axis',
+      studioAxis: 'yaw',
+      previewScope: 'both',
+      inspectorMode: 'piece',
+      editAxis: 'body',
+      riggedAxes: ['yaw', 'pitch', 'body', 'bodyPitch'],
+    }).primaryAxes,
+    ['body']
+  );
+
+  // Tick evaluation resets orthogonal channels when isolateAxisPreview is enabled and animates both channels on Pitch+Ambos
+  const pitchTick = evaluateTurntableTickPatch({
+    mode: 'active_axis',
+    elapsedSec: 1.0,
+    studioAxis: 'pitch',
+    previewScope: 'both',
+    inspectorMode: 'groups',
+    editAxis: 'pitch',
+    riggedAxes: ['yaw', 'pitch', 'body', 'bodyPitch'],
+    prev: {
+      yaw: 0.7,
+      pitch: 0,
+      bodyTurn: -0.4,
+      bodyPitch: 0,
+      bodyPitchFollowHead: false,
+      headRoll: 0,
+      bodyRoll: 0,
+    },
+    isolateAxisPreview: true,
+  });
+  assert.equal(pitchTick.yaw, 0);
+  assert.equal(pitchTick.bodyTurn, 0);
+  assert.ok(Math.abs((pitchTick.pitch ?? 0) - 0.993) < 0.01);
+  assert.equal(pitchTick.bodyPitch, pitchTick.pitch);
+
+  // Orbit 3D scoped to Cabeza zeroes body channels instead of moving body
+  const headOrbitTick = evaluateTurntableTickPatch({
+    mode: 'orbit_3d',
+    elapsedSec: 1.0,
+    studioAxis: 'yaw',
+    previewScope: 'head',
+    inspectorMode: 'groups',
+    editAxis: 'yaw',
+    riggedAxes: ['yaw', 'pitch', 'body', 'bodyPitch'],
+    prev: {
+      yaw: 0,
+      pitch: 0,
+      bodyTurn: 0.5,
+      bodyPitch: 0.4,
+      bodyPitchFollowHead: false,
+      headRoll: 0,
+      bodyRoll: 0,
+    },
+  });
+  assert.ok(Math.abs(headOrbitTick.yaw ?? 0) > 0.5);
+  assert.equal(headOrbitTick.bodyTurn, 0);
+  assert.equal(headOrbitTick.bodyPitch, 0);
+});
+
+test('body group deltas exclude legs so Piernas stay independent on Yaw and Pitch', () => {
+  const caps = makeTestCapabilities();
+  const bodyGroup = resolveStudioGroups(caps, 'fr').find((g) => g.id === 'body')!;
+  let profile = createNeutralPoseProfile('legs_isolated_test');
+
+  profile = applyGroupDeltaToProfile(
+    profile,
+    bodyGroup,
+    'fr',
+    'yaw',
+    'plus1',
+    { dispDelta: 12, scaleFactor: 0.9 },
+    caps
+  );
+
+  const bodyYaw = getBodyPoseKeys(profile, 'fr').plus1;
+  assert.equal(bodyYaw.torso.dx, 12);
+  assert.equal(bodyYaw.legs.dx, 0);
+  assert.equal(bodyYaw.legs.scaleX, 1);
+
+  profile = applyGroupDeltaToProfile(
+    profile,
+    bodyGroup,
+    'fr',
+    'pitch',
+    'plus1',
+    { dispDelta: 8, scaleFactor: 0.92 },
+    caps
+  );
+  const bodyPitch = getBodyPitchKeys(profile, 'fr').plus1;
+  assert.equal(bodyPitch.torso.dy, 8);
+  assert.equal(bodyPitch.legs.dy, 0);
+  assert.equal(bodyPitch.legs.scaleY, 1);
+});
+
+test('armForeshortenDelta scales Right and Left symmetrically on Yaw and is ignored on Pitch', () => {
+  const caps = makeTestCapabilities();
+  const armsGroup = resolveStudioGroups(caps, 'fr').find((g) => g.id === 'arms')!;
+  let profile = createNeutralPoseProfile('arm_foreshorten_test');
+
+  profile = applyGroupDeltaToProfile(
+    profile,
+    armsGroup,
+    'fr',
+    'yaw',
+    'plus1',
+    { armForeshortenDelta: 0.2 },
+    caps
+  );
+  const yawArms = getBodyPoseKeys(profile, 'fr').plus1;
+  assert.ok(Math.abs(yawArms.armRight.scaleX - 1.1) < 1e-4);
+  assert.ok(Math.abs(yawArms.armLeft.scaleX - 0.9) < 1e-4);
+
+  const summary = computeGroupSummary(armsGroup, profile, 'fr', 'yaw', 'plus1', caps);
+  assert.ok(Math.abs(summary.armForeshorten - 0.2) < 1e-4);
+
+  // Pitch must ignore armForeshortenDelta
+  profile = applyGroupDeltaToProfile(
+    profile,
+    armsGroup,
+    'fr',
+    'pitch',
+    'plus1',
+    { armForeshortenDelta: 0.3 },
+    caps
+  );
+  const pitchArms = getBodyPitchKeys(profile, 'fr').plus1;
+  assert.equal(pitchArms.armRight.scaleX, 1);
+  assert.equal(pitchArms.armLeft.scaleX, 1);
+});
+
+test('updateBodyPitchForearmOverlapInProfile persists clamped overlap values per side and extreme', () => {
+  let profile = createNeutralPoseProfile('forearm_overlap_test');
+  profile = updateBodyPitchForearmOverlapInProfile(profile, 'fr', 'plus1', 'both', -14);
+  profile = updateBodyPitchForearmOverlapInProfile(profile, 'fr', 'minus1', 'right', -99);
+
+  const bp = getBodyPitchKeys(profile, 'fr');
+  assert.equal(bp.forearmPitchOverlap?.plus1?.right, -14);
+  assert.equal(bp.forearmPitchOverlap?.plus1?.left, -14);
+  assert.equal(bp.forearmPitchOverlap?.minus1?.right, -45);
+});
+
+test('snapValueToKeyExtreme and resolveLiveTurntableExtreme highlight and snap turntable toggles accurately', () => {
+  assert.equal(snapValueToKeyExtreme(-0.8), 'minus1');
+  assert.equal(snapValueToKeyExtreme(0.1), 'zero');
+  assert.equal(snapValueToKeyExtreme(0.5), 'plus1');
+
+  assert.deepEqual(
+    resolveLiveTurntableExtreme({
+      mode: 'active_axis',
+      studioAxis: 'yaw',
+      previewScope: 'both',
+      expr: { yaw: -0.7, pitch: 0.9, bodyTurn: -0.6, bodyPitch: 0 },
+    }),
+    { extreme: 'minus1', targetAxis: 'yaw' }
+  );
+
+  assert.deepEqual(
+    resolveLiveTurntableExtreme({
+      mode: 'pitch_sweep',
+      studioAxis: 'yaw',
+      previewScope: 'body',
+      expr: { yaw: -0.9, pitch: 0.1, bodyTurn: 0, bodyPitch: 0.85 },
+    }),
+    { extreme: 'plus1', targetAxis: 'pitch' }
+  );
+
+  assert.deepEqual(
+    resolveLiveTurntableExtreme({
+      mode: 'full_rig',
+      studioAxis: 'yaw',
+      previewScope: 'both',
+      expr: { yaw: 0.15, pitch: -0.82, bodyTurn: 0.1, bodyPitch: -0.75 },
+    }),
+    { extreme: 'minus1', targetAxis: 'pitch' }
+  );
+});
+

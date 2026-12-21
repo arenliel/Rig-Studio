@@ -75,6 +75,7 @@ function buildCompositionOpts(
     backgroundScale: bg.imageScale,
     backgroundOffsetX: bg.imageOffsetX,
     backgroundOffsetY: bg.imageOffsetY,
+    backgroundParallax: bg.parallaxStrength ?? 0,
     opaqueFallbackColor,
     showSafeGuides: false,
   };

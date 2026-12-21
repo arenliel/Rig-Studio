@@ -43,6 +43,7 @@ input[type="range"].studio-slider {
   border: 1px solid rgba(148, 163, 184, 0.18);
   outline: none;
   cursor: pointer;
+  touch-action: pan-y;
 }
 
 input[type="range"].studio-slider::-webkit-slider-thumb {
@@ -124,6 +125,13 @@ input[type="range"].studio-slider::-moz-range-thumb {
 @media (pointer: coarse) {
   input[type="range"].studio-slider {
     height: 8px;
+    touch-action: pan-y;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  input[type="range"].studio-slider:not(.flex-1) {
+    width: calc(100% - 28px);
+    margin-right: 28px;
   }
 
   input[type="range"].studio-slider::-webkit-slider-thumb {

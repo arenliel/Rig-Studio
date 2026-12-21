@@ -16,7 +16,7 @@ import {
   DEFAULT_GESTURES,
   evaluateSceneFrame,
 } from '../sceneDirector';
-import { buildAiContextPackage } from '../sceneSchema';
+import { buildAiContextPackage, normalizeDirectionForRig } from '../sceneSchema';
 import {
   buildRigBundleFromRaw,
   createFlexibleRigDefinition,
@@ -519,4 +519,453 @@ test('Task 9: buildAnimatedGestureKeyframeFromExpression captures eyes, brows, m
   assert.ok(cap.suggestedChannels.includes('arms'));
 });
 
+test('caminar_ciclo provides a symmetric 8-pose loopable upper-body walk cycle compatible with lip-sync', () => {
+  const walk = DEFAULT_ANIMATED_GESTURES.find((g) => g.id === 'caminar_ciclo');
+  assert.ok(walk, 'caminar_ciclo preset must exist');
+  assert.equal(walk.category, 'Ciclo');
+  assert.equal(walk.loopable, true);
+  assert.equal(walk.mouthMode, 'none');
+  assert.deepEqual(walk.channels, ['headBody']);
+  assert.equal(walk.keyframes.length, 8);
+
+  // Symmetric Left/Right contact, down, passing, and high poses
+  const downL = walk.keyframes[1];
+  const upL = walk.keyframes[3];
+  const downR = walk.keyframes[5];
+  const upR = walk.keyframes[7];
+  assert.equal(downL.bodyDy, downR.bodyDy);
+  assert.equal(upL.bodyDy, upR.bodyDy);
+  assert.ok((downL.bodyDy ?? 0) > 0 && (upL.bodyDy ?? 0) < 0);
+  assert.equal(walk.keyframes[0].bodyTurnDelta, -(walk.keyframes[4].bodyTurnDelta ?? 0));
+  assert.equal(downL.bodyRollDelta, -(downR.bodyRollDelta ?? 0));
+
+  // Total 2-step cycle duration is 28 frames (~1.17s at 24fps)
+  const totalSec = getAnimatedGestureDurationSec(walk, 1);
+  assert.ok(totalSec > 1.0 && totalSec < 1.35);
+
+  // Supported even on minimal rigs without separate pupils
+  const minimalBundle = makeRigBundle({ separatePupils: false, hasArmLadder45: false });
+  assert.equal(isAnimatedGestureSupportedByRig(walk, minimalBundle.capabilities), true);
+  const ctx = buildAiContextPackage(
+    createDefaultSceneProject(),
+    minimalBundle,
+    DEFAULT_GESTURES,
+    true,
+    DEFAULT_ANIMATED_GESTURES
+  );
+  assert.ok(ctx.animatedGesturesCatalog.some((g) => g.id === 'caminar_ciclo'));
+
+  // AI JSON schema allows animated_gesture accents with caminar_ciclo presetId
+  const accentsProp = (
+    ctx.outputJsonSchema.properties as Record<
+      string,
+      { items?: { properties?: Record<string, { enum?: string[] }> } }
+    >
+  ).accents;
+  assert.ok(accentsProp?.items?.properties?.kind?.enum?.includes('animated_gesture'));
+  assert.ok(accentsProp?.items?.properties?.gesturePresetId?.enum?.includes('caminar_ciclo'));
+
+  // normalizeDirectionForRig preserves valid animated_gesture accents and drops empty ones
+  const normalized = normalizeDirectionForRig(
+    {
+      schemaVersion: '1.0',
+      summary: 'Caminata',
+      viewBeats: [],
+      gestureBeats: [],
+      accents: [
+        {
+          id: 'ac_walk',
+          timeSec: 0.2,
+          kind: 'animated_gesture',
+          gesturePresetId: 'caminar_ciclo',
+          repeatCount: 8,
+          durationSec: 3.5,
+        },
+        {
+          id: 'ac_broken',
+          timeSec: 1.0,
+          kind: 'animated_gesture',
+          durationSec: 1.0,
+        },
+      ],
+      suggestions: [],
+    },
+    minimalBundle,
+    DEFAULT_GESTURES,
+    5
+  );
+  assert.equal(normalized.accents.length, 1);
+  assert.equal(normalized.accents[0].gesturePresetId, 'caminar_ciclo');
+  assert.equal(normalized.accents[0].repeatCount, 6);
+
+  // Runtime evaluation yields opposing shoulder sway and vertical bob across steps
+  const downLeft = evaluateAnimatedGestureFrame({
+    preset: walk,
+    elapsedSec: 5 / 24,
+    baseExpr: DEFAULT_EXPRESSION,
+    capabilities: minimalBundle.capabilities,
+    animationStyle: 'limitada',
+    isSpeaking: false,
+  });
+  const upLeft = evaluateAnimatedGestureFrame({
+    preset: walk,
+    elapsedSec: 12 / 24,
+    baseExpr: DEFAULT_EXPRESSION,
+    capabilities: minimalBundle.capabilities,
+    animationStyle: 'limitada',
+    isSpeaking: false,
+  });
+  const downRight = evaluateAnimatedGestureFrame({
+    preset: walk,
+    elapsedSec: 19 / 24,
+    baseExpr: DEFAULT_EXPRESSION,
+    capabilities: minimalBundle.capabilities,
+    animationStyle: 'limitada',
+    isSpeaking: false,
+  });
+  assert.ok(downLeft.deltas.bodyDy > 0, 'Down pose should lower torso');
+  assert.ok(upLeft.deltas.bodyDy < 0, 'High pose should lift torso');
+  assert.ok(downLeft.deltas.bodyTurn * downRight.deltas.bodyTurn < 0, 'Shoulders counter-rotate per step');
+  assert.ok(downLeft.deltas.bodyRoll * downRight.deltas.bodyRoll < 0, 'Shoulders tilt oppositely per step');
+});
+
+test('vlog stage blocking transitions interpolate corner peeks and layer caminar_ciclo when walking', () => {
+  const bundle = makeRigBundle({ separatePupils: false, hasArmLadder45: false });
+  const scene = createDefaultSceneProject();
+  scene.durationSec = 4;
+  scene.enableAutoBlink = false;
+  scene.viewBeats = [
+    {
+      id: 'vb_walk',
+      startSec: 0,
+      endSec: 4,
+      ang: 'q3',
+      flipX: false,
+      framing: 'bust',
+      transition: 'cut',
+      transitionFrames: 4,
+      stageFrom: 'corner_bl',
+      stageTo: 'center',
+      stageMoveStyle: 'walk',
+      stageMoveDurationSec: 2,
+    },
+  ];
+  scene.gestureBeats = [
+    {
+      id: 'gb1',
+      startSec: 0,
+      endSec: 4,
+      gestureId: DEFAULT_GESTURES[0].id,
+      entryDynamic: 'smooth',
+    },
+  ];
+  scene.accents = [];
+
+  const start = evaluateSceneFrame(scene, 0.0, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  const mid = evaluateSceneFrame(scene, 0.5, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  const settled = evaluateSceneFrame(scene, 2.5, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+
+  // Corner bottom-left starts left/down (normalized viewport fractions) and scaled smaller than center
+  assert.ok((start.expr.stageOffsetX ?? 0) < -0.25, `expected corner_bl X < -0.25, got ${start.expr.stageOffsetX}`);
+  assert.ok((start.expr.stageOffsetY ?? 0) > 0.15, `expected corner_bl Y > 0.15, got ${start.expr.stageOffsetY}`);
+  assert.ok((start.expr.stageScale ?? 1) < 0.95, `expected corner_bl scale < 0.95, got ${start.expr.stageScale}`);
+
+  // Mid-walk interpolates toward center AND layers upper-body walk motion
+  assert.ok((mid.expr.stageOffsetX ?? 0) > (start.expr.stageOffsetX ?? 0));
+  assert.ok((mid.expr.stageOffsetY ?? 0) < (start.expr.stageOffsetY ?? 0));
+  assert.ok(
+    Math.abs(mid.expr.bodyDy ?? 0) > 0 ||
+      Math.abs(mid.expr.bodyTurn ?? 0) > 0 ||
+      Math.abs(mid.expr.bodyRoll ?? 0) > 0,
+    'Walking stage move should layer caminar_ciclo torso motion'
+  );
+
+  // Settled at center after stageMoveDurationSec
+  assert.ok(Math.abs(settled.expr.stageOffsetX ?? 0) < 0.01);
+  assert.ok(Math.abs(settled.expr.stageOffsetY ?? 0) < 0.01);
+  assert.ok(Math.abs((settled.expr.stageScale ?? 1) - 1) < 0.01);
+});
+
+test('vlog accents evaluate cam_shake, cam_shake_heavy, jump_pop, and cam_zoom_pop cleanly', () => {
+  const bundle = makeRigBundle({ separatePupils: false, hasArmLadder45: false });
+  const baseScene = createDefaultSceneProject();
+  baseScene.durationSec = 4;
+  baseScene.enableAutoBlink = false;
+  baseScene.viewBeats = [
+    {
+      id: 'vb1',
+      startSec: 0,
+      endSec: 4,
+      ang: 'q3',
+      flipX: false,
+      framing: 'bust',
+      transition: 'cut',
+      transitionFrames: 4,
+    },
+  ];
+  baseScene.gestureBeats = [
+    {
+      id: 'gb1',
+      startSec: 0,
+      endSec: 4,
+      gestureId: DEFAULT_GESTURES[0].id,
+      entryDynamic: 'smooth',
+    },
+  ];
+
+  // Heavy shake produces impactFlash near start and shakes camera
+  const heavyScene = {
+    ...baseScene,
+    accents: [{ id: 'a1', timeSec: 1.0, kind: 'cam_shake_heavy' as const, durationSec: 0.55 }],
+  };
+  const heavyHit = evaluateSceneFrame(heavyScene, 1.02, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  assert.ok((heavyHit.expr.impactFlash ?? 0) > 0, 'cam_shake_heavy should trigger brief impactFlash');
+  assert.ok(Math.abs(heavyHit.expr.camShakeX ?? 0) > 0 || Math.abs(heavyHit.expr.camShakeY ?? 0) > 0 || Math.abs(heavyHit.expr.camRollDeg ?? 0) > 0);
+
+  // Light shake shakes without white flash
+  const lightScene = {
+    ...baseScene,
+    accents: [{ id: 'a2', timeSec: 1.0, kind: 'cam_shake' as const, durationSec: 0.36 }],
+  };
+  const lightHit = evaluateSceneFrame(lightScene, 1.05, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  assert.equal(lightHit.expr.impactFlash ?? 0, 0);
+  assert.ok(Math.abs(lightHit.expr.camShakeX ?? 0) > 0 || Math.abs(lightHit.expr.camShakeY ?? 0) > 0);
+
+  // Jump pop raises character (negative stageOffsetY) at mid-arc
+  const jumpScene = {
+    ...baseScene,
+    accents: [{ id: 'a3', timeSec: 1.0, kind: 'jump_pop' as const, durationSec: 0.62 }],
+  };
+  const jumpApex = evaluateSceneFrame(jumpScene, 1.31, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  assert.ok((jumpApex.expr.stageOffsetY ?? 0) < -0.15, `expected normalized stageOffsetY < -0.15 at jump apex, got ${jumpApex.expr.stageOffsetY}`);
+
+  // Camera zoom pop punches zoom in briefly
+  const zoomScene = {
+    ...baseScene,
+    accents: [{ id: 'a4', timeSec: 1.0, kind: 'cam_zoom_pop' as const, durationSec: 0.38 }],
+  };
+  const zoomHit = evaluateSceneFrame(zoomScene, 1.08, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  assert.ok((zoomHit.expr.camZoom ?? 1) > 1.05, `expected camZoom > 1.05 during cam_zoom_pop, got ${zoomHit.expr.camZoom}`);
+});
+
+test('AI schema exposes and normalizes vlog stage blocking and dynamic camera/jump accents', () => {
+  const bundle = makeRigBundle({ separatePupils: false, hasArmLadder45: false });
+  const ctx = buildAiContextPackage(
+    createDefaultSceneProject(),
+    bundle,
+    DEFAULT_GESTURES,
+    true,
+    DEFAULT_ANIMATED_GESTURES
+  );
+  const props = ctx.outputJsonSchema.properties as Record<
+    string,
+    { items?: { properties?: Record<string, { enum?: string[] }> } }
+  >;
+  assert.ok(props.viewBeats?.items?.properties?.stageFrom?.enum?.includes('corner_bl'));
+  assert.ok(props.viewBeats?.items?.properties?.stageTo?.enum?.includes('close_center'));
+  assert.ok(props.viewBeats?.items?.properties?.stageMoveStyle?.enum?.includes('walk'));
+  assert.ok(props.accents?.items?.properties?.kind?.enum?.includes('cam_shake_heavy'));
+  assert.ok(props.accents?.items?.properties?.kind?.enum?.includes('jump_pop'));
+
+  const normalized = normalizeDirectionForRig(
+    {
+      schemaVersion: '1.0',
+      summary: 'Intro vlog',
+      viewBeats: [
+        {
+          id: 'vb_vlog',
+          startSec: 0,
+          endSec: 4,
+          ang: 'q3',
+          flipX: false,
+          framing: 'bust',
+          transition: 'cut',
+          transitionFrames: 4,
+          stageFrom: 'offscreen_l',
+          stageTo: 'center',
+          stageMoveStyle: 'hop',
+          stageMoveDurationSec: 99,
+        },
+        {
+          id: 'vb_bad',
+          startSec: 4,
+          endSec: 6,
+          ang: 'q3',
+          flipX: false,
+          framing: 'bust',
+          transition: 'cut',
+          transitionFrames: 4,
+          stageFrom: 'invalid_spot' as never,
+          stageMoveStyle: 'teleport' as never,
+          stageMoveDurationSec: 0.01,
+        },
+      ],
+      gestureBeats: [],
+      accents: [
+        { id: 'ac_hit', timeSec: 1.0, kind: 'cam_shake_heavy', durationSec: 1.5 },
+        { id: 'ac_jump', timeSec: 2.0, kind: 'jump_pop', durationSec: 1.8 },
+      ],
+      suggestions: [],
+    },
+    bundle,
+    DEFAULT_GESTURES,
+    6
+  );
+
+  assert.equal(normalized.viewBeats[0].stageFrom, 'offscreen_l');
+  assert.equal(normalized.viewBeats[0].stageTo, 'center');
+  assert.equal(normalized.viewBeats[0].stageMoveStyle, 'hop');
+  assert.equal(normalized.viewBeats[0].stageMoveDurationSec, 6);
+
+  assert.equal(normalized.viewBeats[1].stageFrom, undefined);
+  assert.equal(normalized.viewBeats[1].stageMoveStyle, undefined);
+  assert.equal(normalized.viewBeats[1].stageMoveDurationSec, 0.18);
+
+  assert.equal(normalized.accents[0].kind, 'cam_shake_heavy');
+  assert.equal(normalized.accents[0].durationSec, 1.5);
+  assert.equal(normalized.accents[1].kind, 'jump_pop');
+  assert.equal(normalized.accents[1].durationSec, 1.8);
+});
+
+test('background parallax counter-shifts with overscan and PiP reaction frame fields propagate to runtime and AI schema', async () => {
+  const { computeBackgroundParallaxTransform } = await import('../renderer');
+
+  // Parallax shifts opposite camera shake and stage offset and adds overscan >= 1
+  const none = computeBackgroundParallaxTransform({
+    camShakeX: 15,
+    camShakeY: -10,
+    camZoom: 1.2,
+    camRollDeg: 2,
+    stageOffsetX: 0.4,
+    stageOffsetY: 0.1,
+    bgParallax: 0,
+  });
+  assert.equal(none.offsetXNorm, 0);
+  assert.equal(none.offsetYNorm, 0);
+  assert.equal(none.scaleMult, 1);
+
+  const para = computeBackgroundParallaxTransform({
+    camShakeX: 15,
+    camShakeY: -10,
+    camZoom: 1.2,
+    camRollDeg: 2,
+    stageOffsetX: 0.4,
+    stageOffsetY: 0.1,
+    bgParallax: 0.5,
+  });
+  assert.ok(para.offsetXNorm < 0, 'Parallax X must counter positive shake/stage shift');
+  assert.ok(para.scaleMult > 1.05, 'Parallax must apply overscan to avoid border gaps');
+  assert.ok(para.rollDeg < 0, 'Parallax roll must counter camera roll');
+
+  // Scene evaluation carries ViewBeat pipMode, pipShape, and bgParallax override
+  const bundle = makeRigBundle({ separatePupils: false, hasArmLadder45: false });
+  const scene = createDefaultSceneProject();
+  scene.background = {
+    mode: 'color',
+    color: '#0F172A',
+    imageName: null,
+    imageFit: 'cover',
+    imageOpacity: 1,
+    imageBlurPx: 0,
+    imageScale: 1,
+    imageOffsetX: 0,
+    imageOffsetY: 0,
+    parallaxStrength: 0.2,
+  };
+  scene.viewBeats = [
+    {
+      id: 'vb_pip',
+      startSec: 0,
+      endSec: 4,
+      ang: 'q3',
+      flipX: false,
+      framing: 'bust',
+      transition: 'cut',
+      transitionFrames: 4,
+      bgParallax: 0.65,
+      pipMode: 'corner_br',
+      pipShape: 'circle',
+    },
+    {
+      id: 'vb_full',
+      startSec: 4,
+      endSec: 6,
+      ang: 'q3',
+      flipX: false,
+      framing: 'bust',
+      transition: 'cut',
+      transitionFrames: 4,
+    },
+  ];
+  scene.gestureBeats = [
+    { id: 'gb1', startSec: 0, endSec: 6, gestureId: DEFAULT_GESTURES[0].id, entryDynamic: 'smooth' },
+  ];
+
+  const pipFrame = evaluateSceneFrame(scene, 1.0, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  assert.equal(pipFrame.expr.pipMode, 'corner_br');
+  assert.equal(pipFrame.expr.pipShape, 'circle');
+  assert.equal(pipFrame.expr.bgParallax, 0.65);
+
+  const fallbackFrame = evaluateSceneFrame(scene, 4.5, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  assert.equal(fallbackFrame.expr.pipMode, 'none');
+  assert.equal(fallbackFrame.expr.bgParallax, 0.2);
+
+  // AI schema & normalization expose and clamp bgParallax, pipMode, and pipShape
+  const ctx = buildAiContextPackage(scene, bundle, DEFAULT_GESTURES, true, DEFAULT_ANIMATED_GESTURES);
+  const props = ctx.outputJsonSchema.properties as Record<
+    string,
+    { items?: { properties?: Record<string, { enum?: string[]; type?: string }> } }
+  >;
+  assert.equal(props.viewBeats?.items?.properties?.bgParallax?.type, 'number');
+  assert.ok(props.viewBeats?.items?.properties?.pipMode?.enum?.includes('corner_br'));
+  assert.ok(props.viewBeats?.items?.properties?.pipShape?.enum?.includes('circle'));
+
+  const normalized = normalizeDirectionForRig(
+    {
+      schemaVersion: '1.0',
+      summary: 'Reacción PiP',
+      viewBeats: [
+        {
+          id: 'vb_ai_pip',
+          startSec: 0,
+          endSec: 4,
+          ang: 'q3',
+          flipX: false,
+          framing: 'bust',
+          transition: 'cut',
+          transitionFrames: 4,
+          bgParallax: 1.8,
+          pipMode: 'corner_tl',
+          pipShape: 'circle',
+        },
+        {
+          id: 'vb_ai_bad',
+          startSec: 4,
+          endSec: 6,
+          ang: 'q3',
+          flipX: false,
+          framing: 'bust',
+          transition: 'cut',
+          transitionFrames: 4,
+          bgParallax: -0.5,
+          pipMode: 'floating_middle' as never,
+          pipShape: 'hexagon' as never,
+        },
+      ],
+      gestureBeats: [],
+      accents: [],
+      suggestions: [],
+    },
+    bundle,
+    DEFAULT_GESTURES,
+    6
+  );
+
+  assert.equal(normalized.viewBeats[0].bgParallax, 1);
+  assert.equal(normalized.viewBeats[0].pipMode, 'corner_tl');
+  assert.equal(normalized.viewBeats[0].pipShape, 'circle');
+  assert.equal(normalized.viewBeats[1].bgParallax, 0);
+  assert.equal(normalized.viewBeats[1].pipMode, undefined);
+  assert.equal(normalized.viewBeats[1].pipShape, undefined);
+});
 

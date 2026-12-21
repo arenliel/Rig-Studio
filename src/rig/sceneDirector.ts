@@ -175,6 +175,69 @@ export const CAMERA_ZOOM_LABELS: Record<CameraZoomMode, string> = {
   slow_zoom_out: 'Alejar lento',
 };
 
+export type StagePositionPreset =
+  | 'center'
+  | 'left'
+  | 'right'
+  | 'corner_bl'
+  | 'corner_br'
+  | 'offscreen_l'
+  | 'offscreen_r'
+  | 'offscreen_b'
+  | 'close_center';
+
+export type StageMoveStyle = 'static' | 'slide' | 'walk' | 'hop';
+
+export const STAGE_POSITION_COORDS: Record<
+  StagePositionPreset,
+  { x: number; y: number; scale: number }
+> = {
+  center: { x: 0, y: 0, scale: 1 },
+  left: { x: -0.38, y: 0, scale: 1 },
+  right: { x: 0.38, y: 0, scale: 1 },
+  corner_bl: { x: -0.58, y: 0.24, scale: 0.86 },
+  corner_br: { x: 0.58, y: 0.24, scale: 0.86 },
+  offscreen_l: { x: -1.15, y: 0, scale: 1 },
+  offscreen_r: { x: 1.15, y: 0, scale: 1 },
+  offscreen_b: { x: 0, y: 1.15, scale: 1 },
+  close_center: { x: 0, y: 0.08, scale: 1.16 },
+};
+
+export const STAGE_POSITION_LABELS: Record<StagePositionPreset, string> = {
+  center: 'Centro',
+  left: 'Izquierda',
+  right: 'Derecha',
+  corner_bl: 'Esquina inf. izq.',
+  corner_br: 'Esquina inf. der.',
+  offscreen_l: 'Fuera izq.',
+  offscreen_r: 'Fuera der.',
+  offscreen_b: 'Fuera abajo',
+  close_center: 'Primer plano',
+};
+
+export const STAGE_MOVE_STYLE_LABELS: Record<StageMoveStyle, string> = {
+  static: 'Estático',
+  slide: 'Deslizar',
+  walk: 'Caminar',
+  hop: 'Saltar',
+};
+
+export type PipMode = 'none' | 'corner_bl' | 'corner_br' | 'corner_tl' | 'corner_tr';
+export type PipShape = 'rounded' | 'circle';
+
+export const PIP_MODE_LABELS: Record<PipMode, string> = {
+  none: 'Desactivado',
+  corner_bl: 'Inf. izq.',
+  corner_br: 'Inf. der.',
+  corner_tl: 'Sup. izq.',
+  corner_tr: 'Sup. der.',
+};
+
+export const PIP_SHAPE_LABELS: Record<PipShape, string> = {
+  rounded: 'Tarjeta',
+  circle: 'Círculo',
+};
+
 /**
  * Exclusive timeline block for Character View / Framing & entry transition dynamics.
  */
@@ -193,6 +256,20 @@ export interface ViewBeat {
   zoomMode?: CameraZoomMode;
   /** Peak zoom multiplier when zoomMode !== 'none' (1.04..1.35). */
   zoomAmount?: number;
+  /** Optional YouTuber/vlog stage blocking start position. */
+  stageFrom?: StagePositionPreset;
+  /** Optional YouTuber/vlog stage blocking target position. */
+  stageTo?: StagePositionPreset;
+  /** Optional movement style between stageFrom and stageTo. */
+  stageMoveStyle?: StageMoveStyle;
+  /** Optional duration in seconds for the move (clamped to beat duration). */
+  stageMoveDurationSec?: number;
+  /** Optional per-shot background parallax strength override (0..1). */
+  bgParallax?: number;
+  /** Optional Picture-in-Picture corner reaction frame mode. */
+  pipMode?: PipMode;
+  /** Optional Picture-in-Picture frame shape (rounded card or circular webcam bubble). */
+  pipShape?: PipShape;
 }
 
 /**
@@ -214,7 +291,16 @@ export interface GestureBeat {
 export interface SceneAccentMarker {
   id: string;
   timeSec: number;
-  kind: 'blink' | 'head_bob' | 'squash_pop' | 'impact_bw' | 'animated_gesture';
+  kind:
+    | 'blink'
+    | 'head_bob'
+    | 'squash_pop'
+    | 'impact_bw'
+    | 'cam_shake'
+    | 'cam_shake_heavy'
+    | 'jump_pop'
+    | 'cam_zoom_pop'
+    | 'animated_gesture';
   durationSec: number;
   /** Used when kind === 'animated_gesture' (references Taller de gestos preset id). */
   gesturePresetId?: string;
@@ -303,6 +389,8 @@ export interface SceneBackgroundConfig {
   imageScale: number;
   imageOffsetX: number;
   imageOffsetY: number;
+  /** Subtle counter-parallax strength relative to camera/stage motion (0..1). */
+  parallaxStrength?: number;
 }
 
 export const DEFAULT_SCENE_OUTPUT: SceneOutputConfig = {
@@ -326,6 +414,7 @@ export const DEFAULT_SCENE_BACKGROUND: SceneBackgroundConfig = {
   imageScale: 1,
   imageOffsetX: 0,
   imageOffsetY: 0,
+  parallaxStrength: 0,
 };
 
 export function clampEvenDimension(value: number, fallback: number): number {
@@ -399,6 +488,10 @@ export function resolveSceneBackground(
     imageOffsetY:
       typeof raw.imageOffsetY === 'number' && Number.isFinite(raw.imageOffsetY)
         ? Math.max(-1, Math.min(1, raw.imageOffsetY))
+        : 0,
+    parallaxStrength:
+      typeof raw.parallaxStrength === 'number' && Number.isFinite(raw.parallaxStrength)
+        ? Math.max(0, Math.min(1, raw.parallaxStrength))
         : 0,
   };
 }
@@ -4016,6 +4109,12 @@ export function evaluateSceneFrame(
   // Dynamic Camera Zoom (always continuous on tOptic) & Handheld (on tCam clock in limitada)
   let camZoom = 1;
   let camRollDeg = 0;
+  let impactFlash = 0;
+  let stageOffsetX = 0;
+  let stageOffsetY = 0;
+  let stageScale = 1;
+  let stageWalkActive = false;
+  let stageWalkElapsed = 0;
   if (activeViewBeat) {
     const vbDur = Math.max(0.1, activeViewBeat.endSec - activeViewBeat.startSec);
     const vbU = clamp01((tOptic - activeViewBeat.startSec) / vbDur);
@@ -4037,6 +4136,54 @@ export function evaluateSceneFrame(
       camShakeY += (Math.cos(tCam * 1.13 + 0.4) * 3.0 + Math.sin(tCam * 2.43) * 1.5 + Math.cos(tCam * 4.7) * 0.5) * amp;
       camRollDeg += (Math.sin(tCam * 0.93 + 0.3) * 0.28 + Math.sin(tCam * 2.11) * 0.14) * amp;
       camZoom *= 1 + Math.sin(tCam * 1.65) * 0.008 * amp;
+    }
+
+    // YouTuber / Vlog Stage Blocking (moves character across camera plane without warping rig)
+    const stToKey = activeViewBeat.stageTo ?? activeViewBeat.stageFrom ?? 'center';
+    const stFromKey = activeViewBeat.stageFrom ?? stToKey;
+    const stStyle: StageMoveStyle = activeViewBeat.stageMoveStyle ?? 'static';
+    const fromCoord = STAGE_POSITION_COORDS[stFromKey] ?? STAGE_POSITION_COORDS.center;
+    const toCoord = STAGE_POSITION_COORDS[stToKey] ?? STAGE_POSITION_COORDS.center;
+    const isMoving =
+      stStyle !== 'static' &&
+      (stFromKey !== stToKey || stStyle === 'walk' || stStyle === 'hop');
+
+    if (!isMoving) {
+      stageOffsetX = toCoord.x;
+      stageOffsetY = toCoord.y;
+      stageScale = toCoord.scale;
+    } else {
+      const defaultMoveDur =
+        stStyle === 'walk' ? Math.min(vbDur, 2.2) : stStyle === 'hop' ? Math.min(vbDur, 0.75) : Math.min(vbDur, 0.65);
+      const moveDur = Math.max(
+        0.18,
+        Math.min(vbDur, activeViewBeat.stageMoveDurationSec ?? defaultMoveDur)
+      );
+      const elapsedInBeat = Math.max(0, tOptic - activeViewBeat.startSec);
+      const moveU = clamp01(elapsedInBeat / moveDur);
+      const eased = stStyle === 'walk' ? moveU : easeOutCubic(moveU);
+      stageOffsetX = lerp(fromCoord.x, toCoord.x, eased);
+      stageOffsetY = lerp(fromCoord.y, toCoord.y, eased);
+      stageScale = lerp(fromCoord.scale, toCoord.scale, eased);
+
+      if (stStyle === 'walk' && moveU < 1) {
+        stageWalkActive = true;
+        stageWalkElapsed = elapsedInBeat;
+      } else if (stStyle === 'hop' && moveU < 1) {
+        const arc = Math.sin(moveU * Math.PI);
+        stageOffsetY -= arc * 0.24;
+        if (moveU < 0.14) {
+          bodySquashX *= 1.07;
+          bodySquashY *= 0.93;
+        } else if (moveU > 0.84) {
+          const landK = Math.sin(((moveU - 0.84) / 0.16) * Math.PI);
+          bodySquashX *= 1 + 0.08 * landK;
+          bodySquashY *= 1 - 0.07 * landK;
+        } else {
+          bodySquashX *= 1 - 0.03 * arc;
+          bodySquashY *= 1 + 0.04 * arc;
+        }
+      }
     }
   }
 
@@ -4209,7 +4356,12 @@ export function evaluateSceneFrame(
       continue;
     }
 
-    const dt = t - ac.timeSec;
+    const dt =
+      ac.kind === 'cam_zoom_pop'
+        ? tOptic - ac.timeSec
+        : ac.kind === 'cam_shake' || ac.kind === 'cam_shake_heavy'
+          ? tCam - ac.timeSec
+          : t - ac.timeSec;
     if (dt < 0 || dt > ac.durationSec) continue;
     const u = dt / Math.max(0.02, ac.durationSec);
     if (ac.kind === 'head_bob' && scene.enableHeadBob) {
@@ -4224,6 +4376,76 @@ export function evaluateSceneFrame(
       headSquashY = 1 - 0.05 * k;
     } else if (ac.kind === 'impact_bw') {
       if (u < 0.25) impactInvert = true;
+    } else if (ac.kind === 'cam_shake') {
+      const decay = 1 - u;
+      const env = decay * decay;
+      camShakeX += Math.sin(tCam * 68) * 12 * env;
+      camShakeY += Math.cos(tCam * 82 + 0.4) * 8 * env;
+      camRollDeg += Math.sin(tCam * 54) * 1.1 * env;
+    } else if (ac.kind === 'cam_shake_heavy') {
+      const decay = 1 - u;
+      const env = decay * (0.4 + 0.6 * decay);
+      camShakeX += (Math.sin(tCam * 85) * 24 + Math.sin(tCam * 130) * 8) * env;
+      camShakeY += (Math.cos(tCam * 96 + 0.5) * 17 + Math.sin(tCam * 115) * 6) * env;
+      camRollDeg += Math.sin(tCam * 72) * 2.4 * env;
+      if (u < 0.16) impactFlash = Math.max(impactFlash, (1 - u / 0.16) * 0.32);
+    } else if (ac.kind === 'jump_pop') {
+      if (u < 0.16) {
+        const k = Math.sin((u / 0.16) * Math.PI);
+        bodySquashX *= 1 + 0.08 * k;
+        bodySquashY *= 1 - 0.07 * k;
+        stageOffsetY += 0.025 * k;
+      } else if (u < 0.84) {
+        const airU = (u - 0.16) / 0.68;
+        const arc = Math.sin(airU * Math.PI);
+        stageOffsetY -= arc * 0.24;
+        bodySquashX *= 1 - 0.03 * arc;
+        bodySquashY *= 1 + 0.045 * arc;
+      } else {
+        const landK = Math.sin(((u - 0.84) / 0.16) * Math.PI);
+        bodySquashX *= 1 + 0.09 * landK;
+        bodySquashY *= 1 - 0.08 * landK;
+        stageOffsetY += 0.02 * landK;
+      }
+    } else if (ac.kind === 'cam_zoom_pop') {
+      const punch = u < 0.22 ? easeOutCubic(u / 0.22) : 1 - easeOutCubic((u - 0.22) / 0.78);
+      camZoom *= 1 + 0.18 * punch;
+      camRollDeg += Math.sin(u * Math.PI) * 0.6;
+    }
+  }
+
+  // Layer automatic upper-body walk cycle while ViewBeat stageMoveStyle === 'walk'
+  if (stageWalkActive) {
+    const walkPreset = effectiveAnimatedGestures.find((p) => p.id === 'caminar_ciclo');
+    if (walkPreset) {
+      const walkEval = evaluateAnimatedGestureFrame({
+        preset: walkPreset,
+        elapsedSec: stageWalkElapsed,
+        baseExpr: {
+          ...DEFAULT_EXPRESSION,
+          ang,
+          flipX,
+          yaw,
+          pitch,
+          headRoll,
+          bodyTurn,
+          bodyPitch,
+          bodyRoll,
+        },
+        capabilities,
+        animationStyle: animStyle,
+        isSpeaking: isSpeakingNow,
+      });
+      yaw += walkEval.deltas.headYaw;
+      pitch += walkEval.deltas.headPitch;
+      headRoll += walkEval.deltas.headRoll;
+      headDy += walkEval.deltas.headDy;
+      bodyTurn += walkEval.deltas.bodyTurn;
+      bodyPitch += walkEval.deltas.bodyPitch;
+      bodyRoll += walkEval.deltas.bodyRoll;
+      bodyDy += walkEval.deltas.bodyDy;
+      bodySquashX *= walkEval.deltas.bodySquashX;
+      bodySquashY *= walkEval.deltas.bodySquashY;
     }
   }
 
@@ -4352,10 +4574,20 @@ export function evaluateSceneFrame(
     bodySquashX,
     bodySquashY,
     impactInvert,
+    impactFlash,
     camShakeX,
     camShakeY,
     camZoom,
     camRollDeg,
+    stageOffsetX,
+    stageOffsetY,
+    stageScale,
+    bgParallax:
+      typeof activeViewBeat?.bgParallax === 'number' && Number.isFinite(activeViewBeat.bgParallax)
+        ? Math.max(0, Math.min(1, activeViewBeat.bgParallax))
+        : Math.max(0, Math.min(1, scene.background?.parallaxStrength ?? 0)),
+    pipMode: activeViewBeat?.pipMode && activeViewBeat.pipMode !== 'none' ? activeViewBeat.pipMode : 'none',
+    pipShape: activeViewBeat?.pipShape === 'circle' ? 'circle' : 'rounded',
   };
 
   return {

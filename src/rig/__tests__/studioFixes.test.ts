@@ -287,7 +287,7 @@ test('Frontal 0° Auto-rig ears compress asymmetrically as mirror opposites on �
   assert.equal(frPlus.nearEar.scaleX, 0.84, 'Turning viewer-right (+1) foreshortens screen-right ear behind cheek');
 });
 
-test('Torso Auto-rig anchors on cervical axis (zero neck/head drift), couples legs scaleX, and sweeps torsoShadow across all views', () => {
+test('Torso Yaw Auto-rig compresses horizontally (<1), uses opposite-side pivot + short turn shift, defaults torsoShadow fixed on chest with optional ambient sweep, and preserves clavicle anchor', () => {
   const bundle = buildTestBundle();
   const views = ['fr', 'q3', 'profile', 'back34', 'back0'] as const;
   const bodySlots = [
@@ -313,7 +313,17 @@ test('Torso Auto-rig anchors on cervical axis (zero neck/head drift), couples le
         assert.equal(pose[slot].rotation, 0, `${ang} ${extreme} ${slot} must have 0° Z-rotation`);
         assert.equal(pose[slot].dy, 0, `${ang} ${extreme} ${slot} must not lift vertically (dy === 0)`);
       }
-      assert.equal(pose.torso.pivot9, 'bottom-center', `${ang} ${extreme} torso must pivot around bottom-center`);
+      assert.ok(pose.torso.scaleX < 1, `${ang} ${extreme} torso must always compress horizontally (< 1, got ${pose.torso.scaleX})`);
+      assert.equal(
+        pose.torso.pivot9,
+        extreme === 'plus1' ? 'bottom-left' : 'bottom-right',
+        `${ang} ${extreme} torso uses opposite-side waist pivot`
+      );
+      assert.equal(
+        Math.sign(pose.torso.dx),
+        extreme === 'plus1' ? 1 : -1,
+        `${ang} ${extreme} torso adds short horizontal shift toward turn direction`
+      );
       assert.equal(
         pose.legs.scaleX,
         pose.torso.scaleX,
@@ -321,20 +331,23 @@ test('Torso Auto-rig anchors on cervical axis (zero neck/head drift), couples le
       );
       assert.equal(pose.legs.dx, pose.torso.dx, `${ang} ${extreme} legs must match torso dx`);
       assert.ok(
-        pose.shirtBack.scaleX <= pose.neckBody.scaleX && pose.shirtBack.scaleX <= pose.torso.scaleX,
-        `${ang} ${extreme} shirtBack must not compress wider than neckBody or torso`
+        pose.shirtBack.scaleX <= pose.torso.scaleX,
+        `${ang} ${extreme} shirtBack must not compress wider than torso`
       );
-      assert.equal(pose.shirtBack.dx, pose.torso.dx, `${ang} ${extreme} shirtBack must stay centered with torso`);
     }
 
-    assert.ok(
-      minus.torsoShadow.dx !== 0 && plus.torsoShadow.dx !== 0 && Math.sign(minus.torsoShadow.dx) !== Math.sign(plus.torsoShadow.dx),
-      `${ang}: torsoShadow must sweep across chest in opposite directions on -1 vs +1`
-    );
+    // Plus1 (turn viewer-right): armRight advances (>1), armLeft recedes (<1)
+    assert.ok(plus.armRight.scaleX > 1, `${ang} +1 advancing armRight scaleX > 1`);
+    assert.ok(plus.armLeft.scaleX < 1, `${ang} +1 receding armLeft scaleX < 1`);
+    assert.ok(minus.armLeft.scaleX > 1, `${ang} -1 advancing armLeft scaleX > 1`);
+    assert.ok(minus.armRight.scaleX < 1, `${ang} -1 receding armRight scaleX < 1`);
+
+    assert.equal(minus.torsoShadow.dx, 0, `${ang}: torsoShadow follows torso (-1)`);
+    assert.equal(plus.torsoShadow.dx, 0, `${ang}: torsoShadow follows torso (+1)`);
   }
 
-  // Test asymmetric 3/4 neck offset + centered frontal neck through hierarchy solver:
-  // turning the torso must NOT pull neck or headBase sideways.
+  // Test clavicle neck anchoring with hierarchy solver:
+  // turning torso shifts clavicle socket subtly without pulling head far away.
   for (const [ang, torsoX, neckX] of [
     ['fr', 380, 460],
     ['q3', 380, 484],
@@ -379,12 +392,8 @@ test('Torso Auto-rig anchors on cervical axis (zero neck/head drift), couples le
         DEFAULT_PARENT_HIERARCHY
       );
       assert.ok(
-        Math.abs(solved.neck.inheritedDx) < 0.05,
-        `${ang} ${extreme}: neck must not drift horizontally when torso turns (got ${solved.neck.inheritedDx})`
-      );
-      assert.ok(
-        Math.abs(solved.headBase.inheritedDx) < 0.05,
-        `${ang} ${extreme}: headBase must not drift horizontally when torso turns (got ${solved.headBase.inheritedDx})`
+        Math.abs(solved.neck.inheritedDx) <= 15,
+        `${ang} ${extreme}: neck must shift only subtly at clavicles (got ${solved.neck.inheritedDx})`
       );
     }
   }
@@ -733,31 +742,42 @@ function k_dx(t: typeof NEUTRAL_TRANSFORM, dx: number) {
   return { ...t, dx };
 }
 
-test('Spherical vertical pitch uses balanced Live2D-style counter-motion and asymmetric hemisphere foreshortening', () => {
+test('Spherical vertical pitch uses symmetric vertical foreshortening without lateral tilt or horizontal warp', () => {
   const bundle = buildTestBundle();
   const up = suggestFullHeadPose(bundle, 'fr', 'pitch', 'minus1');
   const down = suggestFullHeadPose(bundle, 'fr', 'pitch', 'plus1');
 
-  // Strong visible vertical travel on front features (nose) in frontal view
+  // Strong visible vertical travel on front features (nose) in frontal view, symmetric between -1 and +1
   assert.ok(up.nose.dy < -30, `Frontal pitch-up nose travel must feel pronounced (got ${up.nose.dy})`);
   assert.ok(down.nose.dy > 30, `Frontal pitch-down nose travel must feel pronounced (got ${down.nose.dy})`);
+  assert.equal(up.nose.dy, -down.nose.dy, 'Nose vertical travel is symmetric between pitch -1 and +1');
 
-  // Counter-motion on ears & backHair (drop down when looking up, rise when looking down)
+  // Counter-motion on ears & backHair (drop down when looking up, rise symmetrically when looking down)
   assert.ok(up.farEar.dy > 14 && up.nearEar.dy > 14, 'Ears drop noticeably when looking up');
   assert.ok(down.farEar.dy < -14 && down.nearEar.dy < -14, 'Ears lift noticeably when looking down');
+  assert.equal(up.farEar.dy, -down.farEar.dy, 'Ears counter-motion is symmetric');
   assert.ok(up.backHair.dy > 18 && down.backHair.dy < -18, 'Back hair counter-moves sharply');
+  assert.equal(up.backHair.dy, -down.backHair.dy, 'Back hair vertical counter-motion is symmetric');
 
-  // Asymmetric hemisphere foreshortening on bangs, nose, and eyes
-  assert.ok(up.frontHair.scaleY < 0.92 && down.frontHair.scaleY > 1.0, 'Bangs shorten upward and drape downward');
-  assert.ok(up.nose.scaleY < 0.92 && down.nose.scaleY > 1.03, 'Nose foreshortens upward and projects downward');
-  assert.ok(up.nearEye.scaleY < down.nearEye.scaleY, 'Eyes compress more strongly on upward tilt');
+  // Symmetric scaleY foreshortening and zero horizontal/rotational asymmetry across head layers
+  for (const slot of ['headBase', 'frontHair', 'backHair', 'nose', 'faceGroup', 'nearEye', 'farEye', 'nearBrow', 'farBrow', 'nearEar', 'farEar'] as const) {
+    assert.equal(up[slot].dx, 0, `${slot} pitch-up dx stays strictly centered`);
+    assert.equal(down[slot].dx, 0, `${slot} pitch-down dx stays strictly centered`);
+    assert.equal(up[slot].scaleX, 1, `${slot} pitch-up scaleX stays 1`);
+    assert.equal(down[slot].scaleX, 1, `${slot} pitch-down scaleX stays 1`);
+    assert.equal(up[slot].rotation, 0, `${slot} pitch-up rotation stays 0`);
+    assert.equal(down[slot].rotation, 0, `${slot} pitch-down rotation stays 0`);
+    assert.equal(up[slot].scaleY, down[slot].scaleY, `${slot} scaleY foreshortening is symmetric`);
+  }
   assert.ok(Math.abs(up.farBrow.dy) > Math.abs(up.farEye.dy), 'Brows travel further than eyes for brow-gap compression');
 
-  // Back-view pitch coherence
+  // Back-view pitch symmetry
   const backUp = suggestFullHeadPose(bundle, 'back0', 'pitch', 'minus1');
   const backDown = suggestFullHeadPose(bundle, 'back0', 'pitch', 'plus1');
-  assert.ok(backUp.backHair.dy > 0 && backUp.backHair.scaleY > 1, 'Back view hair drops slightly when looking up');
-  assert.ok(backDown.backHair.dy < 0 && backDown.backHair.scaleY < 0.95, 'Back view hair lifts and foreshortens when looking down');
+  assert.ok(backUp.backHair.dy > 0, 'Back view hair drops when looking up');
+  assert.ok(backDown.backHair.dy < 0, 'Back view hair lifts when looking down');
+  assert.equal(backUp.backHair.dy, -backDown.backHair.dy);
+  assert.equal(backUp.backHair.scaleY, backDown.backHair.scaleY);
 });
 
 test('Unified global Z-stack separates arm passes, exposes face/custom layers, excludes clipped shadows, and supports visual D&D reorder', () => {
@@ -916,7 +936,7 @@ test('Dual-axis matrix composition has zero discontinuity across |yaw| === |pitc
   }
 });
 
-test('Body pitch keeps waist/legs strictly fixed, uses trapezoidal perspective params, arcs neck forward in 3/4/profile, and lifts shirtBack', () => {
+test('Body pitch keeps legs strictly fixed, compresses torso vertically in both +1/-1, retracts torsoShadow on -1, and gives arms follow-through shoulder rotation', () => {
   const bundle = buildTestBundle();
   const views = ['fr', 'q3', 'profile', 'back34', 'back0'] as const;
 
@@ -925,7 +945,7 @@ test('Body pitch keeps waist/legs strictly fixed, uses trapezoidal perspective p
     const fwd = suggestFullBodyPitchPose(bundle, 'plus1', ang);
     const params = getBodyPitchPerspectiveParams(ang);
 
-    // Legs and torso waist anchor NEVER shift or widen horizontally on vertical body pitch
+    // Legs NEVER shift, compress, or rotate on vertical body pitch
     for (const pose of [back, fwd]) {
       assert.equal(pose.legs.dx, 0, `${ang}: legs dx must stay 0`);
       assert.equal(pose.legs.dy, 0, `${ang}: legs dy must stay 0`);
@@ -933,17 +953,27 @@ test('Body pitch keeps waist/legs strictly fixed, uses trapezoidal perspective p
       assert.equal(pose.legs.scaleY, 1, `${ang}: legs scaleY must stay 1`);
       assert.equal(pose.legs.rotation, 0, `${ang}: legs rotation must stay 0`);
       assert.equal(pose.torso.pivot9, 'bottom-center', `${ang}: torso must pivot bottom-center`);
-      assert.equal(pose.torso.dx, 0, `${ang}: torso dx stays 0 (trapezoid warp leans only the top)`);
-      assert.equal(pose.torso.dy, 0, `${ang}: torso dy stays 0 (waist stays pinned to legs)`);
+      assert.equal(pose.torso.dx, 0, `${ang}: torso dx stays 0`);
       assert.equal(pose.torso.scaleX, 1, `${ang}: torso scaleX stays 1 (trapezoid warp widens only shoulders)`);
     }
 
-    // Forward lean (+1) compresses torso vertically; arms drop with foreshortening
+    // Both forward (+1) and chest-up backward (-1) foreshorten vertically (scaleY < 1)
     assert.ok(fwd.torso.scaleY < 1, `${ang}: forward lean compresses torso height`);
-    assert.ok(back.torso.scaleY > 1, `${ang}: backward lean extends torso height slightly`);
+    assert.ok(back.torso.scaleY < 1, `${ang}: backward chest-up lean foreshortens torso height (< 1)`);
+    assert.ok(fwd.torso.dy > 0, `${ang}: forward lean settles chest subtly down (dy > 0)`);
+    assert.ok(back.torso.dy < 0, `${ang}: backward chest-up lifts upper chest subtly (dy < 0)`);
+
+    // Backward chest-up retracts shadow toward base (bottom-center) as top catches light
+    assert.ok(back.torsoShadow.dy > 0, `${ang}: backward torsoShadow settles toward base`);
+    assert.ok(back.torsoShadow.scaleY < 1, `${ang}: backward torsoShadow contracts vertically`);
+    assert.equal(back.torsoShadow.pivot9, 'bottom-center');
+
+    // Arms inherit torso drop/lift AND apply subtle shoulder follow-through rotation (non-zero)
     assert.ok(fwd.armRight.dy > 0 && fwd.armLeft.dy > 0, `${ang}: arms drop with forward shoulder tilt`);
     assert.ok(fwd.armRight.scaleY < 1 && fwd.armLeft.scaleY < 1, `${ang}: arms foreshorten vertically forward`);
-    assert.ok(back.armRight.dy < 0 && back.armLeft.dy < 0, `${ang}: arms rise with backward shoulder tilt`);
+    assert.ok(back.armRight.dy < 0 && back.armLeft.dy < 0, `${ang}: arms lift with backward chest-up tilt`);
+    assert.ok(fwd.armRight.rotation !== 0 && fwd.armLeft.rotation !== 0, `${ang}: forward arms apply follow-through rotation`);
+    assert.ok(back.armRight.rotation !== 0 && back.armLeft.rotation !== 0, `${ang}: backward arms apply gravity follow-through rotation`);
 
     // Back collar counter-motion rises on front/3/4/profile forward lean
     if (ang === 'fr' || ang === 'q3' || ang === 'profile') {
@@ -1585,5 +1615,82 @@ test('Task 10: roll (+1 = character right, mirrored with flipX), limits ±14°/�
     flipMirrorCount >= 2,
     `Expected scale(-1, 1) to be applied to both onionSkinZero ghost and active pose, got ${flipMirrorCount}`
   );
+
+  // 6. Pitch-only pose applies zero lateral rotation (no +2.2°*pitch asymmetry in makeHeadMotion)
+  const pitchRotateCalls: number[] = [];
+  const pitchCtx = {
+    ...fakeCtx,
+    rotate: (rad: number) => {
+      pitchRotateCalls.push(rad);
+    },
+  };
+  const pitchCanvas = {
+    clientWidth: 400,
+    clientHeight: 400,
+    width: 400,
+    height: 400,
+    getContext: () => pitchCtx,
+  } as unknown as HTMLCanvasElement;
+  g.window = { devicePixelRatio: 1 };
+  try {
+    paintRigStage(
+      pitchCanvas,
+      bundle,
+      { ...DEFAULT_EXPRESSION, ang: 'fr', pitch: 1, neck: 0, headRoll: 0, bodyRoll: 0 },
+      createNeutralPoseProfile('t10_pitch'),
+      { view: 'full', onionSkinZero: false, showGizmo: false }
+    );
+  } finally {
+    g.window = prevWindow;
+  }
+  const nonZeroRotations = pitchRotateCalls.filter((r) => Math.abs(r) > 1e-6);
+  assert.equal(nonZeroRotations.length, 0, 'Pitch without neck/roll must not inject lateral rotation');
+});
+
+test('Frontal body yaw preserves same screen direction as head yaw (-1 left, +1 right) and tucks receding arm cleanly inside torso edge', () => {
+  const rawPaths = [
+    'Fr/Head/Head-Base',
+    'Fr/Face/Nose',
+    'Fr/Body/Torso/Base',
+    'Fr/Body/Legs/Base',
+    'Fr/Neck/Base/Color',
+    'Fr/Body/Neck-Collar',
+    'Fr/Arms/Left/Over',
+    'Fr/Arms/Right/Over',
+  ];
+  const rawLayers: Record<string, RawLayerEntry> = {};
+  const rawImages: Record<string, HTMLImageElement | HTMLCanvasElement> = {};
+  const slotMap: Record<string, string> = {};
+  const fakeImage = { width: 100, height: 100 } as unknown as HTMLCanvasElement;
+  rawPaths.forEach((p, idx) => {
+    const bounds = p.includes('Torso')
+      ? { x: 230, y: 340, w: 140, h: 180 }
+      : p.includes('Arms/Left')
+        ? { x: 350, y: 350, w: 40, h: 160 }
+        : p.includes('Arms/Right')
+          ? { x: 210, y: 350, w: 40, h: 160 }
+          : { x: 240, y: 180, w: 120, h: 140 };
+    rawLayers[p] = makeLayer(p, bounds.x, bounds.y, bounds.w, bounds.h, idx + 1);
+    rawImages[p] = fakeImage;
+    slotMap[p] = p;
+  });
+  const rigDef = createFlexibleRigDefinition('fr_yaw_parity', 'FR Parity', {});
+  const bundle = buildRigBundleFromRaw('fr_yaw.psd', true, 600, 800, rawLayers, rawImages, slotMap, rigDef);
+
+  const headLeft = suggestFullHeadPose(bundle, 'fr', 'yaw', 'minus1');
+  const headRight = suggestFullHeadPose(bundle, 'fr', 'yaw', 'plus1');
+  const bodyLeft = suggestFullBodyPose(bundle, 'minus1', 'fr');
+  const bodyRight = suggestFullBodyPose(bundle, 'plus1', 'fr');
+
+  // Same screen sign convention (-1 = left, +1 = right) for torso center & head nose
+  assert.ok(headLeft.nose.dx < 0 && bodyLeft.torso.dx < 0, '-1 moves both head features and torso leftward');
+  assert.ok(headRight.nose.dx > 0 && bodyRight.torso.dx > 0, '+1 moves both head features and torso rightward');
+  assert.equal(bodyLeft.torso.dx, -bodyRight.torso.dx, 'Frontal torso yaw dx is symmetric between -1 and +1');
+
+  // Receding arm tucks inward toward torso center with horizontal foreshortening
+  assert.ok(bodyRight.armLeft.dx < 0 && bodyRight.armLeft.scaleX < 1, 'On +1 (turn right), screen-right arm (armLeft) tucks left behind torso');
+  assert.ok(bodyLeft.armRight.dx > 0 && bodyLeft.armRight.scaleX < 1, 'On -1 (turn left), screen-left arm (armRight) tucks right behind torso');
+  assert.equal(bodyRight.armLeft.dx, -bodyLeft.armRight.dx, 'Receding arm tuck distance is symmetric between +1 and -1');
+  assert.equal(bodyRight.armRight.dx, -bodyLeft.armLeft.dx, 'Advancing arm shift is symmetric between +1 and -1');
 });
 

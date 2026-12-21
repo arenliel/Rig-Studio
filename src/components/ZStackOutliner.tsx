@@ -8,6 +8,7 @@ interface ZStackOutlinerProps {
   entriesTopFirst: ZStackEntryInfo[];
   selectedSlot: RigSlotId;
   selectedSlots: RigSlotId[];
+  showSelection?: boolean;
   hiddenSlots: ReadonlySet<string>;
   hasCustomOrder: boolean;
   onSelectEntry: (
@@ -25,6 +26,7 @@ export function ZStackOutliner({
   entriesTopFirst,
   selectedSlot,
   selectedSlots,
+  showSelection = true,
   hiddenSlots,
   hasCustomOrder,
   onSelectEntry,
@@ -41,7 +43,9 @@ export function ZStackOutliner({
 
   const hiddenCount = hiddenSlots.size;
   const total = entriesTopFirst.length;
-  const selSet = new Set(selectedSlots.length > 0 ? selectedSlots : [selectedSlot]);
+  const selSet = showSelection
+    ? new Set(selectedSlots.length > 0 ? selectedSlots : [selectedSlot])
+    : new Set<RigSlotId>();
 
   return (
     <div className="space-y-2">

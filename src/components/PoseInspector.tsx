@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -60,6 +61,15 @@ import {
   TURN_CALIBRATION_GROUP_LABELS,
   validateTurnPose0Invariants,
 } from '../rig/rigSuggestions';
+import { getOutlinerQuickGroupSlots } from '../rig/studioEditHelpers';
+import {
+  findGroupForSlot,
+  isBodyStudioSlot,
+  mapStudioAxisFromPoseAxis,
+  resolveStudioGroups,
+  type GroupAxisDeltaInput,
+  type StudioGroupDescriptor,
+} from '../rig/studioGroups';
 import type { FrontBackPairInfo } from '../rig/slotMapping';
 import type {
   ArmForearmLinkRule,
@@ -68,6 +78,7 @@ import type {
   BodySlotId,
   BridgePoseConfig,
   CervicalBodyPitchAdjust,
+  CervicalBodyYawAdjust,
   ExpressionState,
   HeadAngle,
   HeadSlotId,
@@ -85,11 +96,15 @@ import type {
   RigSlotId,
   SlotParentRule,
   StandardArmIntent,
+  StudioAxis,
+  StudioInspectorMode,
+  StudioPreviewScope,
   TurnCalibrationGroupId,
   TurnCalibrationProfile,
   ViewSlotOverride,
 } from '../types/rig';
 import { Pivot9Selector } from './Pivot9Selector';
+import { UnifiedGroupsInspector } from './UnifiedGroupsInspector';
 
 export interface InspectorLayerMappingInfo {
   overrideKey: string;
@@ -186,6 +201,28 @@ interface PoseInspectorProps {
     upperAngleLabel: string;
   }) => void;
   onJumpToPhysicsTab?: () => void;
+  onSelectGroupSlots?: (slots: RigSlotId[]) => void;
+  inspectorMode?: StudioInspectorMode;
+  onInspectorModeChange?: (mode: StudioInspectorMode) => void;
+  previewScope?: StudioPreviewScope;
+  onPreviewScopeChange?: (scope: StudioPreviewScope) => void;
+  onStudioAxisChange?: (axis: StudioAxis) => void;
+  onStudioExtremeChange?: (extreme: KeyExtreme) => void;
+  onSuggestUnifiedPose?: (extreme: KeyExtreme) => void;
+  onApplyStudioGroupDelta?: (group: StudioGroupDescriptor, delta: GroupAxisDeltaInput) => void;
+  onMirrorStudioGroup?: (group: StudioGroupDescriptor, fromExtreme: KeyExtreme) => void;
+  onResetStudioGroup?: (group: StudioGroupDescriptor) => void;
+  onUpdateBodyYawNeck?: (
+    extreme: 'minus1' | 'plus1',
+    patch: Partial<CervicalBodyYawAdjust>
+  ) => void;
+  liveExtreme?: KeyExtreme;
+  liveAxis?: StudioAxis;
+  onUpdateBodyPitchForearmOverlap?: (
+    extreme: 'minus1' | 'plus1',
+    side: 'right' | 'left' | 'both',
+    overlapPx: number
+  ) => void;
 }
 
 function mirrorPivotX(p: Pivot9): Pivot9 {
@@ -299,7 +336,25 @@ export function PoseInspector({
   onRestoreLayerOrigin,
   onOpenAddArmCombo,
   onJumpToPhysicsTab,
+  onSelectGroupSlots,
+  inspectorMode = 'groups',
+  onInspectorModeChange,
+  previewScope = 'both',
+  onPreviewScopeChange,
+  onStudioAxisChange,
+  onStudioExtremeChange,
+  onSuggestUnifiedPose,
+  onApplyStudioGroupDelta,
+  onMirrorStudioGroup,
+  onResetStudioGroup,
+  onUpdateBodyYawNeck,
+  liveExtreme,
+  liveAxis,
+  onUpdateBodyPitchForearmOverlap,
 }: PoseInspectorProps) {
+  const studioAxis: StudioAxis = mapStudioAxisFromPoseAxis(axis);
+  const isUnifiedGroupsView =
+    inspectorMode === 'groups' && Boolean(onApplyStudioGroupDelta && onMirrorStudioGroup && onResetStudioGroup);
   const isBodyAxis = axis === 'body' || axis === 'bodyPitch';
   const customSlots = capabilities?.customSlots || [];
   const matchingCustom = customSlots.find((c) => c.id === selectedSlot);
@@ -372,6 +427,8 @@ export function PoseInspector({
   const [turnCalibAiBusy, setTurnCalibAiBusy] = useState(false);
   const [turnCalibAiNotice, setTurnCalibAiNotice] = useState<string | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [finePerpOpen, setFinePerpOpen] = useState(false);
+  const [cervicalFineOpen, setCervicalFineOpen] = useState(false);
   const [confirmResetProfile, setConfirmResetProfile] = useState(false);
   const [localArmEditTarget, setLocalArmEditTarget] = useState<'upper' | 'forearm'>('upper');
   const layerPngInputRef = useRef<HTMLInputElement | null>(null);
@@ -389,12 +446,15 @@ export function PoseInspector({
     setConfirmResetProfile(false);
   }, [ang, selectedSlot]);
 
-  const isArmSlot = effectiveSlot === 'armRight' || effectiveSlot === 'armLeft';
-  const activeArmSide = effectiveSlot === 'armLeft' ? 'Left' : 'Right';
   const unifiedPair = activeFrontBackPair || null;
   const isGenericMultiSelect = Boolean(
     selectedSlots && selectedSlots.length > 1 && !unifiedPair
   );
+  const isNeckInBodyAxis = Boolean(
+    isBodyAxis && !isGenericMultiSelect && (selectedSlot === 'neck' || selectedSlot === 'neckShadow')
+  );
+  const isArmSlot = !isNeckInBodyAxis && (effectiveSlot === 'armRight' || effectiveSlot === 'armLeft');
+  const activeArmSide = effectiveSlot === 'armLeft' ? 'Left' : 'Right';
   const activeArmCode =
     isArmSlot && expr
       ? activeArmSide === 'Right'
@@ -420,6 +480,21 @@ export function PoseInspector({
   };
 
   const isVerticalAxis = axis === 'pitch' || axis === 'bodyPitch';
+  const isHorizontalAxis = axis === 'yaw' || axis === 'body';
+
+  useEffect(() => {
+    const perpVal = isVerticalAxis ? currentTransform.dx : currentTransform.dy;
+    setFinePerpOpen(Math.abs(perpVal) > 0.1);
+  }, [effectiveSlot, axis, extreme, ang]);
+
+  useEffect(() => {
+    if (axis !== 'bodyPitch' || extreme === 'zero') {
+      setCervicalFineOpen(false);
+      return;
+    }
+    const cerv = getBodyPitchKeys(profile, ang).cervicalAdjust?.[extreme];
+    setCervicalFineOpen(Math.abs(cerv?.dx ?? 0) > 0.1);
+  }, [axis, extreme, ang, selectedSlot]);
   const pairFrontTransform = unifiedPair ? readTransformForSlot(unifiedPair.frontSlot) : null;
   const pairBackTransform = unifiedPair ? readTransformForSlot(unifiedPair.backSlot) : null;
   const pairParallaxPx =
@@ -433,15 +508,17 @@ export function PoseInspector({
 
   return (
     <div className="space-y-4">
-      {/* Axis, Key Extreme & Global Auto-rig Bar */}
+      {/* Unified Axis, Key Extreme, Preview Scope & Auto-rig Bar */}
       <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-slate-300 truncate">
-            {axis === 'bodyPitch'
-              ? `Inclinación Corporal (${HEAD_ANGLE_LABELS[ang]})`
-              : isBodyAxis
-                ? `Giro Corporal (${HEAD_ANGLE_LABELS[ang]})`
-                : `Eje de Cabeza (${HEAD_ANGLE_LABELS[ang]})`}
+            {isUnifiedGroupsView
+              ? `${studioAxis === 'yaw' ? 'Yaw · Giro' : 'Pitch · Inclinación'} (${HEAD_ANGLE_LABELS[ang]})`
+              : axis === 'bodyPitch'
+                ? `Inclinación Corporal (${HEAD_ANGLE_LABELS[ang]})`
+                : isBodyAxis
+                  ? `Giro Corporal (${HEAD_ANGLE_LABELS[ang]})`
+                  : `Eje de Cabeza (${HEAD_ANGLE_LABELS[ang]})`}
           </span>
           {!confirmResetProfile ? (
             <button
@@ -475,68 +552,119 @@ export function PoseInspector({
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
-          {(
-            (isBodyAxis
-              ? [
-                  ['body', 'Giro (Body)'],
-                  ['bodyPitch', 'Inclinación (Pitch)'],
-                ]
-              : [
-                  ['yaw', 'Giro (Yaw)'],
-                  ['pitch', 'Asentir (Pitch)'],
-                ]) as Array<[PoseAxis, string]>
-          ).map(([id, lbl]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onAxisChange(id)}
-              className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                axis === id
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-              }`}
-            >
-              {lbl}
-            </button>
-          ))}
-        </div>
+        {/* 2-Way Unified Axis Switch: Yaw vs Pitch */}
+        {(() => {
+          const displayAxis = liveAxis ?? studioAxis;
+          return (
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+              {(
+                [
+                  ['yaw', 'Yaw (Horizontal)'],
+                  ['pitch', 'Pitch (Vertical)'],
+                ] as Array<[StudioAxis, string]>
+              ).map(([id, lbl]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    if (onStudioAxisChange) {
+                      onStudioAxisChange(id);
+                    } else {
+                      onAxisChange(isBodyAxis ? (id === 'pitch' ? 'bodyPitch' : 'body') : id);
+                    }
+                  }}
+                  className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    displayAxis === id
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
 
-        <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
-          <button
-            type="button"
-            onClick={() => onExtremeChange('minus1')}
-            className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
-              extreme === 'minus1'
-                ? 'bg-amber-600/90 text-white'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-            }`}
-          >
-            Pose −1
-          </button>
-          <button
-            type="button"
-            onClick={() => onExtremeChange('zero')}
-            className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
-              extreme === 'zero'
-                ? 'bg-emerald-600/90 text-white'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-            }`}
-          >
-            Pose 0
-          </button>
-          <button
-            type="button"
-            onClick={() => onExtremeChange('plus1')}
-            className={`px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
-              extreme === 'plus1'
-                ? 'bg-blue-600 text-white'
-                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-            }`}
-          >
-            Pose +1
-          </button>
-        </div>
+        {/* Pose -1 / 0 / +1 Selector */}
+        {(() => {
+          const displayExtreme = liveExtreme ?? extreme;
+          return (
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+              <button
+                type="button"
+                onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('minus1') : onExtremeChange('minus1'))}
+                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
+                  displayExtreme === 'minus1'
+                    ? 'bg-amber-600/90 text-white'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                Pose −1
+              </button>
+              <button
+                type="button"
+                onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('zero') : onExtremeChange('zero'))}
+                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
+                  displayExtreme === 'zero'
+                    ? 'bg-emerald-600/90 text-white'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                Pose 0
+              </button>
+              <button
+                type="button"
+                onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('plus1') : onExtremeChange('plus1'))}
+                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
+                  displayExtreme === 'plus1'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                }`}
+              >
+                Pose +1
+              </button>
+            </div>
+          );
+        })()}
+
+        {/* 3-Way Preview Isolation Toggle (Ambos | Cabeza | Cuerpo) */}
+        {onPreviewScopeChange && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+              <span>Previsualizar en lienzo</span>
+              <span className="text-slate-500">
+                {previewScope === 'both'
+                  ? 'Cabeza + Cuerpo juntos'
+                  : previewScope === 'head'
+                    ? 'Solo Cabeza'
+                    : 'Solo Cuerpo'}
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+              {(
+                [
+                  ['both', 'Ambos'],
+                  ['head', 'Cabeza'],
+                  ['body', 'Cuerpo'],
+                ] as Array<[StudioPreviewScope, string]>
+              ).map(([scId, scLabel]) => (
+                <button
+                  key={scId}
+                  type="button"
+                  onClick={() => onPreviewScopeChange(scId)}
+                  className={`min-h-[32px] px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    previewScope === scId
+                      ? 'bg-slate-700 text-white'
+                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                  }`}
+                >
+                  {scLabel}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {(onToggleIsolateAxisPreview || onToggleLockZeroDrag) && (
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-0.5 text-[10px] text-slate-400">
@@ -571,30 +699,49 @@ export function PoseInspector({
           </div>
         )}
 
-        {/* Global / Scoped Auto-rig Button in the Axis Section */}
+        {/* Unified or Scoped Auto-rig Button */}
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <button
             type="button"
-            onClick={() => onSuggestFullPose(axis, extreme)}
-            title={
-              isGenericMultiSelect
-                ? 'Aplica Auto-rig a −1 y +1 de esta vista solo en las capas seleccionadas (respeta ediciones manuales)'
-                : isBodyAxis
-                  ? 'Calcula automáticamente −1 y +1 del giro corporal en esta vista (respeta ediciones manuales)'
-                  : 'Calcula automáticamente −1 y +1 de la cabeza en esta vista (respeta ediciones manuales)'
+            onClick={() =>
+              isUnifiedGroupsView && onSuggestUnifiedPose
+                ? onSuggestUnifiedPose(extreme)
+                : onSuggestFullPose(axis, extreme)
             }
-            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-100 border border-blue-500/40 transition-colors cursor-pointer whitespace-nowrap"
+            title="Calcula automáticamente −1 y +1 en esta vista respetando capas editadas manualmente"
+            className="w-full min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-100 border border-blue-500/40 transition-colors cursor-pointer whitespace-nowrap"
           >
+            <Wand2 className="w-3.5 h-3.5 shrink-0" />
             <span>
-              Auto-rig −1 y +1 ·{' '}
-              {isGenericMultiSelect
-                ? `selección (${selectedSlots?.length})`
-                : isBodyAxis
-                  ? 'todo el cuerpo'
-                  : 'toda la cabeza'}
+              {isUnifiedGroupsView
+                ? `Auto-rig −1 y +1 · ${
+                    previewScope === 'both'
+                      ? 'Cabeza y Cuerpo'
+                      : previewScope === 'head'
+                        ? 'Solo Cabeza'
+                        : 'Solo Cuerpo'
+                  }`
+                : isGenericMultiSelect
+                  ? `Auto-rig −1 y +1 · selección (${selectedSlots?.length})`
+                  : `Auto-rig −1 y +1 · ${isBodyAxis ? 'cuerpo' : 'cabeza'}`}
             </span>
           </button>
         </div>
+
+        {/* Mode Switch Bar when inspecting a single piece */}
+        {!isUnifiedGroupsView && onInspectorModeChange && (
+          <button
+            type="button"
+            onClick={() => onInspectorModeChange('groups')}
+            className="w-full min-h-[38px] flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium rounded border border-slate-700/80 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer transition-colors"
+          >
+            <span className="flex items-center gap-1.5">
+              <ArrowLeft className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <span>Volver a Grupos ({studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})</span>
+            </span>
+            <span className="text-[10px] text-slate-400">Modo Pieza</span>
+          </button>
+        )}
 
         {autoRigNotice && (
           <div className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1.5 leading-snug">
@@ -602,6 +749,46 @@ export function PoseInspector({
           </div>
         )}
       </div>
+
+      {isUnifiedGroupsView ? (
+        <UnifiedGroupsInspector
+          ang={ang}
+          studioAxis={studioAxis}
+          extreme={extreme}
+          profile={profile}
+          capabilities={capabilities}
+          bundle={bundle}
+          expr={expr}
+          activeGroupId={undefined}
+          onApplyGroupDelta={onApplyStudioGroupDelta!}
+          onMirrorGroup={onMirrorStudioGroup!}
+          onResetGroup={onResetStudioGroup!}
+          onUpdateNeckHeadTransform={(patch) =>
+            onUpdateTransform(studioAxis, extreme, 'neck', patch)
+          }
+          onUpdateBodyYawNeck={(ext, patch) => onUpdateBodyYawNeck?.(ext, patch)}
+          onUpdateBodyPitchCervical={(ext, patch) => onUpdateBodyPitchCervical?.(ext, patch)}
+          onUpdateBodyPitchForearmOverlap={onUpdateBodyPitchForearmOverlap}
+          onUpdateSlotTransform={(slotId, patch) => {
+            const isBodySlot = isBodyStudioSlot(slotId, capabilities);
+            const storageAxis = isBodySlot
+              ? studioAxis === 'pitch'
+                ? 'bodyPitch'
+                : 'body'
+              : studioAxis;
+            onUpdateTransform(storageAxis, extreme, slotId, patch);
+          }}
+          onChangeExpr={onChangeExpr}
+          onEnterPieceMode={(slotId) => {
+            onSelectSlot(slotId);
+            onInspectorModeChange?.('piece');
+          }}
+          onExtremeChange={(ext) =>
+            onStudioExtremeChange ? onStudioExtremeChange(ext) : onExtremeChange(ext)
+          }
+        />
+      ) : (
+      <>
 
       {/* Selected Slot / Group Header */}
       <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
@@ -781,6 +968,62 @@ export function PoseInspector({
                 Restablecer selección en {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} ({selectedSlots?.length})
               </button>
             )}
+          </div>
+        ) : isNeckInBodyAxis ? (
+          <div className="space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-sm font-semibold text-slate-100 leading-tight">
+                    {selectedSlot === 'neckShadow' ? 'Sombra del Cuello' : 'Cuello'}
+                  </h3>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
+                    {axis === 'bodyPitch' ? 'Inclinación Corporal' : 'Giro Corporal'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed mt-1">
+                  {axis === 'bodyPitch'
+                    ? 'En inclinación corporal el cuello y la cabeza se ajustan desde «Ajuste cervical en inclinación» sin alterar las poses de Cabeza (Yaw/Pitch).'
+                    : 'En giro corporal el cuello sigue al torso y la cabeza automáticamente. Para moverlo de forma independiente en el giro de cabeza, cambia al eje de Cabeza.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {axis === 'bodyPitch' && extreme === 'zero' && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onExtremeChange('minus1')}
+                    className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 cursor-pointer"
+                  >
+                    Ir a Pose −1 (atrás)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onExtremeChange('plus1')}
+                    className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 cursor-pointer"
+                  >
+                    Ir a Pose +1 (adelante)
+                  </button>
+                </>
+              )}
+              {axis === 'body' && (
+                <button
+                  type="button"
+                  onClick={() => onAxisChange('bodyPitch')}
+                  className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 cursor-pointer"
+                >
+                  Ir a Inclinación Corporal (Cervical)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onAxisChange(axis === 'bodyPitch' ? 'pitch' : 'yaw')}
+                className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
+              >
+                Editar Cuello en Cabeza ({axis === 'bodyPitch' ? 'Pitch' : 'Yaw'}) →
+              </button>
+            </div>
           </div>
         ) : (
           <>
@@ -1857,23 +2100,6 @@ export function PoseInspector({
                 </div>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-300">Desplazar cuello + cabeza (ΔX)</span>
-                    <span className="font-mono tabular-nums text-cyan-300">
-                      {cervicalDx > 0 ? `+${cervicalDx}` : cervicalDx}px
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={-60}
-                    max={60}
-                    step={0.5}
-                    value={cervicalDx}
-                    onChange={(e) => onUpdateBodyPitchCervical(extreme, { dx: parseFloat(e.target.value) })}
-                    className="studio-slider"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span className="text-slate-300">Altura del cuello (H%)</span>
                     <span className="font-mono tabular-nums text-cyan-300">{cervicalScaleY}%</span>
                   </div>
@@ -1888,6 +2114,40 @@ export function PoseInspector({
                     }
                     className="studio-slider"
                   />
+                </div>
+                <div className="pt-1 border-t border-slate-800/70">
+                  <button
+                    type="button"
+                    onClick={() => setCervicalFineOpen((v) => !v)}
+                    className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-1">
+                      {cervicalFineOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                      <span>Ajuste fino · desplazamiento horizontal (ΔX)</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-cyan-300">
+                      {Math.abs(cervicalDx) > 0.1 ? `${cervicalDx > 0 ? `+${cervicalDx}` : cervicalDx}px` : '0px'}
+                    </span>
+                  </button>
+                  {cervicalFineOpen && (
+                    <div className="space-y-1 pt-1.5">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-slate-300">Desplazar cuello + cabeza (ΔX)</span>
+                        <span className="font-mono tabular-nums text-cyan-300">
+                          {cervicalDx > 0 ? `+${cervicalDx}` : cervicalDx}px
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-60}
+                        max={60}
+                        step={0.5}
+                        value={cervicalDx}
+                        onChange={(e) => onUpdateBodyPitchCervical(extreme, { dx: parseFloat(e.target.value) })}
+                        className="studio-slider"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1954,8 +2214,8 @@ export function PoseInspector({
         );
       })()}
 
-      {/* Configurable Parent-Child Hierarchy (hidden on multi-select & while focused strictly on Forearm) */}
-      {onUpdateParentRule && !isGenericMultiSelect && !isEditingForearmSegment && (
+      {/* Configurable Parent-Child Hierarchy (hidden on multi-select, neck-in-body & Forearm) */}
+      {onUpdateParentRule && !isGenericMultiSelect && !isNeckInBodyAxis && !isEditingForearmSegment && (
         <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-2.5">
           {(() => {
             const effMap = resolveEffectiveParentMap(rigDefinition, ang, customSlots);
@@ -2286,7 +2546,7 @@ export function PoseInspector({
         </div>
       )}
 
-      {!isGenericMultiSelect && !(isArmSlot && activeArmPoseInfo?.isSplit && activeArmEditTarget === 'forearm') && (
+      {!isGenericMultiSelect && !isNeckInBodyAxis && !(isArmSlot && activeArmPoseInfo?.isSplit && activeArmEditTarget === 'forearm') && (
         <>
           {/* 9-Point Pivot Anchor */}
           <div className="space-y-2 pb-3 border-b border-slate-800/80">
@@ -2297,56 +2557,66 @@ export function PoseInspector({
             />
           </div>
 
-          {/* Translation, Scale, Rotation Sliders */}
+          {/* Translation, Scale, Rotation Sliders (Strict Non-Destructive Axis Filter on -1/+1) */}
           <div className="space-y-3 pb-3 border-b border-slate-800/80">
+            {(isHorizontalAxis || extreme === 'zero') && (
+              <>
+                <SliderRow
+                  label="Desplazamiento Horizontal (ΔX)"
+                  value={currentTransform.dx}
+                  min={-90}
+                  max={90}
+                  step={0.5}
+                  unit="px"
+                  onChange={(dx) => update({ dx })}
+                />
+                <SliderRow
+                  label={
+                    unifiedPair && !unifiedPair.shareHorizontalScale
+                      ? 'Compresión horizontal Frontal (W%)'
+                      : effectiveSlot === 'farEye' || effectiveSlot === 'farBrow'
+                        ? ang === 'fr'
+                          ? 'Anchura Ojo/Ceja Der (W%)'
+                          : 'Anchura Ojo/Ceja Lejana (W%)'
+                        : 'Escala Horizontal · Encoger / Ensanchar (W%)'
+                  }
+                  value={currentTransform.scaleX}
+                  min={0.55}
+                  max={1.45}
+                  step={0.005}
+                  unit="%"
+                  displayValue={(currentTransform.scaleX * 100).toFixed(1)}
+                  onChange={(scaleX) => update({ scaleX })}
+                />
+              </>
+            )}
+
+            {(isVerticalAxis || extreme === 'zero') && (
+              <>
+                <SliderRow
+                  label="Desplazamiento Vertical (ΔY)"
+                  value={currentTransform.dy}
+                  min={-90}
+                  max={90}
+                  step={0.5}
+                  unit="px"
+                  onChange={(dy) => update({ dy })}
+                />
+                <SliderRow
+                  label="Escala Vertical (H%)"
+                  value={currentTransform.scaleY}
+                  min={0.7}
+                  max={1.3}
+                  step={0.005}
+                  unit="%"
+                  displayValue={(currentTransform.scaleY * 100).toFixed(1)}
+                  onChange={(scaleY) => update({ scaleY })}
+                />
+              </>
+            )}
+
             <SliderRow
-              label="Desplazamiento Horizontal (ΔX)"
-              value={currentTransform.dx}
-              min={-90}
-              max={90}
-              step={0.5}
-              unit="px"
-              onChange={(dx) => update({ dx })}
-            />
-            <SliderRow
-              label="Desplazamiento Vertical (ΔY)"
-              value={currentTransform.dy}
-              min={-90}
-              max={90}
-              step={0.5}
-              unit="px"
-              onChange={(dy) => update({ dy })}
-            />
-            <SliderRow
-              label={
-                unifiedPair && !unifiedPair.shareHorizontalScale
-                  ? 'Compresión horizontal Frontal (W%)'
-                  : effectiveSlot === 'farEye' || effectiveSlot === 'farBrow'
-                    ? ang === 'fr'
-                      ? 'Anchura Ojo/Ceja Der (W%)'
-                      : 'Anchura Ojo/Ceja Lejana (W%)'
-                    : 'Escala Horizontal · Encoger / Ensanchar (W%)'
-              }
-              value={currentTransform.scaleX}
-              min={0.55}
-              max={1.45}
-              step={0.005}
-              unit="%"
-              displayValue={(currentTransform.scaleX * 100).toFixed(1)}
-              onChange={(scaleX) => update({ scaleX })}
-            />
-            <SliderRow
-              label="Escala Vertical (H%)"
-              value={currentTransform.scaleY}
-              min={0.7}
-              max={1.3}
-              step={0.005}
-              unit="%"
-              displayValue={(currentTransform.scaleY * 100).toFixed(1)}
-              onChange={(scaleY) => update({ scaleY })}
-            />
-            <SliderRow
-              label="Rotación"
+              label={isArmSlot && isVerticalAxis ? 'Follow-through hombro (°)' : 'Rotación'}
               value={currentTransform.rotation}
               min={-25}
               max={25}
@@ -2358,7 +2628,7 @@ export function PoseInspector({
         </>
       )}
 
-      {!isGenericMultiSelect && !isEditingForearmSegment && (
+      {!isGenericMultiSelect && !isNeckInBodyAxis && !isEditingForearmSegment && (
         <>
           {/* Interpolation Curve */}
           <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
@@ -2787,6 +3057,8 @@ export function PoseInspector({
           </div>
         );
       })()}
+      </>
+      )}
 
       {/* Per-character Turn Calibration, Load-time Report & Pose-0 Invariant Warnings */}
       {bundle && (() => {
@@ -2795,7 +3067,7 @@ export function PoseInspector({
         const auditReport = buildTurnCalibrationReport(bundle, ang);
         const fallbackPieces = auditReport.pieces.filter((p) => p.source === 'fallback');
 
-        const activeHeadAxis: 'yaw' | 'pitch' = axis === 'pitch' ? 'pitch' : 'yaw';
+        const activeHeadAxis: 'yaw' | 'pitch' = studioAxis;
         const headKeysForView = getHeadAxisKeys(profile, ang, activeHeadAxis);
         const invMinus = validateTurnPose0Invariants(
           bundle,

@@ -53,7 +53,7 @@ import type {
 
 export type ExportTargetPreset =
   | { kind: 'head'; ang: HeadAngle; axis: 'yaw' | 'pitch'; extreme: KeyExtreme }
-  | { kind: 'body'; ang?: HeadAngle; extreme: KeyExtreme }
+  | { kind: 'body'; ang?: HeadAngle; axis?: 'body' | 'bodyPitch'; extreme: KeyExtreme }
   | { kind: 'live'; ang: HeadAngle; yaw: number; pitch: number; bodyTurn: number; bodyPitch?: number };
 
 const FACE_BLOCK_Z_ORDER: HeadSlotId[] = [
@@ -664,7 +664,10 @@ export function buildPhotoshopPoseExport(
 
   if (target.kind === 'body') {
     const bodyAng = target.ang || 'q3';
-    const bodyKeys = getBodyPoseKeys(profile, bodyAng);
+    const isBodyPitch = target.axis === 'bodyPitch';
+    const bodyKeys = isBodyPitch
+      ? getBodyPitchKeys(profile, bodyAng)
+      : getBodyPoseKeys(profile, bodyAng);
     const keyMap =
       target.extreme === 'zero'
         ? bodyKeys.zero || neutralBodyMap()
@@ -827,10 +830,12 @@ export function buildPhotoshopPoseExport(
       schemaVersion: '1.0.0',
       exporter: bundle.rigDefinition.name || 'Rig Studio',
       exportedAt,
-      poseId: `body-pose-${bodyAng}-${target.extreme}`,
-      poseTitle: `${HEAD_ANGLE_LABELS[bodyAng]} · Giro Corporal ${extremeBadge}`,
+      poseId: isBodyPitch
+        ? `body-pitch-${bodyAng}-${target.extreme}`
+        : `body-pose-${bodyAng}-${target.extreme}`,
+      poseTitle: `${HEAD_ANGLE_LABELS[bodyAng]} · ${isBodyPitch ? 'Pitch Corporal' : 'Giro Corporal'} ${extremeBadge}`,
       characterView: HEAD_ANGLE_LABELS[bodyAng],
-      axis: 'body',
+      axis: isBodyPitch ? 'bodyPitch' : 'body',
       targetValue: val,
       psdCanvas: {
         width: bundle.canvasWidth,
@@ -838,8 +843,9 @@ export function buildPhotoshopPoseExport(
         units: 'px',
         rigCenterOffsetX: bundle.centerOffsetX,
       },
-      coordinateNotes:
-        'Valores de Transformación Libre compatibles con Photoshop para cada grupo del cuerpo (Torso, Sombra, Brazos y Piernas) sobre el lienzo del PSD.',
+      coordinateNotes: isBodyPitch
+        ? 'Valores de Transformación Libre compatibles con Photoshop para cada grupo del cuerpo en inclinación vertical (Pitch Corporal) sobre el lienzo del PSD.'
+        : 'Valores de Transformación Libre compatibles con Photoshop para cada grupo del cuerpo (Torso, Sombra, Brazos y Piernas) sobre el lienzo del PSD.',
       layers,
     };
   }

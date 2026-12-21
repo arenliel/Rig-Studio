@@ -3,6 +3,18 @@ export type HeadAngle = CharacterView;
 
 export type PoseAxis = 'yaw' | 'pitch' | 'body' | 'bodyPitch';
 
+export type StudioAxis = 'yaw' | 'pitch';
+export type StudioPreviewScope = 'both' | 'head' | 'body';
+export type StudioInspectorMode = 'groups' | 'piece';
+export type StudioGroupId =
+  | 'headBase'
+  | 'hair'
+  | 'face'
+  | 'shadows'
+  | 'neck'
+  | 'body'
+  | 'arms';
+
 export type KeyExtreme = 'minus1' | 'zero' | 'plus1';
 
 export type ReactionFlag = 'blush' | 'foreheadShadow' | 'sweatDrop' | 'angerVein';
@@ -85,6 +97,12 @@ export interface HeadAxisKeySet {
   };
 }
 
+export interface CervicalBodyYawAdjust {
+  dx?: number;
+  scaleX?: number;
+  rotation?: number;
+}
+
 export interface BodyPoseKeySet {
   minus1: BodyKeyMap;
   zero?: BodyKeyMap;
@@ -98,12 +116,18 @@ export interface BodyPoseKeySet {
   torsoShadowBaseFr: number;
   neckFollowHeadPos: number;
   neckFollowHeadRot: number;
+  /** Optional body-channel neck calibration for bodyTurn (Yaw) −1/+1 without clobbering Head neck keyframes */
+  bodyNeckAdjust?: {
+    minus1?: CervicalBodyYawAdjust;
+    plus1?: CervicalBodyYawAdjust;
+  };
 }
 
 export interface CervicalBodyPitchAdjust {
   dx?: number;
   dy?: number;
   scaleY?: number;
+  rotation?: number;
 }
 
 export interface BodyAxisKeySet {
@@ -119,6 +143,11 @@ export interface BodyAxisKeySet {
   cervicalAdjust?: {
     minus1?: CervicalBodyPitchAdjust;
     plus1?: CervicalBodyPitchAdjust;
+  };
+  /** Optional vertical coverage offset (px) for split forearms under upper arm during bodyPitch −1/+1 */
+  forearmPitchOverlap?: {
+    minus1?: { right?: number; left?: number };
+    plus1?: { right?: number; left?: number };
   };
 }
 
@@ -263,6 +292,12 @@ export interface ExpressionState {
   camShakeY?: number;
   camZoom?: number;
   camRollDeg?: number;
+  stageOffsetX?: number;
+  stageOffsetY?: number;
+  stageScale?: number;
+  bgParallax?: number;
+  pipMode?: 'none' | 'corner_bl' | 'corner_br' | 'corner_tl' | 'corner_tr';
+  pipShape?: 'rounded' | 'circle';
 }
 
 export interface RawManifestNode {

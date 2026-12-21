@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCopy,
+  Copy,
   Download,
   FileAudio,
   FileJson,
@@ -18,6 +19,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Redo2,
   RotateCcw,
   Scissors,
   Sparkles,
@@ -72,6 +74,10 @@ import {
   resolveSceneOutput,
   saveStoredSceneProject,
   SCENE_OUTPUT_PRESETS,
+  STAGE_MOVE_STYLE_LABELS,
+  STAGE_POSITION_LABELS,
+  PIP_MODE_LABELS,
+  PIP_SHAPE_LABELS,
   updateAnimatedGestureAccent,
   VIEW_TRANSITION_LABELS,
   type CameraMotionMode,
@@ -80,14 +86,31 @@ import {
   type GestureBeat,
   type GestureCategory,
   type GestureEntryDynamic,
+  type PipMode,
+  type PipShape,
   type SceneBackgroundConfig,
   type SceneBackgroundMode,
   type SceneOutputConfig,
   type SceneOutputPresetId,
   type SceneProject,
+  type StageMoveStyle,
+  type StagePositionPreset,
   type ViewBeat,
   type ViewTransitionDynamic,
 } from '../rig/sceneDirector';
+import {
+  createSceneHistory,
+  duplicateAccentInList,
+  duplicateGestureBeatInList,
+  duplicateViewBeatInList,
+  MAX_SCENE_HISTORY_STEPS,
+  pushSceneHistory,
+  reconcileSceneSelections,
+  redoSceneHistory,
+  resetSceneHistory,
+  undoSceneHistory,
+  type SceneHistoryState,
+} from '../rig/sceneHistory';
 import type { LiveSceneMediaSnapshot } from '../rig/projectArchive';
 import {
   buildAiSceneRecipeMarkdown,
@@ -330,8 +353,36 @@ export function SceneDirectorView({
   externalSceneLoad,
   onRegisterSnapshotGetter,
 }: SceneDirectorViewProps) {
-  const [scene, setScene] = useState<SceneProject>(createInitialScene);
-  const [inspectorTab, setInspectorTab] = useState<'gestures' | 'view' | 'scene' | 'beat'>('gestures');
+  const [scene, setSceneRaw] = useState<SceneProject>(createInitialScene);
+  const [sceneHistory, setSceneHistory] = useState<SceneHistoryState>(createSceneHistory);
+  const sceneRef = useRef<SceneProject>(scene);
+  sceneRef.current = scene;
+  const sceneHistoryRef = useRef<SceneHistoryState>(sceneHistory);
+  sceneHistoryRef.current = sceneHistory;
+
+  const replaceSceneWithoutHistory = (nextScene: SceneProject) => {
+    sceneRef.current = nextScene;
+    const cleared = resetSceneHistory();
+    sceneHistoryRef.current = cleared;
+    setSceneRaw(nextScene);
+    setSceneHistory(cleared);
+  };
+
+  const setScene = (
+    updater: SceneProject | ((prev: SceneProject) => SceneProject),
+    opts?: { coalesceKey?: string }
+  ) => {
+    const prev = sceneRef.current;
+    const next = typeof updater === 'function' ? updater(prev) : updater;
+    if (Object.is(prev, next)) return;
+    const nextHistory = pushSceneHistory(sceneHistoryRef.current, prev, next, opts);
+    sceneRef.current = next;
+    sceneHistoryRef.current = nextHistory;
+    setSceneRaw(next);
+    setSceneHistory(nextHistory);
+  };
+
+  const [inspectorTab, setInspectorTab] = useState<'bloque' | 'escena' | 'ai'>('bloque');
   const [showLibraryPicker, setShowLibraryPicker] = useState(false);
   const [pickerCategory, setPickerCategory] = useState<'all' | GestureCategory>('all');
 
@@ -370,11 +421,6 @@ export function SceneDirectorView({
     result: AiSceneDirectionResult;
     report: SceneValidationReport;
     sourceLabel: string;
-  } | null>(null);
-  const [sceneUndoSnapshot, setSceneUndoSnapshot] = useState<{
-    viewBeats: ViewBeat[];
-    gestureBeats: GestureBeat[];
-    accents: SceneProject['accents'];
   } | null>(null);
   const [importValidation, setImportValidation] = useState<SceneValidationReport | null>(null);
   const [waveformBars, setWaveformBars] = useState<number[]>(() =>
@@ -462,17 +508,23 @@ export function SceneDirectorView({
   }, []);
 
   const updateOutput = (patch: Partial<SceneOutputConfig>) => {
-    setScene((prev) => {
-      const cur = resolveSceneOutput(prev);
-      return { ...prev, output: { ...cur, ...patch } };
-    });
+    setScene(
+      (prev) => {
+        const cur = resolveSceneOutput(prev);
+        return { ...prev, output: { ...cur, ...patch } };
+      },
+      { coalesceKey: 'out' }
+    );
   };
 
   const updateBackground = (patch: Partial<SceneBackgroundConfig>) => {
-    setScene((prev) => {
-      const cur = resolveSceneBackground(prev);
-      return { ...prev, background: { ...cur, ...patch } };
-    });
+    setScene(
+      (prev) => {
+        const cur = resolveSceneBackground(prev);
+        return { ...prev, background: { ...cur, ...patch } };
+      },
+      { coalesceKey: 'bg' }
+    );
   };
 
   const handleSelectOutputPreset = (presetId: SceneOutputPresetId) => {
@@ -561,13 +613,13 @@ export function SceneDirectorView({
     let cancelled = false;
     setPlaying(false);
     setTimeSec(0);
-    setScene(externalSceneLoad.scene);
+    replaceSceneWithoutHistory(externalSceneLoad.scene);
     saveStoredSceneProject(externalSceneLoad.scene);
     setSelectedViewBeatId(externalSceneLoad.scene.viewBeats[0]?.id ?? 'vb_0');
     setSelectedGestureBeatId(externalSceneLoad.scene.gestureBeats[0]?.id ?? 'gb_0');
+    setSelectedAccentId(null);
     setSelectedWordIdx(null);
     setAiProposal(null);
-    setSceneUndoSnapshot(null);
 
     const bgSeq = ++bgUploadSeqRef.current;
     if (externalSceneLoad.backgroundImageBlob) {
@@ -756,6 +808,7 @@ export function SceneDirectorView({
       backgroundScale: bgCfg.imageScale,
       backgroundOffsetX: bgCfg.imageOffsetX,
       backgroundOffsetY: bgCfg.imageOffsetY,
+      backgroundParallax: bgCfg.parallaxStrength ?? 0,
       showSafeGuides: outputCfg.showSafeGuides,
     });
   }, [bundle, profile, frameEval.expr, outputCfg, bgCfg, bgImageEl]);
@@ -1048,11 +1101,52 @@ export function SceneDirectorView({
     setSceneBrowsUnlocked(false);
   }, [activeGestureBeat?.id]);
 
+  const handleUndoScene = () => {
+    const res = undoSceneHistory(sceneHistoryRef.current, sceneRef.current);
+    if (!res) return;
+    sceneRef.current = res.scene;
+    sceneHistoryRef.current = res.history;
+    setSceneRaw(res.scene);
+    setSceneHistory(res.history);
+    const reconciled = reconcileSceneSelections(
+      res.scene,
+      selectedViewBeatId,
+      selectedGestureBeatId,
+      selectedAccentId
+    );
+    setSelectedViewBeatId(reconciled.viewBeatId);
+    setSelectedGestureBeatId(reconciled.gestureBeatId);
+    setSelectedAccentId(reconciled.accentId);
+    setNotice(`Cambio deshecho (${res.history.past.length}/${MAX_SCENE_HISTORY_STEPS} en historial).`);
+  };
+
+  const handleRedoScene = () => {
+    const res = redoSceneHistory(sceneHistoryRef.current, sceneRef.current);
+    if (!res) return;
+    sceneRef.current = res.scene;
+    sceneHistoryRef.current = res.history;
+    setSceneRaw(res.scene);
+    setSceneHistory(res.history);
+    const reconciled = reconcileSceneSelections(
+      res.scene,
+      selectedViewBeatId,
+      selectedGestureBeatId,
+      selectedAccentId
+    );
+    setSelectedViewBeatId(reconciled.viewBeatId);
+    setSelectedGestureBeatId(reconciled.gestureBeatId);
+    setSelectedAccentId(reconciled.accentId);
+    setNotice(`Cambio rehecho (${res.history.future.length} restante(s) para rehacer).`);
+  };
+
   const updateViewBeat = (id: string, patch: Partial<ViewBeat>) => {
-    setScene((prev) => ({
-      ...prev,
-      viewBeats: prev.viewBeats.map((v) => (v.id === id ? { ...v, ...patch } : v)),
-    }));
+    setScene(
+      (prev) => ({
+        ...prev,
+        viewBeats: prev.viewBeats.map((v) => (v.id === id ? { ...v, ...patch } : v)),
+      }),
+      { coalesceKey: `vb:${id}` }
+    );
   };
 
   const splitViewBeatAtPlayhead = () => {
@@ -1076,11 +1170,27 @@ export function SceneDirectorView({
     next.splice(idx, 1, left, right);
     setScene((prev) => ({ ...prev, viewBeats: next }));
     setSelectedViewBeatId(newId);
-    setInspectorTab('view');
+    setInspectorTab('bloque');
+    setNotice(`Vista dividida en ${formatTimecode(t)}.`);
+  };
+
+  const duplicateViewBeat = (id: string) => {
+    const res = duplicateViewBeatInList(sceneRef.current.viewBeats, id, `vb_dup_${Date.now()}`);
+    if (!res) {
+      setNotice('El bloque de vista es demasiado corto para duplicarse aquí.');
+      return;
+    }
+    setScene((prev) => ({ ...prev, viewBeats: res.viewBeats }));
+    setSelectedViewBeatId(res.duplicatedId);
+    setInspectorTab('bloque');
+    setNotice('Bloque de vista duplicado.');
   };
 
   const deleteViewBeat = (id: string) => {
-    if (scene.viewBeats.length <= 1) return;
+    if (scene.viewBeats.length <= 1) {
+      setNotice('Debe quedar al menos un bloque de vista en la escena.');
+      return;
+    }
     const idx = scene.viewBeats.findIndex((v) => v.id === id);
     if (idx < 0) return;
     const removed = scene.viewBeats[idx];
@@ -1093,13 +1203,17 @@ export function SceneDirectorView({
       setSelectedViewBeatId(next[0].id);
     }
     setScene((prev) => ({ ...prev, viewBeats: next }));
+    setNotice('Bloque de vista eliminado.');
   };
 
   const updateGestureBeat = (id: string, patch: Partial<GestureBeat>) => {
-    setScene((prev) => ({
-      ...prev,
-      gestureBeats: prev.gestureBeats.map((g) => (g.id === id ? { ...g, ...patch } : g)),
-    }));
+    setScene(
+      (prev) => ({
+        ...prev,
+        gestureBeats: prev.gestureBeats.map((g) => (g.id === id ? { ...g, ...patch } : g)),
+      }),
+      { coalesceKey: `gb:${id}` }
+    );
   };
 
   const splitGestureBeatAtPlayhead = (gestureIdOverride?: string) => {
@@ -1110,6 +1224,8 @@ export function SceneDirectorView({
     if (idx < 0) {
       if (gestureIdOverride && activeGestureBeat) {
         updateGestureBeat(activeGestureBeat.id, { gestureId: gestureIdOverride });
+      } else {
+        setNotice('Coloca el cabezal dentro de un bloque de actuación para dividirlo.');
       }
       return;
     }
@@ -1127,10 +1243,30 @@ export function SceneDirectorView({
     next.splice(idx, 1, left, right);
     setScene((prev) => ({ ...prev, gestureBeats: next }));
     setSelectedGestureBeatId(newId);
+    setNotice(`Actuación dividida en ${formatTimecode(t)}.`);
+  };
+
+  const duplicateGestureBeat = (id: string) => {
+    const res = duplicateGestureBeatInList(
+      sceneRef.current.gestureBeats,
+      id,
+      `gb_dup_${Date.now()}`
+    );
+    if (!res) {
+      setNotice('El bloque de actuación es demasiado corto para duplicarse aquí.');
+      return;
+    }
+    setScene((prev) => ({ ...prev, gestureBeats: res.gestureBeats }));
+    setSelectedGestureBeatId(res.duplicatedId);
+    setInspectorTab('bloque');
+    setNotice('Bloque de actuación duplicado.');
   };
 
   const deleteGestureBeat = (id: string) => {
-    if (scene.gestureBeats.length <= 1) return;
+    if (scene.gestureBeats.length <= 1) {
+      setNotice('Debe quedar al menos un bloque de actuación en la escena.');
+      return;
+    }
     const idx = scene.gestureBeats.findIndex((g) => g.id === id);
     if (idx < 0) return;
     const removed = scene.gestureBeats[idx];
@@ -1143,6 +1279,7 @@ export function SceneDirectorView({
       setSelectedGestureBeatId(next[0].id);
     }
     setScene((prev) => ({ ...prev, gestureBeats: next }));
+    setNotice('Bloque de actuación eliminado.');
   };
 
   const handleCaptureStudioAsGesture = () => {
@@ -1365,7 +1502,28 @@ export function SceneDirectorView({
     });
   };
 
-  const handleAddAccentAtPlayhead = (kind: 'blink' | 'squash_pop' | 'impact_bw') => {
+  const handleAddAccentAtPlayhead = (
+    kind:
+      | 'blink'
+      | 'squash_pop'
+      | 'impact_bw'
+      | 'cam_shake'
+      | 'cam_shake_heavy'
+      | 'jump_pop'
+      | 'cam_zoom_pop'
+  ) => {
+    const defaultDur =
+      kind === 'blink'
+        ? 0.16
+        : kind === 'cam_shake'
+          ? 0.36
+          : kind === 'cam_shake_heavy'
+            ? 0.55
+            : kind === 'jump_pop'
+              ? 0.62
+              : kind === 'cam_zoom_pop'
+                ? 0.38
+                : 0.24;
     setScene((prev) => ({
       ...prev,
       accents: [
@@ -1374,7 +1532,7 @@ export function SceneDirectorView({
           id: `ac_${Date.now()}`,
           timeSec: Number(timeSec.toFixed(3)),
           kind,
-          durationSec: kind === 'blink' ? 0.16 : 0.24,
+          durationSec: defaultDur,
         },
       ],
     }));
@@ -1406,16 +1564,32 @@ export function SceneDirectorView({
     id: string,
     patch: { timeSec?: number; repeatCount?: number }
   ) => {
-    setScene((prev) => ({
-      ...prev,
-      accents: updateAnimatedGestureAccent(
-        prev.accents,
-        id,
-        patch,
-        prev.durationSec,
-        effectiveAllAnimatedGestures
-      ),
-    }));
+    setScene(
+      (prev) => ({
+        ...prev,
+        accents: updateAnimatedGestureAccent(
+          prev.accents,
+          id,
+          patch,
+          prev.durationSec,
+          effectiveAllAnimatedGestures
+        ),
+      }),
+      { coalesceKey: `ac:${id}` }
+    );
+  };
+
+  const handleDuplicateAccent = (id: string) => {
+    const res = duplicateAccentInList(
+      sceneRef.current.accents,
+      id,
+      sceneRef.current.durationSec,
+      `ac_dup_${Date.now()}`
+    );
+    if (!res) return;
+    setScene((prev) => ({ ...prev, accents: res.accents }));
+    setSelectedAccentId(res.duplicatedId);
+    setNotice('Marcador de acento duplicado.');
   };
 
   const handleDeleteAccent = (id: string) => {
@@ -1424,7 +1598,130 @@ export function SceneDirectorView({
       accents: prev.accents.filter((a) => a.id !== id),
     }));
     setSelectedAccentId((cur) => (cur === id ? null : cur));
+    setNotice('Marcador eliminado.');
   };
+
+  const handleDuplicateSelected = () => {
+    if (selectedAccentId && sceneRef.current.accents.some((a) => a.id === selectedAccentId)) {
+      handleDuplicateAccent(selectedAccentId);
+    } else if (inspectorTab === 'view' && activeViewBeat) {
+      duplicateViewBeat(activeViewBeat.id);
+    } else if (activeGestureBeat) {
+      duplicateGestureBeat(activeGestureBeat.id);
+    } else if (activeViewBeat) {
+      duplicateViewBeat(activeViewBeat.id);
+    }
+  };
+
+  const handleSplitSelectedAtPlayhead = () => {
+    if (inspectorTab === 'view') {
+      splitViewBeatAtPlayhead();
+    } else {
+      splitGestureBeatAtPlayhead();
+    }
+  };
+
+  const handleDeleteSelected = () => {
+    if (selectedAccentId && sceneRef.current.accents.some((a) => a.id === selectedAccentId)) {
+      handleDeleteAccent(selectedAccentId);
+    } else if (inspectorTab === 'view' && activeViewBeat) {
+      deleteViewBeat(activeViewBeat.id);
+    } else if (activeGestureBeat) {
+      deleteGestureBeat(activeGestureBeat.id);
+    }
+  };
+
+  // Global keyboard shortcuts for Scenes (ignored while typing or exporting)
+  const shortcutsRef = useRef({
+    undo: handleUndoScene,
+    redo: handleRedoScene,
+    split: handleSplitSelectedAtPlayhead,
+    duplicate: handleDuplicateSelected,
+    remove: handleDeleteSelected,
+    togglePlay: () => setPlaying((p) => !p),
+    stepFrames: (deltaFrames: number) => {
+      setPlaying(false);
+      const nextT = Math.max(
+        0,
+        Math.min(sceneRef.current.durationSec, timeSec + deltaFrames / BASE_SCENE_FPS)
+      );
+      seekTo(Number(nextT.toFixed(3)));
+    },
+    exporting: Boolean(exportProgress?.active),
+  });
+  shortcutsRef.current = {
+    undo: handleUndoScene,
+    redo: handleRedoScene,
+    split: handleSplitSelectedAtPlayhead,
+    duplicate: handleDuplicateSelected,
+    remove: handleDeleteSelected,
+    togglePlay: () => setPlaying((p) => !p),
+    stepFrames: (deltaFrames: number) => {
+      setPlaying(false);
+      const nextT = Math.max(
+        0,
+        Math.min(sceneRef.current.durationSec, timeSec + deltaFrames / BASE_SCENE_FPS)
+      );
+      seekTo(Number(nextT.toFixed(3)));
+    },
+    exporting: Boolean(exportProgress?.active),
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          target.isContentEditable
+        ) {
+          return;
+        }
+      }
+      if (shortcutsRef.current.exporting) return;
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      if (mod && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) shortcutsRef.current.redo();
+        else shortcutsRef.current.undo();
+        return;
+      }
+      if (mod && key === 'y') {
+        e.preventDefault();
+        shortcutsRef.current.redo();
+        return;
+      }
+      if (mod || e.altKey) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        shortcutsRef.current.togglePlay();
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        shortcutsRef.current.stepFrames(e.shiftKey ? -12 : -1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        shortcutsRef.current.stepFrames(e.shiftKey ? 12 : 1);
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        shortcutsRef.current.remove();
+      } else if (key === 's') {
+        e.preventDefault();
+        shortcutsRef.current.split();
+      } else if (key === 'd') {
+        e.preventDefault();
+        shortcutsRef.current.duplicate();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const handleTimelineScrub = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = timelineRef.current;
@@ -1606,11 +1903,6 @@ export function SceneDirectorView({
 
   const handleApplyAiProposal = () => {
     if (!aiProposal) return;
-    setSceneUndoSnapshot({
-      viewBeats: scene.viewBeats,
-      gestureBeats: scene.gestureBeats,
-      accents: scene.accents,
-    });
     const next = aiProposal.result;
     setScene((prev) => ({
       ...prev,
@@ -1624,21 +1916,7 @@ export function SceneDirectorView({
     setAiProposal(null);
     setTimeSec(0);
     setPlaying(false);
-    setNotice('Propuesta aplicada a la línea de tiempo. Ya puedes editarla manualmente o deshacer.');
-  };
-
-  const handleUndoAiApply = () => {
-    if (!sceneUndoSnapshot) return;
-    setScene((prev) => ({
-      ...prev,
-      viewBeats: sceneUndoSnapshot.viewBeats,
-      gestureBeats: sceneUndoSnapshot.gestureBeats,
-      accents: sceneUndoSnapshot.accents,
-    }));
-    setSelectedViewBeatId(sceneUndoSnapshot.viewBeats[0]?.id ?? 'vb_0');
-    setSelectedGestureBeatId(sceneUndoSnapshot.gestureBeats[0]?.id ?? 'gb_0');
-    setSceneUndoSnapshot(null);
-    setNotice('Se restauró la versión anterior de la escena.');
+    setNotice('Propuesta aplicada a la línea de tiempo. Usa Deshacer (Ctrl+Z) si deseas revertirla.');
   };
 
   const handleAutoFixCurrentScene = () => {
@@ -1652,11 +1930,6 @@ export function SceneDirectorView({
       effectiveGestures,
       scene.durationSec
     );
-    setSceneUndoSnapshot({
-      viewBeats: scene.viewBeats,
-      gestureBeats: scene.gestureBeats,
-      accents: scene.accents,
-    });
     setScene((prev) => ({
       ...prev,
       viewBeats: fixed.viewBeats,
@@ -1882,6 +2155,31 @@ export function SceneDirectorView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="flex items-center rounded-md border border-slate-700 bg-[#141C2B] overflow-hidden shrink-0">
+            <button
+              type="button"
+              onClick={handleUndoScene}
+              disabled={sceneHistory.past.length === 0}
+              aria-label="Deshacer cambio en escena"
+              title={`Deshacer (Ctrl+Z) · ${sceneHistory.past.length}/${MAX_SCENE_HISTORY_STEPS} pasos`}
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap border-r border-slate-700/80"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Deshacer</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRedoScene}
+              disabled={sceneHistory.future.length === 0}
+              aria-label="Rehacer cambio en escena"
+              title={`Rehacer (Ctrl+Y) · ${sceneHistory.future.length} disponible(s)`}
+              className="px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Rehacer</span>
+            </button>
+          </div>
+
           <label
             className={`px-3 py-1.5 text-xs font-medium rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
               scene.audioName
@@ -2076,30 +2374,6 @@ export function SceneDirectorView({
           >
             Cerrar
           </button>
-        </div>
-      )}
-
-      {/* Undo Banner after applying AI / auto-fix */}
-      {sceneUndoSnapshot && !aiProposal && (
-        <div className="px-3.5 py-2 rounded-md border border-slate-700 bg-[#141C2B] text-xs text-slate-200 flex items-center justify-between gap-3">
-          <span>Escena actualizada. Puedes editarla libremente en la línea de tiempo o revertir al estado previo.</span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleUndoAiApply}
-              className="px-2.5 py-1 rounded border border-slate-600 hover:bg-slate-800 text-slate-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Undo2 className="w-3 h-3" />
-              Deshacer
-            </button>
-            <button
-              type="button"
-              onClick={() => setSceneUndoSnapshot(null)}
-              className="text-slate-400 hover:text-slate-100 cursor-pointer whitespace-nowrap"
-            >
-              Ok
-            </button>
-          </div>
         </div>
       )}
 
@@ -2672,7 +2946,7 @@ export function SceneDirectorView({
                     type="button"
                     onClick={() => {
                       handleSelectAnimationStyle(styleId);
-                      if (styleId === 'personalizada') setInspectorTab('scene');
+                      if (styleId === 'personalizada') setInspectorTab('escena');
                     }}
                     className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
                       activeAnimationStyle === styleId
@@ -2719,10 +2993,9 @@ export function SceneDirectorView({
           <div className="flex items-center gap-1 p-1.5 border-b border-slate-800 bg-[#0F172A]/60">
             {(
               [
-                ['gestures', 'Gestos'],
-                ['view', 'Vista'],
-                ['scene', 'Escena y Fondo'],
-                ['beat', 'Beat'],
+                ['bloque', 'Bloque / Actuación'],
+                ['escena', 'Escena y Fondo'],
+                ['ai', 'Director IA'],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -2925,17 +3198,27 @@ export function SceneDirectorView({
                     <button
                       type="button"
                       onClick={splitViewBeatAtPlayhead}
+                      title="Dividir vista en el cabezal (S)"
                       className="px-2.5 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Scissors className="w-3 h-3" />
                       Corte aquí
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => duplicateViewBeat(activeViewBeat.id)}
+                      title="Duplicar bloque de vista (D)"
+                      className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Duplicar
                     </button>
                     {scene.viewBeats.length > 1 && (
                       <button
                         type="button"
                         onClick={() => deleteViewBeat(activeViewBeat.id)}
                         className="p-1.5 rounded border border-red-500/30 text-red-300 hover:bg-red-500/15 cursor-pointer"
-                        title="Eliminar corte de vista"
+                        title="Eliminar corte de vista (Supr)"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -3078,6 +3361,185 @@ export function SceneDirectorView({
                       />
                     </label>
                   )}
+                </div>
+
+                <div className="space-y-2 pt-2 border-t border-slate-800">
+                  <div className="text-[11px] text-slate-400">
+                    Posición y entrada en cámara (Vlog)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <label className="space-y-1 text-[10px] text-slate-400">
+                      <span>Origen</span>
+                      <select
+                        value={activeViewBeat.stageFrom ?? 'center'}
+                        onChange={(e) =>
+                          updateViewBeat(activeViewBeat.id, {
+                            stageFrom: e.target.value as StagePositionPreset,
+                            ...(activeViewBeat.stageTo ? {} : { stageTo: 'center' }),
+                          })
+                        }
+                        className="w-full px-1.5 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] text-slate-200"
+                      >
+                        {(Object.keys(STAGE_POSITION_LABELS) as StagePositionPreset[]).map((pos) => (
+                          <option key={pos} value={pos}>
+                            {STAGE_POSITION_LABELS[pos]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1 text-[10px] text-slate-400">
+                      <span>Destino</span>
+                      <select
+                        value={activeViewBeat.stageTo ?? 'center'}
+                        onChange={(e) =>
+                          updateViewBeat(activeViewBeat.id, {
+                            stageTo: e.target.value as StagePositionPreset,
+                          })
+                        }
+                        className="w-full px-1.5 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] text-slate-200"
+                      >
+                        {(Object.keys(STAGE_POSITION_LABELS) as StagePositionPreset[]).map((pos) => (
+                          <option key={pos} value={pos}>
+                            {STAGE_POSITION_LABELS[pos]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(Object.keys(STAGE_MOVE_STYLE_LABELS) as StageMoveStyle[]).map((ms) => {
+                      const active = (activeViewBeat.stageMoveStyle ?? 'static') === ms;
+                      return (
+                        <button
+                          key={ms}
+                          type="button"
+                          onClick={() => updateViewBeat(activeViewBeat.id, { stageMoveStyle: ms })}
+                          className={`py-1.5 px-1 text-[11px] rounded border cursor-pointer whitespace-nowrap ${
+                            active
+                              ? 'border-blue-500 bg-blue-600/20 text-blue-100'
+                              : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {STAGE_MOVE_STYLE_LABELS[ms]}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(activeViewBeat.stageMoveStyle ?? 'static') !== 'static' && (
+                    <label className="block space-y-1 pt-0.5">
+                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                        <span>Duración del movimiento</span>
+                        <span className="font-mono text-slate-200">
+                          {(
+                            activeViewBeat.stageMoveDurationSec ??
+                            (activeViewBeat.stageMoveStyle === 'walk' ? 2.0 : 0.65)
+                          ).toFixed(2)}
+                          s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.2}
+                        max={4.0}
+                        step={0.05}
+                        value={
+                          activeViewBeat.stageMoveDurationSec ??
+                          (activeViewBeat.stageMoveStyle === 'walk' ? 2.0 : 0.65)
+                        }
+                        onChange={(e) =>
+                          updateViewBeat(activeViewBeat.id, {
+                            stageMoveDurationSec: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                    </label>
+                  )}
+
+                  <div className="space-y-2 pt-2 border-t border-slate-800/70">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-slate-400">
+                        Modo Picture-in-Picture (Reacción)
+                      </span>
+                      {(activeViewBeat.pipMode ?? 'none') !== 'none' && (
+                        <div className="flex gap-1">
+                          {(Object.keys(PIP_SHAPE_LABELS) as PipShape[]).map((sh) => {
+                            const activeShape = (activeViewBeat.pipShape ?? 'rounded') === sh;
+                            return (
+                              <button
+                                key={sh}
+                                type="button"
+                                onClick={() =>
+                                  updateViewBeat(activeViewBeat.id, { pipShape: sh })
+                                }
+                                className={`px-1.5 py-0.5 text-[10px] rounded border cursor-pointer ${
+                                  activeShape
+                                    ? 'border-blue-500 bg-blue-600/20 text-blue-100'
+                                    : 'border-slate-700/70 bg-[#0F172A] text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                {PIP_SHAPE_LABELS[sh]}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
+                      {(Object.keys(PIP_MODE_LABELS) as PipMode[]).map((pm) => {
+                        const active = (activeViewBeat.pipMode ?? 'none') === pm;
+                        return (
+                          <button
+                            key={pm}
+                            type="button"
+                            onClick={() => updateViewBeat(activeViewBeat.id, { pipMode: pm })}
+                            className={`py-1.5 px-1 text-[10px] rounded border cursor-pointer whitespace-nowrap ${
+                              active
+                                ? 'border-blue-500 bg-blue-600/20 text-blue-100'
+                                : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            {pm === 'none' ? 'Off' : PIP_MODE_LABELS[pm]}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <label className="block space-y-1 pt-0.5">
+                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                        <span>Paralaje del fondo (este plano)</span>
+                        <span className="font-mono text-slate-200">
+                          {activeViewBeat.bgParallax === undefined
+                            ? `Global (${Math.round((bgCfg.parallaxStrength ?? 0) * 100)}%)`
+                            : `${Math.round(activeViewBeat.bgParallax * 100)}%`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={activeViewBeat.bgParallax ?? bgCfg.parallaxStrength ?? 0}
+                        onChange={(e) =>
+                          updateViewBeat(activeViewBeat.id, {
+                            bgParallax: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-blue-500"
+                      />
+                      {activeViewBeat.bgParallax !== undefined && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateViewBeat(activeViewBeat.id, { bgParallax: undefined })
+                          }
+                          className="text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                        >
+                          Usar paralaje global del fondo
+                        </button>
+                      )}
+                    </label>
+                  </div>
                 </div>
 
                 <div className="space-y-2 pt-2 border-t border-slate-800">
@@ -3610,6 +4072,26 @@ export function SceneDirectorView({
                             />
                           </label>
 
+                          <label className="block space-y-1">
+                            <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                              <span>Paralaje del fondo (global)</span>
+                              <span className="font-mono text-slate-200">
+                                {Math.round((bgCfg.parallaxStrength ?? 0) * 100)}%
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.05}
+                              value={bgCfg.parallaxStrength ?? 0}
+                              onChange={(e) =>
+                                updateBackground({ parallaxStrength: Number(e.target.value) })
+                              }
+                              className="studio-slider"
+                            />
+                          </label>
+
                           <div className="flex items-center justify-between text-[11px]">
                             <span className="text-slate-400">
                               Color detrás (si Ajustar o opacidad &lt; 100%)
@@ -3679,17 +4161,27 @@ export function SceneDirectorView({
                     <button
                       type="button"
                       onClick={() => splitGestureBeatAtPlayhead()}
+                      title="Dividir actuación en el cabezal (S)"
                       className="px-2.5 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Scissors className="w-3 h-3" />
                       Dividir aquí
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => duplicateGestureBeat(activeGestureBeat.id)}
+                      title="Duplicar bloque de actuación (D)"
+                      className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Duplicar
                     </button>
                     {scene.gestureBeats.length > 1 && (
                       <button
                         type="button"
                         onClick={() => deleteGestureBeat(activeGestureBeat.id)}
                         className="p-1.5 rounded border border-red-500/30 text-red-300 hover:bg-red-500/15 cursor-pointer"
-                        title="Eliminar beat de actuación"
+                        title="Eliminar beat de actuación (Supr)"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -4349,18 +4841,29 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={splitViewBeatAtPlayhead}
+                title="Dividir vista en el cabezal"
                 className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <Plus className="w-3 h-3" />
-                Corte de Vista aquí
+                <Scissors className="w-3 h-3" />
+                Dividir vista
               </button>
               <button
                 type="button"
                 onClick={() => splitGestureBeatAtPlayhead()}
+                title="Dividir actuación en el cabezal"
                 className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <Plus className="w-3 h-3" />
-                Actuación aquí
+                <Scissors className="w-3 h-3" />
+                Dividir gesto
+              </button>
+              <button
+                type="button"
+                onClick={handleDuplicateSelected}
+                title="Duplicar elemento seleccionado (D)"
+                className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Copy className="w-3 h-3" />
+                Duplicar
               </button>
               <button
                 type="button"
@@ -4376,6 +4879,34 @@ export function SceneDirectorView({
                 className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
               >
                 + Impacto B/N
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddAccentAtPlayhead('cam_shake')}
+                className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+              >
+                + Sacudida
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddAccentAtPlayhead('cam_shake_heavy')}
+                className="px-2 py-1 text-[11px] rounded border border-rose-500/40 bg-rose-600/15 hover:bg-rose-600/25 text-rose-100 cursor-pointer whitespace-nowrap"
+              >
+                + Golpe fuerte
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddAccentAtPlayhead('jump_pop')}
+                className="px-2 py-1 text-[11px] rounded border border-emerald-500/40 bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-100 cursor-pointer whitespace-nowrap"
+              >
+                + Salto
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddAccentAtPlayhead('cam_zoom_pop')}
+                className="px-2 py-1 text-[11px] rounded border border-cyan-500/40 bg-cyan-600/15 hover:bg-cyan-600/25 text-cyan-100 cursor-pointer whitespace-nowrap"
+              >
+                + Zoom golpe
               </button>
               {supportedAnimatedGestures.length > 0 && (
                 <select
@@ -4592,11 +5123,19 @@ export function SceneDirectorView({
                   const color =
                     ac.kind === 'impact_bw'
                       ? 'bg-rose-400'
-                      : ac.kind === 'squash_pop'
-                        ? 'bg-amber-400'
-                        : ac.kind === 'head_bob'
-                          ? 'bg-emerald-400'
-                          : 'bg-sky-400';
+                      : ac.kind === 'cam_shake_heavy'
+                        ? 'bg-red-500'
+                        : ac.kind === 'cam_shake'
+                          ? 'bg-orange-400'
+                          : ac.kind === 'jump_pop'
+                            ? 'bg-emerald-400'
+                            : ac.kind === 'cam_zoom_pop'
+                              ? 'bg-cyan-400'
+                              : ac.kind === 'squash_pop'
+                                ? 'bg-amber-400'
+                                : ac.kind === 'head_bob'
+                                  ? 'bg-teal-400'
+                                  : 'bg-sky-400';
                   return (
                     <span
                       key={ac.id}
@@ -4668,9 +5207,18 @@ export function SceneDirectorView({
                       </label>
                       <button
                         type="button"
+                        onClick={() => handleDuplicateAccent(selectedAccent.id)}
+                        className="px-2 py-0.5 rounded border border-slate-600 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer"
+                        title="Duplicar marcador (D)"
+                      >
+                        <Copy className="w-3 h-3" />
+                        Duplicar
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handleDeleteAccent(selectedAccent.id)}
                         className="px-2 py-0.5 rounded border border-rose-500/40 bg-rose-600/15 hover:bg-rose-600/30 text-rose-200 flex items-center gap-1 cursor-pointer"
-                        title="Eliminar marcador de acción"
+                        title="Eliminar marcador de acción (Supr)"
                       >
                         <Trash2 className="w-3 h-3" />
                         Quitar
@@ -4690,6 +5238,54 @@ export function SceneDirectorView({
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Mobile Floating Ergonomic Toolbar */}
+      <div className="block sm:hidden fixed bottom-3 left-3 right-3 z-30 p-2 rounded-xl border border-slate-700/80 bg-[#0F172A]/95 backdrop-blur shadow-2xl flex items-center justify-around gap-1.5">
+        <button
+          type="button"
+          onClick={() => setPlaying((p) => !p)}
+          className={`flex-1 py-2 px-3 text-xs font-medium rounded-lg text-white flex items-center justify-center gap-1 cursor-pointer ${
+            playing ? 'bg-amber-600' : 'bg-blue-600'
+          }`}
+        >
+          {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+          {playing ? 'Pausa' : 'Play'}
+        </button>
+        <button
+          type="button"
+          onClick={handleUndoScene}
+          disabled={sceneHistory.past.length === 0}
+          className="p-2.5 rounded-lg border border-slate-700 bg-[#141C2B] disabled:opacity-35 text-slate-200 cursor-pointer flex items-center justify-center"
+          title="Deshacer"
+        >
+          <Undo2 className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={handleRedoScene}
+          disabled={sceneHistory.future.length === 0}
+          className="p-2.5 rounded-lg border border-slate-700 bg-[#141C2B] disabled:opacity-35 text-slate-200 cursor-pointer flex items-center justify-center"
+          title="Rehacer"
+        >
+          <Redo2 className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={handleSplitSelectedAtPlayhead}
+          className="p-2.5 rounded-lg border border-slate-700 bg-[#141C2B] text-slate-200 cursor-pointer flex items-center justify-center"
+          title="Dividir en cabezal"
+        >
+          <Scissors className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={handleDuplicateSelected}
+          className="p-2.5 rounded-lg border border-slate-700 bg-[#141C2B] text-slate-200 cursor-pointer flex items-center justify-center"
+          title="Duplicar"
+        >
+          <Copy className="w-4 h-4" />
+        </button>
       </div>
     </div>
   );

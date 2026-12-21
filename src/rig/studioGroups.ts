@@ -1,0 +1,1417 @@
+import {
+  BODY_SLOT_META,
+  getBodyPitchKeys,
+  getBodyPoseKeys,
+  getHeadAxisKeys,
+  getProfileMapKey,
+  HEAD_SLOT_META,
+  neutralBodyMap,
+  neutralHeadMap,
+} from './defaultProfiles';
+import { NEUTRAL_TRANSFORM } from './interpolation';
+import { detectFrontBackPairs } from './slotMapping';
+import { mirrorKeymapToOpposite, resetSlotsInKeymap } from './studioEditHelpers';
+import type {
+  BodySlotId,
+  CervicalBodyPitchAdjust,
+  CervicalBodyYawAdjust,
+  ExpressionState,
+  HeadAngle,
+  HeadSlotId,
+  KeyExtreme,
+  LayerKeyTransform,
+  PoseAxis,
+  RigCapabilities,
+  RigPoseProfile,
+  RigSlotId,
+  StudioAxis,
+  StudioGroupId,
+  StudioInspectorMode,
+  StudioPreviewScope,
+} from '../types/rig';
+
+export interface StudioGroupDescriptor {
+  id: StudioGroupId;
+  label: string;
+  description: string;
+  slots: RigSlotId[];
+  headSlots: RigSlotId[];
+  bodySlots: RigSlotId[];
+  frontSlots: RigSlotId[];
+  midSlots: RigSlotId[];
+  backSlots: RigSlotId[];
+  hasParallax: boolean;
+  isBodyGroup: boolean;
+  isHeadGroup: boolean;
+}
+
+export interface StudioAxisControlFilter {
+  showHorizontal: boolean;
+  showVertical: boolean;
+  showParallaxX: boolean;
+  showParallaxY: boolean;
+  showArmFollowRot: boolean;
+  showArmForeshorten: boolean;
+}
+
+const GROUP_BASE_DEFS: Record<
+  StudioGroupId,
+  {
+    label: string;
+    description: string;
+    slots: RigSlotId[];
+    frontSlots: RigSlotId[];
+    midSlots: RigSlotId[];
+    backSlots: RigSlotId[];
+  }
+> = {
+  headBase: {
+    label: 'Cabeza Base',
+    description: 'Cráneo, silueta y volumen general de la cabeza.',
+    slots: ['headBase'],
+    frontSlots: [],
+    midSlots: ['headBase'],
+    backSlots: [],
+  },
+  hair: {
+    label: 'Cabello',
+    description: 'Flequillo, mechones laterales y melena trasera con paralaje Front–Mid–Back.',
+    slots: ['frontHair', 'middleLock', 'sideHairRight', 'sideHairLeft', 'backHair'],
+    frontSlots: ['frontHair', 'sideHairRight', 'sideHairLeft'],
+    midSlots: ['middleLock'],
+    backSlots: ['backHair'],
+  },
+  face: {
+    label: 'Rasgos de la cara',
+    description: 'Ojos, cejas, nariz, orejas, detalles faciales y reacciones.',
+    slots: [
+      'faceGroup',
+      'farEye',
+      'nearEye',
+      'farBrow',
+      'nearBrow',
+      'nose',
+      'farEar',
+      'nearEar',
+      'mole',
+      'faceHair',
+      'blush',
+      'sweatDrop',
+      'angerVein',
+    ],
+    frontSlots: ['nose', 'faceGroup'],
+    midSlots: ['farEye', 'nearEye', 'farBrow', 'nearBrow', 'mole', 'faceHair', 'blush', 'sweatDrop', 'angerVein'],
+    backSlots: ['farEar', 'nearEar'],
+  },
+  shadows: {
+    label: 'Sombras',
+    description: 'Cada elemento de sombra se ajusta por separado según el eje activo.',
+    slots: ['foreheadShadow', 'neckShadow', 'torsoShadow'],
+    frontSlots: [],
+    midSlots: ['foreheadShadow', 'neckShadow', 'torsoShadow'],
+    backSlots: [],
+  },
+  neck: {
+    label: 'Cuello',
+    description: 'Cuello principal y cuellos de camisa (Front / Back) sincronizados; ajuste fino Cabeza/Cuerpo opcional.',
+    slots: ['neck', 'neckBody', 'shirtBack'],
+    frontSlots: ['neckBody'],
+    midSlots: ['neck'],
+    backSlots: ['shirtBack'],
+  },
+  body: {
+    label: 'Cuerpo',
+    description: 'Torso, capa trasera y piernas independientes (fijas en Pitch).',
+    slots: ['torso', 'legs', 'cloak'],
+    frontSlots: [],
+    midSlots: ['torso'],
+    backSlots: ['cloak'],
+  },
+  arms: {
+    label: 'Brazos',
+    description: 'Hombros y brazos con profundidad en giro y follow-through al inclinar.',
+    slots: ['armRight', 'armLeft'],
+    frontSlots: [],
+    midSlots: [],
+    backSlots: [],
+  },
+};
+
+export const STUDIO_GROUP_ORDER: StudioGroupId[] = [
+  'headBase',
+  'hair',
+  'face',
+  'shadows',
+  'neck',
+  'body',
+  'arms',
+];
+
+function round2(n: number): number {
+  return Math.round(n * 100) / 100;
+}
+
+function round3(n: number): number {
+  return Math.round(n * 1000) / 1000;
+}
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n));
+}
+
+export function isBodyStudioSlot(slot: RigSlotId, capabilities?: RigCapabilities): boolean {
+  const custom = capabilities?.customSlots.find((c) => c.id === slot);
+  if (custom) return custom.axisGroup === 'body';
+  return slot in BODY_SLOT_META;
+}
+
+export function getStorageAxisForSlot(
+  slot: RigSlotId,
+  studioAxis: StudioAxis,
+  capabilities?: RigCapabilities
+): PoseAxis {
+  const isBody = isBodyStudioSlot(slot, capabilities);
+  if (studioAxis === 'pitch') {
+    return isBody ? 'bodyPitch' : 'pitch';
+  }
+  return isBody ? 'body' : 'yaw';
+}
+
+export function mapStudioAxisFromPoseAxis(axis: PoseAxis): StudioAxis {
+  return axis === 'pitch' || axis === 'bodyPitch' ? 'pitch' : 'yaw';
+}
+
+export function getVisibleControlsForAxis(
+  studioAxis: StudioAxis,
+  extreme: KeyExtreme
+): StudioAxisControlFilter {
+  if (extreme === 'zero') {
+    return {
+      showHorizontal: true,
+      showVertical: true,
+      showParallaxX: true,
+      showParallaxY: true,
+      showArmFollowRot: true,
+      showArmForeshorten: true,
+    };
+  }
+  if (studioAxis === 'yaw') {
+    return {
+      showHorizontal: true,
+      showVertical: false,
+      showParallaxX: true,
+      showParallaxY: false,
+      showArmFollowRot: false,
+      showArmForeshorten: true,
+    };
+  }
+  return {
+    showHorizontal: false,
+    showVertical: true,
+    showParallaxX: false,
+    showParallaxY: true,
+    showArmFollowRot: true,
+    showArmForeshorten: false,
+  };
+}
+
+/**
+ * Snaps a continuous axis value (-1..1) to the nearest studio keyframe toggle.
+ */
+export function snapValueToKeyExtreme(value: number, threshold = 0.35): KeyExtreme {
+  if (value <= -threshold) return 'minus1';
+  if (value >= threshold) return 'plus1';
+  return 'zero';
+}
+
+/**
+ * Resolves which axis value drives the live turntable extreme toggle highlight.
+ */
+export function resolveLiveTurntableExtreme(args: {
+  mode: 'active_axis' | 'yaw_sweep' | 'pitch_sweep' | 'full_rig';
+  studioAxis: StudioAxis;
+  previewScope: StudioPreviewScope;
+  expr: Pick<ExpressionState, 'yaw' | 'pitch' | 'bodyTurn' | 'bodyPitch'>;
+}): { extreme: KeyExtreme; targetAxis: StudioAxis } {
+  const { mode, studioAxis, previewScope, expr } = args;
+  const pickAxisVal = (axis: StudioAxis): number => {
+    if (axis === 'pitch') {
+      return previewScope === 'body'
+        ? (expr.bodyPitch ?? 0)
+        : previewScope === 'head'
+          ? expr.pitch
+          : Math.abs(expr.pitch) >= Math.abs(expr.bodyPitch ?? 0)
+            ? expr.pitch
+            : (expr.bodyPitch ?? 0);
+    }
+    return previewScope === 'body'
+      ? expr.bodyTurn
+      : previewScope === 'head'
+        ? expr.yaw
+        : Math.abs(expr.yaw) >= Math.abs(expr.bodyTurn)
+          ? expr.yaw
+          : expr.bodyTurn;
+  };
+
+  let targetAxis: StudioAxis;
+  if (mode === 'pitch_sweep') {
+    targetAxis = 'pitch';
+  } else if (mode === 'yaw_sweep') {
+    targetAxis = 'yaw';
+  } else if (mode === 'full_rig') {
+    const yawAbs = Math.abs(pickAxisVal('yaw'));
+    const pitchAbs = Math.abs(pickAxisVal('pitch'));
+    if (pitchAbs > yawAbs + 0.08) {
+      targetAxis = 'pitch';
+    } else if (yawAbs > pitchAbs + 0.08) {
+      targetAxis = 'yaw';
+    } else {
+      targetAxis = studioAxis;
+    }
+  } else {
+    targetAxis = studioAxis;
+  }
+
+  return { extreme: snapValueToKeyExtreme(pickAxisVal(targetAxis)), targetAxis };
+}
+
+export function buildUnifiedAxisPreviewPatch(
+  studioAxis: StudioAxis,
+  extremeVal: number,
+  scope: StudioPreviewScope,
+  isolateOpposite = true
+): Partial<ExpressionState> {
+  const patch: Partial<ExpressionState> = {};
+  if (studioAxis === 'yaw') {
+    if (scope === 'both') {
+      patch.yaw = extremeVal;
+      patch.bodyTurn = extremeVal;
+    } else if (scope === 'head') {
+      patch.yaw = extremeVal;
+      patch.bodyTurn = 0;
+    } else {
+      patch.yaw = 0;
+      patch.bodyTurn = extremeVal;
+    }
+    if (isolateOpposite) {
+      patch.pitch = 0;
+      patch.bodyPitch = 0;
+    }
+  } else {
+    if (scope === 'both') {
+      patch.pitch = extremeVal;
+      patch.bodyPitch = extremeVal;
+    } else if (scope === 'head') {
+      patch.pitch = extremeVal;
+      patch.bodyPitch = 0;
+    } else {
+      patch.pitch = 0;
+      patch.bodyPitch = extremeVal;
+    }
+    if (isolateOpposite) {
+      patch.yaw = 0;
+      patch.bodyTurn = 0;
+    }
+  }
+  return patch;
+}
+
+export type TurntableProbeMode =
+  | 'active_axis'
+  | 'full_rig'
+  | 'orbit_3d'
+  | 'body_pitch_stress'
+  | 'bow_combo'
+  | 'roll_nod_combo'
+  | 'full_3axis_stress';
+
+export interface ContextualTurntablePlan {
+  primaryAxes: PoseAxis[];
+  includeHeadRoll: boolean;
+  includeBodyRoll: boolean;
+}
+
+export function resolveContextualTurntablePlan(args: {
+  mode: TurntableProbeMode;
+  studioAxis: StudioAxis;
+  previewScope: StudioPreviewScope;
+  inspectorMode: StudioInspectorMode;
+  editAxis: PoseAxis;
+  riggedAxes: PoseAxis[];
+}): ContextualTurntablePlan {
+  const { mode, studioAxis, previewScope, inspectorMode, editAxis, riggedAxes } = args;
+
+  if (mode === 'active_axis') {
+    if (inspectorMode === 'piece') {
+      return {
+        primaryAxes: [editAxis],
+        includeHeadRoll: false,
+        includeBodyRoll: false,
+      };
+    }
+    if (studioAxis === 'pitch') {
+      const primaryAxes: PoseAxis[] =
+        previewScope === 'head'
+          ? ['pitch']
+          : previewScope === 'body'
+            ? ['bodyPitch']
+            : ['pitch', 'bodyPitch'];
+      return { primaryAxes, includeHeadRoll: false, includeBodyRoll: false };
+    }
+    const primaryAxes: PoseAxis[] =
+      previewScope === 'head'
+        ? ['yaw']
+        : previewScope === 'body'
+          ? ['body']
+          : ['yaw', 'body'];
+    return { primaryAxes, includeHeadRoll: false, includeBodyRoll: false };
+  }
+
+  if (mode === 'roll_nod_combo') {
+    const primaryAxes: PoseAxis[] =
+      previewScope === 'head'
+        ? ['pitch']
+        : previewScope === 'body'
+          ? ['bodyPitch']
+          : ['pitch', 'bodyPitch'];
+    return {
+      primaryAxes,
+      includeHeadRoll: previewScope !== 'body',
+      includeBodyRoll: previewScope !== 'head',
+    };
+  }
+
+  if (mode === 'orbit_3d' || mode === 'bow_combo' || mode === 'body_pitch_stress') {
+    const primaryAxes: PoseAxis[] =
+      previewScope === 'head'
+        ? ['yaw', 'pitch']
+        : previewScope === 'body'
+          ? ['body', 'bodyPitch']
+          : ['yaw', 'pitch', 'body', 'bodyPitch'];
+    return { primaryAxes, includeHeadRoll: false, includeBodyRoll: false };
+  }
+
+  if (mode === 'full_3axis_stress') {
+    const primaryAxes: PoseAxis[] =
+      previewScope === 'head'
+        ? ['yaw', 'pitch']
+        : previewScope === 'body'
+          ? ['body', 'bodyPitch']
+          : ['yaw', 'pitch', 'body', 'bodyPitch'];
+    return {
+      primaryAxes,
+      includeHeadRoll: previewScope !== 'body',
+      includeBodyRoll: previewScope !== 'head',
+    };
+  }
+
+  // 'full_rig': respect previewScope when scoped to Cabeza / Cuerpo
+  const baseRigged = riggedAxes.length > 0 ? riggedAxes : (['yaw', 'body'] as PoseAxis[]);
+  if (previewScope === 'head') {
+    const headOnly = baseRigged.filter((a) => a === 'yaw' || a === 'pitch');
+    return {
+      primaryAxes: headOnly.length > 0 ? headOnly : [studioAxis],
+      includeHeadRoll: false,
+      includeBodyRoll: false,
+    };
+  }
+  if (previewScope === 'body') {
+    const bodyOnly = baseRigged.filter((a) => a === 'body' || a === 'bodyPitch');
+    return {
+      primaryAxes: bodyOnly.length > 0 ? bodyOnly : [studioAxis === 'pitch' ? 'bodyPitch' : 'body'],
+      includeHeadRoll: false,
+      includeBodyRoll: false,
+    };
+  }
+  return {
+    primaryAxes: baseRigged,
+    includeHeadRoll: false,
+    includeBodyRoll: false,
+  };
+}
+
+export function evaluateTurntableTickPatch(args: {
+  mode: TurntableProbeMode;
+  elapsedSec: number;
+  studioAxis: StudioAxis;
+  previewScope: StudioPreviewScope;
+  inspectorMode: StudioInspectorMode;
+  editAxis: PoseAxis;
+  riggedAxes: PoseAxis[];
+  prev: Pick<
+    ExpressionState,
+    'yaw' | 'pitch' | 'bodyTurn' | 'bodyPitch' | 'bodyPitchFollowHead' | 'headRoll' | 'bodyRoll'
+  >;
+  isolateAxisPreview?: boolean;
+}): Partial<ExpressionState> {
+  const {
+    mode,
+    elapsedSec: t,
+    studioAxis,
+    previewScope,
+    inspectorMode,
+    editAxis,
+    riggedAxes,
+    prev,
+    isolateAxisPreview = true,
+  } = args;
+
+  const waveVal = Number(Math.sin(t * 1.45).toFixed(3));
+  const plan = resolveContextualTurntablePlan({
+    mode,
+    studioAxis,
+    previewScope,
+    inspectorMode,
+    editAxis,
+    riggedAxes,
+  });
+  const activeSet = new Set(plan.primaryAxes);
+  const headZeroIfIsolated = (cur: number | undefined, axis: 'yaw' | 'pitch') => {
+    if (previewScope === 'body') return 0;
+    if (mode === 'active_axis' && isolateAxisPreview && !activeSet.has(axis)) return 0;
+    return cur ?? 0;
+  };
+  const bodyZeroIfIsolated = (cur: number | undefined, axis: 'body' | 'bodyPitch') => {
+    if (previewScope === 'head') return 0;
+    if (mode === 'active_axis' && isolateAxisPreview && !activeSet.has(axis)) return 0;
+    return cur ?? 0;
+  };
+
+  if (mode === 'active_axis') {
+    const yaw = activeSet.has('yaw') ? waveVal : headZeroIfIsolated(prev.yaw, 'yaw');
+    const pitch = activeSet.has('pitch') ? waveVal : headZeroIfIsolated(prev.pitch, 'pitch');
+    const bodyTurn = activeSet.has('body') ? waveVal : bodyZeroIfIsolated(prev.bodyTurn, 'body');
+    const bodyPitch = activeSet.has('bodyPitch')
+      ? prev.bodyPitchFollowHead && activeSet.has('pitch')
+        ? Number((waveVal * 0.62).toFixed(3))
+        : waveVal
+      : bodyZeroIfIsolated(prev.bodyPitch, 'bodyPitch');
+    return { yaw, pitch, bodyTurn, bodyPitch };
+  }
+
+  if (mode === 'orbit_3d') {
+    const secondaryWave = Number((Math.sin(t * 0.725) * 0.55).toFixed(3));
+    const secondaryBodyPitch = Number((Math.sin(t * 0.725) * 0.35).toFixed(3));
+    const pitchLeads = studioAxis === 'pitch';
+    const yawTarget = pitchLeads ? secondaryWave : waveVal;
+    const pitchTarget = pitchLeads ? waveVal : secondaryWave;
+    const bodyPitchTarget = pitchLeads ? waveVal : secondaryBodyPitch;
+    return {
+      yaw: activeSet.has('yaw') ? yawTarget : 0,
+      bodyTurn: activeSet.has('body') ? yawTarget : 0,
+      pitch: activeSet.has('pitch') ? pitchTarget : 0,
+      bodyPitch: !activeSet.has('bodyPitch')
+        ? 0
+        : prev.bodyPitchFollowHead && activeSet.has('pitch')
+          ? pitchLeads
+            ? Number((waveVal * 0.62).toFixed(3))
+            : prev.bodyPitch
+          : bodyPitchTarget,
+    };
+  }
+
+  if (mode === 'body_pitch_stress') {
+    const cycle = (t * 0.45) % 2;
+    const extremePitch = cycle < 1 ? 1 : -1;
+    const headPitchVal = Number((extremePitch * 0.65).toFixed(3));
+    return {
+      yaw: activeSet.has('yaw') ? waveVal : 0,
+      bodyTurn: activeSet.has('body') ? waveVal : 0,
+      pitch: activeSet.has('pitch') ? headPitchVal : 0,
+      bodyPitch: !activeSet.has('bodyPitch')
+        ? 0
+        : prev.bodyPitchFollowHead && activeSet.has('pitch')
+          ? prev.bodyPitch
+          : extremePitch,
+    };
+  }
+
+  if (mode === 'bow_combo') {
+    const leanWave = Number((Math.sin(t * 1.15) * 0.85).toFixed(3));
+    const gentleTurn = Number((Math.sin(t * 0.58) * 0.5).toFixed(3));
+    const headPitchWave = Number((leanWave * 0.48).toFixed(3));
+    return {
+      yaw: activeSet.has('yaw') ? gentleTurn : 0,
+      bodyTurn: activeSet.has('body') ? Number((gentleTurn * 0.75).toFixed(3)) : 0,
+      pitch: activeSet.has('pitch') ? headPitchWave : 0,
+      bodyPitch: !activeSet.has('bodyPitch')
+        ? 0
+        : prev.bodyPitchFollowHead && activeSet.has('pitch')
+          ? prev.bodyPitch
+          : leanWave,
+    };
+  }
+
+  if (mode === 'roll_nod_combo') {
+    const nodWave = Number((Math.sin(t * 1.65) * 0.65).toFixed(3));
+    const rollWave = Number((Math.sin(t * 1.05) * 0.78).toFixed(3));
+    const swayWave = Number((Math.sin(t * 0.52) * 0.72).toFixed(3));
+    return {
+      pitch: activeSet.has('pitch') ? nodWave : 0,
+      headRoll: plan.includeHeadRoll ? rollWave : 0,
+      bodyRoll: plan.includeBodyRoll ? swayWave : 0,
+      bodyPitch: !activeSet.has('bodyPitch')
+        ? 0
+        : prev.bodyPitchFollowHead && activeSet.has('pitch')
+          ? prev.bodyPitch
+          : Number((nodWave * 0.25).toFixed(3)),
+    };
+  }
+
+  if (mode === 'full_3axis_stress') {
+    const slowWave = Number(Math.sin(t * 0.62).toFixed(3));
+    const fastRoll = Number(Math.sin(t * 1.35).toFixed(3));
+    const cycle = (t * 0.42) % 2;
+    const extremePitch = cycle < 1 ? 0.85 : -0.85;
+    return {
+      yaw: activeSet.has('yaw') ? waveVal : 0,
+      bodyTurn: activeSet.has('body') ? waveVal : 0,
+      pitch: activeSet.has('pitch') ? Number((extremePitch * 0.65).toFixed(3)) : 0,
+      bodyPitch: !activeSet.has('bodyPitch')
+        ? 0
+        : prev.bodyPitchFollowHead && activeSet.has('pitch')
+          ? prev.bodyPitch
+          : extremePitch,
+      headRoll: plan.includeHeadRoll ? fastRoll : 0,
+      bodyRoll: plan.includeBodyRoll ? slowWave : 0,
+    };
+  }
+
+  // 'full_rig'
+  return {
+    yaw: activeSet.has('yaw') ? waveVal : previewScope === 'body' ? 0 : prev.yaw,
+    pitch: activeSet.has('pitch') ? waveVal : previewScope === 'body' ? 0 : prev.pitch,
+    bodyTurn: activeSet.has('body') ? waveVal : previewScope === 'head' ? 0 : prev.bodyTurn,
+    bodyPitch: !activeSet.has('bodyPitch')
+      ? previewScope === 'head'
+        ? 0
+        : prev.bodyPitch
+      : prev.bodyPitchFollowHead && activeSet.has('pitch')
+        ? prev.bodyPitch
+        : Number((waveVal * 0.7).toFixed(3)),
+  };
+}
+
+function isHeadSlotVisibleForView(slot: RigSlotId, ang: HeadAngle): boolean {
+  if (ang === 'profile' && (slot === 'farEye' || slot === 'farBrow' || slot === 'farEar')) {
+    return false;
+  }
+  const isBack = ang === 'back34' || ang === 'back0';
+  if (
+    isBack &&
+    (slot === 'faceGroup' ||
+      slot === 'farEye' ||
+      slot === 'nearEye' ||
+      slot === 'farBrow' ||
+      slot === 'nearBrow' ||
+      slot === 'nose' ||
+      slot === 'mole' ||
+      slot === 'faceHair' ||
+      slot === 'blush' ||
+      slot === 'sweatDrop' ||
+      slot === 'angerVein')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function classifyCustomSlotToGroup(
+  slotId: string,
+  label: string,
+  parentSlotId: RigSlotId,
+  axisGroup: 'head' | 'body'
+): StudioGroupId {
+  const hay = `${slotId} ${label}`.toLowerCase();
+  if (hay.includes('shadow') || hay.includes('sombra')) return 'shadows';
+  if (hay.includes('hair') || hay.includes('cabello') || hay.includes('pelo') || hay.includes('mechon') || hay.includes('coleta')) {
+    return 'hair';
+  }
+  if (hay.includes('neck') || hay.includes('cuello') || hay.includes('collar') || hay.includes('solapa')) {
+    return 'neck';
+  }
+  if (hay.includes('arm') || hay.includes('brazo') || hay.includes('mano') || parentSlotId === 'armRight' || parentSlotId === 'armLeft') {
+    return 'arms';
+  }
+  if (axisGroup === 'body' || parentSlotId === 'torso' || parentSlotId === 'legs' || parentSlotId === 'cloak') {
+    return 'body';
+  }
+  if (
+    parentSlotId === 'frontHair' ||
+    parentSlotId === 'backHair' ||
+    parentSlotId === 'middleLock' ||
+    parentSlotId === 'sideHairRight' ||
+    parentSlotId === 'sideHairLeft'
+  ) {
+    return 'hair';
+  }
+  if (
+    parentSlotId === 'faceGroup' ||
+    parentSlotId === 'nose' ||
+    parentSlotId === 'farEye' ||
+    parentSlotId === 'nearEye' ||
+    parentSlotId === 'farEar' ||
+    parentSlotId === 'nearEar' ||
+    hay.includes('oj') ||
+    hay.includes('ear') ||
+    hay.includes('oreja') ||
+    hay.includes('nariz') ||
+    hay.includes('lente') ||
+    hay.includes('gafa')
+  ) {
+    return 'face';
+  }
+  return 'headBase';
+}
+
+export function resolveStudioGroups(
+  capabilities: RigCapabilities | undefined,
+  ang: HeadAngle
+): StudioGroupDescriptor[] {
+  const availHead = new Set<string>(capabilities?.availableHeadSlots || Object.keys(HEAD_SLOT_META));
+  const availBody = new Set<string>(capabilities?.availableBodySlots || Object.keys(BODY_SLOT_META));
+  const customSlots = (capabilities?.customSlots || []).filter(
+    (cs) => cs.views === 'all' || cs.views.includes(ang)
+  );
+  const pairs = detectFrontBackPairs(
+    capabilities?.availableHeadSlots || [],
+    capabilities?.availableBodySlots || [],
+    customSlots
+  );
+
+  const buckets = new Map<StudioGroupId, StudioGroupDescriptor>();
+  for (const id of STUDIO_GROUP_ORDER) {
+    const def = GROUP_BASE_DEFS[id];
+    const visibleSlots = def.slots.filter((slot) => {
+      if (slot in HEAD_SLOT_META) {
+        return availHead.has(slot) && isHeadSlotVisibleForView(slot, ang);
+      }
+      return availBody.has(slot);
+    });
+    const visibleSet = new Set<RigSlotId>(visibleSlots);
+    const frontSlots = def.frontSlots.filter((s) => visibleSet.has(s));
+    const midSlots = def.midSlots.filter((s) => visibleSet.has(s));
+    const backSlots = def.backSlots.filter((s) => visibleSet.has(s));
+    buckets.set(id, {
+      id,
+      label: def.label,
+      description: def.description,
+      slots: visibleSlots,
+      headSlots: visibleSlots.filter((s) => !isBodyStudioSlot(s, capabilities)),
+      bodySlots: visibleSlots.filter((s) => isBodyStudioSlot(s, capabilities)),
+      frontSlots,
+      midSlots,
+      backSlots,
+      hasParallax: frontSlots.length > 0 && backSlots.length > 0,
+      isBodyGroup: id === 'body' || id === 'arms' || id === 'shadows',
+      isHeadGroup: id !== 'body' && id !== 'arms',
+    });
+  }
+
+  for (const cs of customSlots) {
+    const gId = classifyCustomSlotToGroup(cs.id, cs.label, cs.parentSlotId, cs.axisGroup);
+    const bucket = buckets.get(gId)!;
+    if (!bucket.slots.includes(cs.id)) {
+      bucket.slots.push(cs.id);
+      if (cs.axisGroup === 'body') bucket.bodySlots.push(cs.id);
+      else bucket.headSlots.push(cs.id);
+      const low = `${cs.id} ${cs.label}`.toLowerCase();
+      if (low.includes('back') || low.includes('tras') || cs.zPosition === 'behindParent') {
+        bucket.backSlots.push(cs.id);
+      } else if (low.includes('mid') || low.includes('medio')) {
+        bucket.midSlots.push(cs.id);
+      } else if (low.includes('front') || low.includes('delant')) {
+        bucket.frontSlots.push(cs.id);
+      }
+    }
+  }
+
+  for (const pair of pairs) {
+    for (const bucket of buckets.values()) {
+      if (bucket.slots.includes(pair.frontSlot) || bucket.slots.includes(pair.backSlot)) {
+        if (bucket.slots.includes(pair.frontSlot) && !bucket.frontSlots.includes(pair.frontSlot)) {
+          bucket.frontSlots.push(pair.frontSlot);
+        }
+        for (const m of pair.middleSlots) {
+          if (bucket.slots.includes(m) && !bucket.midSlots.includes(m)) {
+            bucket.midSlots.push(m);
+          }
+        }
+        if (bucket.slots.includes(pair.backSlot) && !bucket.backSlots.includes(pair.backSlot)) {
+          bucket.backSlots.push(pair.backSlot);
+        }
+        bucket.hasParallax = bucket.frontSlots.length > 0 && bucket.backSlots.length > 0;
+      }
+    }
+  }
+
+  return STUDIO_GROUP_ORDER.map((id) => buckets.get(id)!).filter((g) => g.slots.length > 0);
+}
+
+export function findGroupForSlot(
+  slot: RigSlotId,
+  groups: StudioGroupDescriptor[]
+): StudioGroupId {
+  for (const g of groups) {
+    if (g.slots.includes(slot)) return g.id;
+  }
+  return 'headBase';
+}
+
+export function readSlotTransformFromProfile(
+  profile: RigPoseProfile,
+  ang: HeadAngle,
+  studioAxis: StudioAxis,
+  extreme: KeyExtreme,
+  slot: RigSlotId,
+  capabilities?: RigCapabilities
+): LayerKeyTransform {
+  const axis = getStorageAxisForSlot(slot, studioAxis, capabilities);
+  const customDef = capabilities?.customSlots.find((c) => c.id === slot);
+  const fb: LayerKeyTransform = {
+    ...NEUTRAL_TRANSFORM,
+    pivot9: customDef?.defaultPivot9 || 'middle-center',
+  };
+  if (customDef) {
+    if (axis === 'bodyPitch') return getBodyPitchKeys(profile, ang).custom?.[extreme]?.[slot] || fb;
+    if (axis === 'body') return getBodyPoseKeys(profile, ang).custom?.[extreme]?.[slot] || fb;
+    return getHeadAxisKeys(profile, ang, axis).custom?.[extreme]?.[slot] || fb;
+  }
+  if (axis === 'bodyPitch') {
+    const keys = getBodyPitchKeys(profile, ang);
+    return (extreme === 'zero' ? keys.zero?.[slot as BodySlotId] : keys[extreme]?.[slot as BodySlotId]) || NEUTRAL_TRANSFORM;
+  }
+  if (axis === 'body') {
+    const keys = getBodyPoseKeys(profile, ang);
+    return (extreme === 'zero' ? keys.zero?.[slot as BodySlotId] : keys[extreme]?.[slot as BodySlotId]) || NEUTRAL_TRANSFORM;
+  }
+  const keys = getHeadAxisKeys(profile, ang, axis);
+  return (extreme === 'zero' ? keys.zero?.[slot as HeadSlotId] : keys[extreme]?.[slot as HeadSlotId]) || NEUTRAL_TRANSFORM;
+}
+
+export interface StudioGroupSummary {
+  avgDisplacement: number;
+  avgScalePct: number;
+  parallaxPx: number;
+  armDepthSpread: number;
+  armForeshorten: number;
+  armRightScaleXPct: number;
+  armLeftScaleXPct: number;
+  armAvgRotDeg: number;
+  activeCount: number;
+  manualCount: number;
+  editableSlots: RigSlotId[];
+}
+
+export function computeGroupSummary(
+  group: StudioGroupDescriptor,
+  profile: RigPoseProfile,
+  ang: HeadAngle,
+  studioAxis: StudioAxis,
+  extreme: KeyExtreme,
+  capabilities?: RigCapabilities
+): StudioGroupSummary {
+  const editableSlots =
+    group.id === 'body'
+      ? group.slots.filter((s) => s !== 'legs')
+      : group.slots;
+  const list = editableSlots.length > 0 ? editableSlots : group.slots;
+  const transforms = list.map((s) =>
+    readSlotTransformFromProfile(profile, ang, studioAxis, extreme, s, capabilities)
+  );
+  const count = Math.max(1, transforms.length);
+  const dispSum = transforms.reduce(
+    (acc, t) => acc + (studioAxis === 'yaw' ? t.dx : t.dy),
+    0
+  );
+  const scaleSum = transforms.reduce(
+    (acc, t) => acc + (studioAxis === 'yaw' ? t.scaleX : t.scaleY) * 100,
+    0
+  );
+
+  let parallaxPx = 0;
+  if (group.hasParallax) {
+    const avgAxis = (slots: RigSlotId[]) => {
+      if (slots.length === 0) return 0;
+      const sum = slots.reduce((acc, s) => {
+        const t = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, s, capabilities);
+        return acc + (studioAxis === 'yaw' ? t.dx : t.dy);
+      }, 0);
+      return sum / slots.length;
+    };
+    parallaxPx = round2(avgAxis(group.frontSlots) - avgAxis(group.backSlots));
+  }
+
+  let armDepthSpread = 0;
+  let armForeshorten = 0;
+  let armRightScaleXPct = 100;
+  let armLeftScaleXPct = 100;
+  let armAvgRotDeg = 0;
+  if (group.id === 'arms') {
+    const armR = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'armRight', capabilities);
+    const armL = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'armLeft', capabilities);
+    armDepthSpread = round2(armR.dx - armL.dx);
+    armForeshorten = round3(armR.scaleX - armL.scaleX);
+    armRightScaleXPct = Math.round(armR.scaleX * 100);
+    armLeftScaleXPct = Math.round(armL.scaleX * 100);
+    armAvgRotDeg = round2((armR.rotation + armL.rotation) * 0.5);
+  }
+
+  const activeCount = transforms.filter(
+    (t) =>
+      Math.abs(t.dx) > 0.2 ||
+      Math.abs(t.dy) > 0.2 ||
+      Math.abs(t.scaleX - 1) > 0.004 ||
+      Math.abs(t.scaleY - 1) > 0.004 ||
+      Math.abs(t.rotation) > 0.2
+  ).length;
+  const manualCount = transforms.filter((t) => Boolean(t.editedManually)).length;
+
+  return {
+    avgDisplacement: round2(dispSum / count),
+    avgScalePct: Math.round((scaleSum / count) * 10) / 10,
+    parallaxPx,
+    armDepthSpread,
+    armForeshorten,
+    armRightScaleXPct,
+    armLeftScaleXPct,
+    armAvgRotDeg,
+    activeCount,
+    manualCount,
+    editableSlots: list,
+  };
+}
+
+function updateSlotMapInProfile(
+  profile: RigPoseProfile,
+  ang: HeadAngle,
+  axis: PoseAxis,
+  extreme: KeyExtreme,
+  slot: RigSlotId,
+  capabilities: RigCapabilities | undefined,
+  transformUpdater: (cur: LayerKeyTransform) => LayerKeyTransform
+): RigPoseProfile {
+  const customDef = capabilities?.customSlots.find((c) => c.id === slot);
+  const next: RigPoseProfile = { ...profile, updatedAt: new Date().toISOString() };
+
+  if (customDef) {
+    const fb: LayerKeyTransform = { ...NEUTRAL_TRANSFORM, pivot9: customDef.defaultPivot9 };
+    if (axis === 'bodyPitch' || axis === 'body') {
+      const curBk =
+        axis === 'bodyPitch' ? getBodyPitchKeys(next, ang) : getBodyPoseKeys(next, ang);
+      const curCustom = curBk.custom || { minus1: {}, zero: {}, plus1: {} };
+      const curExt = curCustom[extreme] || {};
+      const updatedBk = {
+        ...curBk,
+        custom: {
+          ...curCustom,
+          [extreme]: {
+            ...curExt,
+            [slot]: transformUpdater(curExt[slot] || fb),
+          },
+        },
+      };
+      if (axis === 'bodyPitch') {
+        const bodyPitchByView = { ...(next.bodyPitchByView || {}), [ang]: updatedBk as NonNullable<RigPoseProfile['bodyPitch']> };
+        return { ...next, bodyPitchByView, bodyPitch: ang === 'q3' ? (updatedBk as NonNullable<RigPoseProfile['bodyPitch']>) : next.bodyPitch };
+      }
+      const bodyPoseByView = { ...(next.bodyPoseByView || {}), [ang]: updatedBk as RigPoseProfile['bodyPose'] };
+      return { ...next, bodyPoseByView, bodyPose: ang === 'q3' ? (updatedBk as RigPoseProfile['bodyPose']) : next.bodyPose };
+    }
+    const mapKey = getProfileMapKey(ang, axis);
+    const curMap = next[mapKey] || {
+      minus1: neutralHeadMap(),
+      zero: neutralHeadMap(),
+      plus1: neutralHeadMap(),
+    };
+    const curCustom = curMap.custom || {};
+    const curExt = curCustom[extreme] || {};
+    next[mapKey] = {
+      ...curMap,
+      custom: {
+        ...curCustom,
+        [extreme]: {
+          ...curExt,
+          [slot]: transformUpdater(curExt[slot] || fb),
+        },
+      },
+    };
+    return next;
+  }
+
+  if (axis === 'bodyPitch' || axis === 'body') {
+    const bSlot = slot as BodySlotId;
+    const curBk = axis === 'bodyPitch' ? getBodyPitchKeys(next, ang) : getBodyPoseKeys(next, ang);
+    const curExt = curBk[extreme] || neutralBodyMap();
+    const updatedBk = {
+      ...curBk,
+      [extreme]: {
+        ...curExt,
+        [bSlot]: transformUpdater(curExt[bSlot] || NEUTRAL_TRANSFORM),
+      },
+    };
+    if (axis === 'bodyPitch') {
+      const bodyPitchByView = { ...(next.bodyPitchByView || {}), [ang]: updatedBk as NonNullable<RigPoseProfile['bodyPitch']> };
+      return { ...next, bodyPitchByView, bodyPitch: ang === 'q3' ? (updatedBk as NonNullable<RigPoseProfile['bodyPitch']>) : next.bodyPitch };
+    }
+    const bodyPoseByView = { ...(next.bodyPoseByView || {}), [ang]: updatedBk as RigPoseProfile['bodyPose'] };
+    return { ...next, bodyPoseByView, bodyPose: ang === 'q3' ? (updatedBk as RigPoseProfile['bodyPose']) : next.bodyPose };
+  }
+
+  const hSlot = slot as HeadSlotId;
+  const mapKey = getProfileMapKey(ang, axis);
+  const curMap = next[mapKey] || {
+    minus1: neutralHeadMap(),
+    zero: neutralHeadMap(),
+    plus1: neutralHeadMap(),
+  };
+  const curExt = curMap[extreme] || neutralHeadMap();
+  next[mapKey] = {
+    ...curMap,
+    [extreme]: {
+      ...curExt,
+      [hSlot]: transformUpdater(curExt[hSlot] || NEUTRAL_TRANSFORM),
+    },
+  };
+  return next;
+}
+
+export interface GroupAxisDeltaInput {
+  dispDelta?: number;
+  scaleFactor?: number;
+  parallaxDelta?: number;
+  armDepthSpreadDelta?: number;
+  armForeshortenDelta?: number;
+  armFollowRotDelta?: number;
+}
+
+/**
+ * Applies proportional group edits along ONLY `studioAxis` (leaving perpendicular axis
+ * values intact and preserving each slot's individual `pivot9`).
+ */
+export function applyGroupDeltaToProfile(
+  profile: RigPoseProfile,
+  group: StudioGroupDescriptor,
+  ang: HeadAngle,
+  studioAxis: StudioAxis,
+  extreme: KeyExtreme,
+  input: GroupAxisDeltaInput,
+  capabilities?: RigCapabilities
+): RigPoseProfile {
+  let next = profile;
+  const editable =
+    group.id === 'body'
+      ? group.slots.filter((s) => s !== 'legs')
+      : group.slots;
+
+  const frontSet = new Set<RigSlotId>(group.frontSlots);
+  const backSet = new Set<RigSlotId>(group.backSlots);
+
+  for (const slot of editable) {
+    const axis = getStorageAxisForSlot(slot, studioAxis, capabilities);
+    next = updateSlotMapInProfile(next, ang, axis, extreme, slot, capabilities, (cur) => {
+      const updated: LayerKeyTransform = { ...cur, editedManually: true };
+
+      if (input.dispDelta !== undefined && input.dispDelta !== 0) {
+        if (studioAxis === 'yaw') {
+          updated.dx = round2(clamp(cur.dx + input.dispDelta, -90, 90));
+        } else {
+          updated.dy = round2(clamp(cur.dy + input.dispDelta, -90, 90));
+        }
+      }
+
+      if (input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5) {
+        if (studioAxis === 'yaw') {
+          updated.scaleX = round3(clamp(cur.scaleX * input.scaleFactor, 0.55, 1.45));
+        } else {
+          updated.scaleY = round3(clamp(cur.scaleY * input.scaleFactor, 0.65, 1.35));
+        }
+      }
+
+      if (input.parallaxDelta !== undefined && input.parallaxDelta !== 0 && group.hasParallax) {
+        const half = frontSet.has(slot)
+          ? input.parallaxDelta * 0.5
+          : backSet.has(slot)
+            ? -input.parallaxDelta * 0.5
+            : 0;
+        if (half !== 0) {
+          if (studioAxis === 'yaw') {
+            updated.dx = round2(clamp((updated.dx ?? cur.dx) + half, -90, 90));
+          } else {
+            updated.dy = round2(clamp((updated.dy ?? cur.dy) + half, -90, 90));
+          }
+        }
+      }
+
+      if (group.id === 'arms') {
+        if (input.armDepthSpreadDelta !== undefined && input.armDepthSpreadDelta !== 0 && studioAxis === 'yaw') {
+          const sign = slot === 'armRight' ? 0.5 : slot === 'armLeft' ? -0.5 : 0;
+          if (sign !== 0) {
+            updated.dx = round2(clamp((updated.dx ?? cur.dx) + input.armDepthSpreadDelta * sign, -90, 90));
+          }
+        }
+        if (input.armForeshortenDelta !== undefined && input.armForeshortenDelta !== 0 && studioAxis === 'yaw') {
+          const sign = slot === 'armRight' ? 0.5 : slot === 'armLeft' ? -0.5 : 0;
+          if (sign !== 0) {
+            updated.scaleX = round3(
+              clamp((updated.scaleX ?? cur.scaleX) + input.armForeshortenDelta * sign, 0.65, 1.35)
+            );
+          }
+        }
+        if (input.armFollowRotDelta !== undefined && input.armFollowRotDelta !== 0 && studioAxis === 'pitch') {
+          const mirrorSign =
+            (ang === 'fr' || ang === 'back0') && slot === 'armRight' ? -1 : 1;
+          updated.rotation = round2(
+            clamp(cur.rotation + input.armFollowRotDelta * mirrorSign, -25, 25)
+          );
+        }
+      }
+
+      return updated;
+    });
+  }
+
+  return next;
+}
+
+export function updateBodyYawNeckAdjustInProfile(
+  profile: RigPoseProfile,
+  ang: HeadAngle,
+  extreme: 'minus1' | 'plus1',
+  patch: Partial<CervicalBodyYawAdjust>
+): RigPoseProfile {
+  const curBk = getBodyPoseKeys(profile, ang);
+  const curExt = curBk.bodyNeckAdjust?.[extreme] || {};
+  const updatedBk = {
+    ...curBk,
+    bodyNeckAdjust: {
+      ...(curBk.bodyNeckAdjust || {}),
+      [extreme]: {
+        ...curExt,
+        ...patch,
+      },
+    },
+  };
+  const bodyPoseByView = { ...(profile.bodyPoseByView || {}), [ang]: updatedBk };
+  return {
+    ...profile,
+    updatedAt: new Date().toISOString(),
+    bodyPoseByView,
+    bodyPose: ang === 'q3' ? updatedBk : profile.bodyPose,
+  };
+}
+
+export function updateBodyPitchForearmOverlapInProfile(
+  profile: RigPoseProfile,
+  ang: HeadAngle,
+  extreme: 'minus1' | 'plus1',
+  side: 'right' | 'left' | 'both',
+  overlapPx: number
+): RigPoseProfile {
+  const clamped = round2(clamp(overlapPx, -45, 45));
+  const curBk = getBodyPitchKeys(profile, ang);
+  const curExt = curBk.forearmPitchOverlap?.[extreme] || {};
+  const nextExt =
+    side === 'both'
+      ? { right: clamped, left: clamped }
+      : { ...curExt, [side]: clamped };
+  const updatedBk = {
+    ...curBk,
+    forearmPitchOverlap: {
+      ...(curBk.forearmPitchOverlap || {}),
+      [extreme]: nextExt,
+    },
+  };
+  const bodyPitchByView = { ...(profile.bodyPitchByView || {}), [ang]: updatedBk };
+  return {
+    ...profile,
+    updatedAt: new Date().toISOString(),
+    bodyPitchByView,
+    bodyPitch: ang === 'q3' ? updatedBk : profile.bodyPitch,
+  };
+}
+
+export function updateBodyPitchCervicalAdjustInProfile(
+  profile: RigPoseProfile,
+  ang: HeadAngle,
+  extreme: 'minus1' | 'plus1',
+  patch: Partial<CervicalBodyPitchAdjust>
+): RigPoseProfile {
+  const curBk = getBodyPitchKeys(profile, ang);
+  const curExt = curBk.cervicalAdjust?.[extreme] || {};
+  const updatedBk = {
+    ...curBk,
+    cervicalAdjust: {
+      ...(curBk.cervicalAdjust || {}),
+      [extreme]: {
+        ...curExt,
+        ...patch,
+      },
+    },
+  };
+  const bodyPitchByView = { ...(profile.bodyPitchByView || {}), [ang]: updatedBk };
+  return {
+    ...profile,
+    updatedAt: new Date().toISOString(),
+    bodyPitchByView,
+    bodyPitch: ang === 'q3' ? updatedBk : profile.bodyPitch,
+  };
+}
+
+export function mirrorStudioGroupInProfile(
+  profile: RigPoseProfile,
+  group: StudioGroupDescriptor,
+  ang: HeadAngle,
+  studioAxis: StudioAxis,
+  fromExtreme: KeyExtreme,
+  capabilities?: RigCapabilities
+): RigPoseProfile {
+  if (fromExtreme === 'zero') return profile;
+  const toExtreme: KeyExtreme = fromExtreme === 'plus1' ? 'minus1' : 'plus1';
+  let next: RigPoseProfile = { ...profile, updatedAt: new Date().toISOString() };
+
+  const customMap = new Map((capabilities?.customSlots || []).map((c) => [c.id, c]));
+
+  if (group.headSlots.length > 0) {
+    const headAxis: 'yaw' | 'pitch' = studioAxis === 'pitch' ? 'pitch' : 'yaw';
+    const mapKey = getProfileMapKey(ang, headAxis);
+    const curMap = next[mapKey] || {
+      minus1: neutralHeadMap(),
+      zero: neutralHeadMap(),
+      plus1: neutralHeadMap(),
+    };
+    const stdSlots = group.headSlots.filter((s) => !customMap.has(s));
+    const custSlots = group.headSlots.filter((s) => customMap.has(s));
+    const curCustom = curMap.custom || {};
+    next[mapKey] = {
+      ...curMap,
+      [toExtreme]:
+        stdSlots.length > 0
+          ? (mirrorKeymapToOpposite(curMap[fromExtreme], curMap[toExtreme], stdSlots, headAxis) as typeof curMap.plus1)
+          : curMap[toExtreme],
+      ...(custSlots.length > 0
+        ? {
+            custom: {
+              ...curCustom,
+              [toExtreme]: mirrorKeymapToOpposite(
+                curCustom[fromExtreme] || {},
+                curCustom[toExtreme] || {},
+                custSlots,
+                headAxis,
+                (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' })
+              ) as Record<string, LayerKeyTransform>,
+            },
+          }
+        : {}),
+    };
+  }
+
+  if (group.bodySlots.length > 0) {
+    const bodyAxis: PoseAxis = studioAxis === 'pitch' ? 'bodyPitch' : 'body';
+    const stdSlots = group.bodySlots.filter((s) => !customMap.has(s));
+    const custSlots = group.bodySlots.filter((s) => customMap.has(s));
+    if (bodyAxis === 'bodyPitch') {
+      const curBk = getBodyPitchKeys(next, ang);
+      const curCustom = curBk.custom || {};
+      const updatedBk = {
+        ...curBk,
+        [toExtreme]:
+          stdSlots.length > 0
+            ? (mirrorKeymapToOpposite(curBk[fromExtreme], curBk[toExtreme], stdSlots, 'bodyPitch') as typeof curBk.plus1)
+            : curBk[toExtreme],
+        ...(custSlots.length > 0
+          ? {
+              custom: {
+                ...curCustom,
+                [toExtreme]: mirrorKeymapToOpposite(
+                  curCustom[fromExtreme] || {},
+                  curCustom[toExtreme] || {},
+                  custSlots,
+                  'bodyPitch',
+                  (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' })
+                ) as Record<string, LayerKeyTransform>,
+              },
+            }
+          : {}),
+      };
+      next = {
+        ...next,
+        bodyPitchByView: { ...(next.bodyPitchByView || {}), [ang]: updatedBk },
+        ...(ang === 'q3' ? { bodyPitch: updatedBk } : {}),
+      };
+    } else {
+      const curBk = getBodyPoseKeys(next, ang);
+      const curCustom = curBk.custom || {};
+      const updatedBk = {
+        ...curBk,
+        [toExtreme]:
+          stdSlots.length > 0
+            ? (mirrorKeymapToOpposite(curBk[fromExtreme], curBk[toExtreme], stdSlots, 'body') as typeof curBk.plus1)
+            : curBk[toExtreme],
+        ...(custSlots.length > 0
+          ? {
+              custom: {
+                ...curCustom,
+                [toExtreme]: mirrorKeymapToOpposite(
+                  curCustom[fromExtreme] || {},
+                  curCustom[toExtreme] || {},
+                  custSlots,
+                  'body',
+                  (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' })
+                ) as Record<string, LayerKeyTransform>,
+              },
+            }
+          : {}),
+      };
+      next = {
+        ...next,
+        bodyPoseByView: { ...(next.bodyPoseByView || {}), [ang]: updatedBk },
+        ...(ang === 'q3' ? { bodyPose: updatedBk } : {}),
+      };
+    }
+  }
+
+  // Also mirror Body Neck Channel when mirroring Cuello group
+  if (group.id === 'neck') {
+    if (studioAxis === 'yaw') {
+      const curBk = getBodyPoseKeys(next, ang);
+      const src = curBk.bodyNeckAdjust?.[fromExtreme];
+      if (src) {
+        next = updateBodyYawNeckAdjustInProfile(next, ang, toExtreme, {
+          dx: src.dx ? -src.dx : 0,
+          scaleX: src.scaleX,
+          rotation: src.rotation ? -src.rotation : 0,
+        });
+      }
+    } else {
+      const curBk = getBodyPitchKeys(next, ang);
+      const src = curBk.cervicalAdjust?.[fromExtreme];
+      if (src) {
+        next = updateBodyPitchCervicalAdjustInProfile(next, ang, toExtreme, {
+          dx: src.dx,
+          dy: src.dy ? -src.dy : 0,
+          scaleY: src.scaleY !== undefined ? round3(2 - src.scaleY) : undefined,
+          rotation: src.rotation,
+        });
+      }
+    }
+  }
+
+  return next;
+}
+
+export function resetStudioGroupInProfile(
+  profile: RigPoseProfile,
+  group: StudioGroupDescriptor,
+  ang: HeadAngle,
+  studioAxis: StudioAxis,
+  extreme: KeyExtreme,
+  capabilities?: RigCapabilities
+): RigPoseProfile {
+  let next: RigPoseProfile = { ...profile, updatedAt: new Date().toISOString() };
+  const customMap = new Map((capabilities?.customSlots || []).map((c) => [c.id, c]));
+
+  if (group.headSlots.length > 0) {
+    const headAxis: 'yaw' | 'pitch' = studioAxis === 'pitch' ? 'pitch' : 'yaw';
+    const mapKey = getProfileMapKey(ang, headAxis);
+    const curMap = next[mapKey] || {
+      minus1: neutralHeadMap(),
+      zero: neutralHeadMap(),
+      plus1: neutralHeadMap(),
+    };
+    const stdSlots = group.headSlots.filter((s) => !customMap.has(s));
+    const custSlots = group.headSlots.filter((s) => customMap.has(s));
+    const curCustom = curMap.custom || {};
+    next[mapKey] = {
+      ...curMap,
+      [extreme]:
+        stdSlots.length > 0
+          ? (resetSlotsInKeymap(curMap[extreme] || neutralHeadMap(), stdSlots) as typeof curMap.plus1)
+          : curMap[extreme],
+      ...(custSlots.length > 0
+        ? {
+            custom: {
+              ...curCustom,
+              [extreme]: resetSlotsInKeymap(curCustom[extreme] || {}, custSlots, (s) => ({
+                ...NEUTRAL_TRANSFORM,
+                pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center',
+              })) as Record<string, LayerKeyTransform>,
+            },
+          }
+        : {}),
+    };
+  }
+
+  if (group.bodySlots.length > 0) {
+    const stdSlots = group.bodySlots.filter((s) => !customMap.has(s));
+    const custSlots = group.bodySlots.filter((s) => customMap.has(s));
+    if (studioAxis === 'pitch') {
+      const curBk = getBodyPitchKeys(next, ang);
+      const curCustom = curBk.custom || {};
+      const updatedBk = {
+        ...curBk,
+        [extreme]:
+          stdSlots.length > 0
+            ? (resetSlotsInKeymap(curBk[extreme] || neutralBodyMap(), stdSlots) as typeof curBk.plus1)
+            : curBk[extreme],
+        ...(custSlots.length > 0
+          ? {
+              custom: {
+                ...curCustom,
+                [extreme]: resetSlotsInKeymap(curCustom[extreme] || {}, custSlots, (s) => ({
+                  ...NEUTRAL_TRANSFORM,
+                  pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center',
+                })) as Record<string, LayerKeyTransform>,
+              },
+            }
+          : {}),
+      };
+      next = {
+        ...next,
+        bodyPitchByView: { ...(next.bodyPitchByView || {}), [ang]: updatedBk },
+        ...(ang === 'q3' ? { bodyPitch: updatedBk } : {}),
+      };
+    } else {
+      const curBk = getBodyPoseKeys(next, ang);
+      const curCustom = curBk.custom || {};
+      const updatedBk = {
+        ...curBk,
+        [extreme]:
+          stdSlots.length > 0
+            ? (resetSlotsInKeymap(curBk[extreme] || neutralBodyMap(), stdSlots) as typeof curBk.plus1)
+            : curBk[extreme],
+        ...(custSlots.length > 0
+          ? {
+              custom: {
+                ...curCustom,
+                [extreme]: resetSlotsInKeymap(curCustom[extreme] || {}, custSlots, (s) => ({
+                  ...NEUTRAL_TRANSFORM,
+                  pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center',
+                })) as Record<string, LayerKeyTransform>,
+              },
+            }
+          : {}),
+      };
+      next = {
+        ...next,
+        bodyPoseByView: { ...(next.bodyPoseByView || {}), [ang]: updatedBk },
+        ...(ang === 'q3' ? { bodyPose: updatedBk } : {}),
+      };
+    }
+  }
+
+  if (group.id === 'neck' && extreme !== 'zero') {
+    if (studioAxis === 'yaw') {
+      next = updateBodyYawNeckAdjustInProfile(next, ang, extreme, { dx: 0, scaleX: 1, rotation: 0 });
+    } else {
+      next = updateBodyPitchCervicalAdjustInProfile(next, ang, extreme, {
+        dx: 0,
+        dy: 0,
+        scaleY: 1,
+        rotation: 0,
+      });
+    }
+  }
+
+  return next;
+}

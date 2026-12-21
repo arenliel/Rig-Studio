@@ -43,7 +43,11 @@ import {
   RIG_CONSTANTS,
 } from './defaultProfiles';
 import { getBodyPitchPerspectiveParams } from './rigSuggestions';
-import { evaluateCervicalAdjust } from './studioEditHelpers';
+import {
+  evaluateBodyPitchNeckRotation,
+  evaluateBodyYawNeckAdjust,
+  evaluateCervicalAdjust,
+} from './studioEditHelpers';
 import {
   isSlotHiddenInPreview,
   parseArmPassEntryId,
@@ -730,7 +734,7 @@ function makeHeadMotion(s: ExpressionState) {
   return {
     hdx: (s.headDx || 0) + nk * 14,
     hdy: (s.headDy || 0) + bd + 12 * pi,
-    hrot: ((nk * 3 + 2.2 * pi) * Math.PI) / 180,
+    hrot: (nk * 3 * Math.PI) / 180,
     bd,
   };
 }
@@ -765,7 +769,7 @@ function applyNeckGlobal(
   ctx.translate(-np.x, -np.y);
 }
 
-function resolveArmLayerPaths(
+export function resolveArmLayerPaths(
   bundle: RigAssetBundle,
   side: 'Left' | 'Right',
   code: string,
@@ -1348,37 +1352,44 @@ function drawRigScene(
   }
   if (neckColor) {
     const nb: LayerBounds = { x: neckColor.x, y: neckColor.y, w: neckColor.w, h: neckColor.h };
-    // Arco cervical real ante inclinación vertical corporal (además del descenso real del torso):
-    // en 3/4 y perfil proyecta cuello + cabeza en diagonal hacia adelante con leve inclinación.
+    // Doble canal sumativo del cuello:
+    // Canal Cuerpo: aporta seguimiento cervical en Pitch (cervicalAdjust) + ajuste clavicular en Yaw (bodyNeckAdjust).
+    // Canal Cabeza: conserva íntegros los keyframes propios del cuello en head*Yaw / head*Pitch (tNeckHead).
     const bodyPitchParams = getBodyPitchPerspectiveParams(s.ang);
     const cervicalRefH = torsoBase?.h || nb.h * 2.6;
     const cervicalRefW = torsoBase?.w || nb.w * 2.6;
     const hasBodyPitch = Math.abs(effectiveBodyPitch) > 1e-4;
     const cervicalAdj = evaluateCervicalAdjust(bodyPitchKeys, effectiveBodyPitch);
+    const cervicalRotCustomDeg = evaluateBodyPitchNeckRotation(bodyPitchKeys, effectiveBodyPitch);
+    const bodyYawNeckAdj = evaluateBodyYawNeckAdjust(bodyKeys, s.bodyTurn);
     const cervicalExtraDx =
       (hasBodyPitch
         ? effectiveBodyPitch *
           bodyPitchParams.facingSign *
           bodyPitchParams.spineArcDxFracW *
           cervicalRefW
-        : 0) + cervicalAdj.dx;
+        : 0) +
+      cervicalAdj.dx +
+      bodyYawNeckAdj.dx;
     const cervicalExtraDy =
       (hasBodyPitch
         ? effectiveBodyPitch * bodyPitchParams.cervicalDropFracH * cervicalRefH
         : 0) + cervicalAdj.dy;
     const baseCervicalScaleY = hasBodyPitch
-      ? Math.max(0.84, Math.min(1.12, 1 + effectiveBodyPitch * bodyPitchParams.cervicalScaleYDelta))
+      ? Math.max(0.84, Math.min(1.14, 1 + effectiveBodyPitch * bodyPitchParams.cervicalScaleYDelta))
       : 1;
     const cervicalScaleY = Math.max(0.65, Math.min(1.3, baseCervicalScaleY * cervicalAdj.scaleY));
-    const cervicalRotRad = hasBodyPitch
-      ? effectiveBodyPitch * bodyPitchParams.facingSign * bodyPitchParams.cervicalRotRad
-      : 0;
+    const cervicalRotRad =
+      (hasBodyPitch
+        ? effectiveBodyPitch * bodyPitchParams.facingSign * bodyPitchParams.cervicalRotRad
+        : 0) +
+      ((cervicalRotCustomDeg + bodyYawNeckAdj.rotation) * Math.PI) / 180;
     const neckMat = buildCanvasPivotMat2D(
       np,
       P.hdx * bodyKeys.neckFollowHeadPos + cervicalExtraDx,
       (neckFollowsTorso ? 0 : torsoBase ? 0 : P.bd) + cervicalExtraDy,
       P.hrot * bodyKeys.neckFollowHeadRot + cervicalRotRad,
-      1,
+      bodyYawNeckAdj.scaleX,
       cervicalScaleY
     );
     hierarchyInputs.neck = {
@@ -1969,9 +1980,21 @@ function drawRigScene(
             ? upperNode.y + upperNode.h * 0.88
             : shoulderY + 120;
 
+        let pitchOverlapDy = 0;
+        if (
+          armRule.resolvedElbowOrder === 'upper_over_forearm' &&
+          Math.abs(effectiveBodyPitch) > 1e-4 &&
+          bodyPitchKeys.forearmPitchOverlap
+        ) {
+          const extKey = effectiveBodyPitch >= 0 ? 'plus1' : 'minus1';
+          const sideKey = side === 'Right' ? 'right' : 'left';
+          const rawOv = bodyPitchKeys.forearmPitchOverlap[extKey]?.[sideKey] ?? 0;
+          pitchOverlapDy = Math.max(-45, Math.min(45, rawOv)) * Math.abs(effectiveBodyPitch);
+        }
+
         const preRotateMat: Mat2D =
-          linkTransform.offsetX || linkTransform.offsetY
-            ? mulMat2D(armBaseMat, [1, 0, 0, 1, linkTransform.offsetX, linkTransform.offsetY])
+          linkTransform.offsetX || linkTransform.offsetY || pitchOverlapDy
+            ? mulMat2D(armBaseMat, [1, 0, 0, 1, linkTransform.offsetX, linkTransform.offsetY + pitchOverlapDy])
             : armBaseMat;
 
         if (foreNode) {
@@ -1984,8 +2007,8 @@ function drawRigScene(
         }
 
         ctx.save();
-        if (linkTransform.offsetX || linkTransform.offsetY) {
-          ctx.translate(linkTransform.offsetX, linkTransform.offsetY);
+        if (linkTransform.offsetX || linkTransform.offsetY || pitchOverlapDy) {
+          ctx.translate(linkTransform.offsetX, linkTransform.offsetY + pitchOverlapDy);
         }
         ctx.translate(elbowX, elbowY);
         if (elbowRot) ctx.rotate((elbowRot * Math.PI) / 180);
@@ -2141,7 +2164,13 @@ function drawRigScene(
           const midY = oy + sy + sh * 0.5;
           const v = Math.max(0, Math.min(1, (midY - torsoBase.y) / torsoH));
           const w = Math.pow(1 - v, 1.12);
-          const rowScaleX = 1 + effectiveBodyPitch * pitchParams.topScaleXDelta * w;
+          const rowScaleX =
+            effectiveBodyPitch >= 0
+              ? 1 + effectiveBodyPitch * pitchParams.topScaleXDelta * w
+              : 1 +
+                Math.abs(effectiveBodyPitch) *
+                  (pitchParams.topScaleXDeltaBack ?? 0.03) *
+                  w;
           const rowShiftX =
             effectiveBodyPitch * pitchParams.facingSign * pitchParams.topShiftFracW * torsoBase.w * w;
           const destX = centerX + (ox - centerX) * rowScaleX + rowShiftX;
@@ -3544,17 +3573,54 @@ export interface SceneCompositionOptions {
   backgroundScale?: number;
   backgroundOffsetX?: number;
   backgroundOffsetY?: number;
+  /** Subtle counter-parallax strength relative to camera/stage motion (0..1). */
+  backgroundParallax?: number;
   /** Used when exporting formats without alpha (MP4 H.264) while backgroundMode is transparent. */
   opaqueFallbackColor?: string;
   /** Preview-only Action Safe (90%), Title Safe (80%), and Reels/TikTok vertical UI guide overlay. */
   showSafeGuides?: boolean;
 }
 
+export interface BackgroundParallaxTransform {
+  offsetXNorm: number;
+  offsetYNorm: number;
+  scaleMult: number;
+  rollDeg: number;
+}
+
+export function computeBackgroundParallaxTransform(
+  s: Pick<ExpressionState, 'camShakeX' | 'camShakeY' | 'camZoom' | 'camRollDeg' | 'stageOffsetX' | 'stageOffsetY' | 'bgParallax'>,
+  fallbackParallax = 0
+): BackgroundParallaxTransform {
+  const raw = typeof s.bgParallax === 'number' && Number.isFinite(s.bgParallax) ? s.bgParallax : fallbackParallax;
+  const strength = Math.max(0, Math.min(1, raw));
+  if (strength <= 0.005) {
+    return { offsetXNorm: 0, offsetYNorm: 0, scaleMult: 1, rollDeg: 0 };
+  }
+  // Subtle opposite shift against camera shake/handheld and character stage movement
+  const shakeXNorm = Math.max(-0.18, Math.min(0.18, -(s.camShakeX ?? 0) * 0.0022));
+  const shakeYNorm = Math.max(-0.18, Math.min(0.18, -(s.camShakeY ?? 0) * 0.0022));
+  const stageCounterX = Math.max(-0.22, Math.min(0.22, -(s.stageOffsetX ?? 0) * 0.2));
+  const stageCounterY = Math.max(-0.18, Math.min(0.18, -(s.stageOffsetY ?? 0) * 0.16));
+  const offsetXNorm = (shakeXNorm + stageCounterX) * strength;
+  const offsetYNorm = (shakeYNorm + stageCounterY) * strength;
+  const zoomFollow = 1 + ((s.camZoom ?? 1) - 1) * 0.38 * strength;
+  const overscan = 1 + 0.12 * strength + Math.max(Math.abs(offsetXNorm), Math.abs(offsetYNorm)) * 0.9;
+  const rollDeg = Math.max(-2, Math.min(2, -(s.camRollDeg ?? 0) * 0.28 * strength));
+  return {
+    offsetXNorm,
+    offsetYNorm,
+    scaleMult: Math.max(1, zoomFollow * overscan),
+    rollDeg,
+  };
+}
+
 function drawCompositionBackground(
   ctx: CanvasRenderingContext2D,
   outWidth: number,
   outHeight: number,
-  opts: SceneCompositionOptions
+  opts: SceneCompositionOptions,
+  parallax: BackgroundParallaxTransform
 ): void {
   const mode = opts.backgroundMode ?? 'transparent';
   const fallback = opts.opaqueFallbackColor;
@@ -3580,13 +3646,18 @@ function drawCompositionBackground(
       fit === 'contain'
         ? Math.min(outWidth / iw, outHeight / ih)
         : Math.max(outWidth / iw, outHeight / ih);
-    const scale = baseScale * (opts.backgroundScale ?? 1);
+    const scale = baseScale * (opts.backgroundScale ?? 1) * parallax.scaleMult;
     const dw = iw * scale;
     const dh = ih * scale;
-    const dx = (outWidth - dw) / 2 + (opts.backgroundOffsetX ?? 0) * outWidth * 0.5;
-    const dy = (outHeight - dh) / 2 + (opts.backgroundOffsetY ?? 0) * outHeight * 0.5;
+    const dx = (outWidth - dw) / 2 + ((opts.backgroundOffsetX ?? 0) + parallax.offsetXNorm) * outWidth * 0.5;
+    const dy = (outHeight - dh) / 2 + ((opts.backgroundOffsetY ?? 0) + parallax.offsetYNorm) * outHeight * 0.5;
 
     ctx.save();
+    if (Math.abs(parallax.rollDeg) > 0.01) {
+      ctx.translate(outWidth * 0.5, outHeight * 0.5);
+      ctx.rotate((parallax.rollDeg * Math.PI) / 180);
+      ctx.translate(-outWidth * 0.5, -outHeight * 0.5);
+    }
     ctx.globalAlpha = Math.max(0.05, Math.min(1, opts.backgroundOpacity ?? 1));
     const blurRef = opts.backgroundBlurPx ?? 0;
     if (blurRef > 0.1) {
@@ -3647,6 +3718,28 @@ function drawSafeGuidesOverlay(
   ctx.restore();
 }
 
+function buildRoundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const rad = Math.max(0, Math.min(r, w * 0.5, h * 0.5));
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
 export function paintRigCompositionFrame(
   canvas: HTMLCanvasElement,
   bundle: RigAssetBundle,
@@ -3668,50 +3761,128 @@ export function paintRigCompositionFrame(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, safeW, safeH);
 
-  // 1. Background layer (transparent / solid / image)
-  drawCompositionBackground(ctx, safeW, safeH, opts);
+  // 1. Background layer (transparent / solid / image) with optional counter-parallax
+  const parallax = computeBackgroundParallaxTransform(s, opts.backgroundParallax ?? 0);
+  drawCompositionBackground(ctx, safeW, safeH, opts, parallax);
 
-  // 2. Character rig layer with composition scale + dynamic scene zoom + offset
-  const baseScale = Math.max(0.25, opts.charScale ?? 1);
   const dynZoom = Math.max(0.75, Math.min(1.6, s.camZoom ?? 1));
   const rollDeg = Math.max(-3, Math.min(3, s.camRollDeg ?? 0));
   const hasHandheldMotion =
     Math.abs(rollDeg) > 0.01 || Math.abs(s.camShakeX || 0) > 0.25 || Math.abs(s.camShakeY || 0) > 0.25;
   // Tiny safety overscan when camera tilts/oscillates so borders never flash empty
   const safetyScale = hasHandheldMotion ? 1.03 : 1;
-  const zoom = baseScale * dynZoom * safetyScale;
-  const shake = scaleCameraShakeToView(bundle, opts.framing, s.camShakeX || 0, s.camShakeY || 0);
-  const vt = getViewportTransform(
-    safeW,
-    safeH,
-    opts.framing,
-    zoom,
-    shake.x,
-    shake.y,
-    bundle,
-    true
-  );
-  const shiftX = (opts.charOffsetX ?? 0) * safeW * 0.5;
-  const shiftY = (opts.charOffsetY ?? 0) * safeH * 0.5;
   const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
 
-  ctx.save();
-  if (Math.abs(rollDeg) > 0.005) {
-    ctx.translate(safeW * 0.5, safeH * 0.5);
-    ctx.rotate((rollDeg * Math.PI) / 180);
-    ctx.translate(-safeW * 0.5, -safeH * 0.5);
+  // 2. Character rig layer — either full canvas or corner Picture-in-Picture reaction frame
+  const pipMode = s.pipMode && s.pipMode !== 'none' ? s.pipMode : 'none';
+  if (pipMode !== 'none') {
+    const isCircle = s.pipShape === 'circle';
+    const shortEdge = Math.min(safeW, safeH);
+    const margin = Math.round(shortEdge * 0.045);
+    const boxW = isCircle ? Math.round(shortEdge * 0.36) : Math.round(shortEdge * 0.42);
+    const boxH = isCircle ? boxW : Math.round(shortEdge * 0.42);
+    const boxX = pipMode === 'corner_br' || pipMode === 'corner_tr' ? safeW - boxW - margin : margin;
+    const boxY = pipMode === 'corner_bl' || pipMode === 'corner_br' ? safeH - boxH - margin : margin;
+    const borderRad = isCircle ? boxW * 0.5 : Math.round(shortEdge * 0.028);
+
+    // Subtle elevation shadow behind PiP frame
+    ctx.save();
+    ctx.shadowColor = 'rgba(2, 6, 23, 0.52)';
+    ctx.shadowBlur = Math.max(8, Math.round(shortEdge * 0.028));
+    ctx.shadowOffsetY = Math.max(3, Math.round(shortEdge * 0.009));
+    buildRoundedRectPath(ctx, boxX, boxY, boxW, boxH, borderRad);
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+    ctx.fill();
+    ctx.restore();
+
+    // Clipped inner character frame
+    ctx.save();
+    buildRoundedRectPath(ctx, boxX, boxY, boxW, boxH, borderRad);
+    ctx.clip();
+
+    const pipBgGrad = ctx.createLinearGradient(boxX, boxY, boxX, boxY + boxH);
+    pipBgGrad.addColorStop(0, 'rgba(30, 41, 59, 0.92)');
+    pipBgGrad.addColorStop(1, 'rgba(15, 23, 42, 0.96)');
+    ctx.fillStyle = pipBgGrad;
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+
+    const pipScale = Math.max(0.25, (opts.charScale ?? 1) * dynZoom * safetyScale);
+    const shake = scaleCameraShakeToView(bundle, opts.framing, s.camShakeX || 0, s.camShakeY || 0);
+    const vt = getViewportTransform(
+      boxW,
+      boxH,
+      opts.framing,
+      pipScale,
+      shake.x * 0.45,
+      shake.y * 0.45,
+      bundle,
+      true
+    );
+    const pipShiftY = Math.max(-0.25, Math.min(0.25, s.stageOffsetY ?? 0)) * boxH * 0.35;
+
+    ctx.translate(boxX, boxY);
+    if (Math.abs(rollDeg) > 0.005) {
+      ctx.translate(boxW * 0.5, boxH * 0.5);
+      ctx.rotate((rollDeg * 0.65 * Math.PI) / 180);
+      ctx.translate(-boxW * 0.5, -boxH * 0.5);
+    }
+    ctx.transform(vt.scale, 0, 0, vt.scale, vt.offsetX, vt.offsetY + pipShiftY);
+    if (s.impactInvert) {
+      ctx.filter = 'invert(1) contrast(1.85) grayscale(1)';
+    }
+    if (s.flipX) {
+      ctx.translate(flipCenter, 0);
+      ctx.scale(-1, 1);
+      ctx.translate(-flipCenter, 0);
+    }
+    drawRigScene(ctx, bundle, s, profile, {});
+    ctx.restore();
+
+    // Crisp rim border around PiP frame
+    ctx.save();
+    buildRoundedRectPath(ctx, boxX, boxY, boxW, boxH, borderRad);
+    ctx.lineWidth = Math.max(2, Math.round(shortEdge * 0.0045));
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.6)';
+    ctx.stroke();
+    ctx.restore();
+  } else {
+    const baseScale = Math.max(
+      0.25,
+      (opts.charScale ?? 1) * Math.max(0.5, Math.min(1.8, s.stageScale ?? 1))
+    );
+    const zoom = baseScale * dynZoom * safetyScale;
+    const shake = scaleCameraShakeToView(bundle, opts.framing, s.camShakeX || 0, s.camShakeY || 0);
+    const vt = getViewportTransform(
+      safeW,
+      safeH,
+      opts.framing,
+      zoom,
+      shake.x,
+      shake.y,
+      bundle,
+      true
+    );
+    const shiftX = ((opts.charOffsetX ?? 0) + (s.stageOffsetX ?? 0)) * safeW * 0.5;
+    const shiftY = ((opts.charOffsetY ?? 0) + (s.stageOffsetY ?? 0)) * safeH * 0.5;
+
+    ctx.save();
+    if (Math.abs(rollDeg) > 0.005) {
+      ctx.translate(safeW * 0.5, safeH * 0.5);
+      ctx.rotate((rollDeg * Math.PI) / 180);
+      ctx.translate(-safeW * 0.5, -safeH * 0.5);
+    }
+    ctx.transform(vt.scale, 0, 0, vt.scale, vt.offsetX + shiftX, vt.offsetY + shiftY);
+    if (s.impactInvert) {
+      ctx.filter = 'invert(1) contrast(1.85) grayscale(1)';
+    }
+    if (s.flipX) {
+      ctx.translate(flipCenter, 0);
+      ctx.scale(-1, 1);
+      ctx.translate(-flipCenter, 0);
+    }
+    drawRigScene(ctx, bundle, s, profile, {});
+    ctx.restore();
   }
-  ctx.transform(vt.scale, 0, 0, vt.scale, vt.offsetX + shiftX, vt.offsetY + shiftY);
-  if (s.impactInvert) {
-    ctx.filter = 'invert(1) contrast(1.85) grayscale(1)';
-  }
-  if (s.flipX) {
-    ctx.translate(flipCenter, 0);
-    ctx.scale(-1, 1);
-    ctx.translate(-flipCenter, 0);
-  }
-  drawRigScene(ctx, bundle, s, profile, {});
-  ctx.restore();
 
   // 3. Impact flash overlay
   if (s.impactFlash && s.impactFlash > 0.02) {

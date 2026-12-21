@@ -1,5 +1,6 @@
 import type {
   BodyAxisKeySet,
+  BodyPoseKeySet,
   HeadAngle,
   HeadSlotId,
   LayerKeyTransform,
@@ -349,4 +350,50 @@ export function evaluateCervicalAdjust(
     scaleY: Math.max(0.65, Math.min(1.3, scaleY)),
   };
 }
+
+/**
+ * Evaluates optional user cervical rotation (degrees) for bodyPitch (−1..+1).
+ */
+export function evaluateBodyPitchNeckRotation(
+  bodyPitchKeys: Pick<BodyAxisKeySet, 'cervicalAdjust'> | undefined,
+  effectiveBodyPitch: number
+): number {
+  if (Math.abs(effectiveBodyPitch) < 1e-4) return 0;
+  const adj =
+    effectiveBodyPitch >= 0
+      ? bodyPitchKeys?.cervicalAdjust?.plus1
+      : bodyPitchKeys?.cervicalAdjust?.minus1;
+  if (!adj || adj.rotation === undefined) return 0;
+  const k = Math.min(1, Math.abs(effectiveBodyPitch));
+  const rot = adj.rotation * k;
+  return rot === 0 ? 0 : clamp(rot, -20, 20);
+}
+
+/**
+ * Evaluates optional user body-channel neck adjustment for bodyTurn (Yaw −1..+1).
+ * Keeps head neck keyframes independent while allowing clavicle-anchored body yaw tracking.
+ */
+export function evaluateBodyYawNeckAdjust(
+  bodyPoseKeys: Pick<BodyPoseKeySet, 'bodyNeckAdjust'> | undefined,
+  bodyTurn: number
+): { dx: number; scaleX: number; rotation: number } {
+  if (Math.abs(bodyTurn) < 1e-4) {
+    return { dx: 0, scaleX: 1, rotation: 0 };
+  }
+  const adj =
+    bodyTurn >= 0
+      ? bodyPoseKeys?.bodyNeckAdjust?.plus1
+      : bodyPoseKeys?.bodyNeckAdjust?.minus1;
+  if (!adj) return { dx: 0, scaleX: 1, rotation: 0 };
+  const k = Math.min(1, Math.abs(bodyTurn));
+  const dx = (adj.dx ?? 0) * k;
+  const scaleX = 1 + ((adj.scaleX ?? 1) - 1) * k;
+  const rotation = (adj.rotation ?? 0) * k;
+  return {
+    dx: dx === 0 ? 0 : clamp(dx, -40, 40),
+    scaleX: clamp(scaleX, 0.7, 1.3),
+    rotation: rotation === 0 ? 0 : clamp(rotation, -20, 20),
+  };
+}
+
 

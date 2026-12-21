@@ -32,6 +32,8 @@ type PresetChoiceId =
   | 'body-plus1'
   | 'body-zero'
   | 'body-minus1'
+  | 'body-pitch-plus1'
+  | 'body-pitch-minus1'
   | 'live';
 
 export function PoseExportView({
@@ -93,6 +95,8 @@ export function PoseExportView({
       { id: 'body-plus1', label: `Cuerpo (${activeViewLabel}) · Giro Corporal +1`, group: 'Cuerpo' },
       { id: 'body-zero', label: `Cuerpo (${activeViewLabel}) · Pose 0 (neutra)`, group: 'Cuerpo' },
       { id: 'body-minus1', label: `Cuerpo (${activeViewLabel}) · Giro Corporal −1`, group: 'Cuerpo' },
+      { id: 'body-pitch-plus1', label: `Cuerpo (${activeViewLabel}) · Pitch Corporal +1 (abajo)`, group: 'Cuerpo' },
+      { id: 'body-pitch-minus1', label: `Cuerpo (${activeViewLabel}) · Pitch Corporal −1 (arriba)`, group: 'Cuerpo' },
       { id: 'live', label: 'Instantánea Interpolada Actual (Canvas)', group: 'Tiempo Real' }
     );
     return opts;
@@ -138,11 +142,15 @@ export function PoseExportView({
       case 'back0-yaw-minus1':
         return { kind: 'head', ang: 'back0', axis: 'yaw', extreme: 'minus1' };
       case 'body-plus1':
-        return { kind: 'body', ang: expr.ang, extreme: 'plus1' };
+        return { kind: 'body', ang: expr.ang, axis: 'body', extreme: 'plus1' };
       case 'body-zero':
-        return { kind: 'body', ang: expr.ang, extreme: 'zero' };
+        return { kind: 'body', ang: expr.ang, axis: 'body', extreme: 'zero' };
       case 'body-minus1':
-        return { kind: 'body', ang: expr.ang, extreme: 'minus1' };
+        return { kind: 'body', ang: expr.ang, axis: 'body', extreme: 'minus1' };
+      case 'body-pitch-plus1':
+        return { kind: 'body', ang: expr.ang, axis: 'bodyPitch', extreme: 'plus1' };
+      case 'body-pitch-minus1':
+        return { kind: 'body', ang: expr.ang, axis: 'bodyPitch', extreme: 'minus1' };
       case 'live':
       default:
         return {
@@ -151,6 +159,7 @@ export function PoseExportView({
           yaw: expr.yaw,
           pitch: expr.pitch,
           bodyTurn: expr.bodyTurn,
+          bodyPitch: expr.bodyPitch ?? 0,
         };
     }
   }, [effectiveSelectedId, expr]);
@@ -215,11 +224,25 @@ export function PoseExportView({
     specs.bodyPlus1 = buildPhotoshopPoseExport(bundle, profile, {
       kind: 'body',
       ang: expr.ang,
+      axis: 'body',
       extreme: 'plus1',
     });
     specs.bodyMinus1 = buildPhotoshopPoseExport(bundle, profile, {
       kind: 'body',
       ang: expr.ang,
+      axis: 'body',
+      extreme: 'minus1',
+    });
+    specs.bodyPitchPlus1 = buildPhotoshopPoseExport(bundle, profile, {
+      kind: 'body',
+      ang: expr.ang,
+      axis: 'bodyPitch',
+      extreme: 'plus1',
+    });
+    specs.bodyPitchMinus1 = buildPhotoshopPoseExport(bundle, profile, {
+      kind: 'body',
+      ang: expr.ang,
+      axis: 'bodyPitch',
       extreme: 'minus1',
     });
 

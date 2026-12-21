@@ -931,6 +931,24 @@ export function PsdImporterView({
           </div>
         </div>
 
+        {/* Clean Autodiagnostic Card */}
+        <div className="rounded-lg border border-slate-800 bg-[#141C2B] p-4 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-300 shrink-0">
+              <Layers className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="font-medium text-slate-100">Autodiagnóstico y Estándar de Rig 2D</div>
+              <div className="text-slate-400">Compatible con ag-psd, jerarquía Shared/, vistas View-* y mapeo automático de extremidades y boca.</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="px-2.5 py-1 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 font-medium">
+              Estructura lista para importar
+            </span>
+          </div>
+        </div>
+
         {/* Empty State Dropzone */}
         <div
           onDragOver={(e) => {

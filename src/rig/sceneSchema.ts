@@ -78,11 +78,31 @@ export const VALID_CAM_FRAMINGS: CameraViewId[] = ['full', 'bust', 'face', 'head
 export const VALID_CAM_MOTIONS: CameraMotionMode[] = ['static', 'handheld', 'handheld_intense'];
 export const VALID_CAM_ZOOMS: CameraZoomMode[] = ['none', 'slow_zoom_in', 'punch_in', 'slow_zoom_out'];
 
+export const VALID_STAGE_POSITIONS = [
+  'center',
+  'left',
+  'right',
+  'corner_bl',
+  'corner_br',
+  'offscreen_l',
+  'offscreen_r',
+  'offscreen_b',
+  'close_center',
+] as const;
+export const VALID_STAGE_MOVE_STYLES = ['static', 'slide', 'walk', 'hop'] as const;
+export const VALID_PIP_MODES = ['none', 'corner_bl', 'corner_br', 'corner_tl', 'corner_tr'] as const;
+export const VALID_PIP_SHAPES = ['rounded', 'circle'] as const;
+
 export const VALID_ACCENT_KINDS: SceneAccentMarker['kind'][] = [
   'blink',
   'head_bob',
   'squash_pop',
   'impact_bw',
+  'cam_shake',
+  'cam_shake_heavy',
+  'jump_pop',
+  'cam_zoom_pop',
+  'animated_gesture',
 ];
 
 export interface AiRigSuggestion {
@@ -127,7 +147,8 @@ export function getAvailableViewsFromCapabilities(caps: RigCapabilities): HeadAn
 export function buildAiDirectionJsonSchema(
   caps: RigCapabilities,
   gestureIds: string[],
-  rigDefinition?: RigDefinition
+  rigDefinition?: RigDefinition,
+  animatedGestureIds: string[] = []
 ): Record<string, unknown> {
   const availableViews = getAvailableViewsFromCapabilities(caps);
   const mouthCharts = caps.mouthCharts.length > 0 ? caps.mouthCharts : ['Neutral'];
@@ -282,6 +303,44 @@ export function buildAiDirectionJsonSchema(
               type: 'number',
               description: 'Peak zoom multiplier when zoomMode != none (1.04 to 1.35, default ~1.14).',
             },
+            stageFrom: {
+              type: 'string',
+              enum: [...VALID_STAGE_POSITIONS],
+              description:
+                'Optional starting stage position for vlog blocking (e.g. offscreen_l/offscreen_r for entrances, corner_bl/corner_br for peeking from bottom corners).',
+            },
+            stageTo: {
+              type: 'string',
+              enum: [...VALID_STAGE_POSITIONS],
+              description:
+                'Optional destination stage position in the frame (center, left, right, corner_bl, corner_br, close_center, or offscreen_* for exits).',
+            },
+            stageMoveStyle: {
+              type: 'string',
+              enum: [...VALID_STAGE_MOVE_STYLES],
+              description:
+                'How the character moves from stageFrom to stageTo: static (fixed), slide (smooth glide), walk (travels with automatic upper-body walk cycle), or hop (parabolic jump with squash/stretch).',
+            },
+            stageMoveDurationSec: {
+              type: 'number',
+              description: 'Optional movement duration in seconds (0.18..6.0).',
+            },
+            bgParallax: {
+              type: 'number',
+              description:
+                'Optional per-shot background counter-parallax strength (0..1, e.g. 0.35 for subtle depth during handheld/walk shots).',
+            },
+            pipMode: {
+              type: 'string',
+              enum: [...VALID_PIP_MODES],
+              description:
+                'Optional Picture-in-Picture corner reaction frame (none = full frame, or corner_bl / corner_br / corner_tl / corner_tr over the main background).',
+            },
+            pipShape: {
+              type: 'string',
+              enum: [...VALID_PIP_SHAPES],
+              description: 'Optional PiP frame shape: rounded (card) or circle (webcam bubble).',
+            },
           },
           required: [
             'id',
@@ -328,7 +387,8 @@ export function buildAiDirectionJsonSchema(
       },
       accents: {
         type: 'array',
-        description: 'Optional timed accent markers (blinks, head bobs, squash pops, impact B/W).',
+        description:
+          'Optional timed accent markers (blinks, head bobs, squash pops, impact B/W, cam_shake, cam_shake_heavy, jump_pop, cam_zoom_pop, or animated_gesture cycles from animatedGesturesCatalog such as caminar_ciclo).',
         items: {
           type: 'object',
           properties: {
@@ -336,6 +396,17 @@ export function buildAiDirectionJsonSchema(
             timeSec: { type: 'number' },
             kind: { type: 'string', enum: VALID_ACCENT_KINDS },
             durationSec: { type: 'number' },
+            gesturePresetId: {
+              type: 'string',
+              ...(animatedGestureIds.length > 0 ? { enum: animatedGestureIds } : {}),
+              description:
+                'Required when kind is "animated_gesture". Must match an exact id from animatedGesturesCatalog (e.g. caminar_ciclo, risa, asentir).',
+            },
+            repeatCount: {
+              type: 'integer',
+              description:
+                'Optional loop count (1..6) for "animated_gesture" presets such as caminar_ciclo or respiracion_viva.',
+            },
           },
           required: ['id', 'timeSec', 'kind', 'durationSec'],
         },
@@ -602,6 +673,12 @@ export function buildAiContextPackage(
   };
 
   const effectiveAnimated = resolveEffectiveAnimatedGestures(animatedGestures, scene);
+  const supportedAnimated = filterSupportedAnimatedGestures(
+    effectiveAnimated,
+    caps,
+    bundle.nodes
+  );
+  const supportedAnimatedIds = supportedAnimated.map((ag) => ag.id);
   return {
     schemaVersion: SCENE_SCHEMA_VERSION,
     rigSource: bundle.sourceName,
@@ -613,11 +690,7 @@ export function buildAiContextPackage(
     bridgePoses: buildBridgePosesSummaryForAi(bundle.rigDefinition, caps),
     armAngleLadder: buildArmAngleLadderSummary(caps),
     actionTimingTables: ACTION_TIMING_TABLES,
-    animatedGesturesCatalog: filterSupportedAnimatedGestures(
-      effectiveAnimated,
-      caps,
-      bundle.nodes
-    ).map((ag) => ({
+    animatedGesturesCatalog: supportedAnimated.map((ag) => ({
       id: ag.id,
       name: ag.name,
       category: ag.category,
@@ -642,6 +715,8 @@ export function buildAiContextPackage(
       'Respeta las proporciones reales (rigDimensions), los límites relativos de giro (turnCoefficientsSummary) y las intenciones estándar de brazo (standardArmIntents). Si falta una intención estándar de brazo en algún lado, no inventes IDs: elige una pose existente o repórtalo en suggestions.',
       'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
       'Inclinación y ladeo lateral (overrides opcionales en gestureBeats): puedes usar headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, espejado con flipX, ideal para duda en Frontal o asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura, espejado con flipX). Las piernas permanecen firmes y el motor aplica automáticamente la perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
+      'Gestos animados y ciclos del Taller (caminar, reír, asentir, etc.): cuando la instrucción pida caminar o ejecutar una acción cíclica/animada, usa accents con kind: "animated_gesture", gesturePresetId EXACTO de animatedGesturesCatalog (ej. "caminar_ciclo" para caminar con vaivén de hombros y sube/baja sin pies), repeatCount (1..6) y durationSec acorde a durationSec * repeatCount. Si el ciclo tiene mouthMode: "none", el lip-sync seguirá activo sin interrupciones.',
+      'Puesta en escena estilo YouTuber / Vlog (sin deformar el rig): en viewBeats puedes posicionar y desplazar al personaje con stageFrom, stageTo (center, left, right, corner_bl, corner_br para asomarse desde esquinas inferiores, close_center, offscreen_l/r/b para entradas/salidas) y stageMoveStyle (static, slide, walk con ciclo de caminata automático, o hop con salto parabólico). También puedes dar profundidad al fondo con bgParallax (0..1, ej. 0.35 durante cámara inquieta o caminata) y activar modo reacción Picture-in-Picture con pipMode (none, corner_bl, corner_br, corner_tl, corner_tr) y pipShape (rounded o circle) dejando la imagen de fondo completa al centro. Para remates e impactos usa accents: cam_shake (sacudida breve), cam_shake_heavy (sacudida fuerte con flash), jump_pop (salto en el sitio con squash/stretch) y cam_zoom_pop (golpe rápido de zoom).',
       'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
     ],
     morphologyGuidance: buildMorphologyGuidanceForAi(caps),
@@ -712,7 +787,12 @@ export function buildAiContextPackage(
           },
         }
       : {}),
-    outputJsonSchema: buildAiDirectionJsonSchema(caps, gestureIds, bundle.rigDefinition),
+    outputJsonSchema: buildAiDirectionJsonSchema(
+      caps,
+      gestureIds,
+      bundle.rigDefinition,
+      supportedAnimatedIds
+    ),
   };
 }
 
@@ -1207,6 +1287,34 @@ export function normalizeDirectionForRig(
             typeof v.zoomAmount === 'number' && Number.isFinite(v.zoomAmount)
               ? Math.max(1.04, Math.min(1.35, Number(v.zoomAmount.toFixed(2))))
               : undefined;
+          const stageFrom =
+            v.stageFrom && (VALID_STAGE_POSITIONS as readonly string[]).includes(v.stageFrom)
+              ? v.stageFrom
+              : undefined;
+          const stageTo =
+            v.stageTo && (VALID_STAGE_POSITIONS as readonly string[]).includes(v.stageTo)
+              ? v.stageTo
+              : undefined;
+          const stageMoveStyle =
+            v.stageMoveStyle && (VALID_STAGE_MOVE_STYLES as readonly string[]).includes(v.stageMoveStyle)
+              ? v.stageMoveStyle
+              : undefined;
+          const stageMoveDurationSec =
+            typeof v.stageMoveDurationSec === 'number' && Number.isFinite(v.stageMoveDurationSec)
+              ? Math.max(0.18, Math.min(6, Number(v.stageMoveDurationSec.toFixed(2))))
+              : undefined;
+          const bgParallax =
+            typeof v.bgParallax === 'number' && Number.isFinite(v.bgParallax)
+              ? Math.max(0, Math.min(1, Number(v.bgParallax.toFixed(2))))
+              : undefined;
+          const pipMode =
+            v.pipMode && (VALID_PIP_MODES as readonly string[]).includes(v.pipMode)
+              ? v.pipMode
+              : undefined;
+          const pipShape =
+            v.pipShape && (VALID_PIP_SHAPES as readonly string[]).includes(v.pipShape)
+              ? v.pipShape
+              : undefined;
           return {
             id: typeof v.id === 'string' && v.id ? v.id : `vb_ai_${i}`,
             startSec: start,
@@ -1222,6 +1330,13 @@ export function normalizeDirectionForRig(
             ...(cameraMotion ? { cameraMotion } : {}),
             ...(zoomMode ? { zoomMode } : {}),
             ...(zoomMode && zoomMode !== 'none' && zoomAmount !== undefined ? { zoomAmount } : {}),
+            ...(stageFrom ? { stageFrom } : {}),
+            ...(stageTo ? { stageTo } : {}),
+            ...(stageMoveStyle ? { stageMoveStyle } : {}),
+            ...(stageMoveDurationSec !== undefined ? { stageMoveDurationSec } : {}),
+            ...(bgParallax !== undefined ? { bgParallax } : {}),
+            ...(pipMode ? { pipMode } : {}),
+            ...(pipMode && pipMode !== 'none' && pipShape ? { pipShape } : {}),
           };
         })
     : [];
@@ -1360,10 +1475,23 @@ export function normalizeDirectionForRig(
 
   const safeAccents: SceneAccentMarker[] = Array.isArray(raw.accents)
     ? raw.accents
-        .filter((a) => a && typeof a.timeSec === 'number' && VALID_ACCENT_KINDS.includes(a.kind))
+        .filter((a) => {
+          if (!a || typeof a.timeSec !== 'number' || !VALID_ACCENT_KINDS.includes(a.kind)) {
+            return false;
+          }
+          if (a.kind === 'animated_gesture') {
+            return typeof a.gesturePresetId === 'string' && a.gesturePresetId.trim().length > 0;
+          }
+          return true;
+        })
         .map((a, i) => {
           const isAnim = a.kind === 'animated_gesture';
-          const maxAccentDur = isAnim ? 15 : 0.6;
+          const isDynamic =
+            a.kind === 'cam_shake' ||
+            a.kind === 'cam_shake_heavy' ||
+            a.kind === 'jump_pop' ||
+            a.kind === 'cam_zoom_pop';
+          const maxAccentDur = isAnim ? 15 : isDynamic ? 1.8 : 0.6;
           return {
             id: typeof a.id === 'string' && a.id ? a.id : `ac_ai_${i}`,
             timeSec: Math.max(0, Math.min(maxDur, Number(a.timeSec.toFixed(3)))),
