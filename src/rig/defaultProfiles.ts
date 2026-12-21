@@ -492,27 +492,27 @@ export function getSlotMeta(
     const frontOverrides: Partial<Record<HeadSlotId, { label: string; tip: string }>> = {
       farEye: {
         label: 'Ojo Derecho (Eye-Right)',
-        tip: 'Ojo derecho anatómico en vista frontal. Si no está dibujado por separado en el PSD, se espeja automáticamente desde Eye-Left.',
+        tip: 'Ojo derecho anatómico en vista frontal. Si solo existe el izquierdo, se espeja automáticamente como capa independiente.',
       },
       nearEye: {
         label: 'Ojo Izquierdo (Eye-Left)',
-        tip: 'Ojo izquierdo anatómico en vista frontal (plano simétrico).',
+        tip: 'Ojo izquierdo anatómico en vista frontal. Si solo existe el derecho, se espeja automáticamente como capa independiente.',
       },
       farBrow: {
         label: 'Ceja Derecha (Brow-Right)',
-        tip: 'Ceja derecha en vista frontal. Si no está dibujada aparte, se espeja automáticamente desde Brow-Left.',
+        tip: 'Ceja derecha en vista frontal. Si solo existe la izquierda, se espeja automáticamente como capa independiente.',
       },
       nearBrow: {
         label: 'Ceja Izquierda (Brow-Left)',
-        tip: 'Ceja izquierda en vista frontal.',
+        tip: 'Ceja izquierda en vista frontal. Si solo existe la derecha, se espeja automáticamente como capa independiente.',
       },
       farEar: {
         label: 'Oreja Derecha (Ear-Right)',
-        tip: 'Oreja derecha simétrica en vista frontal.',
+        tip: 'Oreja derecha simétrica en vista frontal. Si solo existe la izquierda, se espeja automáticamente.',
       },
       nearEar: {
         label: 'Oreja Izquierda (Ear-Left)',
-        tip: 'Oreja izquierda en vista frontal.',
+        tip: 'Oreja izquierda en vista frontal. Si solo existe la derecha, se espeja automáticamente.',
       },
     };
     const ov = frontOverrides[slot as HeadSlotId];

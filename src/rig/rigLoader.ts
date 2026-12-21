@@ -1417,15 +1417,31 @@ export function buildRigBundleFromRaw(
     }
   }
 
-  // Frontal (0) Automatic Symmetry Mirroring:
-  // If Eye-Right, Brow-Right, or Ear-Right is missing in Frontal view,
-  // duplicate and mirror Left across Frontal Head-Base's horizontal center axis.
+  // Frontal (0°) Bidirectional Automatic Symmetry Mirroring (Left ↔ Right):
+  // If ONLY one side exists in Frontal view (for eyes, tears, eyebrows, ears,
+  // arms Over/Under, or hands), duplicate and mirror the existing side across
+  // Frontal's horizontal center axis. Mirrored nodes are strictly independent
+  // (own path, own flipped canvas, own transforms) and stay scoped to Frt/ so
+  // 3/4 (Near/Far foreshortening), Profile, and Back views are never affected.
   if (rigMode === 'flexible_standard') {
     const frtHead = nodes['Frt/Head-Base'] || nodes['Frt/Front-Hair'] || nodes['Frt/Back-Hair'];
-    const frtAxisX = frtHead ? frtHead.x + frtHead.w * 0.5 : canvasWidth * 0.5;
+    const frtTorso = nodes['Frt/Body/Torso/Base'];
+    const hasFrtView = Boolean(
+      frtHead ||
+        Object.keys(nodes).some((k) => k.startsWith('Frt/') && !k.startsWith('Frt/Face/'))
+    );
+    const frtHeadAxisX = frtHead ? frtHead.x + frtHead.w * 0.5 : canvasWidth * 0.5;
+    const frtBodyAxisX = frtTorso
+      ? frtTorso.x + frtTorso.w * 0.5
+      : frtHeadAxisX;
     const frOv = rigDefinition.viewOverrides?.fr || {};
 
-    const mirrorAssetNode = (srcKey: string, dstKey: string, detail: string) => {
+    const mirrorAssetNode = (
+      srcKey: string,
+      dstKey: string,
+      detail: string,
+      axisX = frtHeadAxisX
+    ) => {
       const srcNode = nodes[srcKey];
       if (!srcNode || nodes[dstKey]) return;
       if (frOv[dstKey] || frOv[`${dstKey}/Base`]) return;
@@ -1433,7 +1449,7 @@ export function buildRigBundleFromRaw(
       nodes[dstKey] = {
         ...srcNode,
         path: dstKey,
-        x: Math.round(2 * frtAxisX - (srcNode.x + srcNode.w)),
+        x: Math.round(2 * axisX - (srcNode.x + srcNode.w)),
         image: mirroredImg,
         provenance: 'mirrored',
         provenanceDetail: detail,
@@ -1441,46 +1457,171 @@ export function buildRigBundleFromRaw(
       };
     };
 
-    const replaceLastLeftSegment = (path: string): string | null => {
+    const swapLastSideSegment = (
+      path: string,
+      fromSide: 'Left' | 'Right',
+      toSide: 'Left' | 'Right'
+    ): string | null => {
       const parts = path.split('/');
       for (let i = parts.length - 1; i >= 0; i--) {
-        if (parts[i] === 'Left') {
-          parts[i] = 'Right';
+        if (parts[i] === fromSide) {
+          parts[i] = toSide;
           return parts.join('/');
         }
       }
       return null;
     };
 
-    if (!effectiveRightEyeFrt && !frOv['Frt/Right-Eye']) {
+    const isEyeKeyForSide = (k: string, side: 'Left' | 'Right') =>
+      (k.startsWith('Frt/Face/Eyes/') && k.split('/').includes(side)) ||
+      k === `Frt/Face/Tears/${side}` ||
+      k === `Frt/Face/Small-Tears/${side}`;
+
+    const hasFrtLeftEye =
+      Boolean(effectiveLeftEyeFrt) ||
+      Object.keys(nodes).some((k) => isEyeKeyForSide(k, 'Left'));
+    const hasFrtRightEye =
+      Boolean(effectiveRightEyeFrt) ||
+      Object.keys(nodes).some((k) => isEyeKeyForSide(k, 'Right'));
+
+    if (hasFrtLeftEye && !hasFrtRightEye && !frOv['Frt/Right-Eye']) {
       for (const k of Object.keys(nodes)) {
-        if (k.startsWith('Frt/Face/Eyes/')) {
-          const dst = replaceLastLeftSegment(k);
+        if (isEyeKeyForSide(k, 'Left')) {
+          const dst = swapLastSideSegment(k, 'Left', 'Right');
           if (dst) {
-            mirrorAssetNode(k, dst, 'Espejado simétrico desde Eye-Left');
+            mirrorAssetNode(k, dst, 'Espejado simétrico desde Eye-Left', frtHeadAxisX);
           }
-        } else if (k === 'Frt/Face/Tears/Left' || k === 'Frt/Face/Small-Tears/Left') {
-          const dst = replaceLastLeftSegment(k);
+        }
+      }
+    } else if (hasFrtRightEye && !hasFrtLeftEye && !frOv['Frt/Left-Eye']) {
+      for (const k of Object.keys(nodes)) {
+        if (isEyeKeyForSide(k, 'Right')) {
+          const dst = swapLastSideSegment(k, 'Right', 'Left');
           if (dst) {
-            mirrorAssetNode(k, dst, 'Espejado simétrico desde Eye-Left');
+            mirrorAssetNode(k, dst, 'Espejado simétrico desde Eye-Right', frtHeadAxisX);
           }
         }
       }
     }
 
-    if (!effectiveRightBrowFrt) {
+    const isBrowKeyForSide = (k: string, side: 'Left' | 'Right') =>
+      k.startsWith('Frt/Face/Eyebrows/') &&
+      (k.endsWith(`/${side}`) || k.includes(`/${side}/`) || k.endsWith(`/${side}__Shadow`) || k.endsWith(`/${side}__Line`));
+
+    const hasFrtLeftBrow =
+      Boolean(effectiveLeftBrowFrt) ||
+      Object.keys(nodes).some((k) => isBrowKeyForSide(k, 'Left'));
+    const hasFrtRightBrow =
+      Boolean(effectiveRightBrowFrt) ||
+      Object.keys(nodes).some((k) => isBrowKeyForSide(k, 'Right'));
+
+    if (hasFrtLeftBrow && !hasFrtRightBrow) {
       for (const k of Object.keys(nodes)) {
-        if (k.startsWith('Frt/Face/Eyebrows/') && k.endsWith('/Left')) {
-          const dst = replaceLastLeftSegment(k);
+        if (isBrowKeyForSide(k, 'Left')) {
+          const dst = swapLastSideSegment(k, 'Left', 'Right');
           if (dst) {
-            mirrorAssetNode(k, dst, 'Espejado simétrico desde Brow-Left');
+            mirrorAssetNode(k, dst, 'Espejado simétrico desde Brow-Left', frtHeadAxisX);
+          }
+        }
+      }
+    } else if (hasFrtRightBrow && !hasFrtLeftBrow) {
+      for (const k of Object.keys(nodes)) {
+        if (isBrowKeyForSide(k, 'Right')) {
+          const dst = swapLastSideSegment(k, 'Right', 'Left');
+          if (dst) {
+            mirrorAssetNode(k, dst, 'Espejado simétrico desde Brow-Right', frtHeadAxisX);
           }
         }
       }
     }
 
     if (!nodes['Frt/Right-Ear'] && nodes['Frt/Left-Ear'] && !frOv['Frt/Right-Ear']?.hidden) {
-      mirrorAssetNode('Frt/Left-Ear', 'Frt/Right-Ear', 'Espejado simétrico desde Ear-Left');
+      mirrorAssetNode('Frt/Left-Ear', 'Frt/Right-Ear', 'Espejado simétrico desde Ear-Left', frtHeadAxisX);
+    } else if (!nodes['Frt/Left-Ear'] && nodes['Frt/Right-Ear'] && !frOv['Frt/Left-Ear']?.hidden) {
+      mirrorAssetNode('Frt/Right-Ear', 'Frt/Left-Ear', 'Espejado simétrico desde Ear-Right', frtHeadAxisX);
+    }
+
+    // Arms (Behind/Under, Front/Over, Upper-Arm, Forearm) & Hands — strictly Frontal only!
+    // Writing mirrored assets into Frt/Body/... guarantees 3/4, Profile, and Back never inherit them.
+    if (hasFrtView) {
+      const mirrorFrontalBodyPrefix = (
+        suffixFn: (side: 'Left' | 'Right') => string,
+        label: string
+      ) => {
+        const snapshotKeys = Object.keys(nodes);
+        const collectEffective = (side: 'Left' | 'Right'): Array<{ key: string; rel: string }> => {
+          const sfx = suffixFn(side);
+          const frtPfx = `Frt/Body/${sfx}/`;
+          const sharedPfx = `Body/${sfx}/`;
+          const frtMatches = snapshotKeys
+            .filter((k) => k.startsWith(frtPfx))
+            .map((k) => ({ key: k, rel: k.slice(frtPfx.length) }));
+          if (frtMatches.length > 0) return frtMatches;
+          return snapshotKeys
+            .filter((k) => k.startsWith(sharedPfx))
+            .map((k) => ({ key: k, rel: k.slice(sharedPfx.length) }));
+        };
+
+        const leftEntries = collectEffective('Left');
+        const rightEntries = collectEffective('Right');
+        if (leftEntries.length > 0 && rightEntries.length === 0) {
+          const dstSfx = suffixFn('Right');
+          for (const entry of leftEntries) {
+            const dstKey = `Frt/Body/${dstSfx}/${entry.rel}`;
+            if (frOv[dstKey]?.hidden) continue;
+            mirrorAssetNode(
+              entry.key,
+              dstKey,
+              `Espejado simétrico desde ${label}-Left (solo Frontal)`,
+              frtBodyAxisX
+            );
+          }
+        } else if (rightEntries.length > 0 && leftEntries.length === 0) {
+          const dstSfx = suffixFn('Left');
+          for (const entry of rightEntries) {
+            const dstKey = `Frt/Body/${dstSfx}/${entry.rel}`;
+            if (frOv[dstKey]?.hidden) continue;
+            mirrorAssetNode(
+              entry.key,
+              dstKey,
+              `Espejado simétrico desde ${label}-Right (solo Frontal)`,
+              frtBodyAxisX
+            );
+          }
+        }
+      };
+
+      const mirrorFrontalBodyExact = (
+        suffixFn: (side: 'Left' | 'Right') => string,
+        label: string
+      ) => {
+        const getEffectiveKey = (side: 'Left' | 'Right'): string | null => {
+          const sfx = suffixFn(side);
+          const frtKey = `Frt/Body/${sfx}`;
+          if (nodes[frtKey]) return frtKey;
+          const sharedKey = `Body/${sfx}`;
+          return nodes[sharedKey] ? sharedKey : null;
+        };
+        const leftKey = getEffectiveKey('Left');
+        const rightKey = getEffectiveKey('Right');
+        if (leftKey && !rightKey) {
+          const dstKey = `Frt/Body/${suffixFn('Right')}`;
+          if (!frOv[dstKey]?.hidden) {
+            mirrorAssetNode(leftKey, dstKey, `Espejado simétrico desde ${label}-Left (solo Frontal)`, frtBodyAxisX);
+          }
+        } else if (rightKey && !leftKey) {
+          const dstKey = `Frt/Body/${suffixFn('Left')}`;
+          if (!frOv[dstKey]?.hidden) {
+            mirrorAssetNode(rightKey, dstKey, `Espejado simétrico desde ${label}-Right (solo Frontal)`, frtBodyAxisX);
+          }
+        }
+      };
+
+      mirrorFrontalBodyPrefix((s) => `${s}-Arm-Behind`, 'Arm-Under');
+      mirrorFrontalBodyPrefix((s) => `${s}-Arm-Front`, 'Arm-Over');
+      mirrorFrontalBodyPrefix((s) => `${s}-Hand`, 'Hand');
+      mirrorFrontalBodyExact((s) => `${s}-Upper-Arm`, 'Upper-Arm');
+      mirrorFrontalBodyExact((s) => `${s}-Forearm`, 'Forearm');
     }
   }
 

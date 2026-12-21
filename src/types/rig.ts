@@ -100,6 +100,12 @@ export interface BodyPoseKeySet {
   neckFollowHeadRot: number;
 }
 
+export interface CervicalBodyPitchAdjust {
+  dx?: number;
+  dy?: number;
+  scaleY?: number;
+}
+
 export interface BodyAxisKeySet {
   minus1: BodyKeyMap;
   zero?: BodyKeyMap;
@@ -108,6 +114,11 @@ export interface BodyAxisKeySet {
     minus1?: Record<string, LayerKeyTransform>;
     zero?: Record<string, LayerKeyTransform>;
     plus1?: Record<string, LayerKeyTransform>;
+  };
+  /** Optional user calibration for neck + head offset/compression on bodyPitch −1/+1 */
+  cervicalAdjust?: {
+    minus1?: CervicalBodyPitchAdjust;
+    plus1?: CervicalBodyPitchAdjust;
   };
 }
 

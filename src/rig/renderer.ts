@@ -43,6 +43,7 @@ import {
   RIG_CONSTANTS,
 } from './defaultProfiles';
 import { getBodyPitchPerspectiveParams } from './rigSuggestions';
+import { evaluateCervicalAdjust } from './studioEditHelpers';
 import {
   isSlotHiddenInPreview,
   parseArmPassEntryId,
@@ -1353,18 +1354,22 @@ function drawRigScene(
     const cervicalRefH = torsoBase?.h || nb.h * 2.6;
     const cervicalRefW = torsoBase?.w || nb.w * 2.6;
     const hasBodyPitch = Math.abs(effectiveBodyPitch) > 1e-4;
-    const cervicalExtraDx = hasBodyPitch
-      ? effectiveBodyPitch *
-        bodyPitchParams.facingSign *
-        bodyPitchParams.spineArcDxFracW *
-        cervicalRefW
-      : 0;
-    const cervicalExtraDy = hasBodyPitch
-      ? effectiveBodyPitch * bodyPitchParams.cervicalDropFracH * cervicalRefH
-      : 0;
-    const cervicalScaleY = hasBodyPitch
+    const cervicalAdj = evaluateCervicalAdjust(bodyPitchKeys, effectiveBodyPitch);
+    const cervicalExtraDx =
+      (hasBodyPitch
+        ? effectiveBodyPitch *
+          bodyPitchParams.facingSign *
+          bodyPitchParams.spineArcDxFracW *
+          cervicalRefW
+        : 0) + cervicalAdj.dx;
+    const cervicalExtraDy =
+      (hasBodyPitch
+        ? effectiveBodyPitch * bodyPitchParams.cervicalDropFracH * cervicalRefH
+        : 0) + cervicalAdj.dy;
+    const baseCervicalScaleY = hasBodyPitch
       ? Math.max(0.84, Math.min(1.12, 1 + effectiveBodyPitch * bodyPitchParams.cervicalScaleYDelta))
       : 1;
+    const cervicalScaleY = Math.max(0.65, Math.min(1.3, baseCervicalScaleY * cervicalAdj.scaleY));
     const cervicalRotRad = hasBodyPitch
       ? effectiveBodyPitch * bodyPitchParams.facingSign * bodyPitchParams.cervicalRotRad
       : 0;

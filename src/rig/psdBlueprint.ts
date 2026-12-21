@@ -47,7 +47,7 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         path: 'Shared/Eye-Left/<Estado>/[Sclera, Lids, Pupil] (+ Eye-Right opcional)',
         tag: 'Ojos y Simetría',
         purpose: 'Cada estado (Open, Narrowed, Closed...) lleva Sclera, Lids y Pupil dentro.',
-        economyTip: 'En View-Front, si falta Eye-Right la herramienta duplica y espeja Eye-Left simétricamente.',
+        economyTip: 'En View-Front, si solo existe un lado (Left o Right, o Eye sin lado), el programa espeja automáticamente el opuesto.',
         matchPrefixes: ['Shared/Eye-Left', 'Shared/Eyes-Left', 'Front-View/Left-Side/Eye'],
       },
       {
@@ -76,7 +76,7 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         path: 'View-Front/[Head-Base, Hair-Over, Middle-Lock, Hair-Under, Ear-Left, Ear-Right?, Nose, Torso?, Neck?, Legs?]',
         tag: 'View-Front (Vista 0)',
         purpose: 'Vista frontal simétrica Left/Right (sin Near/Far).',
-        economyTip: 'Si omites Ear-Right, Eye-Right o Brow-Right, se espejan desde Left usando el eje central.',
+        economyTip: 'Espejado bidireccional (Left ↔ Right) solo en Frontal para ojos, cejas, orejas, brazos (Over/Under) y manos; también acepta nombres sin lado por posición.',
         matchPrefixes: ['View-Front/Head-Base', 'Head-Front/Head-Base', 'Front-View/0-Head/Head-Front/Head-Base'],
       },
       {
@@ -119,7 +119,7 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         path: 'Shared/Arm-{Left|Right}-{Over|Under}/[Full/*, Upper-Arm/*, Forearm/*, Hands/*]',
         tag: 'Brazos Over / Under Unificados',
         purpose: 'Full/ (o capas sueltas) = brazo completo de 1 pieza. Upper-Arm/ + Forearm/ (+ Hands/ opcional) = articulado automático.',
-        economyTip: 'No necesitas una carpeta Arm-*-Split aparte. Los grados (ej. 75° + On-Waist-75°) se emparejan solos; cada pieza admite [Color, Shadow, Line].',
+        economyTip: 'En Frontal, si solo existe un lado (Left o Right, o Arm-Over/Under sin lado), se espeja al opuesto como brazo independiente sin afectar 3/4. Cada pieza admite [Color, Shadow, Line].',
         matchPrefixes: ['Shared/Arm-Left-Over', 'Shared/Arm-Right-Over', 'Shared/Arm-Left-Under', 'Shared/Arm-Right-Under', 'Front-View/Left-Arm-Front'],
       },
       {
@@ -185,26 +185,27 @@ Reglas clave del estándar de Rigging:
 • Dentro de cada ojo: Sclera (o Base), Lids (o Eyelids), Pupil (o Pupils).
 • Facial-Features/ (Mole, Face-Hair, Scars): carpeta independiente para rasgos faciales (fuera de Mouth y Hair).
 • Brazos unificados (Over / Under, sin carpeta Arm-*-Split aparte): dentro de Arm-{Left|Right}-{Over|Under}/ usa Full/ (o capas sueltas) para brazo completo de 1 pieza, y Upper-Arm/ (ángulos) + Forearm/ (poses con ángulo) + Hands/ (opcional) para brazo articulado.
-• View-Front (0): Simétrica Left/Right; si falta Eye-Right, Brow-Right o Ear-Right se espeja automáticamente desde Left.
+• View-Front (0): Simétrica Left ↔ Right; si solo existe UN lado (Left o Right) de ojo, ceja, oreja, brazo (Over/Under) o mano, se espeja automáticamente el opuesto como capa independiente (pivote y movimiento propios). Esta simetría NO se aplica a 3/4 (que usa Near/Far con escorzo), Perfil ni Espalda.
+• Respaldo sin lado (opcional, solo Frontal/Shared): si omites Left/Right (ej. Shared/Eye, Shared/Brow, View-Front/Ear, Shared/Arm-Over, Shared/Hands), el importador detecta de qué lado está dibujado respecto al eje central del personaje, lo asigna a ese lado y espeja el opuesto en Frontal. Conviene seguir usando Left/Right cuando la pieza esté cerca del centro o en 3/4.
 • View-3Q (3/4): Perspectiva relativa a cámara — Eye-Near / Eye-Far, Brow-Near / Brow-Far, Ear-Near / Ear-Far. Si reutilizas ojos/boca de Shared/, ajusta su offset por vista en Studio.
 • View-Side (90°): 1 único ojo, 1 ceja, 1 oreja, 1 nariz, 1 boca y Legs-Side.
 • View-Back-3Q / View-Back-0: Vistas de espalda — 0 ojos, 0 cejas, 0 nariz, 0 boca. En View-Back-3Q usa Ear-Near / Ear-Far; en View-Back-0 usa Ear-Left / Ear-Right.
 • Orden Z: el orden de carpetas raíz Shared/ vs View-* en el .psd es solo organización; el orden Z real de dibujo se controla y guarda por vista en Studio.
 • Anclas de posición Ref- (opcional): si una vista (ej. View-3Q/) reutiliza ojos, cejas, boca o nariz de Shared/ en otra posición, añade una capa plana llamada Ref-Shared-Eye-Left, Ref-Shared-Eye-Right, Ref-Eye-Near o Ref-Mouth en el sitio exacto. Sus píxeles nunca se dibujan: solo se usa su centro para desplazar automáticamente la pieza heredada en esa vista.
-• Piernas simples opcionales: si tu personaje no requiere piernas distintas por vista, una sola capa o triplete Shared/Legs sirve como respaldo automático en todas las vistas.
+• Piernas: se mantienen siempre como una sola pieza (Legs por vista o Shared/Legs simple, sin separar izquierda/derecha).
 
 Personaje.psd
 ├── Shared/                         (Solo piezas reutilizables entre vistas)
 │   ├── Torso/ (Color, Shadow, Line)
 │   ├── Neck/ (Shirt-Under, Color, Shadow, Line, Shirt-Over)
-│   ├── Eye-Left/<Estado>/ (Sclera, Lids, Pupil)
-│   ├── [OPCIONAL] Eye-Right/<Estado>/ (si falta en View-Front, se espeja Eye-Left)
-│   ├── Brow-Left/<Forma>           (FUERA de Eye-Left)
+│   ├── Eye-Left/<Estado>/ (Sclera, Lids, Pupil)  (o solo Eye-Right / Eye sin lado)
+│   ├── [OPCIONAL] Eye-Right/<Estado>/ (en View-Front, el lado que falte se espeja)
+│   ├── Brow-Left/<Forma>           (FUERA de Eye-Left; o solo Brow-Right / Brow sin lado)
 │   ├── [OPCIONAL] Brow-Right/<Forma>
 │   ├── Mouth/ (Resting/..., Neutral/[A..H], Smirk/[A..D], Teeth/[A..D], Wide-Open/[A..D], Downward/[A..D]...)
 │   ├── [OPCIONAL] Facial-Features/ (Mole, Face-Hair, Scars)
 │   ├── Arm-Left-Under/ & Arm-Left-Over/ (Full/, Upper-Arm/, Forearm/, Hands/)
-│   ├── Arm-Right-Under/ & Arm-Right-Over/ (Full/, Upper-Arm/, Forearm/, Hands/)
+│   ├── [OPCIONAL] Arm-Right-Under/ & Arm-Right-Over/ (en Frontal, el lado faltante se espeja)
 │   ├── [OPCIONAL] Reactions/ (Blush, Forehead-Shadow, Sweat-Drop, Anger-Vein)
 │   └── [OPCIONAL] Secondary/ (Side-Hair-Left, Side-Hair-Right, Cloak)
 │

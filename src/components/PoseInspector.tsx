@@ -67,6 +67,7 @@ import type {
   ArmRigConfig,
   BodySlotId,
   BridgePoseConfig,
+  CervicalBodyPitchAdjust,
   ExpressionState,
   HeadAngle,
   HeadSlotId,
@@ -127,6 +128,10 @@ interface PoseInspectorProps {
   }) => void;
   syncBothArms?: boolean;
   syncArmsMirror?: boolean;
+  isolateAxisPreview?: boolean;
+  lockZeroDrag?: boolean;
+  onToggleIsolateAxisPreview?: () => void;
+  onToggleLockZeroDrag?: () => void;
   onToggleSyncBothArms?: () => void;
   onToggleSyncArmsMirror?: () => void;
   onToggleEditedManually?: (
@@ -162,9 +167,14 @@ interface PoseInspectorProps {
   onTogglePickingElbowPivot?: () => void;
   onUpdateHierarchyMode?: (mode: HierarchyCompensationMode) => void;
   onUpdateClipToHeadBase?: (slotId: 'faceHair' | 'mole', enabled: boolean) => void;
-  onMirrorToOpposite: (axis: PoseAxis, fromExtreme: KeyExtreme, slot: RigSlotId) => void;
+  onMirrorToOpposite: (axis: PoseAxis, fromExtreme: KeyExtreme, slot: RigSlotId | RigSlotId[]) => void;
   onSuggestFullPose: (axis: PoseAxis, extreme: KeyExtreme) => void;
   onResetSlot: (axis: PoseAxis, extreme: KeyExtreme, slot: RigSlotId) => void;
+  onResetSlots?: (axis: PoseAxis, extreme: KeyExtreme, slots: RigSlotId[]) => void;
+  onUpdateBodyPitchCervical?: (
+    extreme: 'minus1' | 'plus1',
+    patch: Partial<CervicalBodyPitchAdjust>
+  ) => void;
   onResetProfileToDefault: () => void;
   onReplaceLayerPng?: (file: File) => void;
   onOpenLayerPicker?: () => void;
@@ -258,6 +268,10 @@ export function PoseInspector({
   onApplyRelativeMultiDelta,
   syncBothArms = false,
   syncArmsMirror = true,
+  isolateAxisPreview = true,
+  lockZeroDrag = true,
+  onToggleIsolateAxisPreview,
+  onToggleLockZeroDrag,
   onToggleSyncBothArms,
   onToggleSyncArmsMirror,
   onToggleEditedManually,
@@ -277,6 +291,8 @@ export function PoseInspector({
   onMirrorToOpposite,
   onSuggestFullPose,
   onResetSlot,
+  onResetSlots,
+  onUpdateBodyPitchCervical,
   onResetProfileToDefault,
   onReplaceLayerPng,
   onOpenLayerPicker,
@@ -522,6 +538,39 @@ export function PoseInspector({
           </button>
         </div>
 
+        {(onToggleIsolateAxisPreview || onToggleLockZeroDrag) && (
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-0.5 text-[10px] text-slate-400">
+            {onToggleIsolateAxisPreview && (
+              <label
+                title="Al cambiar o editar un eje (p. ej. Pitch), pone automáticamente el eje opuesto (Yaw) en 0 para evitar vistas diagonales confusas."
+                className="flex items-center gap-1.5 cursor-pointer hover:text-slate-200 select-none"
+              >
+                <input
+                  type="checkbox"
+                  checked={isolateAxisPreview}
+                  onChange={onToggleIsolateAxisPreview}
+                  className="accent-cyan-500 w-3 h-3"
+                />
+                <span>Aislar eje al editar</span>
+              </label>
+            )}
+            {onToggleLockZeroDrag && (
+              <label
+                title="Evita mover accidentalmente la Pose 0 al hacer clic y arrastrar capas en el lienzo."
+                className="flex items-center gap-1.5 cursor-pointer hover:text-slate-200 select-none"
+              >
+                <input
+                  type="checkbox"
+                  checked={lockZeroDrag}
+                  onChange={onToggleLockZeroDrag}
+                  className="accent-emerald-500 w-3 h-3"
+                />
+                <span>Bloquear arrastre en 0</span>
+              </label>
+            )}
+          </div>
+        )}
+
         {/* Global / Scoped Auto-rig Button in the Axis Section */}
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <button
@@ -706,7 +755,31 @@ export function PoseInspector({
                     </div>
                   </div>
                 )}
+                {onMirrorToOpposite && extreme !== 'zero' && (
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={() => onMirrorToOpposite(axis, extreme, selectedSlots || [])}
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-cyan-900/70 hover:bg-cyan-800 text-cyan-100 border border-cyan-500/50 transition-colors cursor-pointer shadow-sm"
+                      title="Copia todas las capas seleccionadas al extremo opuesto invirtiendo X, rotación y pivote (intercambiando pares Izq/Der y sombras separadas)"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-cyan-300" />
+                      Simetrizar selección a {extreme === 'plus1' ? '−1' : '+1'}
+                    </button>
+                  </div>
+                )}
               </div>
+            )}
+            {onResetSlots && (
+              <button
+                type="button"
+                onClick={() => onResetSlots(axis, extreme, selectedSlots || [])}
+                title={`Restaura todas las capas seleccionadas en ${extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} a valores neutros (incluye sombras separadas y pares Frente/Trasero)`}
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+                Restablecer selección en {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} ({selectedSlots?.length})
+              </button>
             )}
           </div>
         ) : (
@@ -887,7 +960,7 @@ export function PoseInspector({
                   type="button"
                   onClick={() => onMirrorToOpposite(axis, extreme, effectiveSlot)}
                   className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
-                  title="Copia esta capa al extremo opuesto invirtiendo X, rotación y borde del pivote"
+                  title="Copia esta capa al extremo opuesto invirtiendo X, rotación y pivote (intercambiando pares Izq/Der en ejes horizontales)"
                 >
                   <Copy className="w-3 h-3 text-slate-400" />
                   Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}
@@ -1325,22 +1398,35 @@ export function PoseInspector({
                 )}
 
                 {isArmSlot && onToggleSyncBothArms && (
-                  <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded bg-slate-900/70 border border-slate-800 text-[10px]">
-                    <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                  <div
+                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded border text-[10px] ${
+                      syncBothArms
+                        ? 'bg-cyan-950/50 border-cyan-500/45'
+                        : 'bg-slate-900/70 border-slate-800'
+                    }`}
+                  >
+                    <label
+                      className="flex items-center gap-1.5 text-slate-200 cursor-pointer"
+                      title="Copia valores exactos (espejados o idénticos) al brazo opuesto sin sumar sobre valores antiguos."
+                    >
                       <input
                         type="checkbox"
                         checked={syncBothArms}
                         onChange={onToggleSyncBothArms}
                         className="accent-cyan-500 w-3 h-3"
                       />
-                      <span>Editar ambos brazos a la vez</span>
+                      <span>
+                        {syncBothArms
+                          ? 'Brazos vinculados (copia exacta)'
+                          : 'Editar ambos brazos a la vez'}
+                      </span>
                     </label>
                     {syncBothArms && onToggleSyncArmsMirror && (
                       <button
                         type="button"
                         onClick={onToggleSyncArmsMirror}
                         className="px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
-                        title="Alternar entre espejo (opuesto en X/rotación) o mismo sentido"
+                        title="Alternar entre copia exacta espejada (opuesto en X/rotación/pivote) o copia exacta en el mismo sentido"
                       >
                         {syncArmsMirror ? 'Espejo ↔' : 'Igual →'}
                       </button>
@@ -1530,6 +1616,8 @@ export function PoseInspector({
           isGroupEdit &&
           hasBothShirtCollars &&
           activeList.some((s) => s === 'neckBody' || s === 'shirtBack');
+        const hasTorsoShadow = Boolean(capabilities?.availableBodySlots.includes('torsoShadow'));
+        const showGroupTorsoShadow = showTorsoOpts && hasTorsoShadow;
         const showLegsOpts = activeList.includes('legs');
         const showHairOpts = activeList.some(
           (s) =>
@@ -1541,11 +1629,25 @@ export function PoseInspector({
         );
         const showCloakOpts = Boolean(capabilities?.hasCloak) && activeList.includes('cloak');
 
+        const showBodyPitchCervical = Boolean(
+          axis === 'bodyPitch' &&
+            extreme !== 'zero' &&
+            (showTorsoOpts || showNeckOpts) &&
+            onUpdateBodyPitchCervical
+        );
+
         const hasPhysicsShortcut = Boolean(
           onJumpToPhysicsTab && (showTorsoOpts || showNeckOpts || showHairOpts || showCloakOpts)
         );
 
-        if (!showNeckOpts && !showGroupShirtParallax && !showLegsOpts && !hasPhysicsShortcut) {
+        if (
+          !showNeckOpts &&
+          !showGroupShirtParallax &&
+          !showGroupTorsoShadow &&
+          !showBodyPitchCervical &&
+          !showLegsOpts &&
+          !hasPhysicsShortcut
+        ) {
           return null;
         }
 
@@ -1569,6 +1671,18 @@ export function PoseInspector({
               (collarIsVertical ? collarFrontT.dy : collarFrontT.dx)) *
               10
           ) / 10;
+        const torsoShadowT =
+          (extreme === 'zero'
+            ? bodyKeysForCollar.zero?.torsoShadow
+            : bodyKeysForCollar[extreme]?.torsoShadow) || NEUTRAL_TRANSFORM;
+        const torsoShadowOffsetPx =
+          Math.round((collarIsVertical ? torsoShadowT.dy : torsoShadowT.dx) * 10) / 10;
+        const bodyPitchKeysForCerv = getBodyPitchKeys(profile, ang);
+        const cervicalExtAdj =
+          extreme === 'zero' ? undefined : bodyPitchKeysForCerv.cervicalAdjust?.[extreme];
+        const cervicalDx = Math.round((cervicalExtAdj?.dx ?? 0) * 10) / 10;
+        const cervicalDy = Math.round((cervicalExtAdj?.dy ?? 0) * 10) / 10;
+        const cervicalScaleY = Math.round((cervicalExtAdj?.scaleY ?? 1) * 100);
 
         return (
           <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-3">
@@ -1580,7 +1694,9 @@ export function PoseInspector({
                     ? 'Opciones de Piernas'
                     : showNeckOpts
                       ? 'Opciones de Cuello'
-                      : 'Pruebas y física en vivo'}
+                      : showGroupTorsoShadow
+                        ? 'Opciones de Torso'
+                        : 'Pruebas y física en vivo'}
               </span>
               {isGroupEdit && (
                 <span className="text-[10px] text-slate-400">Edición conjunta</span>
@@ -1651,6 +1767,128 @@ export function PoseInspector({
                   }}
                   className="studio-slider"
                 />
+              </div>
+            )}
+
+            {showGroupTorsoShadow && (
+              <div className="space-y-2 pt-1 border-t border-slate-800/70 first:pt-0 first:border-t-0">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-300">
+                    {collarIsVertical ? 'Sombra del torso (Y)' : 'Sombra del torso (X)'} (
+                    {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono tabular-nums text-cyan-300">
+                      {torsoShadowOffsetPx > 0 ? `+${torsoShadowOffsetPx}` : torsoShadowOffsetPx}px
+                    </span>
+                    {Math.abs(torsoShadowOffsetPx) > 0.1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdateTransform(
+                            collarAxis,
+                            extreme,
+                            'torsoShadow',
+                            collarIsVertical ? { dy: 0 } : { dx: 0 }
+                          )
+                        }
+                        className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                      >
+                        0px
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={-80}
+                  max={80}
+                  step={0.5}
+                  value={torsoShadowOffsetPx}
+                  onChange={(e) => {
+                    const offset = parseFloat(e.target.value);
+                    onUpdateTransform(
+                      collarAxis,
+                      extreme,
+                      'torsoShadow',
+                      collarIsVertical ? { dy: offset } : { dx: offset }
+                    );
+                  }}
+                  className="studio-slider"
+                />
+              </div>
+            )}
+
+            {showBodyPitchCervical && extreme !== 'zero' && onUpdateBodyPitchCervical && (
+              <div className="space-y-2.5 pt-2 border-t border-cyan-500/25 first:pt-0 first:border-t-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-cyan-200">
+                    Ajuste cervical en inclinación ({extreme === 'plus1' ? '+1 adelante' : '−1 atrás'})
+                  </span>
+                  {(Math.abs(cervicalDx) > 0.1 || Math.abs(cervicalDy) > 0.1 || cervicalScaleY !== 100) && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateBodyPitchCervical(extreme, { dx: 0, dy: 0, scaleY: 1 })}
+                      className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                    >
+                      Reiniciar
+                    </button>
+                  )}
+                </div>
+                <p className="text-[10px] text-slate-400 leading-snug">
+                  Mueve el cuello y la cabeza juntos respecto al torso sin tocar las poses de Cabeza (Yaw/Pitch).
+                </p>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-300">Bajar / subir cuello + cabeza (ΔY)</span>
+                    <span className="font-mono tabular-nums text-cyan-300">
+                      {cervicalDy > 0 ? `+${cervicalDy}` : cervicalDy}px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-60}
+                    max={60}
+                    step={0.5}
+                    value={cervicalDy}
+                    onChange={(e) => onUpdateBodyPitchCervical(extreme, { dy: parseFloat(e.target.value) })}
+                    className="studio-slider"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-300">Desplazar cuello + cabeza (ΔX)</span>
+                    <span className="font-mono tabular-nums text-cyan-300">
+                      {cervicalDx > 0 ? `+${cervicalDx}` : cervicalDx}px
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-60}
+                    max={60}
+                    step={0.5}
+                    value={cervicalDx}
+                    onChange={(e) => onUpdateBodyPitchCervical(extreme, { dx: parseFloat(e.target.value) })}
+                    className="studio-slider"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-300">Altura del cuello (H%)</span>
+                    <span className="font-mono tabular-nums text-cyan-300">{cervicalScaleY}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={70}
+                    max={120}
+                    step={1}
+                    value={cervicalScaleY}
+                    onChange={(e) =>
+                      onUpdateBodyPitchCervical(extreme, { scaleY: parseFloat(e.target.value) / 100 })
+                    }
+                    className="studio-slider"
+                  />
+                </div>
               </div>
             )}
 

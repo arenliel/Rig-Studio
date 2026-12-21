@@ -14,11 +14,15 @@ import {
   ImagePlus,
   Layers,
   Link2,
+  Maximize2,
+  Menu,
+  Minimize2,
   Pause,
   Play,
   Plus,
   Redo2,
   RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
@@ -35,7 +39,7 @@ import {
   type AddArmCombinationContext,
 } from './components/AddArmCombinationModal';
 import { LayerPickerModal } from './components/LayerPickerModal';
-import { mirrorPivotX, PoseInspector } from './components/PoseInspector';
+import { PoseInspector } from './components/PoseInspector';
 import { ProjectImportModal } from './components/ProjectImportModal';
 import { StudioAiAssistant } from './components/StudioAiAssistant';
 import { ZStackOutliner } from './components/ZStackOutliner';
@@ -174,9 +178,14 @@ import {
 } from './rig/slotMapping';
 import {
   applyAutoRigWithProtection,
+  applyLinkedArmTransform,
   applyRelativeTransformDelta,
+  expandMirrorSlots,
   getOutlinerQuickGroupSlots,
   getRiggedAxesForView,
+  mapAxisPreservingOrientation,
+  mirrorKeymapToOpposite,
+  resetSlotsInKeymap,
   type OutlinerQuickGroup,
   type RelativeMultiDelta,
 } from './rig/studioEditHelpers';
@@ -199,6 +208,7 @@ import type {
   BodyPosePreset,
   BodySlotId,
   BridgePoseConfig,
+  CervicalBodyPitchAdjust,
   CameraViewId,
   CharacterLibraryEntry,
   CustomArmCombination,
@@ -490,8 +500,24 @@ export default function App() {
   >('full_rig');
   const [syncBothArms, setSyncBothArms] = useState(false);
   const [syncArmsMirror, setSyncArmsMirror] = useState(true);
+  const [isolateAxisPreview, setIsolateAxisPreview] = useState(true);
+  const [lockZeroDrag, setLockZeroDrag] = useState(true);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+
+  // Mobile / portrait touch workspace state (< lg)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [mobilePanel, setMobilePanel] = useState<'canvas' | 'layers' | 'inspector' | 'probe'>('canvas');
+  const [mobileSheetExpanded, setMobileSheetExpanded] = useState(false);
+  const touchGestureRef = useRef<{
+    mode: 'none' | 'drag_layer' | 'pinch_pan';
+    startDist: number;
+    startZoom: number;
+    startMidX: number;
+    startMidY: number;
+    origPanX: number;
+    origPanY: number;
+  } | null>(null);
 
   // Unified Scene-Gesture Editing Session inside Estudio (isolated from ±1 rig keyposes)
   const [sceneGestureSession, setSceneGestureSession] =
@@ -1344,9 +1370,24 @@ export default function App() {
     [bundle?.capabilities.customSlots]
   );
 
+  const buildAxisPreviewPatch = (
+    axis: PoseAxis,
+    val: number,
+    isolate: boolean
+  ): Partial<ExpressionState> => {
+    if (axis === 'yaw') return isolate ? { yaw: val, pitch: 0 } : { yaw: val };
+    if (axis === 'pitch') return isolate ? { pitch: val, yaw: 0 } : { pitch: val };
+    if (axis === 'bodyPitch') return isolate ? { bodyPitch: val, bodyTurn: 0 } : { bodyPitch: val };
+    return isolate ? { bodyTurn: val, bodyPitch: 0 } : { bodyTurn: val };
+  };
+
   const handleAxisChange = (nextAxis: PoseAxis) => {
+    setTurntablePlaying(false);
     setEditAxis(nextAxis);
     setAutoRigNotice(null);
+    const val = editExtreme === 'plus1' ? 1 : editExtreme === 'minus1' ? -1 : 0;
+    updateExpr(buildAxisPreviewPatch(nextAxis, val, isolateAxisPreview));
+
     const customDef = customSlotMap.get(selectedSlot);
     const isCurrentBody = customDef
       ? customDef.axisGroup === 'body'
@@ -1357,10 +1398,12 @@ export default function App() {
       const nextSlot = bundle?.capabilities.availableBodySlots[0] || 'torso';
       setSelectedSlot(nextSlot);
       setSelectedSlots([nextSlot]);
+      setSyncBothArms(false);
     } else if (!isNextBodyAxis && isCurrentBody) {
       const nextSlot = bundle?.capabilities.availableHeadSlots[0] || 'headBase';
       setSelectedSlot(nextSlot);
       setSelectedSlots([nextSlot]);
+      setSyncBothArms(false);
     }
   };
 
@@ -1370,10 +1413,7 @@ export default function App() {
     setEditExtreme(extreme);
     setAutoRigNotice(null);
     const val = extreme === 'plus1' ? 1 : extreme === 'minus1' ? -1 : 0;
-    if (axis === 'yaw') updateExpr({ yaw: val });
-    else if (axis === 'pitch') updateExpr({ pitch: val });
-    else if (axis === 'bodyPitch') updateExpr({ bodyPitch: val });
-    else updateExpr({ bodyTurn: val });
+    updateExpr(buildAxisPreviewPatch(axis, val, isolateAxisPreview));
   };
 
   const handleSelectSlot = (
@@ -1403,12 +1443,21 @@ export default function App() {
     } else {
       setSelectedSlot(slot);
       setSelectedSlots([slot]);
+      if (slot !== 'armRight' && slot !== 'armLeft') {
+        setSyncBothArms(false);
+      }
     }
 
     if (isBody) {
-      setEditAxis((cur) => (cur === 'bodyPitch' ? 'bodyPitch' : 'body'));
+      setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'body'));
     } else if ((editAxis === 'body' || editAxis === 'bodyPitch') && !additive) {
-      setEditAxis('yaw');
+      const nextAxis = mapAxisPreservingOrientation(editAxis, 'head');
+      setEditAxis(nextAxis);
+      if (slot === 'neck' || slot === 'neckShadow') {
+        setAutoRigNotice(
+          `Cuello pertenece a los ejes de Cabeza (se cambió a ${nextAxis === 'pitch' ? 'Pitch' : 'Yaw'}). Para bajar cuello + cabeza en inclinación corporal, usa «Ajuste cervical en inclinación» dentro de Torso o Cuerpo.`
+        );
+      }
     }
   };
 
@@ -1420,15 +1469,17 @@ export default function App() {
       expr.ang
     );
     if (slots.length === 0) return;
-    setEditAxis((cur) => (cur === 'body' || cur === 'bodyPitch' ? 'yaw' : cur));
+    setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'head'));
     setSelectedSlots(slots);
     setSelectedSlot(slots[0]);
+    setSyncBothArms(false);
     setAutoRigNotice(null);
     setInspectorTab('poses');
   };
 
   const handleClearMultiSelect = () => {
     setSelectedSlots([selectedSlot]);
+    setSyncBothArms(false);
   };
 
   const updateBodyPoseForCurrentView = (
@@ -1521,16 +1572,22 @@ export default function App() {
             ? (expr.bodyPitch ?? 0)
             : expr.bodyTurn;
     const targetVal = extreme === 'plus1' ? 1 : extreme === 'minus1' ? -1 : 0;
+    const orthVal =
+      axis === 'yaw'
+        ? expr.pitch
+        : axis === 'pitch'
+          ? expr.yaw
+          : axis === 'bodyPitch'
+            ? expr.bodyTurn
+            : (expr.bodyPitch ?? 0);
     const needsSnap =
       extreme === 'zero'
         ? Math.abs(curAxisVal) >= 0.04
         : Math.abs(curAxisVal) < 0.05 || Math.sign(curAxisVal) !== targetVal;
-    if (needsSnap) {
+    const needsIsolate = isolateAxisPreview && Math.abs(orthVal) >= 0.04;
+    if (needsSnap || needsIsolate) {
       setTurntablePlaying(false);
-      if (axis === 'yaw') updateExpr({ yaw: targetVal });
-      else if (axis === 'pitch') updateExpr({ pitch: targetVal });
-      else if (axis === 'bodyPitch') updateExpr({ bodyPitch: targetVal });
-      else updateExpr({ bodyTurn: targetVal });
+      updateExpr(buildAxisPreviewPatch(axis, targetVal, isolateAxisPreview));
     }
 
     const coalesceKey = coalesce ? `${expr.ang}:${axis}:${extreme}:${slot}` : undefined;
@@ -1672,51 +1729,14 @@ export default function App() {
               );
             }
           }
-          // Symmetric dual-arm editing: mirror dx/rotation/pivotX in mirror mode or copy delta in same-direction mode
-          if (syncBothArms && (bSlot === 'armRight' || bSlot === 'armLeft')) {
+          // Symmetric dual-arm editing: mirror/copy absolute values directly (never compound deltas)
+          if (syncBothArms && markManual && (bSlot === 'armRight' || bSlot === 'armLeft')) {
             const oppSlot: BodySlotId = bSlot === 'armRight' ? 'armLeft' : 'armRight';
-            const oppBefore = curExtMap[oppSlot] || {
-              ...NEUTRAL_TRANSFORM,
-              pivot9: oppSlot === 'armRight' ? 'top-right' : 'top-left',
-            };
-            const useMirror = syncArmsMirror;
-            const nextOpp: LayerKeyTransform = {
-              ...oppBefore,
-              ...(effectivePatch.editedManually !== undefined
-                ? { editedManually: effectivePatch.editedManually }
-                : {}),
-            };
-            if (effectivePatch.dx !== undefined) {
-              const ddx = nextSlotT.dx - frontBefore.dx;
-              nextOpp.dx = Math.round((oppBefore.dx + (useMirror ? -ddx : ddx)) * 100) / 100;
-            }
-            if (effectivePatch.dy !== undefined) {
-              const ddy = nextSlotT.dy - frontBefore.dy;
-              nextOpp.dy = Math.round((oppBefore.dy + ddy) * 100) / 100;
-            }
-            if (effectivePatch.scaleX !== undefined) {
-              const rx =
-                Math.abs(frontBefore.scaleX) > 0.01 ? nextSlotT.scaleX / frontBefore.scaleX : 1;
-              nextOpp.scaleX =
-                Math.round(Math.max(0.5, Math.min(1.5, oppBefore.scaleX * rx)) * 1000) / 1000;
-            }
-            if (effectivePatch.scaleY !== undefined) {
-              const ry =
-                Math.abs(frontBefore.scaleY) > 0.01 ? nextSlotT.scaleY / frontBefore.scaleY : 1;
-              nextOpp.scaleY =
-                Math.round(Math.max(0.5, Math.min(1.5, oppBefore.scaleY * ry)) * 1000) / 1000;
-            }
-            if (effectivePatch.rotation !== undefined) {
-              const drot = nextSlotT.rotation - frontBefore.rotation;
-              nextOpp.rotation =
-                Math.round((oppBefore.rotation + (useMirror ? -drot : drot)) * 100) / 100;
-            }
-            if (effectivePatch.pivot9 !== undefined) {
-              nextOpp.pivot9 = useMirror ? mirrorPivotX(nextSlotT.pivot9) : nextSlotT.pivot9;
-            }
-            if (effectivePatch.curve !== undefined) nextOpp.curve = effectivePatch.curve;
-            if (effectivePatch.midRatio !== undefined) nextOpp.midRatio = effectivePatch.midRatio;
-            nextExtMap[oppSlot] = nextOpp;
+            nextExtMap[oppSlot] = applyLinkedArmTransform(
+              nextSlotT,
+              syncArmsMirror,
+              effectivePatch.editedManually
+            );
           }
           return {
             ...curBk,
@@ -1766,136 +1786,129 @@ export default function App() {
   const handleMirrorToOpposite = (
     axis: PoseAxis,
     fromExtreme: KeyExtreme,
-    slot: RigSlotId
+    slotOrSlots: RigSlotId | RigSlotId[]
   ) => {
-    if (fromExtreme === 'zero') return;
+    const rawSlots = Array.isArray(slotOrSlots) ? slotOrSlots : [slotOrSlots];
+    if (fromExtreme === 'zero' || rawSlots.length === 0) return;
     const toExtreme: KeyExtreme = fromExtreme === 'plus1' ? 'minus1' : 'plus1';
-    const customDef = customSlotMap.get(slot);
-    const activePairSync =
-      activeFrontBackPair && activeFrontBackPair.frontSlot === slot
-        ? activeFrontBackPair
-        : null;
 
-    const isVerticalAxis = axis === 'pitch' || axis === 'bodyPitch';
-    const buildMirrored = (src: LayerKeyTransform, _isHeadAxis: boolean): LayerKeyTransform => ({
-      ...src,
-      dx: !isVerticalAxis ? -src.dx : src.dx,
-      dy: isVerticalAxis ? -src.dy : src.dy,
-      rotation: !isVerticalAxis ? -src.rotation : src.rotation,
-      pivot9: !isVerticalAxis ? mirrorPivotX(src.pivot9) : src.pivot9,
-      editedManually: true,
-    });
+    const availableSet = new Set<string>([
+      ...(bundle?.capabilities.availableHeadSlots || []),
+      ...(bundle?.capabilities.availableBodySlots || []),
+      ...(bundle?.rigDefinition?.customSlots || []).map((c) => c.id),
+    ]);
+    // Expand separated shadow children (e.g. torso → torsoShadow, neck → neckShadow)
+    // and any active front/back pair companions (e.g. frontHair → backHair).
+    const expanded = expandMirrorSlots(rawSlots, availableSet);
+    const allSlotsSet = new Set<RigSlotId>(expanded);
+    if (activeFrontBackPair) {
+      for (const s of rawSlots) {
+        if (activeFrontBackPair.frontSlot === s) {
+          allSlotsSet.add(activeFrontBackPair.backSlot);
+          for (const mid of activeFrontBackPair.middleSlots) {
+            allSlotsSet.add(mid);
+          }
+        }
+      }
+    }
+    const allSlots = Array.from(allSlotsSet);
+
+    const customSlotsList = allSlots.filter((s) => customSlotMap.has(s));
+    const standardSlotsList = allSlots.filter((s) => !customSlotMap.has(s));
 
     commitProfileChange((prev) => {
-      const next = { ...prev, updatedAt: new Date().toISOString() };
+      let next = { ...prev, updatedAt: new Date().toISOString() };
 
-      if (customDef) {
-        if (axis === 'body' || axis === 'bodyPitch') {
+      if (axis === 'body' || axis === 'bodyPitch') {
+        const standardBodySlots = standardSlotsList.filter((s) => s in BODY_SLOT_META);
+        if (standardBodySlots.length > 0) {
+          const applyStandardBodyMirror = <
+            T extends {
+              minus1: typeof prev.bodyPose.minus1;
+              zero?: typeof prev.bodyPose.zero;
+              plus1: typeof prev.bodyPose.plus1;
+            },
+          >(
+            curBk: T
+          ): T => ({
+            ...curBk,
+            [toExtreme]: mirrorKeymapToOpposite(
+              curBk[fromExtreme],
+              curBk[toExtreme],
+              standardBodySlots,
+              axis
+            ) as T['plus1'],
+          });
+          next =
+            axis === 'bodyPitch'
+              ? updateBodyPitchForCurrentView(next, applyStandardBodyMirror)
+              : updateBodyPoseForCurrentView(next, applyStandardBodyMirror);
+        }
+
+        if (customSlotsList.length > 0) {
           const updaterFn =
             axis === 'bodyPitch'
               ? updateCustomBodyPitchForCurrentView
               : updateCustomBodyPoseForCurrentView;
-          return updaterFn(prev, (curCustom) => {
-            const src =
-              curCustom[fromExtreme]?.[slot] || {
-                ...NEUTRAL_TRANSFORM,
-                pivot9: customDef.defaultPivot9,
-              };
-            const nextTo: Record<string, LayerKeyTransform> = {
-              ...(curCustom[toExtreme] || {}),
-              [slot]: buildMirrored(src, false),
-            };
-            if (activePairSync) {
-              const backDef = customSlotMap.get(activePairSync.backSlot);
-              const backSrc = curCustom[fromExtreme]?.[activePairSync.backSlot] || {
-                ...NEUTRAL_TRANSFORM,
-                pivot9: backDef?.defaultPivot9 || 'middle-center',
-              };
-              nextTo[activePairSync.backSlot] = buildMirrored(backSrc, false);
-            }
-            return {
-              ...curCustom,
-              [toExtreme]: nextTo,
-            };
-          });
-        }
-        const mapKey = getProfileMapKey(expr.ang, axis);
-        const curMap = prev[mapKey] || {
-          minus1: neutralHeadMap(),
-          zero: neutralHeadMap(),
-          plus1: neutralHeadMap(),
-        };
-        const curCustom = curMap.custom || {};
-        const src =
-          curCustom[fromExtreme]?.[slot] || {
-            ...NEUTRAL_TRANSFORM,
-            pivot9: customDef.defaultPivot9,
-          };
-        const nextTo: Record<string, LayerKeyTransform> = {
-          ...(curCustom[toExtreme] || {}),
-          [slot]: buildMirrored(src, true),
-        };
-        if (activePairSync) {
-          const backDef = customSlotMap.get(activePairSync.backSlot);
-          const backSrc = curCustom[fromExtreme]?.[activePairSync.backSlot] || {
-            ...NEUTRAL_TRANSFORM,
-            pivot9: backDef?.defaultPivot9 || 'middle-center',
-          };
-          nextTo[activePairSync.backSlot] = buildMirrored(backSrc, true);
-        }
-        next[mapKey] = {
-          ...curMap,
-          custom: {
+          next = updaterFn(next, (curCustom) => ({
             ...curCustom,
-            [toExtreme]: nextTo,
-          },
-        };
+            [toExtreme]: mirrorKeymapToOpposite(
+              curCustom[fromExtreme] || {},
+              curCustom[toExtreme] || {},
+              customSlotsList,
+              axis,
+              (slot) => ({
+                ...NEUTRAL_TRANSFORM,
+                pivot9: customSlotMap.get(slot)?.defaultPivot9 || 'middle-center',
+              })
+            ) as Record<string, LayerKeyTransform>,
+          }));
+        }
         return next;
       }
 
-      if (axis === 'body' || axis === 'bodyPitch') {
-        const applyMirror = <T extends { minus1: typeof prev.bodyPose.minus1; zero?: typeof prev.bodyPose.zero; plus1: typeof prev.bodyPose.plus1 }>(curBk: T): T => {
-          const src = curBk[fromExtreme][slot as BodySlotId];
-          const nextToExt = {
-            ...curBk[toExtreme],
-            [slot]: buildMirrored(src, false),
-          };
-          if (activePairSync) {
-            for (const cid of [activePairSync.backSlot, ...activePairSync.middleSlots]) {
-              const compSrc = curBk[fromExtreme][cid as BodySlotId];
-              if (compSrc) nextToExt[cid as BodySlotId] = buildMirrored(compSrc, false);
-            }
-          }
-          return {
-            ...curBk,
-            [toExtreme]: nextToExt,
-          };
-        };
-        return axis === 'bodyPitch'
-          ? updateBodyPitchForCurrentView(prev, applyMirror)
-          : updateBodyPoseForCurrentView(prev, applyMirror);
-      }
-
       const mapKey = getProfileMapKey(expr.ang, axis);
-      const curMap = prev[mapKey] || {
+      const curMap = next[mapKey] || {
         minus1: neutralHeadMap(),
         zero: neutralHeadMap(),
         plus1: neutralHeadMap(),
       };
-      const src = curMap[fromExtreme][slot as HeadSlotId];
-      const nextToExt = {
-        ...curMap[toExtreme],
-        [slot]: buildMirrored(src, true),
-      };
-      if (activePairSync) {
-        for (const cid of [activePairSync.backSlot, ...activePairSync.middleSlots]) {
-          const compSrc = curMap[fromExtreme][cid as HeadSlotId];
-          if (compSrc) nextToExt[cid as HeadSlotId] = buildMirrored(compSrc, true);
-        }
-      }
+      const curCustom = curMap.custom || {};
+      const standardHeadSlots = standardSlotsList.filter((s) => !(s in BODY_SLOT_META));
+      const nextToStandard =
+        standardHeadSlots.length > 0
+          ? (mirrorKeymapToOpposite(
+              curMap[fromExtreme],
+              curMap[toExtreme],
+              standardHeadSlots,
+              axis
+            ) as typeof curMap.plus1)
+          : curMap[toExtreme];
+      const nextToCustom =
+        customSlotsList.length > 0
+          ? (mirrorKeymapToOpposite(
+              curCustom[fromExtreme] || {},
+              curCustom[toExtreme] || {},
+              customSlotsList,
+              axis,
+              (slot) => ({
+                ...NEUTRAL_TRANSFORM,
+                pivot9: customSlotMap.get(slot)?.defaultPivot9 || 'middle-center',
+              })
+            ) as Record<string, LayerKeyTransform>)
+          : curCustom[toExtreme];
+
       next[mapKey] = {
         ...curMap,
-        [toExtreme]: nextToExt,
+        [toExtreme]: nextToStandard,
+        ...(customSlotsList.length > 0
+          ? {
+              custom: {
+                ...curCustom,
+                [toExtreme]: nextToCustom,
+              },
+            }
+          : {}),
       };
       return next;
     });
@@ -2192,6 +2205,154 @@ export default function App() {
       }
     }
     setAutoRigNotice(null);
+  };
+
+  const handleResetSlots = (
+    axis: PoseAxis,
+    extreme: KeyExtreme,
+    rawSlots: RigSlotId[]
+  ) => {
+    if (rawSlots.length === 0) return;
+    const availableSet = new Set<string>([
+      ...(bundle?.capabilities.availableHeadSlots || []),
+      ...(bundle?.capabilities.availableBodySlots || []),
+      ...(bundle?.rigDefinition?.customSlots || []).map((c) => c.id),
+    ]);
+    const expanded = expandMirrorSlots(rawSlots, availableSet);
+    const allSlotsSet = new Set<RigSlotId>(expanded);
+    if (activeFrontBackPair) {
+      for (const s of rawSlots) {
+        if (activeFrontBackPair.frontSlot === s) {
+          allSlotsSet.add(activeFrontBackPair.backSlot);
+          for (const mid of activeFrontBackPair.middleSlots) {
+            allSlotsSet.add(mid);
+          }
+        }
+      }
+    }
+    const allSlots = Array.from(allSlotsSet);
+    const customSlotsList = allSlots.filter((s) => customSlotMap.has(s));
+    const standardSlotsList = allSlots.filter((s) => !customSlotMap.has(s));
+
+    commitProfileChange((prev) => {
+      let next = { ...prev, updatedAt: new Date().toISOString() };
+
+      if (axis === 'body' || axis === 'bodyPitch') {
+        const standardBodySlots = standardSlotsList.filter((s) => s in BODY_SLOT_META);
+        if (standardBodySlots.length > 0) {
+          const applyStandardBodyReset = <
+            T extends {
+              minus1: typeof prev.bodyPose.minus1;
+              zero?: typeof prev.bodyPose.zero;
+              plus1: typeof prev.bodyPose.plus1;
+            },
+          >(
+            curBk: T
+          ): T => ({
+            ...curBk,
+            [extreme]: resetSlotsInKeymap(
+              curBk[extreme] || neutralBodyMap(),
+              standardBodySlots
+            ) as T['plus1'],
+          });
+          next =
+            axis === 'bodyPitch'
+              ? updateBodyPitchForCurrentView(next, applyStandardBodyReset)
+              : updateBodyPoseForCurrentView(next, applyStandardBodyReset);
+        }
+        if (customSlotsList.length > 0) {
+          const updaterFn =
+            axis === 'bodyPitch'
+              ? updateCustomBodyPitchForCurrentView
+              : updateCustomBodyPoseForCurrentView;
+          next = updaterFn(next, (curCustom) => ({
+            ...curCustom,
+            [extreme]: resetSlotsInKeymap(
+              curCustom[extreme] || {},
+              customSlotsList,
+              (slot) => ({
+                ...NEUTRAL_TRANSFORM,
+                pivot9: customSlotMap.get(slot)?.defaultPivot9 || 'middle-center',
+              })
+            ) as Record<string, LayerKeyTransform>,
+          }));
+        }
+        return next;
+      }
+
+      const mapKey = getProfileMapKey(expr.ang, axis);
+      const curMap = next[mapKey] || {
+        minus1: neutralHeadMap(),
+        zero: neutralHeadMap(),
+        plus1: neutralHeadMap(),
+      };
+      const curCustom = curMap.custom || {};
+      const standardHeadSlots = standardSlotsList.filter((s) => !(s in BODY_SLOT_META));
+      const nextExtStandard =
+        standardHeadSlots.length > 0
+          ? (resetSlotsInKeymap(
+              curMap[extreme] || neutralHeadMap(),
+              standardHeadSlots
+            ) as typeof curMap.plus1)
+          : curMap[extreme];
+      const nextExtCustom =
+        customSlotsList.length > 0
+          ? (resetSlotsInKeymap(
+              curCustom[extreme] || {},
+              customSlotsList,
+              (slot) => ({
+                ...NEUTRAL_TRANSFORM,
+                pivot9: customSlotMap.get(slot)?.defaultPivot9 || 'middle-center',
+              })
+            ) as Record<string, LayerKeyTransform>)
+          : curCustom[extreme];
+
+      next[mapKey] = {
+        ...curMap,
+        [extreme]: nextExtStandard,
+        ...(customSlotsList.length > 0
+          ? {
+              custom: {
+                ...curCustom,
+                [extreme]: nextExtCustom,
+              },
+            }
+          : {}),
+      };
+      return next;
+    });
+    setAutoRigNotice(null);
+  };
+
+  const handleUpdateBodyPitchCervical = (
+    extreme: 'minus1' | 'plus1',
+    patch: Partial<CervicalBodyPitchAdjust>
+  ) => {
+    const targetVal = extreme === 'plus1' ? 1 : -1;
+    const needsSnap =
+      Math.abs((expr.bodyPitch ?? 0)) < 0.05 || Math.sign(expr.bodyPitch ?? 0) !== targetVal;
+    const needsIsolate = isolateAxisPreview && Math.abs(expr.bodyTurn) >= 0.04;
+    if (needsSnap || needsIsolate) {
+      setTurntablePlaying(false);
+      updateExpr(buildAxisPreviewPatch('bodyPitch', targetVal, isolateAxisPreview));
+    }
+    const coalesceKey = `${expr.ang}:bodyPitch:cervical:${extreme}`;
+    commitProfileChange((prev) => {
+      const next = { ...prev, updatedAt: new Date().toISOString() };
+      return updateBodyPitchForCurrentView(next, (curBk) => {
+        const curExt = curBk.cervicalAdjust?.[extreme] || {};
+        return {
+          ...curBk,
+          cervicalAdjust: {
+            ...(curBk.cervicalAdjust || {}),
+            [extreme]: {
+              ...curExt,
+              ...patch,
+            },
+          },
+        };
+      });
+    }, coalesceKey);
   };
 
   const handleNudgeLayerZ = (slot: RigSlotId, delta: number) => {
@@ -3116,7 +3277,7 @@ export default function App() {
     if (hit) {
       const additive = Boolean(e.ctrlKey || e.metaKey || e.shiftKey);
       handleSelectSlot(hit, e);
-      if (!additive && e.button === 0 && inspectorTab === 'poses') {
+      if (!additive && e.button === 0 && inspectorTab === 'poses' && !(editExtreme === 'zero' && lockZeroDrag)) {
         const cDef = customSlotMap.get(hit);
         const isHitBody = cDef ? cDef.axisGroup === 'body' : hit in BODY_SLOT_META;
         const dragAxis: PoseAxis = isHitBody
@@ -3178,6 +3339,136 @@ export default function App() {
     if (panDragRef.current) panDragRef.current.active = false;
   };
 
+  const handleCanvasTouchStart = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const cv = stageCanvasRef.current;
+    if (!cv) return;
+    if (e.touches.length >= 2) {
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      layerDragRef.current = null;
+      elbowDragRef.current = false;
+      touchGestureRef.current = {
+        mode: 'pinch_pan',
+        startDist: Math.max(10, dist),
+        startZoom: zoom,
+        startMidX: (t0.clientX + t1.clientX) * 0.5,
+        startMidY: (t0.clientY + t1.clientY) * 0.5,
+        origPanX: pan.x,
+        origPanY: pan.y,
+      };
+      return;
+    }
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      if (pickingElbowPivot) {
+        elbowDragRef.current = applyCanvasElbowPick(t.clientX, t.clientY);
+        touchGestureRef.current = {
+          mode: 'none',
+          startDist: 0,
+          startZoom: zoom,
+          startMidX: t.clientX,
+          startMidY: t.clientY,
+          origPanX: pan.x,
+          origPanY: pan.y,
+        };
+        return;
+      }
+      const hit = findSlotAtCssPoint(
+        cv,
+        t.clientX,
+        t.clientY,
+        lastRenderRef.current,
+        expr.view,
+        zoom,
+        pan.x,
+        pan.y,
+        bundle || undefined
+      );
+      if (hit) {
+        handleSelectSlot(hit);
+        if (inspectorTab === 'poses' && !(editExtreme === 'zero' && lockZeroDrag)) {
+          const cDef = customSlotMap.get(hit);
+          const isHitBody = cDef ? cDef.axisGroup === 'body' : hit in BODY_SLOT_META;
+          const dragAxis: PoseAxis = isHitBody
+            ? editAxis === 'bodyPitch'
+              ? 'bodyPitch'
+              : 'body'
+            : editAxis === 'pitch'
+              ? 'pitch'
+              : 'yaw';
+          const curT = readSlotTransform(hit, dragAxis, editExtreme);
+          layerDragRef.current = {
+            active: true,
+            slot: hit,
+            axis: dragAxis,
+            extreme: editExtreme,
+            startClientX: t.clientX,
+            startClientY: t.clientY,
+            startDx: curT.dx,
+            startDy: curT.dy,
+            moved: false,
+          };
+          touchGestureRef.current = {
+            mode: 'drag_layer',
+            startDist: 0,
+            startZoom: zoom,
+            startMidX: t.clientX,
+            startMidY: t.clientY,
+            origPanX: pan.x,
+            origPanY: pan.y,
+          };
+        }
+      }
+    }
+  };
+
+  const handleCanvasTouchMove = (e: React.TouchEvent<HTMLCanvasElement>) => {
+    const cv = stageCanvasRef.current;
+    if (!cv) return;
+    if (e.touches.length >= 2 && touchGestureRef.current?.mode === 'pinch_pan') {
+      const g = touchGestureRef.current;
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const nextZoom = Math.max(0.5, Math.min(4, Number((g.startZoom * (dist / g.startDist)).toFixed(2))));
+      const midX = (t0.clientX + t1.clientX) * 0.5;
+      const midY = (t0.clientY + t1.clientY) * 0.5;
+      setZoom(nextZoom);
+      setPan({
+        x: g.origPanX + (midX - g.startMidX) / nextZoom,
+        y: g.origPanY + (midY - g.startMidY) / nextZoom,
+      });
+      return;
+    }
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      if (elbowDragRef.current && pickingElbowPivot) {
+        applyCanvasElbowPick(t.clientX, t.clientY);
+        return;
+      }
+      const drag = layerDragRef.current;
+      if (drag?.active && touchGestureRef.current?.mode === 'drag_layer') {
+        const dxCss = t.clientX - drag.startClientX;
+        const dyCss = t.clientY - drag.startClientY;
+        if (!drag.moved && Math.hypot(dxCss, dyCss) < 5) return;
+        drag.moved = true;
+        const rigDelta = cssDeltaToRigDelta(cv, dxCss, dyCss, expr.view, zoom, bundle || undefined);
+        const signedDx = expr.flipX ? -rigDelta.dx : rigDelta.dx;
+        const roundHalf = (v: number) => Math.round(v * 2) / 2;
+        const nextDx = Math.max(-90, Math.min(90, roundHalf(drag.startDx + signedDx)));
+        const nextDy = Math.max(-90, Math.min(90, roundHalf(drag.startDy + rigDelta.dy)));
+        handleUpdateTransform(drag.axis, drag.extreme, drag.slot, { dx: nextDx, dy: nextDy }, true, true);
+      }
+    }
+  };
+
+  const handleCanvasTouchEnd = () => {
+    elbowDragRef.current = false;
+    layerDragRef.current = null;
+    touchGestureRef.current = null;
+  };
+
   const handleCanvasWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
     const factor = e.deltaY < 0 ? 1.12 : 0.9;
@@ -3197,28 +3488,28 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen h-screen flex flex-col bg-[#0F172A] text-slate-100 overflow-hidden">
-      {/* Top Navigation Bar — Strict 3-Zone Contract */}
-      <header className="h-14 shrink-0 px-5 border-b border-slate-800/90 bg-[#0F172A] flex items-center justify-between gap-4">
-        <div className="flex items-center gap-2.5 shrink-0">
+    <div className="min-h-dvh h-dvh lg:h-screen flex flex-col bg-[#0F172A] text-slate-100 overflow-hidden">
+      {/* Top Navigation Bar — Compact on Mobile (< lg), Full 3-Zone on Desktop */}
+      <header className="h-[52px] lg:h-14 shrink-0 px-3 lg:px-5 pt-safe border-b border-slate-800/90 bg-[#0F172A] flex items-center justify-between gap-2 lg:gap-4">
+        <div className="flex items-center gap-2 lg:gap-2.5 min-w-0 shrink">
           <button
             type="button"
             onClick={() => navigateSection(bundle ? 'studio' : 'psd')}
-            className="font-display text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-sm sm:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
           >
             Rig Studio 2D
           </button>
 
           {/* Multi-Character Switcher */}
-          <div className="relative" ref={charMenuRef}>
+          <div className="relative min-w-0" ref={charMenuRef}>
             <button
               type="button"
               onClick={() => setCharDropdownOpen((v) => !v)}
-              className="flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-slate-700/80 bg-[#141C2B] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 lg:py-1 text-xs rounded-md border border-slate-700/80 bg-[#141C2B] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer whitespace-nowrap min-h-[36px] lg:min-h-0"
               title="Cambiar personaje activo o importar uno nuevo desde PSD"
             >
               <Users className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-              <span className="max-w-[140px] truncate font-medium">{activeCharacterLabel}</span>
+              <span className="max-w-[100px] sm:max-w-[140px] truncate font-medium">{activeCharacterLabel}</span>
               <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
             </button>
 
@@ -3285,8 +3576,8 @@ export default function App() {
             )}
           </div>
 
-          {/* Single-file Portable Project Export & Import */}
-          <div className="flex items-center gap-1.5 shrink-0">
+          {/* Single-file Portable Project Export & Import (desktop top bar; mobile uses Menu sheet) */}
+          <div className="hidden lg:flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               disabled={projectExportBusy || (!bundle && characterList.length === 0)}
@@ -3324,7 +3615,7 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="hidden md:flex items-center gap-5 text-xs font-medium">
+        <nav className="hidden lg:flex items-center gap-5 text-xs font-medium">
           {(
             [
               ['studio', 'Estudio'],
@@ -3350,16 +3641,115 @@ export default function App() {
           ))}
         </nav>
 
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => navigateSection('export')}
-            className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden lg:inline-flex px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Exportar Pose JSON
           </button>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Abrir menú"
+            className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md border border-slate-700/80 bg-[#141C2B] text-slate-200 hover:bg-slate-800 active:scale-95 transition-transform cursor-pointer"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
         </div>
       </header>
+
+      {/* Mobile Navigation & Project Drawer (< lg) */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex flex-col justify-end bg-black/60 backdrop-blur-sm">
+          <button
+            type="button"
+            aria-label="Cerrar menú"
+            onClick={() => setMobileNavOpen(false)}
+            className="flex-1 w-full cursor-default"
+          />
+          <div className="bg-[#141C2B] border-t border-slate-700/80 rounded-t-3xl px-4 pt-3 pb-safe max-h-[82dvh] overflow-y-auto studio-scroll shadow-2xl">
+            <div className="w-10 h-1.5 bg-slate-600/80 rounded-full mx-auto mb-3" />
+            <div className="flex items-center justify-between mb-2">
+              <span className="font-display text-sm font-semibold text-slate-100">Secciones y Proyecto</span>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label="Cerrar"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="divide-y divide-slate-800/80">
+              {(
+                [
+                  ['studio', 'Estudio'],
+                  ['matrix', 'Guía de Personaje'],
+                  ['mouth', 'Boca en Acción'],
+                  ['sims', 'Taller de gestos'],
+                  ['scene', 'Escenas'],
+                  ['psd', 'Importar PSD'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    navigateSection(id);
+                    setMobileNavOpen(false);
+                  }}
+                  className={`w-full min-h-[48px] px-3 flex items-center justify-between text-sm font-medium rounded-lg transition-colors cursor-pointer ${
+                    section === id ? 'text-blue-300 bg-blue-600/10' : 'text-slate-200 hover:bg-slate-800/60'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {section === id && <Check className="w-4 h-4 text-blue-400" />}
+                </button>
+              ))}
+            </div>
+            <div className="mt-4 pt-3 border-t border-slate-800 space-y-2 pb-4">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={projectExportBusy || (!bundle && characterList.length === 0)}
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    handleExportProject();
+                  }}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3 text-xs font-medium rounded-xl border border-slate-700/80 bg-[#0F172A] text-slate-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{projectExportBusy ? 'Exportando…' : 'Exportar'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={projectImportBusy}
+                  onClick={() => {
+                    setMobileNavOpen(false);
+                    projectImportInputRef.current?.click();
+                  }}
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3 text-xs font-medium rounded-xl border border-slate-700/80 bg-[#0F172A] text-slate-200 disabled:opacity-40 cursor-pointer"
+                >
+                  <Upload className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span>Importar</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  navigateSection('export');
+                }}
+                className="w-full min-h-[48px] px-4 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-500 text-white active:scale-[0.98] transition-transform cursor-pointer"
+              >
+                Exportar Pose JSON
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {projectNotice && (
         <div
@@ -3567,10 +3957,48 @@ export default function App() {
           </Suspense>
         </main>
       ) : (
-        /* 3-Column Rig Studio Workspace */
-        <div className="flex-1 flex min-h-0 overflow-hidden">
+        /* 3-Column Rig Studio Workspace (stacks cleanly into live-split sheets on < lg) */
+        <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
           {/* Left Outliner */}
-          <aside className="w-[272px] shrink-0 bg-[#141C2B] border-r border-slate-800/90 flex flex-col min-h-0">
+          <aside
+            className={`${
+              mobilePanel === 'layers'
+                ? 'flex flex-1 min-h-0 w-full order-2 rounded-t-2xl border-t border-slate-700/80'
+                : 'hidden'
+            } lg:flex lg:order-1 lg:w-[272px] lg:rounded-none lg:border-t-0 lg:border-r lg:border-slate-800/90 shrink-0 bg-[#141C2B] flex-col min-h-0`}
+          >
+            <div className="lg:hidden shrink-0 px-3 py-2 border-b border-slate-800/90 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-100">Capas del Rig</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMobileSheetExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-slate-700/80 bg-[#0F172A] text-slate-200 cursor-pointer"
+                >
+                  {mobileSheetExpanded ? (
+                    <>
+                      <Minimize2 className="w-3.5 h-3.5" />
+                      Ver personaje
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      Expandir
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileSheetExpanded(false);
+                    setMobilePanel('inspector');
+                  }}
+                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-blue-600 text-white cursor-pointer"
+                >
+                  Ajustes →
+                </button>
+              </div>
+            </div>
             {sceneGestureSession ? (
               <div className="flex-1 overflow-y-auto studio-scroll p-3.5 space-y-4">
                 <div className="pb-3 border-b border-slate-800/80 space-y-1">
@@ -4160,7 +4588,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setEditAxis((cur) => (cur === 'body' || cur === 'bodyPitch' ? 'yaw' : cur));
+                                    setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'head'));
                                     setSelectedSlots(visibleCoreFaceSubs);
                                     setSelectedSlot(visibleCoreFaceSubs[0]);
                                     setAutoRigNotice(null);
@@ -4204,7 +4632,7 @@ export default function App() {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setEditAxis((cur) => (cur === 'body' || cur === 'bodyPitch' ? 'yaw' : cur));
+                                    setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'head'));
                                     setSelectedSlots(visibleSkinFeatures);
                                     setSelectedSlot(visibleSkinFeatures[0]);
                                     setAutoRigNotice(null);
@@ -4308,7 +4736,7 @@ export default function App() {
                                 if (e.shiftKey || e.ctrlKey || e.metaKey) {
                                   handleSelectSlot('frontHair', e);
                                 } else {
-                                  setEditAxis((cur) => (cur === 'body' || cur === 'bodyPitch' ? 'yaw' : cur));
+                                  setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'head'));
                                   setSelectedSlots(pairMembers);
                                   setSelectedSlot('frontHair');
                                   setAutoRigNotice(null);
@@ -4812,9 +5240,10 @@ export default function App() {
                                 ...visibleBodySlots,
                               ];
                               if (allBodyGroupSlots.length === 0) return;
-                              setEditAxis((cur) => (cur === 'bodyPitch' ? 'bodyPitch' : 'body'));
+                              setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'body'));
                               setSelectedSlots(allBodyGroupSlots);
                               setSelectedSlot(visibleBodySlots[0] || allBodyGroupSlots[0]);
+                              setSyncBothArms(false);
                               setAutoRigNotice(null);
                               setInspectorTab('poses');
                             }}
@@ -4828,7 +5257,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              setEditAxis((cur) => (cur === 'bodyPitch' ? 'bodyPitch' : 'body'));
+                              setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'body'));
                               setSelectedSlots(['armRight', 'armLeft']);
                               setSelectedSlot('armRight');
                               setSyncBothArms(true);
@@ -4901,6 +5330,12 @@ export default function App() {
                                   <span className="flex items-center gap-1.5 min-w-0">
                                     <span className={`truncate ${!neckNode ? 'text-slate-500' : ''}`}>
                                       Cuello
+                                    </span>
+                                    <span
+                                      title="Pertenece a los ejes de Cabeza (Yaw / Pitch). Para bajar cuello + cabeza en inclinación corporal, usa «Ajuste cervical» en Torso o Cuerpo."
+                                      className="px-1 py-px rounded border border-slate-600/60 bg-slate-800/80 text-[9px] leading-none text-slate-400 shrink-0"
+                                    >
+                                      Cabeza
                                     </span>
                                     {neckNode?.provenance === 'shared' && (
                                       <Link2
@@ -5040,9 +5475,10 @@ export default function App() {
                                     if (e.shiftKey || e.ctrlKey || e.metaKey) {
                                       handleSelectSlot(primaryCollarSlot, e);
                                     } else {
-                                      setEditAxis((cur) => (cur === 'bodyPitch' ? 'bodyPitch' : 'body'));
+                                      setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'body'));
                                       setSelectedSlots(collarSlots);
                                       setSelectedSlot(primaryCollarSlot);
+                                      setSyncBothArms(false);
                                       setAutoRigNotice(null);
                                     }
                                     setInspectorTab('poses');
@@ -5801,7 +6237,7 @@ export default function App() {
                             if (visibleSecondary.length === 0) return;
                             const hasBody = visibleSecondary.some((s) => s in BODY_SLOT_META);
                             setEditAxis((cur) =>
-                              hasBody && (cur === 'body' || cur === 'bodyPitch') ? cur : 'yaw'
+                              mapAxisPreservingOrientation(cur, hasBody && (cur === 'body' || cur === 'bodyPitch') ? 'body' : 'head')
                             );
                             setSelectedSlots(visibleSecondary);
                             setSelectedSlot(visibleSecondary[0]);
@@ -6031,13 +6467,7 @@ export default function App() {
                                 const ids = visibleCustomSlots.map((c) => c.id);
                                 const firstAxis = visibleCustomSlots[0].axisGroup;
                                 setEditAxis((cur) =>
-                                  firstAxis === 'body'
-                                    ? cur === 'bodyPitch'
-                                      ? 'bodyPitch'
-                                      : 'body'
-                                    : cur === 'pitch'
-                                      ? 'pitch'
-                                      : 'yaw'
+                                  mapAxisPreservingOrientation(cur, firstAxis === 'body' ? 'body' : 'head')
                                 );
                                 setSelectedSlots(ids);
                                 setSelectedSlot(ids[0]);
@@ -6161,13 +6591,7 @@ export default function App() {
                                       handleSelectSlot(pairedCustom.frontSlot, e);
                                     } else {
                                       setEditAxis((cur) =>
-                                        cs.axisGroup === 'body'
-                                          ? cur === 'bodyPitch'
-                                            ? 'bodyPitch'
-                                            : 'body'
-                                          : cur === 'pitch'
-                                            ? 'pitch'
-                                            : 'yaw'
+                                        mapAxisPreservingOrientation(cur, cs.axisGroup === 'body' ? 'body' : 'head')
                                       );
                                       setSelectedSlots(pairMembers);
                                       setSelectedSlot(pairedCustom.frontSlot);
@@ -6454,7 +6878,15 @@ export default function App() {
           </aside>
 
           {/* Center Viewport Stage */}
-          <main className="flex-1 flex flex-col min-w-0 min-h-0 bg-[#0F172A]">
+          <main
+            className={`${
+              mobilePanel === 'canvas'
+                ? 'flex flex-1'
+                : mobileSheetExpanded
+                  ? 'hidden'
+                  : 'flex h-[38dvh] shrink-0'
+            } lg:flex lg:flex-1 lg:h-auto order-1 lg:order-2 flex-col min-w-0 min-h-0 bg-[#0F172A]`}
+          >
             {sceneGestureSession && (
               <div className="px-4 py-2 border-b border-blue-500/40 bg-blue-950/45 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -6494,10 +6926,10 @@ export default function App() {
               </div>
             )}
 
-            {/* Workspace Stage Toolbar */}
-            <div className="px-4 py-2 border-b border-slate-800/90 bg-[#141C2B]/70 flex flex-wrap items-center justify-between gap-3">
+            {/* Workspace Stage Toolbar (horizontal swipeable single row on mobile) */}
+            <div className="px-2.5 lg:px-4 py-1.5 lg:py-2 border-b border-slate-800/90 bg-[#141C2B]/70 flex items-center justify-between gap-2 lg:gap-3 overflow-x-auto no-scrollbar flex-nowrap lg:flex-wrap shrink-0">
               {/* Camera Encuadre */}
-              <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md">
+              <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md shrink-0">
                 {(Object.keys(cameraViews) as CameraViewId[]).map((vId) => (
                   <button
                     key={vId}
@@ -6519,7 +6951,7 @@ export default function App() {
               </div>
 
               {/* Overlays & Zoom */}
-              <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1.5 shrink-0 lg:flex-wrap">
                 <button
                   type="button"
                   onClick={() => setOnionSkinZero((v) => !v)}
@@ -6646,8 +7078,12 @@ export default function App() {
                 onMouseMove={handleCanvasMouseMove}
                 onMouseUp={handleCanvasMouseUp}
                 onMouseLeave={handleCanvasMouseUp}
+                onTouchStart={handleCanvasTouchStart}
+                onTouchMove={handleCanvasTouchMove}
+                onTouchEnd={handleCanvasTouchEnd}
+                onTouchCancel={handleCanvasTouchEnd}
                 onWheel={handleCanvasWheel}
-                className={`w-full h-full block cursor-crosshair ${
+                className={`w-full h-full block cursor-crosshair touch-none ${
                   pickingElbowPivot ? 'ring-2 ring-inset ring-cyan-400/70' : ''
                 }`}
               />
@@ -6696,17 +7132,24 @@ export default function App() {
                 </div>
               )}
 
-              <div className="pointer-events-none absolute bottom-2.5 right-3 text-[11px] text-slate-500">
-                {sceneGestureSession
-                  ? 'Rueda para zoom · Shift + Arrastrar para encuadrar · Ajusta expresión y lenguaje corporal a la derecha'
-                  : pickingElbowPivot
-                    ? 'Haz clic o arrastra sobre la articulación del codo · Shift + Arrastrar para mover vista'
-                    : 'Clic para seleccionar · Arrastrar capa para mover ΔX/ΔY · Rueda para zoom · Shift+Arrastrar para encuadrar'}
+              <div className="pointer-events-none absolute bottom-2 right-2.5 lg:bottom-2.5 lg:right-3 text-[10px] lg:text-[11px] text-slate-400/90 lg:text-slate-500">
+                <span className="lg:hidden">
+                  {pickingElbowPivot
+                    ? 'Toca el codo · 2 dedos para zoom'
+                    : 'Toca capa · 2 dedos zoom/mover'}
+                </span>
+                <span className="hidden lg:inline">
+                  {sceneGestureSession
+                    ? 'Rueda para zoom · Shift + Arrastrar para encuadrar · Ajusta expresión y lenguaje corporal a la derecha'
+                    : pickingElbowPivot
+                      ? 'Haz clic o arrastra sobre la articulación del codo · Shift + Arrastrar para mover vista'
+                      : 'Clic para seleccionar · Arrastrar capa para mover ΔX/ΔY · Rueda para zoom · Shift+Arrastrar para encuadrar'}
+                </span>
               </div>
             </div>
 
-            {/* Bottom Key-Pose Scrubbing & Turntable Bar */}
-            <div className="px-4 py-3 border-t border-slate-800/90 bg-[#141C2B] space-y-2.5">
+            {/* Bottom Key-Pose Scrubbing & Turntable Bar (on mobile shown via 'Probar' tab) */}
+            <div className="hidden lg:block px-4 py-3 border-t border-slate-800/90 bg-[#141C2B] space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-3 text-xs text-slate-300">
                   <span className="font-medium">
@@ -7194,8 +7637,224 @@ export default function App() {
             </div>
           </main>
 
+          {/* Mobile Probe Sheet (< lg, active when bottom tab === 'probe') */}
+          {mobilePanel === 'probe' && (
+            <section className="lg:hidden order-2 flex-1 min-h-0 flex flex-col bg-[#141C2B] border-t border-slate-700/80 rounded-t-2xl overflow-hidden">
+              <div className="shrink-0 px-3 py-2 border-b border-slate-800/90 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-100">Probar Interpolación</span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTurntablePlaying(false);
+                      updateExpr({
+                        yaw: 0,
+                        pitch: 0,
+                        bodyTurn: 0,
+                        bodyPitch: 0,
+                        headRoll: 0,
+                        bodyRoll: 0,
+                      });
+                    }}
+                    className="px-2.5 py-1.5 text-[11px] rounded-lg border border-slate-700 text-slate-200 bg-[#0F172A] cursor-pointer"
+                  >
+                    Todo a 0
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMobileSheetExpanded((v) => !v)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-slate-700/80 bg-[#0F172A] text-slate-200 cursor-pointer"
+                  >
+                    {mobileSheetExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 overflow-y-auto studio-scroll p-3.5 space-y-4">
+                {!sceneGestureSession && (
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={turntableMode}
+                      onChange={(e) =>
+                        setTurntableMode(
+                          e.target.value as
+                            | 'full_rig'
+                            | 'active_axis'
+                            | 'orbit_3d'
+                            | 'body_pitch_stress'
+                            | 'bow_combo'
+                            | 'roll_nod_combo'
+                            | 'full_3axis_stress'
+                        )
+                      }
+                      className="flex-1 min-h-[42px] px-2.5 text-xs rounded-lg border border-slate-700 bg-[#0F172A] text-slate-200"
+                    >
+                      <option value="full_rig">Todo el rig</option>
+                      <option value="active_axis">Solo eje actual</option>
+                      <option value="orbit_3d">Órbita 3D</option>
+                      <option value="bow_combo">Inclinación + Giro</option>
+                      <option value="roll_nod_combo">Ladeo + Asentir</option>
+                      <option value="body_pitch_stress">Estrés doble eje</option>
+                      <option value="full_3axis_stress">Estrés 3 ejes</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setTurntablePlaying((p) => !p)}
+                      className={`min-h-[42px] px-3.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                        turntablePlaying ? 'bg-amber-600 text-white' : 'bg-blue-600 text-white'
+                      }`}
+                    >
+                      {turntablePlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                      {turntablePlaying ? 'Pausar' : 'Probar'}
+                    </button>
+                  </div>
+                )}
+
+                {(
+                  [
+                    { label: 'Yaw Horizontal', axis: 'yaw' as const, val: expr.yaw, set: (v: number) => updateExpr({ yaw: v }) },
+                    { label: 'Pitch Vertical', axis: 'pitch' as const, val: expr.pitch, set: (v: number) => updateExpr({ pitch: v }) },
+                    { label: 'Giro Corporal', axis: 'body' as const, val: expr.bodyTurn, set: (v: number) => updateExpr({ bodyTurn: v }) },
+                    { label: 'Inclinación Corporal', axis: 'bodyPitch' as const, val: expr.bodyPitch ?? 0, set: (v: number) => updateExpr({ bodyPitch: v }) },
+                  ]
+                ).map((item) => (
+                  <div key={item.axis} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-200">{item.label}</span>
+                      <div className="flex items-center gap-1.5 font-mono tabular-nums">
+                        {!sceneGestureSession && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => snapToKeyExtreme(item.axis, 'minus1')}
+                              className="min-h-[32px] min-w-[34px] rounded bg-slate-800 text-slate-200 cursor-pointer"
+                            >
+                              −1
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => snapToKeyExtreme(item.axis, 'zero')}
+                              className="min-h-[32px] min-w-[34px] rounded bg-slate-800 text-slate-200 cursor-pointer"
+                            >
+                              0
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => snapToKeyExtreme(item.axis, 'plus1')}
+                              className="min-h-[32px] min-w-[34px] rounded bg-slate-800 text-slate-200 cursor-pointer"
+                            >
+                              +1
+                            </button>
+                          </>
+                        )}
+                        <span className="w-11 text-right text-blue-300">
+                          {item.val >= 0 ? `+${item.val.toFixed(2)}` : item.val.toFixed(2)}
+                        </span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={item.val}
+                      onChange={(e) => {
+                        setTurntablePlaying(false);
+                        item.set(parseFloat(e.target.value));
+                      }}
+                      className="studio-slider"
+                    />
+                  </div>
+                ))}
+
+                <div className="pt-3 border-t border-slate-800/80 space-y-3">
+                  <div className="text-[11px] font-medium text-violet-200">Ladeo lateral (⟳)</div>
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-300">Cabeza</span>
+                      <span className="font-mono tabular-nums text-violet-300">
+                        {Math.round((expr.headRoll ?? 0) * (expr.ang === 'profile' ? 20 : 22))}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={expr.headRoll ?? 0}
+                      onChange={(e) => {
+                        setTurntablePlaying(false);
+                        updateExpr({ headRoll: parseFloat(e.target.value) });
+                      }}
+                      className="studio-slider"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-slate-300">Torso</span>
+                      <span className="font-mono tabular-nums text-violet-300">
+                        {Math.round((expr.bodyRoll ?? 0) * (expr.ang === 'profile' ? 11 : 14))}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={expr.bodyRoll ?? 0}
+                      onChange={(e) => {
+                        setTurntablePlaying(false);
+                        updateExpr({ bodyRoll: parseFloat(e.target.value) });
+                      }}
+                      className="studio-slider"
+                    />
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* Right Inspector */}
-          <aside className="w-[356px] shrink-0 bg-[#141C2B] border-l border-slate-800/90 flex flex-col min-h-0">
+          <aside
+            className={`${
+              mobilePanel === 'inspector'
+                ? 'flex flex-1 min-h-0 w-full order-3 rounded-t-2xl border-t border-slate-700/80'
+                : 'hidden'
+            } lg:flex lg:order-3 lg:w-[356px] lg:rounded-none lg:border-t-0 lg:border-l lg:border-slate-800/90 shrink-0 bg-[#141C2B] flex-col min-h-0`}
+          >
+            <div className="lg:hidden shrink-0 px-3 py-2 border-b border-slate-800/90 flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-100 truncate">
+                Ajustes · {activeSlotInfo.label.split(' (')[0]}
+              </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileSheetExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-slate-700/80 bg-[#0F172A] text-slate-200 cursor-pointer"
+                >
+                  {mobileSheetExpanded ? (
+                    <>
+                      <Minimize2 className="w-3.5 h-3.5" />
+                      Ver personaje
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      Expandir
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileSheetExpanded(false);
+                    setMobilePanel('canvas');
+                  }}
+                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-slate-700/80 bg-[#0F172A] text-slate-200 cursor-pointer"
+                >
+                  Lienzo
+                </button>
+              </div>
+            </div>
             {(() => {
               const visibleInspectorTabs: Array<[InspectorTab, string]> = sceneGestureSession
                 ? [
@@ -7278,6 +7937,10 @@ export default function App() {
                   onApplyRelativeMultiDelta={handleApplyRelativeMultiDelta}
                   syncBothArms={syncBothArms}
                   syncArmsMirror={syncArmsMirror}
+                  isolateAxisPreview={isolateAxisPreview}
+                  lockZeroDrag={lockZeroDrag}
+                  onToggleIsolateAxisPreview={() => setIsolateAxisPreview((v) => !v)}
+                  onToggleLockZeroDrag={() => setLockZeroDrag((v) => !v)}
                   onToggleSyncBothArms={() => setSyncBothArms((v) => !v)}
                   onToggleSyncArmsMirror={() => setSyncArmsMirror((v) => !v)}
                   onToggleEditedManually={handleToggleEditedManually}
@@ -7297,6 +7960,8 @@ export default function App() {
                   onMirrorToOpposite={handleMirrorToOpposite}
                   onSuggestFullPose={handleSuggestFullPose}
                   onResetSlot={handleResetSlot}
+                  onResetSlots={handleResetSlots}
+                  onUpdateBodyPitchCervical={handleUpdateBodyPitchCervical}
                   onResetProfileToDefault={() => {
                     commitProfileChange(() =>
                       createNeutralPoseProfile(bundle.rigDefinition.name)
@@ -7350,6 +8015,49 @@ export default function App() {
               )}
             </div>
           </aside>
+
+          {/* Fixed Bottom Thumb-Zone Tab Bar (Mobile < lg) */}
+          <nav
+            aria-label="Navegación del Estudio"
+            className="lg:hidden order-4 shrink-0 bg-[#141C2B]/95 backdrop-blur-md border-t border-slate-800/90 pb-safe z-30"
+          >
+            <div className="grid grid-cols-4 h-14">
+              {(
+                [
+                  { id: 'canvas' as const, label: 'Lienzo', Icon: Maximize2 },
+                  { id: 'layers' as const, label: 'Capas', Icon: Layers },
+                  { id: 'inspector' as const, label: 'Ajustes', Icon: SlidersHorizontal },
+                  { id: 'probe' as const, label: 'Probar', Icon: Play },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const active = mobilePanel === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      if (id === 'canvas' || mobilePanel === id) {
+                        setMobileSheetExpanded(false);
+                      }
+                      setMobilePanel(id);
+                    }}
+                    className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                      active ? 'text-blue-400' : 'text-slate-400 active:text-slate-200'
+                    }`}
+                  >
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-0 left-3 right-3 h-0.5 rounded-full bg-blue-500"
+                      />
+                    )}
+                    <Icon className="w-4 h-4" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
         </div>
       )}
 

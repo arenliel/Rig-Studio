@@ -152,61 +152,61 @@ const VARIANT_CARDS: Array<{
   {
     field: 'eyesLeftFolder',
     title: 'Ojo Izquierdo (Eye-Left)',
-    subtitle: 'En Frontal se duplica y espeja al ojo derecho si falta Eye-Right; en 3/4 es el ojo cercano',
+    subtitle: 'En Frontal se espeja al derecho si falta Eye-Right (y viceversa); en 3/4 es el ojo cercano',
     kind: 'eye',
   },
   {
     field: 'eyesRightFolder',
     title: 'Ojo Derecho (Eye-Right · Opcional)',
-    subtitle: 'Solo si Frontal es asimétrico o para ojo lejano propio en 3/4; vacío = espejado en Frontal',
+    subtitle: 'En Frontal solo si es asimétrico o si solo dibujaste el derecho (se espeja al izquierdo); en 3/4 es el ojo lejano',
     kind: 'eye',
   },
   {
     field: 'browsLeftFolder',
     title: 'Ceja Izquierda (Brow-Left · Fuera de Ojos)',
-    subtitle: 'Carpeta hermana fuera de Eye-Left: Neutral, Raised, Furrowed, Downward, Upward...',
+    subtitle: 'Carpeta hermana fuera de Eye-Left. En Frontal, el lado faltante se espeja automáticamente',
     kind: 'simple',
   },
   {
     field: 'browsRightFolder',
     title: 'Ceja Derecha (Brow-Right · Opcional)',
-    subtitle: 'Si queda vacío en Frontal, hereda y espeja Brow-Left automáticamente',
+    subtitle: 'En Frontal, si falta un lado (Left o Right) se espeja el que exista como capa independiente',
     kind: 'simple',
   },
   {
     field: 'armsLeftBehindFolder',
     title: 'Brazo Izquierdo · Detrás (Arm-Left-Under)',
-    subtitle: 'Poses de brazo izquierdo detrás del torso',
+    subtitle: 'Detrás del torso; en Frontal se espeja al derecho si falta (sin afectar 3/4)',
     kind: 'simple',
   },
   {
     field: 'armsLeftFrontFolder',
     title: 'Brazo Izquierdo · Delante (Arm-Left-Over)',
-    subtitle: 'Poses de brazo izquierdo delante del torso',
+    subtitle: 'Delante del torso; en Frontal se espeja al derecho si falta (sin afectar 3/4)',
     kind: 'simple',
   },
   {
     field: 'armsRightBehindFolder',
     title: 'Brazo Derecho · Detrás (Arm-Right-Under)',
-    subtitle: 'Poses de brazo derecho detrás del torso',
+    subtitle: 'Detrás del torso; en Frontal se espeja al izquierdo si falta (sin afectar 3/4)',
     kind: 'simple',
   },
   {
     field: 'armsRightFrontFolder',
     title: 'Brazo Derecho · Delante (Arm-Right-Over)',
-    subtitle: 'Poses de brazo derecho delante del torso',
+    subtitle: 'Delante del torso; en Frontal se espeja al izquierdo si falta (sin afectar 3/4)',
     kind: 'simple',
   },
   {
     field: 'handsLeftFolder',
     title: 'Manos Izquierdas (Opcional)',
-    subtitle: 'Manos intercambiables; si no hay carpeta, se asume mano unida al antebrazo',
+    subtitle: 'En Frontal se espejan al lado opuesto si solo hay un lado; si no, van unidas al antebrazo',
     kind: 'simple',
   },
   {
     field: 'handsRightFolder',
     title: 'Manos Derechas (Opcional)',
-    subtitle: 'Manos intercambiables derechas (opcional)',
+    subtitle: 'En Frontal se espejan al lado izquierdo si solo hay manos derechas (sin afectar 3/4)',
     kind: 'simple',
   },
 ];
@@ -653,7 +653,10 @@ export function PsdImporterView({
 
   const handleAutoDetectVariants = () => {
     if (!bundle) return;
-    const detected = autoDetectVariantFoldersByView(bundle.rawLayers);
+    const detected = autoDetectVariantFoldersByView(bundle.rawLayers, {
+      rawLayers: bundle.rawLayers,
+      canvasWidth: bundle.canvasWidth,
+    });
     const mergedViewFolders: Partial<Record<HeadAngle, VariantGroupAssignments>> = {
       ...(bundle.rigDefinition.viewVariantFolders || {}),
     };
@@ -945,7 +948,7 @@ export function PsdImporterView({
               Arrastra tu archivo .PSD aquí o selecciónalo desde tu equipo
             </div>
             <p className="text-xs text-slate-400 leading-relaxed">
-              La herramienta detecta automáticamente vistas de cuerpo completo (<span className="font-mono text-slate-200">View-Front</span>, <span className="font-mono text-slate-200">View-3Q</span>, <span className="font-mono text-slate-200">View-Side</span>, <span className="font-mono text-slate-200">View-Back-3Q</span>, <span className="font-mono text-slate-200">View-Back-0</span>), clasifica por <span className="text-slate-200 font-medium">Rol · Lado/Perspectiva · Profundidad · Vista</span>, soporta tripletes <span className="font-mono text-slate-200">[Color, Shadow, Line]</span> en cualquier carpeta y aplica simetría automática en Frontal si omites el ojo, ceja u oreja derecha.
+              La herramienta detecta automáticamente vistas de cuerpo completo (<span className="font-mono text-slate-200">View-Front</span>, <span className="font-mono text-slate-200">View-3Q</span>, <span className="font-mono text-slate-200">View-Side</span>, <span className="font-mono text-slate-200">View-Back-3Q</span>, <span className="font-mono text-slate-200">View-Back-0</span>), clasifica por <span className="text-slate-200 font-medium">Rol · Lado/Perspectiva · Profundidad · Vista</span>, soporta tripletes <span className="font-mono text-slate-200">[Color, Shadow, Line]</span> en cualquier carpeta y aplica espejado bidireccional (<span className="font-mono text-slate-200">Left ↔ Right</span>) <span className="text-slate-200 font-medium">solo en Frontal</span> para ojos, cejas, orejas, brazos y manos (incluso si omites el lado en el nombre).
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-2">
               <label htmlFor="empty-char-name" className="text-xs text-slate-400">
@@ -966,9 +969,12 @@ export function PsdImporterView({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".psd"
               className="hidden"
-              onChange={(e) => handleFile(e.target.files?.[0])}
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = '';
+                handleFile(file);
+              }}
             />
             <button
               type="button"
@@ -1182,9 +1188,12 @@ export function PsdImporterView({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".psd"
             className="hidden"
-            onChange={(e) => handleFile(e.target.files?.[0])}
+            onChange={(e) => {
+              const file = e.currentTarget.files?.[0];
+              e.currentTarget.value = '';
+              handleFile(file);
+            }}
           />
           <button
             type="button"
@@ -1685,10 +1694,21 @@ export function PsdImporterView({
                 />
                 <div className="max-h-[540px] overflow-y-auto studio-scroll divide-y divide-slate-800/70 border border-slate-800 rounded-md">
                   {filteredSlots.map((slot) => {
-                    const mapped = bundle.slotMap[slot.internalPath] || '';
+                    const mapped =
+                      bundle.slotMap[slot.internalPath] ||
+                      (slot.internalPath.startsWith('Body/')
+                        ? bundle.slotMap[`Frt/${slot.internalPath}`] || bundle.slotMap[`Aren/${slot.internalPath}`]
+                        : '') ||
+                      '';
                     const layerMeta = mapped ? bundle.rawLayers[mapped] : undefined;
                     const thumb = mapped ? thumbnails[mapped] : undefined;
-                    const resolvedNode = bundle.nodes[slot.internalPath];
+                    const resolvedNode =
+                      bundle.nodes[slot.internalPath] ||
+                      (slot.internalPath.startsWith('Body/')
+                        ? bundle.nodes[`Frt/${slot.internalPath}`] ||
+                          bundle.nodes[`Aren/${slot.internalPath}`] ||
+                          bundle.nodes[`Prof/${slot.internalPath}`]
+                        : undefined);
                     const isMirrored = resolvedNode?.provenance === 'mirrored';
                     return (
                       <div key={slot.internalPath} className="p-2.5 space-y-1.5 hover:bg-slate-800/30">

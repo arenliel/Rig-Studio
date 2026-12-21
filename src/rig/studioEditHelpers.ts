@@ -1,7 +1,9 @@
 import type {
+  BodyAxisKeySet,
   HeadAngle,
   HeadSlotId,
   LayerKeyTransform,
+  Pivot9,
   PoseAxis,
   RigPoseProfile,
   RigSlotId,
@@ -176,5 +178,175 @@ export function getRiggedAxesForView(profile: RigPoseProfile, ang: HeadAngle): P
   if (mapHasRiggedMotion(getBodyPoseKeys(profile, ang))) axes.push('body');
   if (mapHasRiggedMotion(getBodyPitchKeys(profile, ang))) axes.push('bodyPitch');
   return axes.length > 0 ? axes : ['yaw', 'body'];
+}
+
+/**
+ * Anatomical Left/Right pairs that MUST swap when mirroring a horizontal pose
+ * (`yaw` or `body`) between −1 and +1 so perspective foreshortening, width,
+ * rotation magnitudes, and shifts reflect identically across the character axis.
+ */
+const HORIZONTAL_MIRROR_PAIRS: Partial<Record<RigSlotId, RigSlotId>> = {
+  armRight: 'armLeft',
+  armLeft: 'armRight',
+  farEye: 'nearEye',
+  nearEye: 'farEye',
+  farBrow: 'nearBrow',
+  nearBrow: 'farBrow',
+  farEar: 'nearEar',
+  nearEar: 'farEar',
+  sideHairRight: 'sideHairLeft',
+  sideHairLeft: 'sideHairRight',
+};
+
+const SEPARATED_SHADOW_CHILDREN: Partial<Record<RigSlotId, RigSlotId[]>> = {
+  torso: ['torsoShadow'],
+  neck: ['neckShadow'],
+  headBase: ['foreheadShadow'],
+};
+
+function mirrorPivotHorizontal(p: Pivot9): Pivot9 {
+  return p
+    .replace('left', '__TMP__')
+    .replace('right', 'left')
+    .replace('__TMP__', 'right') as Pivot9;
+}
+
+export function getMirrorPartnerSlot(slot: RigSlotId, axis: PoseAxis): RigSlotId {
+  if (axis === 'pitch' || axis === 'bodyPitch') return slot;
+  return HORIZONTAL_MIRROR_PAIRS[slot] ?? slot;
+}
+
+export function expandMirrorSlots(
+  slots: RigSlotId[],
+  availableSlots?: ReadonlySet<string>
+): RigSlotId[] {
+  const out = new Set<RigSlotId>();
+  for (const s of slots) {
+    out.add(s);
+    const children = SEPARATED_SHADOW_CHILDREN[s];
+    if (children) {
+      for (const child of children) {
+        if (!availableSlots || availableSlots.has(child)) {
+          out.add(child);
+        }
+      }
+    }
+  }
+  return Array.from(out);
+}
+
+export function mirrorTransformForAxis(
+  src: LayerKeyTransform,
+  axis: PoseAxis
+): LayerKeyTransform {
+  const isVerticalAxis = axis === 'pitch' || axis === 'bodyPitch';
+  return {
+    ...src,
+    dx: !isVerticalAxis ? (src.dx === 0 ? 0 : -src.dx) : src.dx,
+    dy: isVerticalAxis ? (src.dy === 0 ? 0 : -src.dy) : src.dy,
+    rotation: !isVerticalAxis ? (src.rotation === 0 ? 0 : -src.rotation) : src.rotation,
+    pivot9: !isVerticalAxis ? mirrorPivotHorizontal(src.pivot9) : src.pivot9,
+    editedManually: true,
+  };
+}
+
+/**
+ * Mirrors `slots` from an immutable `sourceMap` into a cloned `targetMap` across
+ * `axis`, swapping Left/Right anatomical partners on horizontal axes (`yaw`, `body`).
+ */
+export function mirrorKeymapToOpposite<K extends string>(
+  sourceMap: Partial<Record<K, LayerKeyTransform>>,
+  targetMap: Partial<Record<K, LayerKeyTransform>>,
+  slots: RigSlotId[],
+  axis: PoseAxis,
+  fallbackTransform: (slot: RigSlotId) => LayerKeyTransform = () => NEUTRAL_TRANSFORM
+): Partial<Record<K, LayerKeyTransform>> {
+  const next = { ...targetMap } as Partial<Record<K, LayerKeyTransform>>;
+  for (const slot of slots) {
+    const src = sourceMap[slot as K] || fallbackTransform(slot);
+    const dstSlot = getMirrorPartnerSlot(slot, axis) as K;
+    next[dstSlot] = mirrorTransformForAxis(src, axis);
+  }
+  return next;
+}
+
+/**
+ * Preserves horizontal vs vertical orientation when switching selection between
+ * head and body layers (pitch ↔ bodyPitch, yaw ↔ body).
+ */
+export function mapAxisPreservingOrientation(
+  curAxis: PoseAxis,
+  targetGroup: 'head' | 'body'
+): PoseAxis {
+  const isVertical = curAxis === 'pitch' || curAxis === 'bodyPitch';
+  if (targetGroup === 'body') return isVertical ? 'bodyPitch' : 'body';
+  return isVertical ? 'pitch' : 'yaw';
+}
+
+/**
+ * Produces the linked opposite-arm transform directly from `src` using absolute
+ * mirrored or same-direction values (never compounding relative deltas onto old values).
+ */
+export function applyLinkedArmTransform(
+  src: LayerKeyTransform,
+  useMirror: boolean,
+  editedManually?: boolean
+): LayerKeyTransform {
+  return {
+    ...src,
+    dx: useMirror ? (src.dx === 0 ? 0 : -src.dx) : src.dx,
+    dy: src.dy,
+    scaleX: src.scaleX,
+    scaleY: src.scaleY,
+    rotation: useMirror ? (src.rotation === 0 ? 0 : -src.rotation) : src.rotation,
+    pivot9: useMirror ? mirrorPivotHorizontal(src.pivot9) : src.pivot9,
+    editedManually: editedManually ?? src.editedManually,
+  };
+}
+
+/**
+ * Resets all `slots` inside a cloned keyframe map to neutral defaults without
+ * affecting unselected slots.
+ */
+export function resetSlotsInKeymap<K extends string>(
+  targetMap: Partial<Record<K, LayerKeyTransform>>,
+  slots: RigSlotId[],
+  fallbackTransform: (slot: RigSlotId) => LayerKeyTransform = () => NEUTRAL_TRANSFORM
+): Partial<Record<K, LayerKeyTransform>> {
+  const next = { ...targetMap } as Partial<Record<K, LayerKeyTransform>>;
+  for (const slot of slots) {
+    next[slot as K] = {
+      ...fallbackTransform(slot),
+      editedManually: false,
+    };
+  }
+  return next;
+}
+
+/**
+ * Evaluates optional user cervical offset/compression for bodyPitch (−1..+1).
+ * Returns exact neutral { dx: 0, dy: 0, scaleY: 1 } when unset or at Pose 0.
+ */
+export function evaluateCervicalAdjust(
+  bodyPitchKeys: Pick<BodyAxisKeySet, 'cervicalAdjust'> | undefined,
+  effectiveBodyPitch: number
+): { dx: number; dy: number; scaleY: number } {
+  if (Math.abs(effectiveBodyPitch) < 1e-4) {
+    return { dx: 0, dy: 0, scaleY: 1 };
+  }
+  const adj =
+    effectiveBodyPitch >= 0
+      ? bodyPitchKeys?.cervicalAdjust?.plus1
+      : bodyPitchKeys?.cervicalAdjust?.minus1;
+  if (!adj) return { dx: 0, dy: 0, scaleY: 1 };
+  const k = Math.min(1, Math.abs(effectiveBodyPitch));
+  const dx = (adj.dx ?? 0) * k;
+  const dy = (adj.dy ?? 0) * k;
+  const scaleY = 1 + ((adj.scaleY ?? 1) - 1) * k;
+  return {
+    dx: dx === 0 ? 0 : dx,
+    dy: dy === 0 ? 0 : dy,
+    scaleY: Math.max(0.65, Math.min(1.3, scaleY)),
+  };
 }
 

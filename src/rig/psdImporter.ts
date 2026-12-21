@@ -1,6 +1,8 @@
 import { readPsd, type Layer } from 'ag-psd';
 import {
   autoDetectVariantFoldersByView,
+  computeCharacterCenterAxisX,
+  inferSideFromAxisX,
   normalizeToken,
   parseLayerNomenclature,
   parseRefAnchorLayer,
@@ -293,7 +295,8 @@ function extractLayersRecursive(
 export function autoMatchPsdLayers(
   rawLayers: Record<string, PsdLayerSummary>,
   previousBundle?: RigAssetBundle | null,
-  isNewCleanCharacter = false
+  isNewCleanCharacter = false,
+  canvasWidth?: number
 ): {
   slotMap: Record<string, string>;
   matchedSlotPaths: string[];
@@ -434,6 +437,9 @@ export function autoMatchPsdLayers(
       const tokenMatches = allRawPaths.filter((rp) => {
         const pt = parseLayerNomenclature(rp);
         if (pt.role !== wantToken.role) return false;
+        if (wantToken.side && !pt.side && targetView === 'fr' && wantToken.role === 'ear') {
+          return false;
+        }
         if (wantToken.side && pt.side && pt.side !== wantToken.side) {
           // Allow Ear-Side in Profile
           if (!(targetView === 'profile' && pt.side === 'side' && wantToken.role === 'ear')) return false;
@@ -487,6 +493,27 @@ export function autoMatchPsdLayers(
       if (match) {
         slotMap[internalPath] = match;
       }
+    }
+  }
+
+  // Side-less Frontal Ear fallback: if neither Frt/Left-Ear nor Frt/Right-Ear
+  // matched an explicitly sided layer, locate a side-less Ear/Oreja in View-Front,
+  // infer its character-relative side against the Frontal center axis, and map
+  // only that side so rigLoader mirrors the opposite ear automatically.
+  if (!slotMap['Frt/Left-Ear'] && !slotMap['Frt/Right-Ear'] && presentViews.has('fr')) {
+    const sidelessFrtEar = allRawPaths.find((rp) => {
+      const pt = parseLayerNomenclature(rp);
+      return pt.view === 'fr' && pt.role === 'ear' && !pt.side && (pt.depth === undefined || pt.depth === 'base');
+    });
+    if (sidelessFrtEar) {
+      const meta = rawLayers[sidelessFrtEar];
+      const axisX = computeCharacterCenterAxisX(rawLayers, canvasWidth);
+      const inferred = meta && meta.w > 0 ? inferSideFromAxisX({ x: meta.x, w: meta.w }, axisX) : null;
+      const targetSlot = inferred === 'right' ? 'Frt/Right-Ear' : 'Frt/Left-Ear';
+      slotMap[targetSlot] = sidelessFrtEar;
+      if (!matchedSlotPaths.includes(targetSlot)) matchedSlotPaths.push(targetSlot);
+      const idx = unmatchedSlotPaths.indexOf(targetSlot);
+      if (idx !== -1) unmatchedSlotPaths.splice(idx, 1);
     }
   }
 
@@ -672,10 +699,14 @@ export async function importPsdFile(
   const { slotMap, matchedSlotPaths, unmatchedSlotPaths } = autoMatchPsdLayers(
     psdRawLayers,
     options.previousBundle,
-    isNewClean
+    isNewClean,
+    canvasWidth
   );
 
-  const detectedFolders = autoDetectVariantFoldersByView(psdRawLayers);
+  const detectedFolders = autoDetectVariantFoldersByView(psdRawLayers, {
+    rawLayers: psdRawLayers,
+    canvasWidth,
+  });
   const detectedVariantFolders: VariantGroupAssignments = detectedFolders.shared;
   const detectedViewVariantFolders = detectedFolders.byView;
 

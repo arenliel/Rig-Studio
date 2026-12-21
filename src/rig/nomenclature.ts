@@ -940,9 +940,117 @@ export function detectNestedBrowInEyesWarning(
   });
 }
 
+function isExplicitlySidedFolder(norm: string): boolean {
+  const tokens = norm.split(/[\/\-_\s]+/).filter(Boolean);
+  return tokens.some((t) =>
+    [
+      'left',
+      'right',
+      'near',
+      'far',
+      'side',
+      'profile',
+      'perfil',
+      'izq',
+      'izquierda',
+      'der',
+      'derecha',
+      'cercano',
+      'cercana',
+      'lejano',
+      'lejana',
+    ].includes(t)
+  );
+}
+
+/**
+ * Infers character-relative side from a horizontal bounding box and character center axis.
+ * Remember convention: viewer's left (cx < axisX) = character's RIGHT ('right');
+ * viewer's right (cx > axisX) = character's LEFT ('left').
+ * Returns null if the piece center lies within `deadzonePx` of the axis.
+ */
+export function inferSideFromAxisX(
+  bounds: { x: number; w: number },
+  axisX: number,
+  deadzonePx = 4
+): 'left' | 'right' | null {
+  const cx = bounds.x + bounds.w * 0.5;
+  if (Math.abs(cx - axisX) <= deadzonePx) return null;
+  return cx < axisX ? 'right' : 'left';
+}
+
+/**
+ * Computes the character's Frontal horizontal symmetry axis from Head-Base
+ * (falling back to Front-Hair, Back-Hair, Torso, or canvas midpoint).
+ */
+export function computeCharacterCenterAxisX(
+  rawLayers: Record<string, RawLayerMeta>,
+  canvasWidth = 0
+): number {
+  const entries = Object.values(rawLayers);
+  const pickCenter = (predicate: (normPath: string) => boolean): number | null => {
+    const matches = entries.filter((l) => {
+      const w = l.w ?? 0;
+      if (w <= 0) return false;
+      return predicate(normalizeToken(l.path));
+    });
+    if (matches.length === 0) return null;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const m of matches) {
+      minX = Math.min(minX, m.x ?? 0);
+      maxX = Math.max(maxX, (m.x ?? 0) + (m.w ?? 0));
+    }
+    return Number.isFinite(minX) ? (minX + maxX) * 0.5 : null;
+  };
+
+  return (
+    pickCenter(
+      (n) =>
+        (n.includes('view-front/') || n.includes('head-front/') || n.includes('0-head/')) &&
+        n.includes('head-base')
+    ) ??
+    pickCenter(
+      (n) =>
+        (n.includes('view-front/') || n.includes('head-front/') || n.includes('0-head/')) &&
+        (n.includes('hair-over') || n.includes('front-hair') || n.includes('hair-under') || n.includes('back-hair'))
+    ) ??
+    pickCenter((n) => n.includes('head-base')) ??
+    pickCenter((n) => n.includes('/torso/') || n.endsWith('/torso')) ??
+    (canvasWidth > 0 ? canvasWidth * 0.5 : 0)
+  );
+}
+
+function getFolderBoundsX(
+  rawLayers: Record<string, RawLayerMeta>,
+  folderPath: string
+): { x: number; w: number } | null {
+  const prefix = `${folderPath}/`;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const l of Object.values(rawLayers)) {
+    if (!l.path.startsWith(prefix)) continue;
+    const w = l.w ?? 0;
+    if (w <= 0) continue;
+    minX = Math.min(minX, l.x ?? 0);
+    maxX = Math.max(maxX, (l.x ?? 0) + w);
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { x: minX, w: Math.max(0, maxX - minX) };
+}
+
+export interface VariantSideInferenceOptions {
+  rawLayers?: Record<string, RawLayerMeta>;
+  canvasWidth?: number;
+  axisX?: number;
+}
+
 function detectVariantFoldersInScope(
   folders: string[],
-  scopePrefixNorm?: string
+  scopePrefixNorm?: string,
+  sideInference?: { rawLayers: Record<string, RawLayerMeta>; axisX: number },
+  allowSidelessFallback = false,
+  inferredSideNotes?: string[]
 ): VariantGroupAssignments {
   const scopedFolders = scopePrefixNorm
     ? folders.filter((f) => normalizeToken(f).startsWith(`${scopePrefixNorm}/`))
@@ -969,7 +1077,7 @@ function detectVariantFoldersInScope(
     return undefined;
   };
 
-  return {
+  const result: VariantGroupAssignments = {
     mouthFolder: findFolder(
       ['shared/mouth', 'mouth', 'bocas', 'boca'],
       [(n) => n.endsWith('/mouth') || n.endsWith('/bocas') || n.includes('mouth-charts')]
@@ -1147,22 +1255,156 @@ function detectVariantFoldersInScope(
       [(n) => n.includes('right') && (n.endsWith('/hands') || n.endsWith('/manos'))]
     ),
   };
+
+  // Side-less fallback for mirrorable groups (Shared & Frontal scopes only):
+  // If neither explicit Left nor Right folder exists, detect a side-less folder
+  // (e.g. "Shared/Eye", "View-Front/Brow", "Shared/Arm-Over", "Shared/Hands")
+  // and assign it to the character side inferred from its horizontal center vs axisX.
+  if (allowSidelessFallback && sideInference) {
+    const assignSideless = (
+      label: string,
+      leftField: keyof VariantGroupAssignments,
+      rightField: keyof VariantGroupAssignments,
+      candidates: string[],
+      predicates: Array<(norm: string) => boolean>
+    ) => {
+      if (result[leftField] || result[rightField]) return;
+      const folder = findFolder(
+        candidates,
+        predicates.map((pred) => (n) => !isExplicitlySidedFolder(n) && pred(n))
+      );
+      if (!folder || isExplicitlySidedFolder(normalizeToken(folder))) return;
+      const bounds = getFolderBoundsX(sideInference.rawLayers, folder);
+      const inferred = bounds ? inferSideFromAxisX(bounds, sideInference.axisX) : null;
+      const chosenSide: 'left' | 'right' = inferred ?? 'left';
+      if (chosenSide === 'left') {
+        result[leftField] = folder;
+      } else {
+        result[rightField] = folder;
+      }
+      if (inferredSideNotes) {
+        const sideLabel = chosenSide === 'left' ? 'Izquierdo (Left)' : 'Derecho (Right)';
+        const reason = inferred
+          ? `por posición respecto al eje central`
+          : `centrado en el eje (se usó ${sideLabel} por defecto)`;
+        inferredSideNotes.push(
+          `${label}: «${folder}» sin lado explícito → asignado a ${sideLabel} ${reason}; se espejará en Frontal.`
+        );
+      }
+    };
+
+    assignSideless(
+      'Ojos',
+      'eyesLeftFolder',
+      'eyesRightFolder',
+      ['shared/eye', 'shared/eyes', 'eye', 'eyes', 'ojo', 'ojos'],
+      [
+        (n) =>
+          n.endsWith('/eye') ||
+          n.endsWith('/eyes') ||
+          n.endsWith('/ojo') ||
+          n.endsWith('/ojos'),
+      ]
+    );
+    assignSideless(
+      'Cejas',
+      'browsLeftFolder',
+      'browsRightFolder',
+      ['shared/brow', 'shared/brows', 'shared/eyebrow', 'shared/eyebrows', 'brow', 'brows', 'eyebrow', 'eyebrows', 'ceja', 'cejas'],
+      [
+        (n) =>
+          n.endsWith('/brow') ||
+          n.endsWith('/brows') ||
+          n.endsWith('/eyebrow') ||
+          n.endsWith('/eyebrows') ||
+          n.endsWith('/ceja') ||
+          n.endsWith('/cejas'),
+      ]
+    );
+    assignSideless(
+      'Brazo Detrás (Under)',
+      'armsLeftBehindFolder',
+      'armsRightBehindFolder',
+      ['shared/arm-under', 'arm-under', 'arm-behind', 'arms-under', 'arms-behind', 'brazo-detras'],
+      [
+        (n) =>
+          n.endsWith('/arm-under') ||
+          n.endsWith('/arm-behind') ||
+          n.endsWith('/arms-under') ||
+          n.endsWith('/arms-behind') ||
+          n.endsWith('/brazo-detras') ||
+          n.endsWith('/arm'),
+      ]
+    );
+    assignSideless(
+      'Brazo Delante (Over)',
+      'armsLeftFrontFolder',
+      'armsRightFrontFolder',
+      ['shared/arm-over', 'arm-over', 'arm-front', 'arms-over', 'arms-front', 'brazo-frente'],
+      [
+        (n) =>
+          n.endsWith('/arm-over') ||
+          n.endsWith('/arm-front') ||
+          n.endsWith('/arms-over') ||
+          n.endsWith('/arms-front') ||
+          n.endsWith('/brazo-frente'),
+      ]
+    );
+    assignSideless(
+      'Manos',
+      'handsLeftFolder',
+      'handsRightFolder',
+      [
+        'shared/hands',
+        'hands',
+        'hand',
+        'manos',
+        'mano',
+        'shared/arm-over/hands',
+        'shared/arm-under/hands',
+        'arm-over/hands',
+        'arm-under/hands',
+      ],
+      [(n) => n.endsWith('/hands') || n.endsWith('/manos')]
+    );
+  }
+
+  return result;
 }
 
 export function autoDetectVariantFolders(
-  rawLayers: Record<string, RawLayerMeta>
+  rawLayers: Record<string, RawLayerMeta>,
+  options?: VariantSideInferenceOptions
 ): VariantGroupAssignments {
-  return detectVariantFoldersInScope(getPsdFolders(rawLayers));
+  const axisX = options?.axisX ?? computeCharacterCenterAxisX(rawLayers, options?.canvasWidth);
+  return detectVariantFoldersInScope(
+    getPsdFolders(rawLayers),
+    undefined,
+    { rawLayers: options?.rawLayers ?? rawLayers, axisX },
+    true
+  );
 }
 
 export function autoDetectVariantFoldersByView(
-  rawLayers: Record<string, RawLayerMeta>
+  rawLayers: Record<string, RawLayerMeta>,
+  options?: VariantSideInferenceOptions
 ): {
   shared: VariantGroupAssignments;
   byView: Partial<Record<HeadAngle, VariantGroupAssignments>>;
+  inferredSideNotes: string[];
 } {
   const folders = getPsdFolders(rawLayers);
-  const shared = detectVariantFoldersInScope(folders);
+  const inferredSideNotes: string[] = [];
+  const axisX = options?.axisX ?? computeCharacterCenterAxisX(rawLayers, options?.canvasWidth);
+  const sideInference = { rawLayers: options?.rawLayers ?? rawLayers, axisX };
+
+  const shared = detectVariantFoldersInScope(
+    folders,
+    undefined,
+    sideInference,
+    true,
+    inferredSideNotes
+  );
   const byView: Partial<Record<HeadAngle, VariantGroupAssignments>> = {};
 
   const viewPrefixes: Array<[HeadAngle, string[]]> = [
@@ -1174,8 +1416,17 @@ export function autoDetectVariantFoldersByView(
   ];
 
   for (const [ang, pfxList] of viewPrefixes) {
+    // Only Frontal (0°) uses side-less fallback + bidirectional symmetry mirroring;
+    // 3/4, Profile, Back-3Q and Back-0 rely on explicit Near/Far/Side/Left/Right names.
+    const allowSideless = ang === 'fr';
     for (const pfx of pfxList) {
-      const detected = detectVariantFoldersInScope(folders, pfx);
+      const detected = detectVariantFoldersInScope(
+        folders,
+        pfx,
+        sideInference,
+        allowSideless,
+        inferredSideNotes
+      );
       const hasAny = Object.values(detected).some(Boolean);
       if (hasAny) {
         byView[ang] = { ...(byView[ang] || {}), ...detected };
@@ -1183,7 +1434,7 @@ export function autoDetectVariantFoldersByView(
     }
   }
 
-  return { shared, byView };
+  return { shared, byView, inferredSideNotes };
 }
 
 export type RefAnchorTarget =
