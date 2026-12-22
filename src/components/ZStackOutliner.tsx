@@ -52,7 +52,7 @@ export function ZStackOutliner({
   return (
     <div className="space-y-2">
       <div className="px-2 flex items-center justify-between gap-2 text-[11px]">
-        <span className="text-slate-400 truncate">
+        <span className="text-md-on-surface-variant truncate">
           Frente arriba <span aria-hidden="true">·</span> Atrás abajo
         </span>
         {showHeaderActions && (
@@ -61,7 +61,7 @@ export function ZStackOutliner({
               <button
                 type="button"
                 onClick={onShowAll}
-                className="text-[10px] font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap"
+                className="text-[10px] font-medium text-cyan-700 dark:text-cyan-300 hover:text-cyan-900 dark:hover:text-cyan-200 cursor-pointer whitespace-nowrap"
                 title="Volver a mostrar todas las capas ocultas en vista previa"
               >
                 Mostrar todo ({hiddenCount})
@@ -71,7 +71,7 @@ export function ZStackOutliner({
               <button
                 type="button"
                 onClick={onResetOrder}
-                className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-400 hover:text-amber-300 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700 dark:text-amber-400 hover:text-amber-900 dark:hover:text-amber-300 cursor-pointer whitespace-nowrap"
                 title="Restaurar el orden anatómico automático de esta vista"
               >
                 <RotateCcw className="w-3 h-3" />
@@ -83,12 +83,12 @@ export function ZStackOutliner({
       </div>
 
       {total === 0 ? (
-        <div className="px-3 py-6 text-center text-xs text-slate-500 border border-dashed border-slate-800 rounded-md">
+        <div className="px-3 py-6 text-center text-xs text-md-on-surface-variant border border-dashed border-md-outline-variant rounded-lg">
           No hay capas dibujables disponibles en esta vista.
         </div>
       ) : (
         <div
-          className="divide-y divide-slate-800/70 border border-slate-800 rounded-md bg-[#0F172A]/70 overflow-hidden"
+          className="divide-y divide-md-outline-variant/60 border border-md-outline-variant rounded-lg bg-md-surface-lowest overflow-hidden"
           onDragLeave={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
               setDropTarget(null);
@@ -145,40 +145,40 @@ export function ZStackOutliner({
                 }
                 className={`relative flex items-center gap-1.5 px-1.5 py-1.5 select-none cursor-pointer transition-colors duration-150 ${
                   isDragging
-                    ? 'opacity-40 bg-slate-800'
+                    ? 'opacity-40 bg-md-surface-high'
                     : isSelected
-                      ? 'bg-blue-600/20 text-slate-50'
-                      : 'hover:bg-slate-800/60 text-slate-200'
+                      ? 'bg-md-secondary-container/80 text-md-on-secondary-container'
+                      : 'hover:bg-md-surface-container text-md-on-surface'
                 } ${isHidden ? 'opacity-50' : ''}`}
               >
                 {isDropAbove && (
-                  <div className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] bg-blue-400" />
+                  <div className="pointer-events-none absolute top-0 left-0 right-0 h-[2px] bg-md-primary" />
                 )}
                 {isDropBelow && (
-                  <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] bg-blue-400" />
+                  <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px] bg-md-primary" />
                 )}
 
                 <span
-                  className="text-slate-600 hover:text-slate-300 cursor-grab active:cursor-grabbing shrink-0"
+                  className="text-md-on-surface-variant/60 hover:text-md-on-surface cursor-grab active:cursor-grabbing shrink-0"
                   title="Arrastrar para cambiar el orden Z real"
                   onMouseDown={(e) => e.stopPropagation()}
                 >
                   <GripVertical className="w-3.5 h-3.5" />
                 </span>
 
-                <span className="w-5 text-right text-[10px] font-mono tabular-nums text-slate-500 shrink-0">
+                <span className="w-5 text-right text-[10px] font-mono tabular-nums text-md-on-surface-variant shrink-0">
                   {drawOrderRank}
                 </span>
 
                 <div className="min-w-0 flex-1 flex items-center gap-1.5">
                   <span
                     className={`text-[11px] font-medium truncate ${
-                      isHidden ? 'line-through text-slate-400' : ''
+                      isHidden ? 'line-through text-md-on-surface-variant' : ''
                     }`}
                   >
                     {entry.label}
                   </span>
-                  <span className="text-[10px] text-slate-500 truncate shrink-0">
+                  <span className="text-[10px] text-md-on-surface-variant truncate shrink-0">
                     {entry.category}
                     {entry.hasClippedShadow ? ' · Sombra' : ''}
                   </span>
@@ -198,8 +198,8 @@ export function ZStackOutliner({
                   aria-label={isHidden ? `Mostrar ${entry.label}` : `Ocultar ${entry.label}`}
                   className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
                     isHidden
-                      ? 'text-cyan-300 hover:text-cyan-200 hover:bg-slate-800'
-                      : 'text-slate-500 hover:text-slate-200 hover:bg-slate-800'
+                      ? 'text-cyan-700 dark:text-cyan-300 hover:bg-md-surface-high'
+                      : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                   }`}
                 >
                   {isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}

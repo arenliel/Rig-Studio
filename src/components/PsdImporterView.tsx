@@ -832,24 +832,24 @@ export function PsdImporterView({
                 setExpandedFolders((prev) => ({ ...prev, [node.path]: !isOpen }));
               }}
               style={{ paddingLeft: `${depth * 12 + 8}px` }}
-              className={`flex items-center gap-1.5 py-1.5 pr-2 text-xs rounded cursor-pointer select-none transition-colors ${
+              className={`flex items-center gap-1.5 py-1.5 pr-2 text-xs rounded-md cursor-pointer select-none transition-colors ${
                 isSelected
-                  ? 'bg-blue-600/25 text-blue-200 border border-blue-500/40'
-                  : 'text-slate-300 hover:bg-slate-800/60'
+                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
+                  : 'text-md-on-surface hover:bg-md-surface-container'
               }`}
             >
               {isOpen ? (
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <ChevronDown className="w-3.5 h-3.5 text-md-on-surface-variant shrink-0" />
               ) : (
-                <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <ChevronRight className="w-3.5 h-3.5 text-md-on-surface-variant shrink-0" />
               )}
               {isOpen ? (
-                <FolderOpen className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <FolderOpen className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
               ) : (
-                <Folder className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <Folder className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
               )}
               <span className="truncate font-medium">{node.name}</span>
-              <span className="ml-auto text-[10px] font-mono tabular-nums text-slate-500">
+              <span className="ml-auto text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                 {node.children?.length || 0}
               </span>
             </div>
@@ -866,13 +866,13 @@ export function PsdImporterView({
           key={node.id}
           onClick={() => setSelectedTreeNode({ type: 'layer', path: node.path, name: node.name })}
           style={{ paddingLeft: `${depth * 12 + 10}px` }}
-          className={`flex items-center gap-2 py-1 pr-2 text-xs rounded cursor-pointer transition-colors ${
+          className={`flex items-center gap-2 py-1 pr-2 text-xs rounded-md cursor-pointer transition-colors ${
             isSelected
-              ? 'bg-blue-600/25 text-blue-100 border border-blue-500/40'
-              : 'text-slate-300 hover:bg-slate-800/60'
+              ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
+              : 'text-md-on-surface hover:bg-md-surface-container'
           }`}
         >
-          <div className="w-7 h-7 rounded bg-[#0F172A] border border-slate-700/70 flex items-center justify-center overflow-hidden shrink-0">
+          <div className="w-7 h-7 rounded bg-md-surface-lowest border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
             {node.thumbUrl ? (
               <img
                 src={node.thumbUrl}
@@ -880,12 +880,12 @@ export function PsdImporterView({
                 className="max-w-full max-h-full object-contain"
               />
             ) : (
-              <FileImage className="w-3.5 h-3.5 text-slate-500" />
+              <FileImage className="w-3.5 h-3.5 text-md-on-surface-variant" />
             )}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[11px] font-medium text-slate-200">{node.name}</div>
-            <div className="text-[10px] font-mono tabular-nums text-slate-400 truncate">
+            <div className="truncate text-[11px] font-medium text-md-on-surface">{node.name}</div>
+            <div className="text-[10px] font-mono tabular-nums text-md-on-surface-variant truncate">
               {node.w}×{node.h}px
               {tokenSummary ? ` · ${tokenSummary}` : ''}
             </div>
@@ -893,7 +893,7 @@ export function PsdImporterView({
           <span
             title={assigned ? 'Capa asignada al rig' : 'Sin asignar'}
             className={`w-2 h-2 rounded-full shrink-0 ${
-              assigned ? 'bg-emerald-400' : 'bg-slate-600'
+              assigned ? 'bg-emerald-500' : 'bg-md-outline-variant'
             }`}
           />
         </div>
@@ -903,20 +903,20 @@ export function PsdImporterView({
   if (!bundle) {
     return (
       <div className="max-w-[1280px] mx-auto px-4 lg:px-6 py-6 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
           <div>
-            <h1 className="text-lg font-semibold text-slate-100">
+            <h1 className="text-lg font-semibold text-md-on-surface">
               Importar Personaje (.PSD) · Esquema Oficial
             </h1>
-            <p className="text-xs text-slate-400 mt-0.5">
-              El espacio inicia vacío. Importa un PSD estructurado con Base Compartida (<span className="font-mono text-slate-200">Shared/</span>), carpetas de vista de cuerpo completo (<span className="font-mono text-slate-200">View-Front/</span>, <span className="font-mono text-slate-200">View-3Q/</span>, etc.) y tripletes opcionales <span className="font-mono text-slate-200">[Color, Shadow, Line]</span>.
+            <p className="text-xs text-md-on-surface-variant mt-0.5">
+              El espacio inicia vacío. Importa un PSD estructurado con Base Compartida (<span className="font-mono text-md-on-surface">Shared/</span>), carpetas de vista de cuerpo completo (<span className="font-mono text-md-on-surface">View-Front/</span>, <span className="font-mono text-md-on-surface">View-3Q/</span>, etc.) y tripletes opcionales <span className="font-mono text-md-on-surface">[Color, Shadow, Line]</span>.
             </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={downloadOfficialPsdTemplate}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-blue-500/50 bg-blue-600/20 hover:bg-blue-600/30 text-blue-200 cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-md-primary/50 bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer whitespace-nowrap transition-all"
             >
               <Download className="w-3.5 h-3.5" />
               Descargar Plantilla .PSD Oficial
@@ -924,27 +924,27 @@ export function PsdImporterView({
             <button
               type="button"
               onClick={handleCopyBlueprint}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap transition-colors"
             >
-              {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedTree ? 'Plantilla Copiada' : 'Copiar Plantilla de Carpetas'}
             </button>
           </div>
         </div>
 
         {/* Clean Autodiagnostic Card */}
-        <div className="rounded-lg border border-slate-800 bg-[#141C2B] p-4 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
+        <div className="rounded-xl border border-md-outline-variant bg-md-surface-low p-4 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-blue-600/20 border border-blue-500/40 flex items-center justify-center text-blue-300 shrink-0">
+            <div className="w-9 h-9 rounded-lg bg-md-secondary-container border border-md-primary/35 flex items-center justify-center text-md-on-secondary-container shrink-0">
               <Layers className="w-4 h-4" />
             </div>
             <div>
-              <div className="font-medium text-slate-100">Autodiagnóstico y Estándar de Rig 2D</div>
-              <div className="text-slate-400">Compatible con ag-psd, jerarquía Shared/, vistas View-* y mapeo automático de extremidades y boca.</div>
+              <div className="font-medium text-md-on-surface">Autodiagnóstico y Estándar de Rig 2D</div>
+              <div className="text-md-on-surface-variant">Compatible con ag-psd, jerarquía Shared/, vistas View-* y mapeo automático de extremidades y boca.</div>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="px-2.5 py-1 rounded border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 font-medium">
+            <span className="px-2.5 py-1 rounded border border-emerald-600/35 dark:border-emerald-500/35 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 font-medium">
               Estructura lista para importar
             </span>
           </div>
@@ -958,19 +958,19 @@ export function PsdImporterView({
           }}
           onDragLeave={() => setDragging(false)}
           onDrop={onDrop}
-          className={`rounded-lg border-2 border-dashed p-8 transition-colors flex flex-col md:flex-row items-center justify-between gap-6 ${
-            dragging ? 'border-blue-400 bg-blue-500/10' : 'border-slate-700 bg-[#141C2B]'
+          className={`rounded-xl border-2 border-dashed p-8 transition-colors flex flex-col md:flex-row items-center justify-between gap-6 ${
+            dragging ? 'border-md-primary bg-md-primary/10' : 'border-md-outline-variant bg-md-surface-low'
           }`}
         >
           <div className="space-y-2 max-w-xl">
-            <div className="text-base font-semibold text-slate-100">
+            <div className="text-base font-semibold text-md-on-surface">
               Arrastra tu archivo .PSD aquí o selecciónalo desde tu equipo
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              La herramienta detecta automáticamente vistas de cuerpo completo (<span className="font-mono text-slate-200">View-Front</span>, <span className="font-mono text-slate-200">View-3Q</span>, <span className="font-mono text-slate-200">View-Side</span>, <span className="font-mono text-slate-200">View-Back-3Q</span>, <span className="font-mono text-slate-200">View-Back-0</span>), clasifica por <span className="text-slate-200 font-medium">Rol · Lado/Perspectiva · Profundidad · Vista</span>, soporta tripletes <span className="font-mono text-slate-200">[Color, Shadow, Line]</span> en cualquier carpeta y aplica espejado bidireccional (<span className="font-mono text-slate-200">Left ↔ Right</span>) <span className="text-slate-200 font-medium">solo en Frontal</span> para ojos, cejas, orejas, brazos y manos (incluso si omites el lado en el nombre).
+            <p className="text-xs text-md-on-surface-variant leading-relaxed">
+              La herramienta detecta automáticamente vistas de cuerpo completo (<span className="font-mono text-md-on-surface">View-Front</span>, <span className="font-mono text-md-on-surface">View-3Q</span>, <span className="font-mono text-md-on-surface">View-Side</span>, <span className="font-mono text-md-on-surface">View-Back-3Q</span>, <span className="font-mono text-md-on-surface">View-Back-0</span>), clasifica por <span className="text-md-on-surface font-medium">Rol · Lado/Perspectiva · Profundidad · Vista</span>, soporta tripletes <span className="font-mono text-md-on-surface">[Color, Shadow, Line]</span> en cualquier carpeta y aplica espejado bidireccional (<span className="font-mono text-md-on-surface">Left ↔ Right</span>) <span className="text-md-on-surface font-medium">solo en Frontal</span> para ojos, cejas, orejas, brazos y manos (incluso si omites el lado en el nombre).
             </p>
             <div className="flex flex-wrap items-center gap-2 pt-2">
-              <label htmlFor="empty-char-name" className="text-xs text-slate-400">
+              <label htmlFor="empty-char-name" className="text-xs text-md-on-surface-variant">
                 Nombre del personaje:
               </label>
               <input
@@ -979,7 +979,7 @@ export function PsdImporterView({
                 value={characterNameInput}
                 onChange={(e) => setCharacterNameInput(e.target.value)}
                 placeholder="Ej. Elena, Kaoru..."
-                className="w-52 px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/80 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                className="w-52 px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
               />
             </div>
           </div>
@@ -999,7 +999,7 @@ export function PsdImporterView({
               type="button"
               disabled={loading}
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center justify-center gap-2 px-5 py-3 text-sm font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-2 px-5 py-3 text-sm font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-50 text-md-on-primary transition-all cursor-pointer whitespace-nowrap"
             >
               <FileUp className="w-4 h-4" />
               {loading ? 'Leyendo archivo PSD…' : 'Cargar archivo .psd'}
@@ -1008,7 +1008,7 @@ export function PsdImporterView({
               type="button"
               disabled={loading}
               onClick={handleStartEmptyPngRig}
-              className="flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+              className="flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface transition-colors cursor-pointer whitespace-nowrap"
               title="Abre el árbol vacío y sube tus capas PNG a tamaño de lienzo una por una sin necesitar Photoshop"
             >
               <Upload className="w-4 h-4" />
@@ -1018,19 +1018,19 @@ export function PsdImporterView({
         </div>
 
         {error && (
-          <div className="flex items-center gap-2.5 p-3 rounded-md bg-red-500/10 border border-red-500/30 text-xs text-red-200">
-            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+          <div className="flex items-center gap-2.5 p-3 rounded-lg bg-red-500/12 border border-red-600/35 dark:border-red-500/30 text-xs text-red-700 dark:text-red-200">
+            <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
         {/* Over/Under vs Near/Far Conceptual Guide */}
-        <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3.5 text-xs text-slate-300 leading-relaxed space-y-1.5">
-          <div className="font-semibold text-amber-300">
+        <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 text-xs text-md-on-surface leading-relaxed space-y-1.5">
+          <div className="font-semibold text-amber-700 dark:text-amber-300">
             ¿Por qué existen Over/Under y Near/Far por separado?
           </div>
-          <p className="text-[11px] text-slate-400">
-            <span className="font-mono text-slate-200">Over/Under</span> define el apilado físico entre piezas del cuerpo (qué va delante o detrás de otra pieza en tu rig, como <span className="font-mono">Shirt-Over/Under</span> o <span className="font-mono">Arm-Over/Under</span> respecto al torso) y nunca se invierte al girar o espejar. En cambio, <span className="font-mono text-slate-200">Near/Far</span> define perspectiva respecto a la cámara en vistas 3/4 (<span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>) y sí cambia cuando el personaje voltea hacia el otro lado.
+          <p className="text-[11px] text-md-on-surface-variant">
+            <span className="font-mono text-md-on-surface">Over/Under</span> define el apilado físico entre piezas del cuerpo (qué va delante o detrás de otra pieza en tu rig, como <span className="font-mono">Shirt-Over/Under</span> o <span className="font-mono">Arm-Over/Under</span> respecto al torso) y nunca se invierte al girar o espejar. En cambio, <span className="font-mono text-md-on-surface">Near/Far</span> define perspectiva respecto a la cámara en vistas 3/4 (<span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>) y sí cambia cuando el personaje voltea hacia el otro lado.
           </p>
         </div>
 
@@ -1040,25 +1040,25 @@ export function PsdImporterView({
             {PSD_BLUEPRINT_TIERS.map((tier) => (
               <div
                 key={tier.id}
-                className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3"
+                className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3"
               >
                 <div>
-                  <h2 className="text-sm font-semibold text-slate-100">{tier.title}</h2>
-                  <p className="text-xs text-slate-400 mt-0.5">{tier.summary}</p>
+                  <h2 className="text-sm font-semibold text-md-on-surface">{tier.title}</h2>
+                  <p className="text-xs text-md-on-surface-variant mt-0.5">{tier.summary}</p>
                 </div>
-                <div className="divide-y divide-slate-800/70 border border-slate-800 rounded-md bg-[#0F172A]/70">
+                <div className="divide-y divide-md-outline-variant/70 border border-md-outline-variant rounded-lg bg-md-surface-lowest">
                   {tier.items.map((item) => (
                     <div key={item.path} className="p-2.5 space-y-1 text-xs">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[11px] font-medium text-blue-300 truncate">
+                        <span className="font-mono text-[11px] font-medium text-md-primary truncate">
                           {item.path}
                         </span>
-                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                        <span className="text-[10px] font-mono text-md-on-surface-variant shrink-0">
                           {item.tag}
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-300">{item.purpose}</p>
-                      <p className="text-[11px] text-slate-500">{item.economyTip}</p>
+                      <p className="text-[11px] text-md-on-surface">{item.purpose}</p>
+                      <p className="text-[11px] text-md-on-surface-variant">{item.economyTip}</p>
                     </div>
                   ))}
                 </div>
@@ -1066,20 +1066,20 @@ export function PsdImporterView({
             ))}
           </div>
 
-          <div className="lg:col-span-5 bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+          <div className="lg:col-span-5 bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-slate-100">
+              <span className="text-sm font-semibold text-md-on-surface">
                 Árbol Oficial de Referencia (.PSD)
               </span>
               <button
                 type="button"
                 onClick={handleCopyBlueprint}
-                className="text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
+                className="text-[11px] text-md-primary hover:underline cursor-pointer"
               >
                 {copiedTree ? 'Copiado' : 'Copiar'}
               </button>
             </div>
-            <pre className="text-[11px] font-mono text-slate-300 bg-[#0F172A] border border-slate-800 rounded-md p-3 overflow-x-auto leading-relaxed whitespace-pre">
+            <pre className="text-[11px] font-mono text-md-on-surface bg-md-surface-lowest border border-md-outline-variant rounded-lg p-3 overflow-x-auto leading-relaxed whitespace-pre">
               {buildPsdFolderChecklistText()}
             </pre>
           </div>
@@ -1093,13 +1093,13 @@ export function PsdImporterView({
   return (
     <div className="max-w-[1520px] mx-auto px-4 lg:px-6 py-5 space-y-5">
       {/* Top Header & Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
         <div>
-          <h1 className="text-lg font-semibold text-slate-100">
+          <h1 className="text-lg font-semibold text-md-on-surface">
             Montaje del Personaje · .PSD y Capas
           </h1>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Clasificación automática por Rol · Lado · Profundidad · Vista, base compartida (<span className="font-mono text-slate-300">Shared/</span>) con overrides por ángulo y simetría Frontal.
+          <p className="text-xs text-md-on-surface-variant mt-0.5">
+            Clasificación automática por Rol · Lado · Profundidad · Vista, base compartida (<span className="font-mono text-md-on-surface">Shared/</span>) con overrides por ángulo y simetría Frontal.
           </p>
         </div>
 
@@ -1107,9 +1107,9 @@ export function PsdImporterView({
           <button
             type="button"
             onClick={() => setShowBlueprint((v) => !v)}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-low text-md-on-surface hover:bg-md-surface-container transition-colors cursor-pointer whitespace-nowrap"
           >
-            <BookOpen className="w-3.5 h-3.5 text-blue-400" />
+            <BookOpen className="w-3.5 h-3.5 text-md-primary" />
             {showBlueprint ? 'Ocultar Guía .PSD' : 'Guía Oficial .PSD'}
           </button>
 
@@ -1117,7 +1117,7 @@ export function PsdImporterView({
             type="button"
             disabled={savingChar}
             onClick={handleSave}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-md bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
           >
             <Save className="w-3.5 h-3.5" />
             {savingChar ? 'Guardando…' : 'Guardar Personaje'}
@@ -1126,7 +1126,7 @@ export function PsdImporterView({
           <button
             type="button"
             onClick={onReturnToStudio}
-            className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer whitespace-nowrap"
+            className="px-4 py-2 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary transition-all cursor-pointer whitespace-nowrap"
           >
             Abrir en Estudio
           </button>
@@ -1141,19 +1141,19 @@ export function PsdImporterView({
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
-        className={`rounded-lg border border-dashed p-4 transition-colors flex flex-col xl:flex-row xl:items-center justify-between gap-4 ${
-          dragging ? 'border-blue-400 bg-blue-500/10' : 'border-slate-700 bg-[#141C2B]'
+        className={`rounded-xl border border-dashed p-4 transition-colors flex flex-col xl:flex-row xl:items-center justify-between gap-4 ${
+          dragging ? 'border-md-primary bg-md-primary/10' : 'border-md-outline-variant bg-md-surface-low'
         }`}
       >
         <div className="flex flex-wrap items-center gap-4">
-          <div className="inline-flex p-1 rounded-md bg-[#0F172A] border border-slate-800">
+          <div className="inline-flex p-1 rounded-lg bg-md-surface-lowest border border-md-outline-variant">
             <button
               type="button"
               onClick={() => setImportMode('new_character')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 importMode === 'new_character'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-md-primary text-md-on-primary'
+                  : 'text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               <UserPlus className="w-3.5 h-3.5" />
@@ -1162,10 +1162,10 @@ export function PsdImporterView({
             <button
               type="button"
               onClick={() => setImportMode('update_current')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 importMode === 'update_current'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-200'
+                  ? 'bg-md-primary text-md-on-primary'
+                  : 'text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
@@ -1174,7 +1174,7 @@ export function PsdImporterView({
           </div>
 
           <div className="flex items-center gap-2">
-            <label htmlFor="char-name-input" className="text-xs text-slate-400 whitespace-nowrap">
+            <label htmlFor="char-name-input" className="text-xs text-md-on-surface-variant whitespace-nowrap">
               Nombre:
             </label>
             <input
@@ -1183,11 +1183,11 @@ export function PsdImporterView({
               value={characterNameInput}
               onChange={(e) => setCharacterNameInput(e.target.value)}
               placeholder="Ej. Elena, Kaoru..."
-              className="w-44 px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/80 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+              className="w-44 px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
             />
           </div>
 
-          <div className="text-[11px] text-slate-400">
+          <div className="text-[11px] text-md-on-surface-variant">
             {importMode === 'new_character'
               ? 'Pizarra limpia: solo usará las capas de tu PSD.'
               : `Actualizando rig «${bundle.rigDefinition.name}».`}
@@ -1196,10 +1196,10 @@ export function PsdImporterView({
 
         <div className="flex items-center gap-3 shrink-0">
           <div className="text-right hidden sm:block">
-            <div className="text-xs text-slate-200 font-medium truncate max-w-[200px]">
+            <div className="text-xs text-md-on-surface font-medium truncate max-w-[200px]">
               {bundle.sourceName}
             </div>
-            <div className="text-[11px] font-mono tabular-nums text-slate-400">
+            <div className="text-[11px] font-mono tabular-nums text-md-on-surface-variant">
               {bundle.canvasWidth}×{bundle.canvasHeight}px · {rawPaths.length} capas
             </div>
           </div>
@@ -1218,7 +1218,7 @@ export function PsdImporterView({
             type="button"
             disabled={loading}
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-50 text-md-on-primary transition-all cursor-pointer whitespace-nowrap"
           >
             <FileUp className="w-4 h-4" />
             {loading ? 'Leyendo PSD…' : 'Cargar .psd'}
@@ -1227,20 +1227,20 @@ export function PsdImporterView({
       </div>
 
       {error && (
-        <div className="flex items-center gap-2.5 p-3 rounded-md bg-red-500/10 border border-red-500/30 text-xs text-red-200">
-          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+        <div className="flex items-center gap-2.5 p-3 rounded-lg bg-red-500/12 border border-red-600/35 dark:border-red-500/30 text-xs text-red-700 dark:text-red-200">
+          <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
       {nestedBrowWarnings.length > 0 && (
-        <div className="flex items-start gap-2.5 p-3 rounded-md bg-amber-500/10 border border-amber-500/35 text-xs text-amber-200">
-          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+        <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/35 text-xs text-amber-800 dark:text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <div className="font-medium">
               Aviso de estructura: se detectaron cejas (Brow) dentro de carpetas de Ojos ({nestedBrowWarnings.length})
             </div>
-            <div className="text-[11px] text-amber-200/80">
+            <div className="text-[11px] opacity-85">
               Según la guía estándar de rigs, coloca <span className="font-mono">Brow-Left</span> / <span className="font-mono">Brow-Right</span> como carpetas hermanas fuera de <span className="font-mono">Eyes</span>. Ejemplo detectado: <span className="font-mono">{nestedBrowWarnings[0]}</span>
             </div>
           </div>
@@ -1248,29 +1248,29 @@ export function PsdImporterView({
       )}
 
       {saveFeedback && (
-        <div className="flex items-center gap-2.5 p-3 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div className="flex items-center gap-2.5 p-3 rounded-lg bg-emerald-500/12 border border-emerald-600/35 dark:border-emerald-500/30 text-xs text-emerald-800 dark:text-emerald-200">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span>{saveFeedback}</span>
         </div>
       )}
 
       {/* Collapsible PSD Nomenclature & Blueprint Drawer */}
       {showBlueprint && (
-        <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+        <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-md-outline-variant pb-3">
             <div>
-              <h2 className="text-sm font-semibold text-slate-100">
+              <h2 className="text-sm font-semibold text-md-on-surface">
                 Guía Oficial de Estructura .PSD (Rol + Lado + Profundidad + Vista)
               </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Usa <span className="font-mono text-slate-200">Shared/</span> para piezas compartidas y <span className="font-mono text-slate-200">View-Front / View-3Q / View-Side / View-Back-3Q / View-Back-0</span> solo para lo específico de cada ángulo. Cualquier carpeta admite <span className="font-mono text-slate-200">[Color, Shadow, Line]</span>.
+              <p className="text-xs text-md-on-surface-variant mt-0.5">
+                Usa <span className="font-mono text-md-on-surface">Shared/</span> para piezas compartidas y <span className="font-mono text-md-on-surface">View-Front / View-3Q / View-Side / View-Back-3Q / View-Back-0</span> solo para lo específico de cada ángulo. Cualquier carpeta admite <span className="font-mono text-md-on-surface">[Color, Shadow, Line]</span>.
               </p>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={downloadOfficialPsdTemplate}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-blue-500/50 bg-blue-600/20 hover:bg-blue-600/30 text-blue-200 cursor-pointer whitespace-nowrap"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-md-primary/50 bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 Descargar .PSD Oficial
@@ -1278,21 +1278,21 @@ export function PsdImporterView({
               <button
                 type="button"
                 onClick={handleCopyBlueprint}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
               >
-                {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 {copiedTree ? 'Árbol Copiado' : 'Copiar Árbol'}
               </button>
             </div>
           </div>
 
-          <div className="p-2.5 rounded bg-[#0F172A]/80 border border-slate-800 text-[11px] text-slate-300 leading-relaxed">
-            <span className="font-semibold text-amber-300">Por qué Over/Under vs Near/Far:</span>{' '}
-            <span className="font-mono text-slate-200">Over/Under</span> describe apilado físico dentro del cuerpo (ej. <span className="font-mono">Shirt-Over/Under</span> sobre el cuello o <span className="font-mono">Arm-Over/Under</span> sobre el torso) y nunca cambia al girar o espejar.{' '}
-            <span className="font-mono text-slate-200">Near/Far</span> describe perspectiva respecto a la cámara en vistas 3/4 (ej. <span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>) y sí se intercambia cuando el personaje gira o se voltea horizontalmente.
+          <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant text-[11px] text-md-on-surface-variant leading-relaxed">
+            <span className="font-semibold text-amber-700 dark:text-amber-300">Por qué Over/Under vs Near/Far:</span>{' '}
+            <span className="font-mono text-md-on-surface">Over/Under</span> describe apilado físico dentro del cuerpo (ej. <span className="font-mono">Shirt-Over/Under</span> sobre el cuello o <span className="font-mono">Arm-Over/Under</span> sobre el torso) y nunca cambia al girar o espejar.{' '}
+            <span className="font-mono text-md-on-surface">Near/Far</span> describe perspectiva respecto a la cámara en vistas 3/4 (ej. <span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>) y sí se intercambia cuando el personaje gira o se voltea horizontalmente.
           </div>
           {bundle.capabilities.refAnchors && bundle.capabilities.refAnchors.length > 0 && (
-            <div className="p-2.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-200">
+            <div className="p-2.5 rounded-lg bg-emerald-500/12 border border-emerald-600/35 dark:border-emerald-500/30 text-[11px] text-emerald-800 dark:text-emerald-200">
               <span className="font-semibold">Anclas <span className="font-mono">Ref-</span> activas:</span>{' '}
               {bundle.capabilities.refAnchors
                 .map((a) => `${a.rawPath.split('/').pop()} (${a.view}: ${a.dx >= 0 ? '+' : ''}${a.dx}, ${a.dy >= 0 ? '+' : ''}${a.dy}px)`)
@@ -1302,17 +1302,17 @@ export function PsdImporterView({
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
             {PSD_BLUEPRINT_TIERS.map((tier) => (
-              <div key={tier.id} className="p-3 rounded bg-[#0F172A]/80 border border-slate-800 space-y-2">
-                <div className="font-semibold text-blue-300">{tier.title}</div>
+              <div key={tier.id} className="p-3 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-2">
+                <div className="font-semibold text-md-primary">{tier.title}</div>
                 <div className="space-y-1.5">
                   {tier.items.map((item) => {
                     const ok = isBlueprintItemDetected(item, bundle);
                     return (
                       <div key={item.path} className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="font-mono text-slate-300 truncate" title={item.path}>
+                        <span className="font-mono text-md-on-surface truncate" title={item.path}>
                           {item.tag}
                         </span>
-                        <span className={`font-mono shrink-0 ${ok ? 'text-emerald-400' : 'text-slate-500'}`}>
+                        <span className={`font-mono shrink-0 ${ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-md-on-surface-variant/60'}`}>
                           {ok ? 'OK' : '—'}
                         </span>
                       </div>
@@ -1323,7 +1323,7 @@ export function PsdImporterView({
             ))}
           </div>
 
-          <pre className="text-[11px] font-mono text-slate-300 bg-[#0F172A] border border-slate-800 rounded-md p-3 overflow-x-auto leading-relaxed whitespace-pre">
+          <pre className="text-[11px] font-mono text-md-on-surface bg-md-surface-lowest border border-md-outline-variant rounded-lg p-3 overflow-x-auto leading-relaxed whitespace-pre">
             {buildPsdFolderChecklistText()}
           </pre>
         </div>
@@ -1332,25 +1332,25 @@ export function PsdImporterView({
       {/* Main 3-Column Visual Studio Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* LEFT COLUMN: PSD Tree with Thumbnails */}
-        <div className="lg:col-span-3 bg-[#141C2B] border border-slate-800 rounded-lg flex flex-col max-h-[780px]">
-          <div className="p-3 border-b border-slate-800 space-y-2">
+        <div className="lg:col-span-3 bg-md-surface-low border border-md-outline-variant rounded-xl flex flex-col max-h-[780px]">
+          <div className="p-3 border-b border-md-outline-variant space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-200">
+              <span className="text-xs font-semibold text-md-on-surface">
                 Árbol de Capas ({rawPaths.length})
               </span>
-              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+              <span className="text-[11px] font-mono tabular-nums text-md-on-surface-variant">
                 {unassignedRawPaths.length} libres
               </span>
             </div>
 
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-md-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={treeSearch}
                 onChange={(e) => setTreeSearch(e.target.value)}
                 placeholder="Filtrar carpetas o capas..."
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
               />
             </div>
 
@@ -1360,26 +1360,26 @@ export function PsdImporterView({
                 onClick={() => setTreeOnlyUnassigned((v) => !v)}
                 className={`px-2 py-1 rounded border transition-colors cursor-pointer ${
                   treeOnlyUnassigned
-                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                    : 'border-slate-700/70 text-slate-400 hover:text-slate-200'
+                    ? 'border-amber-600/45 dark:border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
                 }`}
               >
                 {treeOnlyUnassigned ? 'Mostrando solo sin asignar' : 'Solo sin asignar'}
               </button>
               {selectedTreeNode && (
-                <span className="text-blue-300 truncate max-w-[130px]" title={selectedTreeNode.path}>
+                <span className="text-md-primary truncate max-w-[130px]" title={selectedTreeNode.path}>
                   Sel: {selectedTreeNode.name}
                 </span>
               )}
             </div>
-            <LayerLegendStrip variant="psd" className="pt-0.5 border-t border-slate-800/70" />
+            <LayerLegendStrip variant="psd" className="pt-0.5 border-t border-md-outline-variant/70" />
           </div>
 
           <div className="p-2 overflow-y-auto studio-scroll flex-1 space-y-0.5">
             {visibleTree.length > 0 ? (
               renderTreeNodes(visibleTree)
             ) : (
-              <div className="py-8 text-center text-xs text-slate-500">
+              <div className="py-8 text-center text-xs text-md-on-surface-variant">
                 No hay capas que coincidan con el filtro.
               </div>
             )}
@@ -1389,21 +1389,21 @@ export function PsdImporterView({
         {/* CENTER COLUMN: Readiness + Base Slots / Variant Folders / Custom Slots */}
         <div className="lg:col-span-5 space-y-4">
           {/* Minimum Viable Rig Readiness Strip */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span
                   className={`w-2 h-2 rounded-sm ${
-                    effectiveReadiness.mvpReady ? 'bg-emerald-400' : 'bg-amber-400'
+                    effectiveReadiness.mvpReady ? 'bg-emerald-500' : 'bg-amber-500'
                   }`}
                 />
-                <span className="text-xs font-semibold text-slate-100">
+                <span className="text-xs font-semibold text-md-on-surface">
                   Mínimo Viable para Animar
                 </span>
               </div>
               <span
                 className={`text-[11px] font-medium ${
-                  effectiveReadiness.mvpReady ? 'text-emerald-400' : 'text-amber-300'
+                  effectiveReadiness.mvpReady ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'
                 }`}
               >
                 {effectiveReadiness.mvpReady ? 'Listo para animar' : 'Faltan piezas base'}
@@ -1416,14 +1416,14 @@ export function PsdImporterView({
                   key={chk.id}
                   className={`flex items-center gap-1.5 px-2 py-1 rounded text-[11px] border ${
                     chk.ok
-                      ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
-                      : 'border-amber-500/25 bg-amber-500/10 text-amber-200'
+                      ? 'border-emerald-600/30 dark:border-emerald-500/25 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+                      : 'border-amber-600/30 dark:border-amber-500/25 bg-amber-500/12 text-amber-800 dark:text-amber-200'
                   }`}
                 >
                   {chk.ok ? (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   ) : (
-                    <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                    <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
                   )}
                   <span className="truncate">{chk.label}</span>
                 </div>
@@ -1434,18 +1434,18 @@ export function PsdImporterView({
               const essentials = effectiveReadiness.missingParts.filter((m) => m.category === 'essential');
               const recommended = effectiveReadiness.missingParts.filter((m) => m.category === 'recommended');
               return (
-                <div className="pt-2.5 border-t border-slate-800 space-y-2">
+                <div className="pt-2.5 border-t border-md-outline-variant space-y-2">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="font-medium text-slate-200">
+                    <span className="font-medium text-md-on-surface">
                       Partes clave faltantes ({effectiveReadiness.missingParts.length})
                     </span>
-                    <span className="text-slate-400">
+                    <span className="text-md-on-surface-variant">
                       Se omiten automáticamente al animar
                     </span>
                   </div>
                   {essentials.length > 0 && (
                     <div className="space-y-1">
-                      <div className="text-[10px] uppercase tracking-wider text-red-300/90 font-medium">
+                      <div className="text-[10px] uppercase tracking-wider text-red-700 dark:text-red-300/90 font-medium">
                         Esenciales ({essentials.length})
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
@@ -1453,9 +1453,9 @@ export function PsdImporterView({
                           <div
                             key={m.id}
                             title={m.detail}
-                            className="flex items-start gap-1.5 px-2 py-1 rounded text-[11px] border border-red-500/25 bg-red-500/10 text-red-200"
+                            className="flex items-start gap-1.5 px-2 py-1 rounded text-[11px] border border-red-600/30 dark:border-red-500/25 bg-red-500/12 text-red-800 dark:text-red-200"
                           >
-                            <AlertTriangle className="w-3 h-3 text-red-400 shrink-0 mt-0.5" />
+                            <AlertTriangle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
                             <span className="leading-snug">{m.label}</span>
                           </div>
                         ))}
@@ -1464,7 +1464,7 @@ export function PsdImporterView({
                   )}
                   {recommended.length > 0 && (
                     <div className="space-y-1">
-                      <div className="text-[10px] uppercase tracking-wider text-amber-300/80 font-medium">
+                      <div className="text-[10px] uppercase tracking-wider text-amber-700 dark:text-amber-300/80 font-medium">
                         Recomendadas / Presets ({recommended.length})
                       </div>
                       <div className="flex flex-wrap gap-1">
@@ -1472,7 +1472,7 @@ export function PsdImporterView({
                           <span
                             key={m.id}
                             title={m.detail}
-                            className="px-2 py-0.5 rounded text-[11px] border border-slate-700/80 bg-[#0F172A] text-slate-300"
+                            className="px-2 py-0.5 rounded text-[11px] border border-md-outline-variant bg-md-surface-lowest text-md-on-surface"
                           >
                             {m.label}
                           </span>
@@ -1492,12 +1492,12 @@ export function PsdImporterView({
                 bundle.capabilities.armPosesLeft.length > 0;
               if (!anyArmPose) return null;
               return (
-                <div className="pt-2.5 border-t border-slate-800 space-y-1.5">
+                <div className="pt-2.5 border-t border-md-outline-variant space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="font-medium text-slate-200">
+                    <span className="font-medium text-md-on-surface">
                       Intenciones estándar de brazo
                     </span>
-                    <span className="text-[10px] text-slate-400">
+                    <span className="text-[10px] text-md-on-surface-variant">
                       {anyMissing
                         ? 'Opcional · los gestos usan respaldo automático'
                         : 'Set completo detectado'}
@@ -1507,10 +1507,10 @@ export function PsdImporterView({
                     {armAudits.map((audit) => (
                       <div
                         key={audit.side}
-                        className="px-2 py-1.5 rounded border border-slate-800 bg-[#0F172A]/80 space-y-1"
+                        className="px-2 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest space-y-1"
                       >
-                        <div className="flex items-center justify-between text-[10px] text-slate-400">
-                          <span className="font-medium text-slate-300">
+                        <div className="flex items-center justify-between text-[10px] text-md-on-surface-variant">
+                          <span className="font-medium text-md-on-surface">
                             {audit.side === 'Right' ? 'Brazo Derecho' : 'Brazo Izquierdo'}
                           </span>
                           <span>
@@ -1521,7 +1521,7 @@ export function PsdImporterView({
                           {audit.present.map((intent) => (
                             <span
                               key={intent}
-                              className="px-1.5 py-0.5 rounded text-[10px] border border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                              className="px-1.5 py-0.5 rounded text-[10px] border border-emerald-600/30 dark:border-emerald-500/30 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200"
                             >
                               {ARM_INTENT_LABELS[intent]}
                             </span>
@@ -1530,7 +1530,7 @@ export function PsdImporterView({
                             <span
                               key={intent}
                               title={`Falta intención «${ARM_INTENT_LABELS[intent]}» (no bloqueante): si un gesto la pide, usará respaldo automático.`}
-                              className="px-1.5 py-0.5 rounded text-[10px] border border-amber-500/30 bg-amber-500/10 text-amber-200/90"
+                              className="px-1.5 py-0.5 rounded text-[10px] border border-amber-600/30 dark:border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-200/90"
                             >
                               Falta: {ARM_INTENT_LABELS[intent]}
                             </span>
@@ -1545,8 +1545,8 @@ export function PsdImporterView({
           </div>
 
           {/* Center Tabs Container */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-            <div className="grid grid-cols-3 border-b border-slate-800 bg-[#0F172A]/60">
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
+            <div className="grid grid-cols-3 border-b border-md-outline-variant bg-md-surface-lowest">
               {(
                 [
                   ['base', 'Partes Base'],
@@ -1560,8 +1560,8 @@ export function PsdImporterView({
                   onClick={() => setCenterTab(id)}
                   className={`px-3 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
                     centerTab === id
-                      ? 'border-blue-500 text-slate-100 bg-[#141C2B]'
-                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                      ? 'border-md-primary text-md-on-surface bg-md-surface-low'
+                      : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
                   }`}
                 >
                   {lbl}
@@ -1576,7 +1576,7 @@ export function PsdImporterView({
                   <select
                     value={filterCat}
                     onChange={(e) => setFilterCat(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                    className="px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {FILTER_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -1587,22 +1587,22 @@ export function PsdImporterView({
 
                   <div className="flex items-center gap-2">
                     <div className="relative w-44">
-                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2 top-1/2 -translate-y-1/2" />
+                      <Search className="w-3.5 h-3.5 text-md-on-surface-variant absolute left-2 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
                         value={slotSearch}
                         onChange={(e) => setSlotSearch(e.target.value)}
                         placeholder="Buscar slot..."
-                        className="w-full pl-7 pr-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                        className="w-full pl-7 pr-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => setShowAnchors((v) => !v)}
-                      className={`flex items-center gap-1 px-2.5 py-1.5 text-xs rounded border cursor-pointer ${
+                      className={`flex items-center gap-1 px-2.5 py-1.5 text-xs rounded border cursor-pointer transition-colors ${
                         showAnchors
-                          ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
-                          : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                          ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                          : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
                       }`}
                     >
                       <Sliders className="w-3.5 h-3.5" />
@@ -1613,15 +1613,15 @@ export function PsdImporterView({
 
                 {/* Collapsible View Anchors & Pivots */}
                 {showAnchors && (
-                  <div className="p-3 rounded-md bg-[#0F172A] border border-slate-800 space-y-3">
+                  <div className="p-3 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-slate-200">
+                      <span className="text-xs font-semibold text-md-on-surface">
                         Anclajes por Vista &amp; Pivotes del Personaje
                       </span>
                       <button
                         type="button"
                         onClick={handleAutoComputePivots}
-                        className="flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/30 cursor-pointer"
+                        className="flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container hover:brightness-95 dark:hover:brightness-110 cursor-pointer"
                       >
                         <Sparkles className="w-3 h-3" />
                         Auto-calcular desde capas
@@ -1637,7 +1637,7 @@ export function PsdImporterView({
                         ] as const
                       ).map(([field, lbl]) => (
                         <label key={field} className="space-y-1">
-                          <span className="text-slate-400 block">{lbl}</span>
+                          <span className="text-md-on-surface-variant block">{lbl}</span>
                           <input
                             type="number"
                             value={bundle.rigDefinition.viewAnchors[field]}
@@ -1651,7 +1651,7 @@ export function PsdImporterView({
                                 },
                               });
                             }}
-                            className="w-full px-2 py-1 font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                            className="w-full px-2 py-1 font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                           />
                         </label>
                       ))}
@@ -1665,7 +1665,7 @@ export function PsdImporterView({
                         ] as const
                       ).map(([field, lbl]) => (
                         <div key={field} className="space-y-1">
-                          <span className="text-slate-400 block">{lbl} (X, Y)</span>
+                          <span className="text-md-on-surface-variant block">{lbl} (X, Y)</span>
                           <div className="flex gap-1">
                             <input
                               type="number"
@@ -1679,7 +1679,7 @@ export function PsdImporterView({
                                   },
                                 })
                               }
-                              className="w-1/2 px-1.5 py-1 font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                              className="w-1/2 px-1.5 py-1 font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                             />
                             <input
                               type="number"
@@ -1693,7 +1693,7 @@ export function PsdImporterView({
                                   },
                                 })
                               }
-                              className="w-1/2 px-1.5 py-1 font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                              className="w-1/2 px-1.5 py-1 font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                             />
                           </div>
                         </div>
@@ -1712,7 +1712,7 @@ export function PsdImporterView({
                     e.target.value = '';
                   }}
                 />
-                <div className="max-h-[540px] overflow-y-auto studio-scroll divide-y divide-slate-800/70 border border-slate-800 rounded-md">
+                <div className="max-h-[540px] overflow-y-auto studio-scroll divide-y divide-md-outline-variant/70 border border-md-outline-variant rounded-lg">
                   {filteredSlots.map((slot) => {
                     const mapped =
                       bundle.slotMap[slot.internalPath] ||
@@ -1731,10 +1731,10 @@ export function PsdImporterView({
                         : undefined);
                     const isMirrored = resolvedNode?.provenance === 'mirrored';
                     return (
-                      <div key={slot.internalPath} className="p-2.5 space-y-1.5 hover:bg-slate-800/30">
+                      <div key={slot.internalPath} className="p-2.5 space-y-1.5 hover:bg-md-surface-container/50">
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-8 h-8 rounded bg-[#0F172A] border border-slate-700/70 flex items-center justify-center overflow-hidden shrink-0">
+                            <div className="w-8 h-8 rounded bg-md-surface-lowest border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
                               {thumb ? (
                                 <img
                                   src={thumb}
@@ -1742,21 +1742,21 @@ export function PsdImporterView({
                                   className="max-w-full max-h-full object-contain"
                                 />
                               ) : (
-                                <FileImage className="w-3.5 h-3.5 text-slate-600" />
+                                <FileImage className="w-3.5 h-3.5 text-md-on-surface-variant" />
                               )}
                             </div>
                             <div className="min-w-0">
-                              <div className="text-xs font-medium text-slate-200 truncate">
+                              <div className="text-xs font-medium text-md-on-surface truncate">
                                 {slot.label}
                               </div>
-                              <div className="text-[10px] font-mono text-slate-500 truncate">
+                              <div className="text-[10px] font-mono text-md-on-surface-variant truncate">
                                 {slot.defaultRawPath}
                                 {isMirrored ? ' · Espejada simétricamente' : ''}
                               </div>
                             </div>
                           </div>
 
-                          <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                          <span className="text-[11px] font-mono tabular-nums text-md-on-surface-variant shrink-0">
                             {layerMeta
                               ? `${layerMeta.w}×${layerMeta.h}`
                               : isMirrored
@@ -1782,12 +1782,12 @@ export function PsdImporterView({
                                 defaultRawPath: slot.defaultRawPath,
                               })
                             }
-                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-mono bg-[#0F172A] hover:bg-slate-800 border border-slate-700/70 rounded text-slate-200 cursor-pointer text-left"
+                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-mono bg-md-surface-lowest hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer text-left"
                           >
                             <span className="truncate">
                               {mapped || '-- Elegir capa del PSD o PNG --'}
                             </span>
-                            <span className="text-[10px] text-blue-300 font-sans shrink-0">
+                            <span className="text-[10px] text-md-primary font-sans shrink-0">
                               Elegir
                             </span>
                           </button>
@@ -1796,7 +1796,7 @@ export function PsdImporterView({
                             type="button"
                             onClick={() => handleTriggerSlotPngUpload(slot.internalPath, slot.defaultRawPath)}
                             title="Subir una imagen PNG/WebP a tamaño de lienzo directamente a este slot"
-                            className="flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-[#0F172A] border border-slate-700/80 text-slate-200 hover:bg-slate-800 cursor-pointer shrink-0 whitespace-nowrap"
+                            className="flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-md-surface-lowest border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer shrink-0 whitespace-nowrap"
                           >
                             <Upload className="w-3 h-3" />
                             PNG
@@ -1807,7 +1807,7 @@ export function PsdImporterView({
                               type="button"
                               onClick={() => handleRemapChange(slot.internalPath, selectedTreeNode.path)}
                               title={`Asignar "${selectedTreeNode.name}" del árbol`}
-                              className="px-2 py-1 text-[11px] rounded bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/30 cursor-pointer shrink-0"
+                              className="px-2 py-1 text-[11px] rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container hover:brightness-95 dark:hover:brightness-110 cursor-pointer shrink-0"
                             >
                               Usar sel.
                             </button>
@@ -1824,13 +1824,13 @@ export function PsdImporterView({
             {centerTab === 'variants' && (
               <div className="p-3 space-y-3">
                 <div className="flex items-center justify-between gap-2 pb-1">
-                  <p className="text-[11px] text-slate-400">
+                  <p className="text-[11px] text-md-on-surface-variant">
                     Asigna la carpeta padre de cada categoría. Sus subcapas se detectan automáticamente con vista previa de miniaturas.
                   </p>
                   <button
                     type="button"
                     onClick={handleAutoDetectVariants}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-200 cursor-pointer shrink-0"
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 border border-md-primary/40 text-md-on-secondary-container cursor-pointer shrink-0"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
                     Auto-detectar
@@ -1863,16 +1863,16 @@ export function PsdImporterView({
                     return (
                       <div
                         key={card.field}
-                        className="p-3 rounded-md bg-[#0F172A] border border-slate-800 space-y-2"
+                        className="p-3 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-2"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div>
-                            <div className="text-xs font-semibold text-slate-100">{card.title}</div>
-                            <div className="text-[11px] text-slate-400">{card.subtitle}</div>
+                            <div className="text-xs font-semibold text-md-on-surface">{card.title}</div>
+                            <div className="text-[11px] text-md-on-surface-variant">{card.subtitle}</div>
                           </div>
                           <span
                             className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                              count > 0 ? 'text-emerald-400' : 'text-slate-500'
+                              count > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-md-on-surface-variant'
                             }`}
                           >
                             {count} var.
@@ -1893,12 +1893,12 @@ export function PsdImporterView({
                                 variantField: card.field,
                               })
                             }
-                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-mono bg-[#141C2B] hover:bg-slate-800 border border-slate-700/80 rounded text-slate-200 cursor-pointer text-left"
+                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-mono bg-md-surface-low hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer text-left"
                           >
                             <span className="truncate">
                               {folderPath || '-- Elegir carpeta del PSD --'}
                             </span>
-                            <span className="text-[10px] text-blue-300 font-sans shrink-0">
+                            <span className="text-[10px] text-md-primary font-sans shrink-0">
                               Elegir
                             </span>
                           </button>
@@ -1907,7 +1907,7 @@ export function PsdImporterView({
                             <button
                               type="button"
                               onClick={() => handleVariantFolderChange(card.field, selectedTreeNode.path)}
-                              className="px-2.5 py-1.5 text-[11px] rounded bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/30 cursor-pointer shrink-0 whitespace-nowrap"
+                              className="px-2.5 py-1.5 text-[11px] rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container hover:brightness-95 dark:hover:brightness-110 cursor-pointer shrink-0 whitespace-nowrap"
                             >
                               Usar carpeta sel.
                             </button>
@@ -1921,7 +1921,7 @@ export function PsdImporterView({
                               mouthItems.slice(0, 32).map((item) => (
                                 <div
                                   key={item.rawPath}
-                                  className="w-16 shrink-0 rounded bg-[#141C2B] border border-slate-800 p-1 flex flex-col items-center gap-1"
+                                  className="w-16 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-1 flex flex-col items-center gap-1"
                                   title={item.label}
                                 >
                                   <div className="w-12 h-10 flex items-center justify-center overflow-hidden">
@@ -1933,7 +1933,7 @@ export function PsdImporterView({
                                       />
                                     ) : null}
                                   </div>
-                                  <span className="text-[10px] text-slate-300 truncate w-full text-center font-mono">
+                                  <span className="text-[10px] text-md-on-surface truncate w-full text-center font-mono">
                                     {item.label}
                                   </span>
                                 </div>
@@ -1943,7 +1943,7 @@ export function PsdImporterView({
                               eyeItems.map((item) => (
                                 <div
                                   key={item.stateName}
-                                  className="w-20 shrink-0 rounded bg-[#141C2B] border border-slate-800 p-1.5 flex flex-col items-center gap-1"
+                                  className="w-20 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-1.5 flex flex-col items-center gap-1"
                                   title={item.stateName}
                                 >
                                   <div className="w-14 h-10 flex items-center justify-center overflow-hidden">
@@ -1955,10 +1955,10 @@ export function PsdImporterView({
                                       />
                                     ) : null}
                                   </div>
-                                  <span className="text-[10px] text-slate-200 truncate w-full text-center font-medium">
+                                  <span className="text-[10px] text-md-on-surface truncate w-full text-center font-medium">
                                     {item.stateName}
                                   </span>
-                                  <span className="text-[9px] text-slate-400 font-mono">
+                                  <span className="text-[9px] text-md-on-surface-variant font-mono">
                                     {item.isClosed
                                       ? 'Cerrado'
                                       : item.flatPath
@@ -1972,7 +1972,7 @@ export function PsdImporterView({
                               simpleItems.slice(0, 24).map((item) => (
                                 <div
                                   key={item.rawPath}
-                                  className="w-16 shrink-0 rounded bg-[#141C2B] border border-slate-800 p-1 flex flex-col items-center gap-1"
+                                  className="w-16 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-1 flex flex-col items-center gap-1"
                                   title={item.label}
                                 >
                                   <div className="w-12 h-10 flex items-center justify-center overflow-hidden">
@@ -1984,7 +1984,7 @@ export function PsdImporterView({
                                       />
                                     ) : null}
                                   </div>
-                                  <span className="text-[10px] text-slate-300 truncate w-full text-center">
+                                  <span className="text-[10px] text-md-on-surface truncate w-full text-center">
                                     {item.label}
                                   </span>
                                 </div>
@@ -2001,9 +2001,9 @@ export function PsdImporterView({
             {/* TAB 3: CUSTOM RIG SLOTS BUILDER */}
             {centerTab === 'custom' && (
               <div className="p-3 space-y-4">
-                <div className="p-3 rounded-md bg-[#0F172A] border border-slate-800 space-y-3">
+                <div className="p-3 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-slate-100">
+                    <span className="text-xs font-semibold text-md-on-surface">
                       Crear Nuevo Custom Rig Slot
                     </span>
                     {selectedTreeNode && (
@@ -2014,7 +2014,7 @@ export function PsdImporterView({
                           setCustomSourcePath(selectedTreeNode.path);
                           setCustomLabel(selectedTreeNode.name);
                         }}
-                        className="px-2 py-1 text-[11px] rounded bg-blue-600/20 border border-blue-500/40 text-blue-200 hover:bg-blue-600/30 cursor-pointer"
+                        className="px-2 py-1 text-[11px] rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container hover:brightness-95 dark:hover:brightness-110 cursor-pointer"
                       >
                         Rellenar con «{selectedTreeNode.name}»
                       </button>
@@ -2023,18 +2023,18 @@ export function PsdImporterView({
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                     <label className="space-y-1">
-                      <span className="text-[11px] text-slate-400 block">Nombre del Slot</span>
+                      <span className="text-[11px] text-md-on-surface-variant block">Nombre del Slot</span>
                       <input
                         type="text"
                         value={customLabel}
                         onChange={(e) => setCustomLabel(e.target.value)}
                         placeholder="Ej. Lentes, Bufanda, Cola, Alas..."
-                        className="w-full px-2.5 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                        className="w-full px-2.5 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                       />
                     </label>
 
                     <div className="space-y-1">
-                      <span className="text-[11px] text-slate-400 block">Origen PSD</span>
+                      <span className="text-[11px] text-md-on-surface-variant block">Origen PSD</span>
                       <div className="flex gap-1.5">
                         <select
                           value={customSourceKind}
@@ -2042,7 +2042,7 @@ export function PsdImporterView({
                             setCustomSourceKind(e.target.value as 'layer' | 'folder');
                             setCustomSourcePath('');
                           }}
-                          className="px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                          className="px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                         >
                           <option value="layer">Capa</option>
                           <option value="folder">Carpeta</option>
@@ -2063,12 +2063,12 @@ export function PsdImporterView({
                               mode: customSourceKind,
                             })
                           }
-                          className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-mono bg-[#141C2B] hover:bg-slate-800 border border-slate-700 rounded text-slate-200 cursor-pointer text-left"
+                          className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-mono bg-md-surface-low hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer text-left"
                         >
                           <span className="truncate">
                             {customSourcePath || '-- Seleccionar --'}
                           </span>
-                          <span className="text-[10px] text-blue-300 font-sans shrink-0">
+                          <span className="text-[10px] text-md-primary font-sans shrink-0">
                             Elegir
                           </span>
                         </button>
@@ -2076,7 +2076,7 @@ export function PsdImporterView({
                     </div>
 
                     <label className="space-y-1">
-                      <span className="text-[11px] text-slate-400 block">Adjunto al Grupo Padre</span>
+                      <span className="text-[11px] text-md-on-surface-variant block">Adjunto al Grupo Padre</span>
                       <select
                         value={customParent}
                         onChange={(e) => {
@@ -2085,7 +2085,7 @@ export function PsdImporterView({
                           const match = PARENT_OPTIONS.find((o) => o.id === p);
                           if (match) setCustomAxis(match.defaultAxis);
                         }}
-                        className="w-full px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                        className="w-full px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                       >
                         {PARENT_OPTIONS.map((o) => (
                           <option key={o.id} value={o.id}>
@@ -2096,11 +2096,11 @@ export function PsdImporterView({
                     </label>
 
                     <label className="space-y-1">
-                      <span className="text-[11px] text-slate-400 block">Profundidad Z</span>
+                      <span className="text-[11px] text-md-on-surface-variant block">Profundidad Z</span>
                       <select
                         value={customDepth}
                         onChange={(e) => setCustomDepth(e.target.value as CustomSlotDepth)}
-                        className="w-full px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                        className="w-full px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                       >
                         {DEPTH_OPTIONS.map((d) => (
                           <option key={d.id} value={d.id}>
@@ -2111,11 +2111,11 @@ export function PsdImporterView({
                     </label>
 
                     <label className="space-y-1">
-                      <span className="text-[11px] text-slate-400 block">Eje de Pose (−1 / 0 / +1)</span>
+                      <span className="text-[11px] text-md-on-surface-variant block">Eje de Pose (−1 / 0 / +1)</span>
                       <select
                         value={customAxis}
                         onChange={(e) => setCustomAxis(e.target.value as 'head' | 'body')}
-                        className="w-full px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                        className="w-full px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                       >
                         <option value="head">Sigue Cabeza (Yaw / Pitch)</option>
                         <option value="body">Sigue Cuerpo (Body Turn)</option>
@@ -2123,11 +2123,11 @@ export function PsdImporterView({
                     </label>
 
                     <label className="space-y-1">
-                      <span className="text-[11px] text-slate-400 block">Pivote Inicial</span>
+                      <span className="text-[11px] text-md-on-surface-variant block">Pivote Inicial</span>
                       <select
                         value={customPivot9}
                         onChange={(e) => setCustomPivot9(e.target.value as Pivot9)}
-                        className="w-full px-2 py-1.5 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                        className="w-full px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                       >
                         <option value="middle-center">Centro</option>
                         <option value="top-center">Superior Centro</option>
@@ -2141,14 +2141,14 @@ export function PsdImporterView({
                   {/* Applicable views */}
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-[11px] text-slate-400">Vistas activas:</span>
+                      <span className="text-[11px] text-md-on-surface-variant">Vistas activas:</span>
                       <button
                         type="button"
                         onClick={() => setCustomViewsMode('all')}
                         className={`px-2 py-0.5 text-[11px] rounded border cursor-pointer ${
                           customViewsMode === 'all'
-                            ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
-                            : 'border-slate-700 text-slate-400'
+                            ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant text-md-on-surface-variant'
                         }`}
                       >
                         Todas
@@ -2158,8 +2158,8 @@ export function PsdImporterView({
                         onClick={() => setCustomViewsMode('subset')}
                         className={`px-2 py-0.5 text-[11px] rounded border cursor-pointer ${
                           customViewsMode === 'subset'
-                            ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
-                            : 'border-slate-700 text-slate-400'
+                            ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant text-md-on-surface-variant'
                         }`}
                       >
                         Elegir vistas
@@ -2170,11 +2170,12 @@ export function PsdImporterView({
                           return (
                             <label
                               key={v.id}
-                              className="inline-flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer"
+                              className="inline-flex items-center gap-1 text-[11px] text-md-on-surface cursor-pointer"
                             >
                               <input
                                 type="checkbox"
                                 checked={active}
+                                className="accent-md-primary"
                                 onChange={() =>
                                   setCustomSelectedViews((prev) =>
                                     prev.includes(v.id)
@@ -2193,7 +2194,7 @@ export function PsdImporterView({
                       type="button"
                       disabled={!customSourcePath}
                       onClick={handleAddCustomSlot}
-                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white cursor-pointer"
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-40 text-md-on-primary cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       Añadir Rig Slot
@@ -2203,11 +2204,11 @@ export function PsdImporterView({
 
                 {/* Active Custom Rig Slots */}
                 <div className="space-y-2">
-                  <div className="text-xs font-semibold text-slate-200">
+                  <div className="text-xs font-semibold text-md-on-surface">
                     Custom Rig Slots Activos ({bundle.rigDefinition.customSlots.length})
                   </div>
                   {bundle.rigDefinition.customSlots.length === 0 ? (
-                    <div className="p-4 rounded border border-slate-800 bg-[#0F172A]/60 text-xs text-slate-500 text-center">
+                    <div className="p-4 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-xs text-md-on-surface-variant text-center">
                       No hay slots personalizados aún. Crea uno arriba o convierte una capa sin asignar abajo para calibrarlo en Estudio.
                     </div>
                   ) : (
@@ -2217,10 +2218,10 @@ export function PsdImporterView({
                         return (
                           <div
                             key={cs.id}
-                            className="p-2.5 rounded bg-[#0F172A] border border-slate-800 flex items-center justify-between gap-3"
+                            className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant flex items-center justify-between gap-3"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-9 h-9 rounded bg-[#141C2B] border border-slate-700 flex items-center justify-center overflow-hidden shrink-0">
+                              <div className="w-9 h-9 rounded bg-md-surface-low border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
                                 {thumb ? (
                                   <img
                                     src={thumb}
@@ -2228,15 +2229,15 @@ export function PsdImporterView({
                                     className="max-w-full max-h-full object-contain"
                                   />
                                 ) : (
-                                  <Layers className="w-4 h-4 text-slate-500" />
+                                  <Layers className="w-4 h-4 text-md-on-surface-variant" />
                                 )}
                               </div>
                               <div className="min-w-0">
-                                <div className="text-xs font-medium text-slate-100 truncate">
+                                <div className="text-xs font-medium text-md-on-surface truncate">
                                   {cs.label}
                                 </div>
-                                <div className="text-[11px] text-slate-400 truncate">
-                                  Padre: <span className="font-mono text-slate-300">{cs.parentSlotId}</span> ·{' '}
+                                <div className="text-[11px] text-md-on-surface-variant truncate">
+                                  Padre: <span className="font-mono text-md-on-surface">{cs.parentSlotId}</span> ·{' '}
                                   {cs.zPosition} ·{' '}
                                   {cs.views === 'all' ? 'Todas las vistas' : cs.views.join(', ')}
                                 </div>
@@ -2245,7 +2246,7 @@ export function PsdImporterView({
                             <button
                               type="button"
                               onClick={() => handleDeleteCustomSlot(cs.id)}
-                              className="p-1.5 rounded border border-slate-700/70 text-slate-400 hover:text-red-300 hover:border-red-500/40 cursor-pointer shrink-0"
+                              className="p-1.5 rounded border border-md-outline-variant text-md-on-surface-variant hover:text-red-600 dark:hover:text-red-300 hover:border-red-500/40 cursor-pointer shrink-0"
                               title="Eliminar Custom Slot"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -2259,11 +2260,11 @@ export function PsdImporterView({
 
                 {/* Unassigned Layers Quick Converter */}
                 {unassignedRawPaths.length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-slate-800">
-                    <div className="text-xs font-semibold text-amber-300">
+                  <div className="space-y-2 pt-2 border-t border-md-outline-variant">
+                    <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
                       Capas del PSD aún sin asignar ({unassignedRawPaths.length})
                     </div>
-                    <div className="max-h-52 overflow-y-auto studio-scroll divide-y divide-slate-800/70 border border-slate-800 rounded-md bg-[#0F172A]/70">
+                    <div className="max-h-52 overflow-y-auto studio-scroll divide-y divide-md-outline-variant/70 border border-md-outline-variant rounded-lg bg-md-surface-lowest">
                       {unassignedRawPaths.slice(0, 60).map((rp) => {
                         const thumb = thumbnails[rp];
                         return (
@@ -2272,19 +2273,19 @@ export function PsdImporterView({
                             className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs"
                           >
                             <div className="flex items-center gap-2 min-w-0">
-                              <div className="w-6 h-6 rounded bg-[#141C2B] border border-slate-800 flex items-center justify-center overflow-hidden shrink-0">
+                              <div className="w-6 h-6 rounded bg-md-surface-low border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
                                 {thumb ? (
                                   <img src={thumb} alt={rp} className="max-w-full max-h-full object-contain" />
                                 ) : null}
                               </div>
-                              <span className="font-mono text-[11px] text-slate-300 truncate">
+                              <span className="font-mono text-[11px] text-md-on-surface truncate">
                                 {rp}
                               </span>
                             </div>
                             <button
                               type="button"
                               onClick={() => handleQuickCreateCustomFromLayer(rp)}
-                              className="px-2 py-1 text-[11px] rounded bg-slate-800 hover:bg-blue-600 text-slate-200 hover:text-white cursor-pointer shrink-0 whitespace-nowrap"
+                              className="px-2 py-1 text-[11px] rounded bg-md-surface-container hover:bg-md-primary text-md-on-surface hover:text-md-on-primary cursor-pointer shrink-0 whitespace-nowrap transition-colors"
                             >
                               + Custom Slot
                             </button>
@@ -2301,10 +2302,10 @@ export function PsdImporterView({
 
         {/* RIGHT COLUMN: Assembled Live Preview & View Readiness Matrix */}
         <div className="lg:col-span-4 space-y-4">
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-            <div className="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                <Eye className="w-3.5 h-3.5 text-blue-400" />
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
+            <div className="px-3.5 py-2.5 border-b border-md-outline-variant flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-md-on-surface">
+                <Eye className="w-3.5 h-3.5 text-md-primary" />
                 Vista Previa Ensamblada
               </div>
               <div className="flex items-center gap-1">
@@ -2315,8 +2316,8 @@ export function PsdImporterView({
                     onClick={() => setPreviewCam(cam)}
                     className={`px-2 py-0.5 text-[11px] rounded cursor-pointer ${
                       previewCam === cam
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-400 hover:bg-slate-800'
+                        ? 'bg-md-primary text-md-on-primary font-medium'
+                        : 'text-md-on-surface-variant hover:bg-md-surface-container'
                     }`}
                   >
                     {cam === 'full' ? 'Completo' : cam === 'bust' ? 'Busto' : 'Cabeza'}
@@ -2326,7 +2327,7 @@ export function PsdImporterView({
             </div>
 
             {/* View Selector Tabs */}
-            <div className="px-3 py-2 border-b border-slate-800/70 flex flex-wrap gap-1 bg-[#0F172A]/60">
+            <div className="px-3 py-2 border-b border-md-outline-variant/70 flex flex-wrap gap-1 bg-md-surface-lowest">
               {VIEW_OPTIONS.map((v) => {
                 const info = effectiveReadiness.views.find((r) => r.ang === v.id);
                 const disabled = info?.status === 'inactive';
@@ -2338,8 +2339,8 @@ export function PsdImporterView({
                     onClick={() => setPreviewAng(v.id)}
                     className={`px-2.5 py-1 text-[11px] rounded transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
                       previewAng === v.id
-                        ? 'bg-blue-600 text-white font-medium'
-                        : 'text-slate-300 hover:bg-slate-800'
+                        ? 'bg-md-primary text-md-on-primary font-medium'
+                        : 'text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
                     }`}
                   >
                     {v.label}
@@ -2349,22 +2350,22 @@ export function PsdImporterView({
             </div>
 
             {/* Live Rig Canvas */}
-            <div className="relative h-[360px] bg-[#0B1120] flex items-center justify-center">
+            <div className="relative h-[360px] bg-md-surface-lowest stage-checker flex items-center justify-center">
               <canvas ref={previewCanvasRef} className="w-full h-full block" />
-              <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-[#0F172A]/85 border border-slate-800 text-[10px] font-mono text-slate-300">
+              <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-md-surface-low/90 border border-md-outline-variant text-[10px] font-mono text-md-on-surface">
                 {HEAD_ANGLE_LABELS[previewAng]}
               </div>
             </div>
 
             {/* Quick Test Toggles */}
-            <div className="px-3 py-2.5 border-t border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+            <div className="px-3 py-2.5 border-t border-md-outline-variant flex flex-wrap items-center gap-2 text-xs">
               <button
                 type="button"
                 onClick={() => setPreviewBlink((v) => !v)}
                 className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
                   previewBlink
-                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
-                    : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                    : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
                 }`}
               >
                 Parpadeo
@@ -2374,8 +2375,8 @@ export function PsdImporterView({
                 onClick={() => setPreviewOpenMouth((v) => !v)}
                 className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
                   previewOpenMouth
-                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
-                    : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                    : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
                 }`}
               >
                 Boca Abierta
@@ -2385,8 +2386,8 @@ export function PsdImporterView({
                 onClick={() => setPreviewFlipX((v) => !v)}
                 className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
                   previewFlipX
-                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-200'
-                    : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                    ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                    : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
                 }`}
               >
                 Espejo X
@@ -2395,17 +2396,17 @@ export function PsdImporterView({
           </div>
 
           {/* Per-View Readiness Matrix */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
-            <div className="text-xs font-semibold text-slate-200">
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 space-y-2.5">
+            <div className="text-xs font-semibold text-md-on-surface">
               Estado por Vista del Personaje
             </div>
-            <div className="divide-y divide-slate-800/70">
+            <div className="divide-y divide-md-outline-variant/70">
               {effectiveReadiness.views.map((v) => (
                 <div key={v.ang} className="py-2 flex items-start justify-between gap-2 text-xs">
                   <div className="min-w-0">
-                    <div className="font-medium text-slate-200">{v.label}</div>
+                    <div className="font-medium text-md-on-surface">{v.label}</div>
                     {v.status === 'partial' && v.missingItems.length > 0 && (
-                      <div className="text-[11px] text-slate-400 truncate">
+                      <div className="text-[11px] text-md-on-surface-variant truncate">
                         Falta: {v.missingItems.join(', ')}
                       </div>
                     )}
@@ -2413,10 +2414,10 @@ export function PsdImporterView({
                   <span
                     className={`text-[11px] font-mono shrink-0 ${
                       v.status === 'ready'
-                        ? 'text-emerald-400'
+                        ? 'text-emerald-700 dark:text-emerald-400'
                         : v.status === 'partial'
-                          ? 'text-amber-300'
-                          : 'text-slate-500'
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-md-on-surface-variant/60'
                     }`}
                   >
                     {v.status === 'ready'
@@ -2430,13 +2431,13 @@ export function PsdImporterView({
             </div>
           </div>
           {/* Compact Inheritance Matrix + C/S/L Triplets Summary */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3.5 space-y-2.5">
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-slate-200">
+              <div className="text-xs font-semibold text-md-on-surface">
                 Herencia por Vista
               </div>
               {(bundle.capabilities.tripletNodesCount ?? 0) > 0 && (
-                <span className="px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/10 text-[10px] font-mono tabular-nums text-cyan-300">
+                <span className="px-1.5 py-0.5 rounded border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/12 text-[10px] font-mono tabular-nums text-cyan-800 dark:text-cyan-300">
                   C/S/L: {bundle.capabilities.tripletNodesCount}
                 </span>
               )}
@@ -2444,7 +2445,7 @@ export function PsdImporterView({
             <div className="overflow-x-auto">
               <table className="w-full text-[10px] font-mono border-collapse">
                 <thead>
-                  <tr className="text-slate-500 border-b border-slate-800">
+                  <tr className="text-md-on-surface-variant border-b border-md-outline-variant">
                     <th className="text-left py-1 pr-1.5 font-normal">Vista</th>
                     <th className="text-center py-1 px-1 font-normal">Torso</th>
                     <th className="text-center py-1 px-1 font-normal">Cuello</th>
@@ -2454,7 +2455,7 @@ export function PsdImporterView({
                     <th className="text-center py-1 pl-1 font-normal">Bocas</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60">
+                <tbody className="divide-y divide-md-outline-variant/60">
                   {(
                     [
                       ['fr', 'Frontal', 'Frt', 'Legs-F'],
@@ -2476,24 +2477,24 @@ export function PsdImporterView({
                       if (own?.provenance === 'own' || (own && !own.provenance)) {
                         return {
                           txt: isTriplet(ownKey) ? 'C·S·L' : 'Propia',
-                          cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
+                          cls: 'border-emerald-600/35 dark:border-emerald-500/40 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300',
                         };
                       }
                       if (own?.provenance === 'mirrored' || mirrored) {
                         return {
                           txt: 'Espejo',
-                          cls: 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300',
+                          cls: 'border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/12 text-cyan-800 dark:text-cyan-300',
                         };
                       }
                       if (sh || own?.provenance === 'shared') {
                         return {
                           txt: isTriplet(sharedKey || ownKey) ? 'S·C/S/L' : 'Shared',
-                          cls: 'border-slate-700 bg-slate-800/60 text-slate-300',
+                          cls: 'border-md-outline-variant bg-md-surface-container text-md-on-surface',
                         };
                       }
                       return {
                         txt: '—',
-                        cls: 'border-transparent text-slate-600',
+                        cls: 'border-transparent text-md-on-surface-variant/50',
                       };
                     };
 
@@ -2518,19 +2519,19 @@ export function PsdImporterView({
                         ]?.provenance === 'mirrored'
                       );
                     const eyesSt = isBack
-                      ? { txt: 'N/A', cls: 'border-transparent text-slate-600' }
+                      ? { txt: 'N/A', cls: 'border-transparent text-md-on-surface-variant/50' }
                       : cellStatus(eyeSampleKey, undefined, eyeRightMirrored);
                     const mouthSampleKey =
                       ang === 'profile'
                         ? 'Prof/Face/Mouth'
                         : `${pfx}/Face/Resting-Mouth/${bundle.capabilities.restingMouths[0] || 'Neutral'}`;
                     const mouthsSt = isBack
-                      ? { txt: 'N/A', cls: 'border-transparent text-slate-600' }
+                      ? { txt: 'N/A', cls: 'border-transparent text-md-on-surface-variant/50' }
                       : cellStatus(mouthSampleKey);
 
                     return (
                       <tr key={ang}>
-                        <td className="py-1.5 pr-1.5 text-slate-300 whitespace-nowrap">
+                        <td className="py-1.5 pr-1.5 text-md-on-surface whitespace-nowrap">
                           {shortLbl}
                         </td>
                         {[torsoSt, neckSt, legsSt, headSt, eyesSt, mouthsSt].map((st, idx) => (

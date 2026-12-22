@@ -55,12 +55,12 @@ function GroupSlider({
   return (
     <div className="space-y-1.5">
       <div className="flex items-start lg:items-center justify-between gap-2 text-xs">
-        <span className="text-slate-300 leading-snug lg:truncate">{label}</span>
+        <span className="text-md-on-surface-variant leading-snug lg:truncate">{label}</span>
         <div className="flex items-center gap-1 shrink-0">
-          <span className="px-1.5 py-0.5 text-right font-mono tabular-nums text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 min-w-[54px]">
+          <span className="px-1.5 py-0.5 text-right font-mono tabular-nums text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface min-w-[54px]">
             {displayValue !== undefined ? displayValue : value.toFixed(step >= 1 ? 0 : 1)}
           </span>
-          <span className="text-[11px] text-slate-500 font-mono w-5">{unit}</span>
+          <span className="text-[11px] text-md-on-surface-variant font-mono w-5">{unit}</span>
         </div>
       </div>
       <input
@@ -146,14 +146,14 @@ export function UnifiedGroupsInspector({
   if (extreme === 'zero') {
     return (
       <div className="space-y-3">
-        <div className="p-3 rounded-lg bg-[#0F172A] border border-emerald-500/25 space-y-2.5">
-          <p className="text-xs text-slate-200 font-medium">
+        <div className="p-3 rounded-xl bg-md-surface-lowest border border-emerald-600/35 dark:border-emerald-500/25 space-y-2.5">
+          <p className="text-xs text-md-on-surface font-medium">
             Pose neutra de referencia (0) en {HEAD_ANGLE_LABELS[ang]}
           </p>
-          <p className="text-[11px] text-slate-400 leading-relaxed">
+          <p className="text-[11px] text-md-on-surface-variant leading-relaxed">
             La edición unificada por grupos calibra los extremos{' '}
-            <span className="font-mono text-slate-200">−1</span> y{' '}
-            <span className="font-mono text-slate-200">+1</span> en{' '}
+            <span className="font-mono text-md-on-surface">−1</span> y{' '}
+            <span className="font-mono text-md-on-surface">+1</span> en{' '}
             {studioAxis === 'yaw' ? 'Yaw (horizontal)' : 'Pitch (vertical)'}.
             Si necesitas mover una pieza en reposo, selecciónala abajo o en Capas.
           </p>
@@ -161,14 +161,14 @@ export function UnifiedGroupsInspector({
             <button
               type="button"
               onClick={() => onExtremeChange('minus1')}
-              className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium rounded border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-100 cursor-pointer font-mono tabular-nums"
+              className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-amber-600/40 dark:border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-900 dark:text-amber-100 cursor-pointer font-mono tabular-nums"
             >
               Ir a Pose −1
             </button>
             <button
               type="button"
               onClick={() => onExtremeChange('plus1')}
-              className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium rounded border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 text-blue-100 cursor-pointer font-mono tabular-nums"
+              className="min-h-[38px] px-2.5 py-1.5 text-xs font-medium rounded-lg border border-md-primary/40 bg-md-secondary-container hover:brightness-105 text-md-on-secondary-container cursor-pointer font-mono tabular-nums"
             >
               Ir a Pose +1
             </button>
@@ -179,11 +179,11 @@ export function UnifiedGroupsInspector({
           {groups.map((g) => (
             <div
               key={g.id}
-              className="p-2.5 rounded-lg bg-[#0F172A]/85 border border-slate-800 space-y-2"
+              className="p-2.5 rounded-xl bg-md-surface-lowest border border-md-outline-variant space-y-2"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-200">{g.label}</span>
-                <span className="text-[10px] font-mono text-slate-500">{g.slots.length} pzs</span>
+                <span className="text-xs font-semibold text-md-on-surface">{g.label}</span>
+                <span className="text-[10px] font-mono text-md-on-surface-variant">{g.slots.length} pzs</span>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {g.slots.map((slotId) => {
@@ -193,7 +193,7 @@ export function UnifiedGroupsInspector({
                       key={slotId}
                       type="button"
                       onClick={() => onEnterPieceMode(slotId)}
-                      className="min-h-[38px] lg:min-h-[32px] px-2.5 lg:px-2 py-1 text-[11px] rounded border border-slate-700/80 bg-[#141C2B] hover:border-blue-500/60 hover:text-blue-200 text-slate-300 cursor-pointer transition-colors"
+                      className="min-h-[38px] lg:min-h-[32px] px-2.5 lg:px-2 py-1 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container hover:border-md-primary/50 hover:text-md-primary text-md-on-surface cursor-pointer transition-colors"
                     >
                       {lbl}
                     </button>
@@ -211,13 +211,13 @@ export function UnifiedGroupsInspector({
 
   return (
     <div className="space-y-2.5">
-      <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] text-slate-400">
+      <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] text-md-on-surface-variant">
         <span>
           {studioAxis === 'yaw'
             ? `Controles horizontales (${extremeTag})`
             : `Controles verticales (${extremeTag})`}
         </span>
-        <span className="text-[10px] text-slate-500">Toca una pieza para modo individual</span>
+        <span className="text-[10px] text-md-on-surface-variant/80">Toca una pieza para modo individual</span>
       </div>
 
       {groups.map((group) => {
@@ -243,29 +243,29 @@ export function UnifiedGroupsInspector({
         return (
           <section
             key={group.id}
-            className={`rounded-lg border transition-colors ${
+            className={`rounded-xl border transition-colors ${
               activeGroupId === group.id
-                ? 'bg-[#0F172A] border-blue-500/45'
-                : 'bg-[#0F172A]/85 border-slate-800'
+                ? 'bg-md-surface-lowest border-md-primary/50'
+                : 'bg-md-surface-lowest border-md-outline-variant'
             }`}
           >
             <button
               type="button"
               onClick={() => toggleGroup(group.id)}
               aria-expanded={isOpen}
-              className="w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-slate-800/35 rounded-lg"
+              className="w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-md-surface-container rounded-xl"
             >
               <div className="flex items-center gap-2 min-w-0">
                 {isOpen ? (
-                  <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                  <ChevronDown className="w-4 h-4 text-md-on-surface-variant shrink-0" />
                 ) : (
-                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  <ChevronRight className="w-4 h-4 text-md-on-surface-variant shrink-0" />
                 )}
-                <span className="text-xs font-semibold text-slate-100 truncate">
+                <span className="text-xs font-semibold text-md-on-surface truncate">
                   {group.label}
                 </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-[11px] text-slate-400">
+              <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-[11px] text-md-on-surface-variant">
                 {group.id === 'neck' ? (
                   <span>
                     {studioAxis === 'yaw'
@@ -284,7 +284,7 @@ export function UnifiedGroupsInspector({
                         ? `+${summary.avgDisplacement.toFixed(1)}`
                         : summary.avgDisplacement.toFixed(1)}
                     </span>
-                    <span className="text-slate-600">·</span>
+                    <span className="text-md-outline">·</span>
                     <span>
                       {studioAxis === 'yaw' ? 'W' : 'H'} {summary.avgScalePct.toFixed(0)}%
                     </span>
@@ -294,19 +294,19 @@ export function UnifiedGroupsInspector({
             </button>
 
             {isOpen && (
-              <div className="px-3 pb-3 pt-1.5 border-t border-slate-800/80 space-y-3">
-                <p className="text-[11px] text-slate-400 leading-snug">{group.description}</p>
+              <div className="px-3 pb-3 pt-1.5 border-t border-md-outline-variant space-y-3">
+                <p className="text-[11px] text-md-on-surface-variant leading-snug">{group.description}</p>
 
                 {/* UNIFIED NECK + SHIRT COLLAR CARD */}
                 {group.id === 'neck' && neckHeadT ? (
                   <div className="space-y-3">
                     {/* Primary unified neck block */}
-                    <div className="p-2.5 rounded-md bg-[#141C2B] border border-slate-800 space-y-2.5">
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] font-semibold text-blue-200">
+                        <span className="text-[11px] font-semibold text-md-primary">
                           Cuello ({studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})
                         </span>
-                        <span className="text-[10px] font-mono text-slate-500">principal</span>
+                        <span className="text-[10px] font-mono text-md-on-surface-variant">principal</span>
                       </div>
                       {filter.showHorizontal && (
                         <>
@@ -370,12 +370,12 @@ export function UnifiedGroupsInspector({
                     {/* Shirt collar (Front / Back) moved into Cuello */}
                     {onUpdateSlotTransform &&
                       (group.slots.includes('neckBody') || group.slots.includes('shirtBack')) && (
-                        <div className="p-2.5 rounded-md bg-[#141C2B] border border-slate-700/70 space-y-2.5">
+                        <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-semibold text-slate-200">
+                            <span className="text-[11px] font-semibold text-md-on-surface">
                               Cuello de camisa (Front / Back)
                             </span>
-                            <span className="text-[10px] text-slate-500">
+                            <span className="text-[10px] text-md-on-surface-variant">
                               {studioAxis === 'pitch' ? 'comprimir / cubrir' : 'sigue clavículas'}
                             </span>
                           </div>
@@ -393,8 +393,8 @@ export function UnifiedGroupsInspector({
                               const cLabel =
                                 collarSlot === 'neckBody' ? 'Cuello frontal' : 'Cuello trasero';
                               return (
-                                <div key={collarSlot} className="space-y-1.5 pt-1 first:pt-0 border-t border-slate-800/70 first:border-t-0">
-                                  <span className="text-[10px] font-medium text-slate-400 block">
+                                <div key={collarSlot} className="space-y-1.5 pt-1 first:pt-0 border-t border-md-outline-variant first:border-t-0">
+                                  <span className="text-[10px] font-medium text-md-on-surface-variant block">
                                     {cLabel}
                                   </span>
                                   {filter.showHorizontal && (
@@ -458,12 +458,12 @@ export function UnifiedGroupsInspector({
                       )}
 
                     {/* Collapsible advanced dual-channel fine-tune (closed by default) */}
-                    <div className="rounded-md bg-[#111827] border border-slate-800/90 overflow-hidden">
+                    <div className="rounded-lg bg-md-surface-container border border-md-outline-variant overflow-hidden">
                       <button
                         type="button"
                         onClick={() => setShowNeckFineTune((v) => !v)}
                         aria-expanded={showNeckFineTune}
-                        className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                        className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                       >
                         <span className="flex items-center gap-1.5">
                           {showNeckFineTune ? (
@@ -473,10 +473,10 @@ export function UnifiedGroupsInspector({
                           )}
                           Ajuste fino canal Cuerpo (avanzado)
                         </span>
-                        <span className="text-[10px] font-mono text-slate-500">independiente</span>
+                        <span className="text-[10px] font-mono text-md-on-surface-variant">independiente</span>
                       </button>
                       {showNeckFineTune && (
-                        <div className="px-2.5 pb-2.5 pt-1 border-t border-slate-800/70 space-y-2.5">
+                        <div className="px-2.5 pb-2.5 pt-1 border-t border-md-outline-variant space-y-2.5">
                           {studioAxis === 'yaw' && bodyYawNeck && (
                             <>
                               <GroupSlider
@@ -550,13 +550,13 @@ export function UnifiedGroupsInspector({
                       return (
                         <div
                           key={shSlot}
-                          className="p-2.5 rounded-md bg-[#141C2B] border border-slate-700/60 space-y-2.5"
+                          className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-semibold text-slate-100 truncate">
+                            <span className="text-[11px] font-semibold text-md-on-surface truncate">
                               {shLabel}
                             </span>
-                            <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                            <span className="text-[10px] font-mono text-md-on-surface-variant shrink-0">
                               independiente
                             </span>
                           </div>
@@ -618,12 +618,12 @@ export function UnifiedGroupsInspector({
                           )}
 
                           {shSlot === 'neckShadow' && expr && onChangeExpr && (
-                            <label className="flex items-center gap-2 pt-1 border-t border-slate-800/80 text-[11px] text-slate-300 cursor-pointer select-none">
+                            <label className="flex items-center gap-2 pt-1 border-t border-md-outline-variant text-[11px] text-md-on-surface cursor-pointer select-none">
                               <input
                                 type="checkbox"
                                 checked={expr.shadowFollow}
                                 onChange={(e) => onChangeExpr({ shadowFollow: e.target.checked })}
-                                className="accent-blue-500 w-3.5 h-3.5"
+                                className="accent-md-primary w-3.5 h-3.5"
                               />
                               <span>Sombra del cuello sigue a la cabeza</span>
                             </label>
@@ -686,7 +686,7 @@ export function UnifiedGroupsInspector({
                                     })
                                   }
                                 />
-                                <div className="flex justify-between text-[10px] font-mono text-slate-500 px-0.5">
+                                <div className="flex justify-between text-[10px] font-mono text-md-on-surface-variant px-0.5">
                                   <span>Der {summary.armRightScaleXPct}%</span>
                                   <span>Izq {summary.armLeftScaleXPct}%</span>
                                 </div>
@@ -846,7 +846,7 @@ export function UnifiedGroupsInspector({
                           const targetSide: 'right' | 'left' | 'both' =
                             canCoverRight && canCoverLeft ? 'both' : canCoverRight ? 'right' : 'left';
                           return (
-                            <div className="pt-1.5 border-t border-slate-800/70 space-y-1">
+                            <div className="pt-1.5 border-t border-md-outline-variant space-y-1">
                               {canCoverRight || canCoverLeft ? (
                                 <>
                                   <GroupSlider
@@ -860,7 +860,7 @@ export function UnifiedGroupsInspector({
                                       onUpdateBodyPitchForearmOverlap(extreme, targetSide, val)
                                     }
                                   />
-                                  <p className="text-[10px] text-slate-500">
+                                  <p className="text-[10px] text-md-on-surface-variant">
                                     Negativo mete el antebrazo bajo el brazo superior (
                                     {targetSide === 'both'
                                       ? 'ambos brazos'
@@ -871,7 +871,7 @@ export function UnifiedGroupsInspector({
                                   </p>
                                 </>
                               ) : (
-                                <p className="text-[10px] text-slate-500 leading-snug">
+                                <p className="text-[10px] text-md-on-surface-variant leading-snug">
                                   Cobertura superior ↔ antebrazo no aplica en las poses actuales (antebrazo al frente o brazo unido).
                                 </p>
                               )}
@@ -899,10 +899,10 @@ export function UnifiedGroupsInspector({
 
                     {/* Independent Legs foreshortening sub-block inside Cuerpo */}
                     {group.id === 'body' && group.slots.includes('legs') && onUpdateSlotTransform && (
-                      <div className="p-2.5 rounded-md bg-[#141C2B] border border-slate-800 space-y-2">
+                      <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-slate-200">Piernas</span>
-                          <span className="text-[10px] text-slate-500">
+                          <span className="text-[11px] font-semibold text-md-on-surface">Piernas</span>
+                          <span className="text-[10px] text-md-on-surface-variant">
                             {filter.showHorizontal ? 'escorzo independiente' : 'fijas en el suelo'}
                           </span>
                         </div>
@@ -943,7 +943,7 @@ export function UnifiedGroupsInspector({
                             </>
                           );
                         })() : (
-                          <p className="text-[10px] text-slate-500">
+                          <p className="text-[10px] text-md-on-surface-variant">
                             Las piernas permanecen ancladas durante la inclinación vertical (Pitch).
                           </p>
                         )}
@@ -952,9 +952,9 @@ export function UnifiedGroupsInspector({
 
                     {/* Legs selector inside Cuerpo card */}
                     {group.id === 'body' && expr && onChangeExpr && (
-                      <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
-                        <span className="text-[11px] text-slate-400 block">Vista de Piernas</span>
-                        <div className="flex flex-wrap gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+                      <div className="space-y-1.5 pt-1 border-t border-md-outline-variant">
+                        <span className="text-[11px] text-md-on-surface-variant block">Vista de Piernas</span>
+                        <div className="flex flex-wrap gap-1 p-1 bg-md-surface-container border border-md-outline-variant rounded-lg">
                           {(
                             [
                               { id: 'auto' as const, lbl: 'Auto', show: true },
@@ -985,10 +985,10 @@ export function UnifiedGroupsInspector({
                                 key={opt.id}
                                 type="button"
                                 onClick={() => onChangeExpr({ legsMode: opt.id })}
-                                className={`flex-1 min-w-[48px] py-1 px-1.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
+                                className={`flex-1 min-w-[48px] py-1 px-1.5 text-[11px] rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                                   expr.legsMode === opt.id
-                                    ? 'bg-blue-600 text-white'
-                                    : 'text-slate-400 hover:text-slate-200'
+                                    ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                    : 'text-md-on-surface-variant hover:text-md-on-surface'
                                 }`}
                               >
                                 {opt.lbl}
@@ -1001,8 +1001,8 @@ export function UnifiedGroupsInspector({
                 )}
 
                 {/* Piece-by-piece drill-down chips */}
-                <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                <div className="pt-2 border-t border-md-outline-variant space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[10px] text-md-on-surface-variant">
                     <span className="flex items-center gap-1">
                       <SlidersHorizontal className="w-3 h-3" />
                       Ajustar pieza individual
@@ -1017,7 +1017,7 @@ export function UnifiedGroupsInspector({
                           type="button"
                           onClick={() => onEnterPieceMode(slotId)}
                           title={`Abrir calibración individual de «${chipLabel}»`}
-                          className="min-h-[38px] lg:min-h-[30px] px-2.5 lg:px-2 py-1 lg:py-0.5 text-[11px] rounded border border-slate-700/80 bg-[#141C2B] hover:border-blue-500/60 hover:bg-blue-600/15 text-slate-300 hover:text-blue-200 cursor-pointer transition-colors"
+                          className="min-h-[38px] lg:min-h-[30px] px-2.5 lg:px-2 py-1 lg:py-0.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container hover:border-md-primary/50 hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container cursor-pointer transition-colors"
                         >
                           {chipLabel}
                         </button>
@@ -1031,17 +1031,17 @@ export function UnifiedGroupsInspector({
                   <button
                     type="button"
                     onClick={() => onMirrorGroup(group, extreme)}
-                    className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded border border-cyan-500/35 bg-cyan-950/50 hover:bg-cyan-900/60 text-cyan-100 cursor-pointer transition-colors"
+                    className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-lg border border-cyan-600/35 dark:border-cyan-500/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-900 dark:text-cyan-100 cursor-pointer transition-colors"
                   >
-                    <Copy className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                    <Copy className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-300 shrink-0" />
                     <span>Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onResetGroup(group)}
-                    className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded border border-slate-700/80 bg-slate-800/80 hover:bg-slate-700 text-slate-200 cursor-pointer transition-colors"
+                    className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer transition-colors"
                   >
-                    <RotateCcw className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <RotateCcw className="w-3.5 h-3.5 text-md-on-surface-variant shrink-0" />
                     <span>Restablecer</span>
                   </button>
                 </div>

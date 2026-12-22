@@ -194,21 +194,21 @@ export function LayerPickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-md-scrim backdrop-blur-xs p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-2xl bg-[#141C2B] border border-slate-700/80 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+        className="w-full max-w-2xl bg-md-surface-high border border-md-outline-variant rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-4 py-3 border-b border-slate-800 flex items-start justify-between gap-3 bg-[#0F172A]/80">
+        <div className="px-4 py-3 border-b border-md-outline-variant flex items-start justify-between gap-3 bg-md-surface-container">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-slate-100 truncate">
+            <h2 className="text-sm font-semibold text-md-on-surface truncate">
               {title}
             </h2>
             {targetDescription && (
-              <p className="text-[11px] text-blue-300/90 mt-0.5 truncate">
+              <p className="text-[11px] text-md-primary mt-0.5 truncate">
                 {targetDescription}
               </p>
             )}
@@ -216,7 +216,7 @@ export function LayerPickerModal({
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer shrink-0"
+            className="p-1 rounded-lg text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-highest cursor-pointer shrink-0"
             aria-label="Cerrar"
           >
             <X className="w-4 h-4" />
@@ -225,14 +225,14 @@ export function LayerPickerModal({
 
         {/* Tabs */}
         {allowUploadPng && onUploadPng && (
-          <div className="px-4 pt-2.5 border-b border-slate-800 flex items-center gap-2 bg-[#0F172A]/50">
+          <div className="px-4 pt-2.5 border-b border-md-outline-variant flex items-center gap-2 bg-md-surface-low">
             <button
               type="button"
               onClick={() => setActiveTab('psd')}
               className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'psd'
-                  ? 'border-blue-500 text-slate-100'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
+                  ? 'border-md-primary text-md-on-surface'
+                  : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               Del PSD ({allEntries.length})
@@ -242,8 +242,8 @@ export function LayerPickerModal({
               onClick={() => setActiveTab('png')}
               className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
                 activeTab === 'png'
-                  ? 'border-emerald-500 text-emerald-200'
-                  : 'border-transparent text-slate-400 hover:text-slate-200'
+                  ? 'border-emerald-600 dark:border-emerald-500 text-emerald-800 dark:text-emerald-200'
+                  : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               Subir PNG
@@ -254,9 +254,9 @@ export function LayerPickerModal({
         {activeTab === 'psd' ? (
           <>
             {/* Search */}
-            <div className="p-3 border-b border-slate-800/80 space-y-2">
+            <div className="p-3 border-b border-md-outline-variant space-y-2">
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-3.5 h-3.5 text-md-on-surface-variant absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   autoFocus
@@ -267,11 +267,11 @@ export function LayerPickerModal({
                       ? 'Buscar carpeta por nombre o ruta...'
                       : 'Buscar capa por nombre o ruta...'
                   }
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#0F172A] border border-slate-700/80 rounded-md text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500"
+                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                 />
               </div>
               {hasSmartFilter && !showAll && (
-                <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <div className="flex items-center justify-between text-[11px] text-md-on-surface-variant">
                   <span>
                     {isAutoFallbackAll
                       ? 'Sin coincidencias exactas para este rol/lado · mostrando todas.'
@@ -284,7 +284,7 @@ export function LayerPickerModal({
             {/* List with Thumbnails */}
             <div className="flex-1 overflow-y-auto studio-scroll p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5 content-start">
               {visibleEntries.length === 0 ? (
-                <div className="col-span-full py-10 text-center text-xs text-slate-500">
+                <div className="col-span-full py-10 text-center text-xs text-md-on-surface-variant">
                   No se encontraron {mode === 'folder' ? 'carpetas' : 'capas'} con esa búsqueda.
                 </div>
               ) : (
@@ -301,11 +301,11 @@ export function LayerPickerModal({
                       }}
                       className={`flex items-center gap-2.5 p-2 rounded-lg border text-left transition-colors cursor-pointer ${
                         isCurrent
-                          ? 'bg-blue-600/20 border-blue-500/60 text-blue-100'
-                          : 'bg-[#0F172A]/75 border-slate-800 hover:border-slate-600 hover:bg-slate-800/60 text-slate-200'
+                          ? 'bg-md-secondary-container border-md-primary/50 text-md-on-secondary-container'
+                          : 'bg-md-surface-lowest border-md-outline-variant hover:bg-md-surface-container text-md-on-surface'
                       }`}
                     >
-                      <div className="w-11 h-11 rounded bg-[#0B1120] border border-slate-700/70 flex items-center justify-center overflow-hidden shrink-0">
+                      <div className="w-11 h-11 rounded-md bg-md-surface-container border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
                         {item.thumbUrl ? (
                           <img
                             src={item.thumbUrl}
@@ -313,9 +313,9 @@ export function LayerPickerModal({
                             className="max-w-full max-h-full object-contain"
                           />
                         ) : mode === 'folder' ? (
-                          <Folder className="w-4 h-4 text-amber-400" />
+                          <Folder className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                         ) : (
-                          <FileImage className="w-4 h-4 text-slate-500" />
+                          <FileImage className="w-4 h-4 text-md-on-surface-variant" />
                         )}
                       </div>
                       <div className="min-w-0 flex-1">
@@ -324,16 +324,16 @@ export function LayerPickerModal({
                             {item.name}
                           </span>
                           {isCurrent && (
-                            <Check className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                            <Check className="w-3.5 h-3.5 text-md-primary shrink-0" />
                           )}
                         </div>
                         <div
-                          className="text-[10px] font-mono text-slate-400 truncate"
+                          className="text-[10px] font-mono text-md-on-surface-variant truncate"
                           title={item.path}
                         >
                           {item.path}
                         </div>
-                        <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                        <div className="text-[10px] text-md-on-surface-variant/80 truncate mt-0.5">
                           {item.subInfo}
                           {tokenSummary ? ` · ${tokenSummary}` : ''}
                         </div>
@@ -345,15 +345,15 @@ export function LayerPickerModal({
             </div>
 
             {/* Bottom bar: "Ver todas" toggle + clear option */}
-            <div className="px-4 py-2.5 border-t border-slate-800 bg-[#0F172A]/80 flex flex-wrap items-center justify-between gap-2">
+            <div className="px-4 py-2.5 border-t border-md-outline-variant bg-md-surface-container flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-3">
                 {hasSmartFilter && (
-                  <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+                  <label className="inline-flex items-center gap-2 text-xs text-md-on-surface cursor-pointer select-none">
                     <input
                       type="checkbox"
                       checked={showAll}
                       onChange={(e) => setShowAll(e.target.checked)}
-                      className="rounded border-slate-600 bg-slate-900 text-blue-500"
+                      className="rounded border-md-outline bg-md-surface-lowest accent-md-primary"
                     />
                     <span>Ver todas ({allEntries.length})</span>
                   </label>
@@ -368,7 +368,7 @@ export function LayerPickerModal({
                       onClear();
                       onClose();
                     }}
-                    className="px-2.5 py-1.5 text-xs rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-highest cursor-pointer"
                   >
                     Quitar asignación
                   </button>
@@ -376,7 +376,7 @@ export function LayerPickerModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="px-3 py-1.5 text-xs rounded bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"
+                  className="px-3 py-1.5 text-xs rounded-lg bg-md-surface-highest hover:brightness-105 text-md-on-surface cursor-pointer"
                 >
                   Cerrar
                 </button>
@@ -386,7 +386,7 @@ export function LayerPickerModal({
         ) : (
           /* Subir PNG Tab */
           <div className="p-5 space-y-4">
-            <div className="p-3 rounded-lg border border-amber-500/35 bg-amber-500/10 text-xs text-amber-200 leading-relaxed">
+            <div className="p-3 rounded-lg border border-amber-600/35 dark:border-amber-500/35 bg-amber-500/12 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
               <span className="font-semibold">Nota de almacenamiento:</span> {uploadNotice}
             </div>
 
@@ -413,13 +413,13 @@ export function LayerPickerModal({
               type="button"
               disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
-              className="w-full py-10 px-4 rounded-xl border-2 border-dashed border-slate-700 hover:border-emerald-500/60 bg-[#0F172A]/70 hover:bg-emerald-500/5 transition-colors flex flex-col items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className="w-full py-10 px-4 rounded-xl border-2 border-dashed border-md-outline-variant hover:border-emerald-600/60 dark:hover:border-emerald-500/60 bg-md-surface-lowest hover:bg-emerald-500/5 transition-colors flex flex-col items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
-              <Upload className="w-7 h-7 text-emerald-400" />
-              <span className="text-sm font-medium text-slate-100">
+              <Upload className="w-7 h-7 text-emerald-700 dark:text-emerald-400" />
+              <span className="text-sm font-medium text-md-on-surface">
                 {uploading ? 'Cargando PNG…' : 'Seleccionar archivo PNG / WebP'}
               </span>
-              <span className="text-[11px] text-slate-400">
+              <span className="text-[11px] text-md-on-surface-variant">
                 Recomendado a tamaño de lienzo ({bundle.canvasWidth}×{bundle.canvasHeight}px) o recortado centrado
               </span>
             </button>

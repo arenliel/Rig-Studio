@@ -52,6 +52,7 @@ import {
   applyWordEmphasisToTranscript,
   clearWordEmphasisFromTranscript,
 } from '../rig/audioEmphasis';
+import { analyzeAudioDynamicsForAi } from '../rig/audioLipSyncProbe';
 import {
   buildSpeechEnvelopeBars,
   decodeAudioWaveform,
@@ -306,8 +307,8 @@ function GestureThumbCard({
     <div
       className={`rounded-md border overflow-hidden transition-colors flex flex-col ${
         isActive
-          ? 'border-blue-500 bg-blue-600/15'
-          : 'border-slate-800 bg-[#0F172A] hover:border-slate-700'
+          ? 'border-md-primary bg-md-secondary-container/70'
+          : 'border-md-outline-variant bg-md-surface-low hover:border-md-outline'
       }`}
     >
       <button
@@ -319,24 +320,24 @@ function GestureThumbCard({
         <div className="stage-checker aspect-square flex items-center justify-center p-1">
           <canvas ref={cvRef} className="max-w-full max-h-full object-contain" />
         </div>
-        <div className="px-2 py-1.5 border-t border-slate-800/80">
-          <div className="text-[11px] font-medium text-slate-100 truncate">
+        <div className="px-2 py-1.5 border-t border-md-outline-variant/80">
+          <div className="text-[11px] font-medium text-md-on-surface truncate">
             {gesture.name}
           </div>
-          <div className="text-[10px] text-slate-400 truncate">
+          <div className="text-[10px] text-md-on-surface-variant truncate">
             {GESTURE_CATEGORY_LABEL[gesture.category] ?? gesture.category} ·{' '}
             {GESTURE_DYNAMIC_LABELS[gesture.entryDynamic]}
           </div>
           {statusText && (
-            <div className="text-[10px] text-amber-300/90 truncate mt-0.5">{statusText}</div>
+            <div className="text-[10px] text-amber-700 dark:text-amber-300/90 truncate mt-0.5">{statusText}</div>
           )}
         </div>
       </button>
-      <div className="flex border-t border-slate-800/80 divide-x divide-slate-800/80">
+      <div className="flex border-t border-md-outline-variant/80 divide-x divide-md-outline-variant/80">
         <button
           type="button"
           onClick={onEdit}
-          className="flex-1 py-1 text-[10px] text-slate-300 hover:bg-slate-800 hover:text-white flex items-center justify-center gap-1 cursor-pointer"
+          className="flex-1 py-1 text-[10px] text-md-on-surface hover:bg-md-surface-container flex items-center justify-center gap-1 cursor-pointer"
         >
           <Pencil className="w-2.5 h-2.5" />
           Editar
@@ -345,7 +346,7 @@ function GestureThumbCard({
           <button
             type="button"
             onClick={onDelete}
-            className="px-2 py-1 text-[10px] text-red-300 hover:bg-red-500/15 cursor-pointer"
+            className="px-2 py-1 text-[10px] text-red-700 dark:text-red-300 hover:bg-red-500/15 cursor-pointer"
             title="Quitar de esta escena"
           >
             <Trash2 className="w-2.5 h-2.5" />
@@ -1583,18 +1584,20 @@ export function SceneDirectorView({
               : kind === 'cam_zoom_pop'
                 ? 0.38
                 : 0.24;
+    const newId = `ac_${Date.now()}`;
     setScene((prev) => ({
       ...prev,
       accents: [
         ...prev.accents,
         {
-          id: `ac_${Date.now()}`,
+          id: newId,
           timeSec: Number(timeSec.toFixed(3)),
           kind,
           durationSec: defaultDur,
         },
       ],
     }));
+    setSelectedAccentId(newId);
   };
 
   const handleAddAnimatedGestureAtPlayhead = (presetId: string) => {
@@ -1621,7 +1624,7 @@ export function SceneDirectorView({
 
   const handleUpdateAccent = (
     id: string,
-    patch: { timeSec?: number; repeatCount?: number; blinkEyeState?: EyeState | null }
+    patch: { timeSec?: number; durationSec?: number; repeatCount?: number; blinkEyeState?: EyeState | null }
   ) => {
     setScene(
       (prev) => {
@@ -1647,7 +1650,11 @@ export function SceneDirectorView({
               typeof patch.timeSec === 'number' && Number.isFinite(patch.timeSec)
                 ? Number(Math.max(0, Math.min(prev.durationSec, patch.timeSec)).toFixed(3))
                 : ac.timeSec;
-            const updated = { ...ac, timeSec: nextTime };
+            const nextDur =
+              typeof patch.durationSec === 'number' && Number.isFinite(patch.durationSec)
+                ? Number(Math.max(0.08, Math.min(2.0, patch.durationSec)).toFixed(3))
+                : ac.durationSec;
+            const updated = { ...ac, timeSec: nextTime, durationSec: nextDur };
             if ('blinkEyeState' in patch) {
               if (patch.blinkEyeState) {
                 updated.blinkEyeState = patch.blinkEyeState;
@@ -1844,13 +1851,24 @@ export function SceneDirectorView({
     setNotice('Exportación de cuadros y transformaciones AE/Photoshop descargada.');
   };
 
+  const getAudioDynamicsForAi = () => {
+    const audio = decodedAudioRef.current;
+    if (!audio) return null;
+    return analyzeAudioDynamicsForAi(
+      audio.pcm,
+      audio.sampleRate,
+      scene.transcript?.words || []
+    );
+  };
+
   const handleDownloadAiPackage = () => {
     const pkg = buildAiContextPackage(
       scene,
       bundle,
       effectiveGestures,
       aiMode === 'refine',
-      effectiveAllAnimatedGestures
+      effectiveAllAnimatedGestures,
+      getAudioDynamicsForAi()
     );
     const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
     downloadBlob(blob, `${scene.name.replace(/\s+/g, '_')}.ai_package.json`);
@@ -1862,7 +1880,8 @@ export function SceneDirectorView({
       effectiveGestures,
       scene,
       aiInstruction,
-      effectiveAllAnimatedGestures
+      effectiveAllAnimatedGestures,
+      getAudioDynamicsForAi()
     );
     const blob = new Blob([md], { type: 'text/markdown' });
     downloadBlob(blob, 'PAQUETE_DIRECCION_IA.md');
@@ -1952,7 +1971,8 @@ export function SceneDirectorView({
       bundle,
       effectiveGestures,
       aiMode === 'refine',
-      effectiveAllAnimatedGestures
+      effectiveAllAnimatedGestures,
+      getAudioDynamicsForAi()
     );
     const directivesBlock =
       activeExplicitDirectives.length > 0
@@ -1982,7 +2002,8 @@ export function SceneDirectorView({
         bundle,
         effectiveGestures,
         aiMode === 'refine',
-        effectiveAllAnimatedGestures
+        effectiveAllAnimatedGestures,
+        getAudioDynamicsForAi()
       );
       const res = await fetch('/api/scene/direct', {
         method: 'POST',
@@ -2302,19 +2323,19 @@ export function SceneDirectorView({
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="text-sm font-medium text-slate-100">
+          <div className="text-sm font-medium text-md-on-surface">
             Director IA (Esquema Estricto + Validador de Rig)
           </div>
-          <div className="text-xs text-slate-400">
-            Usa únicamente las vistas, brazos y gestos de <span className="text-slate-200">{bundle.sourceName}</span>. Lo que el personaje no tenga se lista aparte como sugerencia.
+          <div className="text-xs text-md-on-surface-variant">
+            Usa únicamente las vistas, brazos y gestos de <span className="text-md-on-surface font-medium">{bundle.sourceName}</span>. Lo que el personaje no tenga se lista aparte como sugerencia.
           </div>
         </div>
-        <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded text-xs shrink-0">
+        <div className="flex items-center gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded text-xs shrink-0">
           <button
             type="button"
             onClick={() => setAiMode('new')}
             className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
-              aiMode === 'new' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+              aiMode === 'new' ? 'bg-md-primary text-md-on-primary font-medium' : 'text-md-on-surface-variant hover:text-md-on-surface'
             }`}
           >
             Primera versión IA
@@ -2323,7 +2344,7 @@ export function SceneDirectorView({
             type="button"
             onClick={() => setAiMode('refine')}
             className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
-              aiMode === 'refine' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+              aiMode === 'refine' ? 'bg-md-primary text-md-on-primary font-medium' : 'text-md-on-surface-variant hover:text-md-on-surface'
             }`}
           >
             Mejorar mi escena
@@ -2372,15 +2393,15 @@ export function SceneDirectorView({
               if (e.key === 'Enter' && !aiLoading) handleRunAiDirector();
             }}
             placeholder='Ej.: "@inclinacion-adelante en la pregunta y usa @asentir al final"'
-            className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#0F172A] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+            className="flex-1 min-w-0 px-3 py-2 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:ring-1 focus:ring-md-primary focus:border-md-primary"
           />
           <button
             type="button"
             onClick={handleToggleCommandPicker}
             className={`px-3 py-2 text-xs font-medium rounded-md border flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
               mentionOpen
-                ? 'bg-slate-800 border-blue-500 text-blue-300'
-                : 'bg-[#0F172A] border-slate-700 text-slate-200 hover:bg-slate-800'
+                ? 'bg-md-secondary-container border-md-primary text-md-on-secondary-container'
+                : 'bg-md-surface-lowest border-md-outline-variant text-md-on-surface hover:bg-md-surface-container'
             }`}
             title="Insertar comandos de movimientos, gestos del Taller o variantes"
           >
@@ -2390,7 +2411,7 @@ export function SceneDirectorView({
             type="button"
             onClick={handleRunAiDirector}
             disabled={aiLoading || aiConfigured === false}
-            className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-45 disabled:cursor-not-allowed text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-4 py-2 text-xs font-medium rounded-md bg-md-primary hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed text-md-on-primary flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Sparkles className="w-3.5 h-3.5" />
             {aiLoading ? 'Dirigiendo…' : 'Dirigir con IA'}
@@ -2398,20 +2419,20 @@ export function SceneDirectorView({
         </div>
 
         {activeExplicitDirectives.length > 0 && (
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-md-on-surface-variant">
             <span>Directivas detectadas:</span>
             {activeExplicitDirectives.map((d, idx) => (
-              <span key={d.token} className="text-slate-200">
-                {idx > 0 && <span className="text-slate-600 mr-2">·</span>}
-                <span className="font-mono text-blue-300">{d.token}</span>
+              <span key={d.token} className="text-md-on-surface">
+                {idx > 0 && <span className="text-md-outline mr-2">·</span>}
+                <span className="font-mono text-md-primary">{d.token}</span>
               </span>
             ))}
           </div>
         )}
 
         {mentionOpen && (
-          <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-[#1E293B] border border-slate-700 rounded-md overflow-hidden">
-            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-[#0F172A] border-b border-slate-700/80">
+          <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-md-surface-high border border-md-outline rounded-md overflow-hidden shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-md-surface-low border-b border-md-outline-variant">
               <div className="flex flex-wrap items-center gap-1">
                 {(['all', 'movimiento', 'gesto_taller', 'expresion', 'variante'] as const).map((cat) => (
                   <button
@@ -2423,8 +2444,8 @@ export function SceneDirectorView({
                     }}
                     className={`px-2 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                       mentionCategory === cat
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+                        ? 'bg-md-primary text-md-on-primary font-medium'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
                     }`}
                   >
                     {DIRECTION_COMMAND_CATEGORY_LABELS[cat]}
@@ -2434,14 +2455,14 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => setMentionOpen(false)}
-                className="text-[11px] text-slate-400 hover:text-slate-100 px-1.5 py-0.5 cursor-pointer whitespace-nowrap shrink-0"
+                className="text-[11px] text-md-on-surface-variant hover:text-md-on-surface px-1.5 py-0.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 Esc cerrar
               </button>
             </div>
-            <div className="max-h-60 overflow-y-auto divide-y divide-slate-800/70">
+            <div className="max-h-60 overflow-y-auto divide-y divide-md-outline-variant/70">
               {filteredDirectionCommands.length === 0 ? (
-                <div className="px-3 py-4 text-xs text-slate-400">
+                <div className="px-3 py-4 text-xs text-md-on-surface-variant">
                   Sin coincidencias para «{mentionQuery}». Prueba con palabras como inclinacion, ladeo, giro, mirada o boca.
                 </div>
               ) : (
@@ -2457,17 +2478,17 @@ export function SceneDirectorView({
                         handleInsertDirectionCommand(item);
                       }}
                       className={`w-full px-3 py-2 text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
-                        isActive ? 'bg-blue-600/20 text-white' : 'text-slate-200 hover:bg-slate-800/70'
+                        isActive ? 'bg-md-secondary-container text-md-on-secondary-container' : 'text-md-on-surface hover:bg-md-surface-container'
                       }`}
                     >
                       <div className="min-w-0 flex items-center gap-2 truncate text-xs">
-                        <span className="font-mono text-blue-300 whitespace-nowrap shrink-0">
+                        <span className="font-mono text-md-primary whitespace-nowrap shrink-0">
                           {item.token}
                         </span>
-                        <span className="text-slate-500" aria-hidden="true">·</span>
+                        <span className="text-md-outline" aria-hidden="true">·</span>
                         <span className="font-medium truncate">{item.label}</span>
                       </div>
-                      <span className="text-[11px] text-slate-400 truncate max-w-[46%] shrink-0">
+                      <span className="text-[11px] text-md-on-surface-variant truncate max-w-[46%] shrink-0">
                         {item.meta}
                       </span>
                     </button>
@@ -2484,9 +2505,9 @@ export function SceneDirectorView({
           <button
             type="button"
             onClick={handleCopyAiPackage}
-            className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-2.5 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
-            <ClipboardCopy className="w-3.5 h-3.5 text-sky-400" />
+            <ClipboardCopy className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
             Copiar paquete para otra IA
           </button>
           <button
@@ -2495,39 +2516,39 @@ export function SceneDirectorView({
               setAiError(null);
               setShowPasteModal(true);
             }}
-            className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+            className="px-2.5 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
           >
             Pegar y validar JSON IA
           </button>
           <button
             type="button"
             onClick={handleDownloadAiPackage}
-            className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-300 cursor-pointer whitespace-nowrap"
+            className="px-2.5 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
           >
             Descargar paquete (.json)
           </button>
         </div>
         {aiConfigured === false && (
-          <span className="text-[11px] text-amber-300">
+          <span className="text-[11px] text-amber-700 dark:text-amber-300">
             API directa no configurada en este entorno; usa copiar/pegar con tu IA preferida.
           </span>
         )}
       </div>
 
       {aiError && (
-        <div className="px-3 py-2 rounded border border-red-500/40 bg-red-500/10 text-xs text-red-200">
+        <div className="px-3 py-2 rounded border border-red-600/35 dark:border-red-500/40 bg-red-500/12 text-xs text-red-700 dark:text-red-200">
           {aiError}
         </div>
       )}
 
       {showPasteModal && (
-        <div className="p-3 rounded-md border border-slate-700 bg-[#0F172A] space-y-2">
-          <div className="flex items-center justify-between text-xs text-slate-200">
+        <div className="p-3 rounded-md border border-md-outline-variant bg-md-surface-low space-y-2">
+          <div className="flex items-center justify-between text-xs text-md-on-surface">
             <span className="font-medium">Pega la respuesta JSON de la IA</span>
             <button
               type="button"
               onClick={() => setShowPasteModal(false)}
-              className="text-slate-400 hover:text-slate-100 cursor-pointer"
+              className="text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
             >
               Cerrar
             </button>
@@ -2537,13 +2558,13 @@ export function SceneDirectorView({
             onChange={(e) => setPasteJsonText(e.target.value)}
             rows={5}
             placeholder='{"schemaVersion":"2.0.0","summary":"...","viewBeats":[...],"gestureBeats":[...],"accents":[],"suggestions":[]}'
-            className="w-full p-2 text-xs font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+            className="w-full p-2 text-xs font-mono bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
           />
           <div className="flex justify-end gap-2">
             <button
               type="button"
               onClick={handleValidatePastedAiJson}
-              className="px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+              className="px-3 py-1.5 text-xs font-medium rounded bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
             >
               Validar y previsualizar propuesta
             </button>
@@ -2552,28 +2573,28 @@ export function SceneDirectorView({
       )}
 
       {aiProposal && (
-        <div className="p-3 rounded-md border border-blue-500/45 bg-blue-600/10 space-y-2.5">
+        <div className="p-3 rounded-md border border-md-primary/45 bg-md-secondary-container/40 space-y-2.5">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="space-y-0.5">
-              <div className="text-xs font-medium text-blue-100">
+              <div className="text-xs font-medium text-md-on-surface">
                 {aiProposal.sourceLabel} · {aiProposal.result.viewBeats.length} vistas ·{' '}
                 {aiProposal.result.gestureBeats.length} actuaciones ·{' '}
                 {aiProposal.result.accents.length} acentos
               </div>
-              <div className="text-xs text-slate-200">{aiProposal.result.summary}</div>
+              <div className="text-xs text-md-on-surface-variant">{aiProposal.result.summary}</div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleApplyAiProposal}
-                className="px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer whitespace-nowrap"
+                className="px-3 py-1.5 text-xs font-medium rounded bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer whitespace-nowrap"
               >
                 Aplicar a la escena
               </button>
               <button
                 type="button"
                 onClick={() => setAiProposal(null)}
-                className="px-2.5 py-1.5 text-xs rounded border border-slate-600 text-slate-200 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1.5 text-xs rounded border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer whitespace-nowrap"
               >
                 Descartar
               </button>
@@ -2581,7 +2602,7 @@ export function SceneDirectorView({
           </div>
 
           {(aiProposal.report.errors.length > 0 || aiProposal.report.warnings.length > 0) && (
-            <div className="text-[11px] text-amber-200 space-y-0.5 border-t border-blue-500/20 pt-2">
+            <div className="text-[11px] text-amber-800 dark:text-amber-200 space-y-0.5 border-t border-md-outline-variant pt-2">
               <div className="font-medium">
                 Ajustes aplicados por el validador ({aiProposal.report.errors.length} error(es),{' '}
                 {aiProposal.report.warnings.length} advertencia(s)):
@@ -2596,16 +2617,16 @@ export function SceneDirectorView({
           )}
 
           {aiProposal.result.suggestions.length > 0 && (
-            <div className="text-[11px] text-slate-200 space-y-1 border-t border-blue-500/20 pt-2">
-              <div className="font-medium text-sky-200">
+            <div className="text-[11px] text-md-on-surface space-y-1 border-t border-md-outline-variant pt-2">
+              <div className="font-medium text-md-primary">
                 Sugerencias de piezas que mejorarían esta escena ({aiProposal.result.suggestions.length})
               </div>
               <ul className="space-y-0.5">
                 {aiProposal.result.suggestions.map((sug, idx) => (
                   <li key={idx}>
-                    <span className="text-slate-100 font-medium">{sug.title}</span>
+                    <span className="text-md-on-surface font-medium">{sug.title}</span>
                     {typeof sug.timeSec === 'number' ? ` (${sug.timeSec}s)` : ''} —{' '}
-                    <span className="text-slate-300">{sug.reason}</span>
+                    <span className="text-md-on-surface-variant">{sug.reason}</span>
                   </li>
                 ))}
               </ul>
@@ -2621,12 +2642,12 @@ export function SceneDirectorView({
       {audioUrl && <audio ref={audioRef} src={audioUrl} preload="auto" className="hidden" />}
 
       {/* Top Header & Media Importers */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">
+          <h1 className="text-xl font-semibold text-md-on-surface">
             Director de Escenas y Lip-Sync
           </h1>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 mt-1 tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-md-on-surface-variant mt-1 tabular-nums">
             <span>{scene.name}</span>
             <span aria-hidden="true">·</span>
             <span>
@@ -2637,19 +2658,19 @@ export function SceneDirectorView({
             <span aria-hidden="true">·</span>
             <span>{BASE_SCENE_FPS} fps</span>
             <span aria-hidden="true">·</span>
-            <span className="text-blue-300">{ANIMATION_STYLE_LABELS[activeAnimationStyle]}</span>
+            <span className="text-md-primary font-medium">{ANIMATION_STYLE_LABELS[activeAnimationStyle]}</span>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="flex items-center rounded-md border border-slate-700 bg-[#141C2B] overflow-hidden shrink-0">
+          <div className="flex items-center rounded-md border border-md-outline-variant bg-md-surface-low overflow-hidden shrink-0">
             <button
               type="button"
               onClick={handleUndoScene}
               disabled={sceneHistory.past.length === 0}
               aria-label="Deshacer cambio en escena"
               title={`Deshacer (Ctrl+Z) · ${sceneHistory.past.length}/${MAX_SCENE_HISTORY_STEPS} pasos`}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap border-r border-slate-700/80"
+              className="px-2.5 py-1.5 text-xs font-medium text-md-on-surface hover:bg-md-surface-container disabled:opacity-35 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap border-r border-md-outline-variant"
             >
               <Undo2 className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Deshacer</span>
@@ -2660,7 +2681,7 @@ export function SceneDirectorView({
               disabled={sceneHistory.future.length === 0}
               aria-label="Rehacer cambio en escena"
               title={`Rehacer (Ctrl+Y) · ${sceneHistory.future.length} disponible(s)`}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-35 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="px-2.5 py-1.5 text-xs font-medium text-md-on-surface hover:bg-md-surface-container disabled:opacity-35 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <Redo2 className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Rehacer</span>
@@ -2670,14 +2691,14 @@ export function SceneDirectorView({
           <label
             className={`px-3 py-1.5 text-xs font-medium rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
               scene.audioName
-                ? 'border-emerald-500/60 bg-emerald-600/15 text-emerald-100'
-                : 'border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200'
+                ? 'border-emerald-600/45 dark:border-emerald-500/50 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+                : 'border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface'
             }`}
           >
             {scene.audioName ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
+              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             ) : (
-              <FileAudio className="w-3.5 h-3.5 text-blue-400" />
+              <FileAudio className="w-3.5 h-3.5 text-md-primary" />
             )}
             {scene.audioName ? 'Audio Cargado' : 'Importar Audio'}
             <input
@@ -2691,14 +2712,14 @@ export function SceneDirectorView({
           <label
             className={`px-3 py-1.5 text-xs font-medium rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
               scene.transcriptName && scene.transcriptName !== 'Oye-Andrea_e1949f48.json'
-                ? 'border-emerald-500/60 bg-emerald-600/15 text-emerald-100'
-                : 'border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200'
+                ? 'border-emerald-600/45 dark:border-emerald-500/50 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+                : 'border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface'
             }`}
           >
             {scene.transcriptName && scene.transcriptName !== 'Oye-Andrea_e1949f48.json' ? (
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
+              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             ) : (
-              <FileJson className="w-3.5 h-3.5 text-emerald-400" />
+              <FileJson className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             )}
             {scene.transcriptName && scene.transcriptName !== 'Oye-Andrea_e1949f48.json'
               ? 'JSON Activo'
@@ -2716,8 +2737,8 @@ export function SceneDirectorView({
             onClick={handleLoadDemoOyeAndrea}
             className={`px-3 py-1.5 text-xs font-medium rounded-md border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
               scene.transcriptName === 'Oye-Andrea_e1949f48.json'
-                ? 'border-emerald-500/60 bg-emerald-600/15 text-emerald-100'
-                : 'border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200'
+                ? 'border-emerald-600/45 dark:border-emerald-500/50 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+                : 'border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface'
             }`}
           >
             Demo: Oye Andrea
@@ -2728,8 +2749,8 @@ export function SceneDirectorView({
             onClick={() => setShowAiPanel((v) => !v)}
             className={`px-3 py-1.5 text-xs font-medium rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
               showAiPanel
-                ? 'border-blue-500 bg-blue-600/25 text-blue-100'
-                : 'border-blue-500/40 bg-blue-600/15 hover:bg-blue-600/25 text-blue-200'
+                ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
+                : 'border-md-primary/40 bg-md-secondary-container/50 hover:bg-md-secondary-container text-md-on-secondary-container'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -2740,14 +2761,14 @@ export function SceneDirectorView({
             type="button"
             onClick={handleAutoDirect}
             disabled={!scene.transcript}
-            className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-[#141C2B] hover:bg-slate-800 disabled:opacity-40 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-3 py-1.5 text-xs font-medium rounded-md border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container disabled:opacity-40 text-md-on-surface flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Wand2 className="w-3.5 h-3.5" />
             Reglas locales
           </button>
 
-          <label className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
-            <Upload className="w-3.5 h-3.5 text-sky-400" />
+          <label className="px-3 py-1.5 text-xs font-medium rounded-md border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0">
+            <Upload className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
             Importar Escena (.json)
             <input
               type="file"
@@ -2760,7 +2781,7 @@ export function SceneDirectorView({
           <button
             type="button"
             onClick={() => setShowExportPanel((v) => !v)}
-            className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-md-primary hover:brightness-110 text-md-on-primary flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <Download className="w-3.5 h-3.5" />
             Exportar Escena
@@ -2769,13 +2790,13 @@ export function SceneDirectorView({
       </div>
 
       {/* Active Media & Quick Gesture Navigation Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2 rounded-lg border border-slate-800 bg-[#141C2B] text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3.5 py-2 rounded-lg border border-md-outline-variant bg-md-surface-low text-xs">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
           <div
             className={`flex items-center gap-2 px-2.5 py-1 rounded border ${
               scene.audioName
-                ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-200'
-                : 'border-slate-800 bg-[#0F172A] text-slate-400'
+                ? 'border-emerald-600/40 dark:border-emerald-500/45 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+                : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant'
             }`}
           >
             <FileAudio className="w-3.5 h-3.5 shrink-0" />
@@ -2786,7 +2807,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={handleClearAudio}
-                className="hover:text-white cursor-pointer"
+                className="hover:text-md-on-surface cursor-pointer"
                 title="Quitar audio"
               >
                 <X className="w-3 h-3" />
@@ -2797,8 +2818,8 @@ export function SceneDirectorView({
           <div
             className={`flex items-center gap-2 px-2.5 py-1 rounded border ${
               scene.transcriptName
-                ? 'border-blue-500/45 bg-blue-500/10 text-blue-200'
-                : 'border-slate-800 bg-[#0F172A] text-slate-400'
+                ? 'border-md-primary/45 bg-md-secondary-container/60 text-md-on-secondary-container'
+                : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant'
             }`}
           >
             <FileJson className="w-3.5 h-3.5 shrink-0" />
@@ -2813,7 +2834,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={handleClearTranscript}
-                className="hover:text-white cursor-pointer"
+                className="hover:text-md-on-surface cursor-pointer"
                 title="Quitar JSON"
               >
                 <X className="w-3 h-3" />
@@ -2824,16 +2845,16 @@ export function SceneDirectorView({
 
         {/* Left/Right Gesture Navigation */}
         <div className="flex items-center gap-1.5 shrink-0">
-          <span className="text-[11px] text-slate-400 mr-1">Actuación en escena:</span>
+          <span className="text-[11px] text-md-on-surface-variant mr-1">Actuación en escena:</span>
           <button
             type="button"
             onClick={() => stepGestureBeat(-1)}
-            className="p-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
+            className="p-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
             title="Actuación anterior"
           >
             <ChevronLeft className="w-3.5 h-3.5" />
           </button>
-          <span className="px-2 py-1 rounded bg-[#0F172A] border border-slate-800 text-[11px] text-slate-200 tabular-nums max-w-[190px] truncate">
+          <span className="px-2 py-1 rounded bg-md-surface-lowest border border-md-outline-variant text-[11px] text-md-on-surface tabular-nums max-w-[190px] truncate">
             {Math.max(
               1,
               scene.gestureBeats.findIndex((g) => g.id === activeGestureBeat?.id) + 1
@@ -2843,7 +2864,7 @@ export function SceneDirectorView({
           <button
             type="button"
             onClick={() => stepGestureBeat(1)}
-            className="p-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
+            className="p-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
             title="Siguiente actuación"
           >
             <ChevronRight className="w-3.5 h-3.5" />
@@ -2852,12 +2873,12 @@ export function SceneDirectorView({
       </div>
 
       {notice && (
-        <div className="px-3.5 py-2 rounded-md border border-slate-700/80 bg-[#141C2B] text-xs text-slate-200 flex items-center justify-between gap-4">
+        <div className="px-3.5 py-2 rounded-md border border-md-outline-variant bg-md-surface-low text-xs text-md-on-surface flex items-center justify-between gap-4">
           <span>{notice}</span>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="text-slate-400 hover:text-slate-100 cursor-pointer whitespace-nowrap"
+            className="text-md-on-surface-variant hover:text-md-on-surface cursor-pointer whitespace-nowrap"
           >
             Cerrar
           </button>
@@ -2866,7 +2887,7 @@ export function SceneDirectorView({
 
       {/* Import Validation Banner */}
       {importValidation && (
-        <div className="px-3.5 py-2.5 rounded-md border border-amber-500/45 bg-amber-500/10 text-xs text-amber-100 space-y-1.5">
+        <div className="px-3.5 py-2.5 rounded-md border border-amber-600/40 dark:border-amber-500/45 bg-amber-500/12 text-xs text-amber-900 dark:text-amber-100 space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium tabular-nums">
               Validación contra el rig: {importValidation.errors.length} error(es) ·{' '}
@@ -2876,23 +2897,23 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={handleAutoFixCurrentScene}
-                className="px-2.5 py-1 rounded bg-amber-500/25 border border-amber-400/50 hover:bg-amber-500/35 text-amber-100 cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-600/40 dark:border-amber-400/50 hover:bg-amber-500/30 text-amber-900 dark:text-amber-100 cursor-pointer whitespace-nowrap"
               >
                 Aplicar correcciones seguras
               </button>
               <button
                 type="button"
                 onClick={() => setImportValidation(null)}
-                className="text-amber-200/80 hover:text-white cursor-pointer"
+                className="text-amber-800 dark:text-amber-200/80 hover:text-amber-950 dark:hover:text-white cursor-pointer"
               >
                 Cerrar
               </button>
             </div>
           </div>
-          <ul className="space-y-0.5 text-[11px] text-amber-100/90 max-h-24 overflow-y-auto studio-scroll">
+          <ul className="space-y-0.5 text-[11px] text-amber-800/90 dark:text-amber-100/90 max-h-24 overflow-y-auto studio-scroll">
             {[...importValidation.errors, ...importValidation.warnings].slice(0, 8).map((iss, idx) => (
               <li key={idx}>
-                <span className="font-mono text-amber-200">{iss.path}</span>: {iss.message}
+                <span className="font-mono text-amber-900 dark:text-amber-200">{iss.path}</span>: {iss.message}
               </li>
             ))}
           </ul>
@@ -2901,10 +2922,10 @@ export function SceneDirectorView({
 
       {/* Missing / Incompatible Animated Gesture Warning Banner */}
       {animatedGestureAudit.length > 0 && (
-        <div className="px-3.5 py-2.5 rounded-md border border-amber-500/45 bg-amber-500/10 text-xs text-amber-100 space-y-1.5">
+        <div className="px-3.5 py-2.5 rounded-md border border-amber-600/40 dark:border-amber-500/45 bg-amber-500/12 text-xs text-amber-900 dark:text-amber-100 space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="font-medium inline-flex items-center gap-1.5 tabular-nums">
-              <AlertTriangle className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300 shrink-0" />
               {animatedGestureAudit.length} acción(es) animada(s) en la escena no están disponibles o son incompatibles con este rig
             </span>
             {animatedGestureAudit.some((it) => it.reason === 'missing') && (
@@ -2922,16 +2943,16 @@ export function SceneDirectorView({
                   }));
                   setNotice('Se limpiaron las acciones animadas faltantes de la línea de tiempo.');
                 }}
-                className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-400/50 hover:bg-amber-500/30 text-amber-100 cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1 rounded bg-amber-500/20 border border-amber-600/40 dark:border-amber-400/50 hover:bg-amber-500/30 text-amber-900 dark:text-amber-100 cursor-pointer whitespace-nowrap"
               >
                 Quitar faltantes
               </button>
             )}
           </div>
-          <ul className="space-y-0.5 text-[11px] text-amber-100/90 max-h-20 overflow-y-auto studio-scroll">
+          <ul className="space-y-0.5 text-[11px] text-amber-800/90 dark:text-amber-100/90 max-h-20 overflow-y-auto studio-scroll">
             {animatedGestureAudit.slice(0, 6).map((iss) => (
               <li key={iss.accentId} className="tabular-nums">
-                <span className="font-mono text-amber-200">{formatTimecode(iss.timeSec)}</span>:{' '}
+                <span className="font-mono text-amber-900 dark:text-amber-200">{formatTimecode(iss.timeSec)}</span>:{' '}
                 {iss.reason === 'missing'
                   ? `Falta el gesto animado "${iss.gesturePresetId}" en este navegador.`
                   : `"${iss.presetName ?? iss.gesturePresetId}" requiere piezas/canales no presentes en este rig.`}
@@ -2943,20 +2964,20 @@ export function SceneDirectorView({
 
       {/* AI Director Panel */}
       {showAiPanel && (
-        <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+        <div className="bg-md-surface-low border border-md-outline-variant rounded-lg p-4 space-y-3">
           {renderAiDirectorContent()}
         </div>
       )}
 
       {/* Export Drawer */}
       {showExportPanel && (
-        <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+        <div className="bg-md-surface-low border border-md-outline-variant rounded-lg p-4 space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
-              <div className="text-sm font-medium text-slate-100">
+              <div className="text-sm font-medium text-md-on-surface">
                 Exportación de Escena
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-md-on-surface-variant tabular-nums">
                 <span>
                   Salida: {exportOutW}×{exportOutH} ({outputCfg.preset === 'custom' ? 'Libre' : outputCfg.preset})
                 </span>
@@ -2973,25 +2994,25 @@ export function SceneDirectorView({
                 <span>{audioBlob ? `Audio: ${scene.audioName}` : 'Sin audio'}</span>
               </div>
               {bgCfg.mode === 'transparent' && (
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-md-on-surface-variant">
                   H.264 MP4 no soporta transparencia: usará el color de respaldo{' '}
-                  <span className="font-mono text-slate-200">{outputCfg.mp4FallbackColor}</span>{' '}
+                  <span className="font-mono text-md-on-surface">{outputCfg.mp4FallbackColor}</span>{' '}
                   (configurable en la pestaña Escena). PNG y WebM conservan alfa.
                 </div>
               )}
               {mp4Caps && !mp4Caps.mp4Available && (
-                <div className="text-[11px] text-amber-300">
+                <div className="text-[11px] text-amber-700 dark:text-amber-300">
                   Codificador MP4 del servidor no disponible; descarga la secuencia PNG y ejecuta assemble_ffmpeg.sh.
                 </div>
               )}
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs">
-              <label className="flex items-center gap-2 text-slate-300">
+              <label className="flex items-center gap-2 text-md-on-surface">
                 <span>Encuadre:</span>
                 <select
                   value={exportFraming}
                   onChange={(e) => setExportFraming(e.target.value as ExportFramingMode)}
-                  className="px-2 py-1 bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                  className="px-2 py-1 bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                 >
                   <option value="auto">Auto (según pista Vista)</option>
                   <option value="full">Completo</option>
@@ -3000,12 +3021,12 @@ export function SceneDirectorView({
                   <option value="head">Cabeza</option>
                 </select>
               </label>
-              <label className="flex items-center gap-2 text-slate-300">
+              <label className="flex items-center gap-2 text-md-on-surface">
                 <span>Escala:</span>
                 <select
                   value={exportScale}
                   onChange={(e) => setExportScale(Number(e.target.value) as 0.5 | 0.75 | 1)}
-                  className="px-2 py-1 bg-[#0F172A] border border-slate-700 rounded text-slate-100 tabular-nums"
+                  className="px-2 py-1 bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface tabular-nums focus:outline-none focus:border-md-primary"
                 >
                   <option value={1}>100% ({outputCfg.width}×{outputCfg.height})</option>
                   <option value={0.75}>75% ({Math.round(outputCfg.width * 0.75)}×{Math.round(outputCfg.height * 0.75)})</option>
@@ -3017,15 +3038,15 @@ export function SceneDirectorView({
 
           {exportProgress?.active ? (
             <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between text-xs text-slate-200 tabular-nums">
+              <div className="flex items-center justify-between text-xs text-md-on-surface tabular-nums">
                 <span>{exportProgress.label}</span>
                 <span>
                   {exportProgress.done} / {exportProgress.total} frames
                 </span>
               </div>
-              <div className="h-2 w-full bg-[#0F172A] rounded-full overflow-hidden">
+              <div className="h-2 w-full bg-md-surface-lowest rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-blue-500 transition-all duration-100"
+                  className="h-full bg-md-primary transition-all duration-100"
                   style={{
                     width: `${Math.round(
                       (exportProgress.done / Math.max(1, exportProgress.total)) * 100
@@ -3036,7 +3057,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => abortRef.current?.abort()}
-                className="px-3 py-1 text-xs rounded border border-red-500/40 text-red-300 hover:bg-red-500/15 cursor-pointer"
+                className="px-3 py-1 text-xs rounded border border-red-600/40 dark:border-red-500/40 text-red-700 dark:text-red-300 hover:bg-red-500/15 cursor-pointer"
               >
                 Cancelar render
               </button>
@@ -3047,7 +3068,7 @@ export function SceneDirectorView({
                 type="button"
                 onClick={handleExportMp4}
                 disabled={mp4Caps !== null && !mp4Caps.mp4Available}
-                className="px-3.5 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-45 disabled:cursor-not-allowed text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-2 text-xs font-medium rounded-md bg-md-primary hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed text-md-on-primary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Film className="w-3.5 h-3.5" />
                 Exportar MP4 {exportOutW}×{exportOutH}
@@ -3056,22 +3077,22 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={handleExportPngZip}
-                className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-2 text-xs font-medium rounded-md border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
               >
                 Secuencia PNG (.zip)
               </button>
               <button
                 type="button"
                 onClick={handleExportWebm}
-                className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-2 text-xs font-medium rounded-md border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Film className="w-3.5 h-3.5 text-amber-400" />
+                <Film className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                 WebM{audioBlob ? ' + Audio' : ' (Alfa)'}
               </button>
               <button
                 type="button"
                 onClick={handleDownloadSceneJson}
-                className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-2 text-xs font-medium rounded-md border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
                 title="Solo la escena fuente editable (sin volcado de cuadros ni transforms)"
               >
                 scene.json (limpio)
@@ -3079,7 +3100,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={handleDownloadBakedJson}
-                className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-2 text-xs font-medium rounded-md border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
                 title="Volcado cuadro por cuadro y transformaciones para After Effects / Photoshop"
               >
                 bake_ae_ps.json
@@ -3087,7 +3108,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={handleDownloadAiRecipe}
-                className="px-3.5 py-2 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-2 text-xs font-medium rounded-md border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
                 title="Paquete de contexto y esquema real generado dinámicamente"
               >
                 Paquete IA (.md)
@@ -3100,12 +3121,12 @@ export function SceneDirectorView({
       {/* Upper Split: Stage Preview + Contextual Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Left: Live Stage + Transport */}
-        <div className="lg:col-span-7 bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden flex flex-col">
-          <div className="relative h-[430px] bg-[#0B111E] flex items-center justify-center p-4 pb-14 overflow-hidden">
+        <div className="lg:col-span-7 bg-md-surface-low border border-md-outline-variant rounded-lg overflow-hidden flex flex-col">
+          <div className="relative h-[430px] bg-md-surface-lowest flex items-center justify-center p-4 pb-14 overflow-hidden">
             {/* Exact aspect-ratio composition frame surrounded by studio matte */}
             <div
-              className={`relative max-w-full max-h-full shadow-lg border border-slate-700/80 ${
-                bgCfg.mode === 'transparent' ? 'stage-checker' : 'bg-[#0F172A]'
+              className={`relative max-w-full max-h-full shadow-lg border border-md-outline-variant ${
+                bgCfg.mode === 'transparent' ? 'stage-checker' : 'bg-md-surface-lowest'
               }`}
               style={{
                 aspectRatio: `${outputCfg.width} / ${outputCfg.height}`,
@@ -3127,7 +3148,7 @@ export function SceneDirectorView({
 
             {/* Subtle top-left composition toolbar */}
             <div className="absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
-              <div className="text-[11px] font-mono tabular-nums text-slate-200 drop-shadow-sm">
+              <div className="text-[11px] font-mono tabular-nums text-md-on-surface bg-md-surface-low/90 px-2 py-0.5 rounded border border-md-outline-variant">
                 {outputCfg.width}×{outputCfg.height} · {outputCfg.preset === 'custom' ? 'Libre' : outputCfg.preset}
               </div>
               <div className="flex items-center gap-1 pointer-events-auto">
@@ -3136,8 +3157,8 @@ export function SceneDirectorView({
                   onClick={() => updateOutput({ showSafeGuides: !outputCfg.showSafeGuides })}
                   className={`px-2 py-1 text-[11px] rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                     outputCfg.showSafeGuides
-                      ? 'border-sky-500/60 bg-sky-600/25 text-sky-100'
-                      : 'border-slate-700 bg-slate-950/75 text-slate-300 hover:bg-slate-800'
+                      ? 'border-sky-600/50 dark:border-sky-500/60 bg-sky-500/15 text-sky-900 dark:text-sky-100'
+                      : 'border-md-outline-variant bg-md-surface-low/90 text-md-on-surface hover:bg-md-surface-container'
                   }`}
                   title="Mostrar/ocultar guías de margen seguro (Acción 90%, Título 80% y UI vertical 9:16)"
                 >
@@ -3149,8 +3170,8 @@ export function SceneDirectorView({
                   onClick={() => setDragMode((m) => (m === 'char' ? 'off' : 'char'))}
                   className={`px-2 py-1 text-[11px] rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                     dragMode === 'char'
-                      ? 'border-blue-500 bg-blue-600 text-white'
-                      : 'border-slate-700 bg-slate-950/75 text-slate-300 hover:bg-slate-800'
+                      ? 'border-md-primary bg-md-primary text-md-on-primary'
+                      : 'border-md-outline-variant bg-md-surface-low/90 text-md-on-surface hover:bg-md-surface-container'
                   }`}
                   title="Arrastrar el lienzo para mover al personaje"
                 >
@@ -3163,8 +3184,8 @@ export function SceneDirectorView({
                     onClick={() => setDragMode((m) => (m === 'bg' ? 'off' : 'bg'))}
                     className={`px-2 py-1 text-[11px] rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                       dragMode === 'bg'
-                        ? 'border-amber-500 bg-amber-600 text-white'
-                        : 'border-slate-700 bg-slate-950/75 text-slate-300 hover:bg-slate-800'
+                        ? 'border-amber-600 bg-amber-600 text-white'
+                        : 'border-md-outline-variant bg-md-surface-low/90 text-md-on-surface hover:bg-md-surface-container'
                     }`}
                     title="Arrastrar el lienzo para mover la imagen de fondo"
                   >
@@ -3176,7 +3197,7 @@ export function SceneDirectorView({
             </div>
 
             {/* Live Subtitle & Context Scrim */}
-            <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-slate-950/95 via-slate-950/70 to-transparent flex flex-wrap items-end justify-between gap-2 pointer-events-none">
+            <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/85 via-black/55 to-transparent flex flex-wrap items-end justify-between gap-2 pointer-events-none">
               <div className="space-y-0.5 max-w-[75%]">
                 <div className="text-sm font-medium text-white truncate">
                   {frameEval.activeWord
@@ -3185,7 +3206,7 @@ export function SceneDirectorView({
                       : frameEval.activeWord.text
                     : 'Reposo'}
                 </div>
-                <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300 tabular-nums">
+                <div className="flex flex-wrap items-center gap-2 text-[11px] text-white/80 tabular-nums">
                   <span>
                     Vista: {HEAD_ANGLE_LABELS[frameEval.expr.ang]}
                     {frameEval.expr.flipX ? ' Inv.' : ''}
@@ -3202,24 +3223,24 @@ export function SceneDirectorView({
                   {frameEval.transitionNote && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-blue-300">{frameEval.transitionNote}</span>
+                      <span className="text-sky-300">{frameEval.transitionNote}</span>
                     </>
                   )}
                 </div>
               </div>
-              <div className="text-xs font-mono tabular-nums text-slate-200">
+              <div className="text-xs font-mono tabular-nums text-white/90">
                 {formatTimecode(timeSec)} / {formatTimecode(scene.durationSec)}
               </div>
             </div>
           </div>
 
           {/* Transport Bar */}
-          <div className="px-4 py-2.5 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="px-4 py-2.5 border-t border-md-outline-variant flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setPlaying((p) => !p)}
-                className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-md-primary hover:brightness-110 text-md-on-primary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                 {playing ? 'Pausar' : 'Reproducir'}
@@ -3230,14 +3251,14 @@ export function SceneDirectorView({
                   setPlaying(false);
                   seekTo(0);
                 }}
-                className="p-1.5 rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-300 cursor-pointer"
+                className="p-1.5 rounded-md border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
                 title="Volver al inicio"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
 
               <div
-                className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded ml-1"
+                className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded ml-1"
                 title="Estilo de animación (siempre exporta a 24 fps)"
               >
                 {(['limitada', 'fluida', 'personalizada'] as AnimationStyle[]).map((styleId) => (
@@ -3250,20 +3271,20 @@ export function SceneDirectorView({
                     }}
                     className={`px-2 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
                       activeAnimationStyle === styleId
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-primary text-md-on-primary'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     {ANIMATION_STYLE_LABELS[styleId]}
                   </button>
                 ))}
               </div>
-              <span className="text-[11px] font-mono text-slate-500 pl-0.5 whitespace-nowrap">
+              <span className="text-[11px] font-mono text-md-on-surface-variant pl-0.5 whitespace-nowrap">
                 24fps
               </span>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+            <div className="flex flex-wrap items-center gap-3 text-xs text-md-on-surface">
               {(
                 [
                   ['enableAutoBlink', 'Parpadeo'],
@@ -3279,7 +3300,7 @@ export function SceneDirectorView({
                     onChange={(e) =>
                       setScene((prev) => ({ ...prev, [key]: e.target.checked }))
                     }
-                    className="accent-blue-500"
+                    className="accent-md-primary"
                   />
                   <span>{label}</span>
                 </label>
@@ -3289,8 +3310,8 @@ export function SceneDirectorView({
         </div>
 
         {/* Right: Contextual Inspector (Gestures / Views / Scene Format & BG / Beat & Phoneme) */}
-        <div className="lg:col-span-5 bg-[#141C2B] border border-slate-800 rounded-lg flex flex-col h-[492px]">
-          <div className="flex items-center gap-1 p-1.5 border-b border-slate-800 bg-[#0F172A]/60">
+        <div className="lg:col-span-5 bg-md-surface-low border border-md-outline-variant rounded-lg flex flex-col h-[492px]">
+          <div className="flex items-center gap-1 p-1.5 border-b border-md-outline-variant bg-md-surface-lowest/60">
             {(
               [
                 ['bloque', 'Bloque / Actuación'],
@@ -3304,8 +3325,8 @@ export function SceneDirectorView({
                 onClick={() => setInspectorTab(id)}
                 className={`flex-1 py-1.5 px-2 text-xs font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
                   inspectorTab === id
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-slate-100'
+                    ? 'bg-md-primary text-md-on-primary'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface'
                 }`}
               >
                 {label}
@@ -3316,7 +3337,7 @@ export function SceneDirectorView({
           <div className="flex-1 overflow-y-auto studio-scroll p-4 space-y-4">
             {inspectorTab === 'bloque' && (
               <>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                <div className="grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-md">
                   {(
                     [
                       ['beat', 'Actuación'],
@@ -3330,8 +3351,8 @@ export function SceneDirectorView({
                       onClick={() => setBloqueSubTab(subId)}
                       className={`py-1 px-2 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
                         bloqueSubTab === subId
-                          ? 'bg-slate-700 text-white'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-md-secondary-container text-md-on-secondary-container'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
                       }`}
                     >
                       {subLabel}
@@ -3342,7 +3363,7 @@ export function SceneDirectorView({
               <>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-medium text-slate-200 tabular-nums">
+                    <div className="text-xs font-medium text-md-on-surface tabular-nums">
                       Elenco en esta Escena ({sceneCast.length})
                     </div>
                     <button
@@ -3350,8 +3371,8 @@ export function SceneDirectorView({
                       onClick={() => setShowLibraryPicker((v) => !v)}
                       className={`px-2.5 py-1 text-[11px] font-medium rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
                         showLibraryPicker
-                          ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                          : 'border-blue-500/40 bg-blue-600/10 hover:bg-blue-600/20 text-blue-200'
+                          ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
+                          : 'border-md-primary/40 bg-md-secondary-container/50 hover:bg-md-secondary-container text-md-on-secondary-container'
                       }`}
                     >
                       <BookOpen className="w-3 h-3" />
@@ -3360,9 +3381,9 @@ export function SceneDirectorView({
                   </div>
 
                   {showLibraryPicker && (
-                    <div className="p-2.5 rounded-md border border-slate-700 bg-[#0F172A] space-y-2">
+                    <div className="p-2.5 rounded-md border border-md-outline-variant bg-md-surface-lowest space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-300">
+                        <span className="text-[11px] text-md-on-surface">
                           Biblioteca Maestra ({library.length} variantes)
                         </span>
                         <select
@@ -3370,7 +3391,7 @@ export function SceneDirectorView({
                           onChange={(e) =>
                             setPickerCategory(e.target.value as 'all' | GestureCategory)
                           }
-                          className="px-2 py-0.5 text-[11px] bg-[#141C2B] border border-slate-700 rounded text-slate-200"
+                          className="px-2 py-0.5 text-[11px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                         >
                           <option value="all">Todas</option>
                           {GESTURE_CATEGORIES.filter((c) =>
@@ -3392,13 +3413,13 @@ export function SceneDirectorView({
                           .map((item) => (
                             <div
                               key={item.id}
-                              className="px-2.5 py-1.5 rounded border border-slate-800 bg-[#141C2B] flex items-center justify-between gap-2"
+                              className="px-2.5 py-1.5 rounded border border-md-outline-variant bg-md-surface-low flex items-center justify-between gap-2"
                             >
                               <div className="min-w-0">
-                                <div className="text-[11px] font-medium text-slate-100 truncate">
+                                <div className="text-[11px] font-medium text-md-on-surface truncate">
                                   {item.name}
                                 </div>
-                                <div className="text-[10px] text-slate-400 truncate">
+                                <div className="text-[10px] text-md-on-surface-variant truncate">
                                   {GESTURE_CATEGORY_LABEL[item.category]} ·{' '}
                                   {item.patch.mouthChart}
                                 </div>
@@ -3407,14 +3428,14 @@ export function SceneDirectorView({
                                 <button
                                   type="button"
                                   onClick={() => handleAddFromLibraryToScene(item, false)}
-                                  className="px-2 py-1 text-[10px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                                  className="px-2 py-1 text-[10px] rounded border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer whitespace-nowrap"
                                 >
                                   + Elenco
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleAddFromLibraryToScene(item, true)}
-                                  className="px-2 py-1 text-[10px] rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer whitespace-nowrap"
+                                  className="px-2 py-1 text-[10px] rounded bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer whitespace-nowrap"
                                 >
                                   Aplicar al beat
                                 </button>
@@ -3431,12 +3452,12 @@ export function SceneDirectorView({
                       value={newGestureName}
                       onChange={(e) => setNewGestureName(e.target.value)}
                       placeholder="Nombre para nueva o captura…"
-                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                     />
                     <button
                       type="button"
                       onClick={handleCaptureStudioAsGesture}
-                      className="px-2.5 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                      className="px-2.5 py-1.5 text-xs font-medium rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                       title="Captura la expresión actual de Estudio solo para esta escena"
                     >
                       <Camera className="w-3.5 h-3.5" />
@@ -3446,7 +3467,7 @@ export function SceneDirectorView({
                       type="button"
                       onClick={handleOpenNewGesture}
                       title="Abrir Estudio para esculpir una actuación nueva de escena"
-                      className="px-2.5 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                      className="px-2.5 py-1.5 text-xs font-medium rounded bg-md-primary hover:brightness-110 text-md-on-primary flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       Nueva en Estudio
@@ -3500,19 +3521,19 @@ export function SceneDirectorView({
                     <button
                       type="button"
                       onClick={() => stepViewBeat(-1)}
-                      className="p-1 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      className="p-1 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
                       title="Vista anterior"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
-                    <div className="text-xs font-medium text-slate-200 tabular-nums px-1">
+                    <div className="text-xs font-medium text-md-on-surface tabular-nums px-1">
                       Vista ({formatTimecode(activeViewBeat.startSec)} –{' '}
                       {formatTimecode(activeViewBeat.endSec)})
                     </div>
                     <button
                       type="button"
                       onClick={() => stepViewBeat(1)}
-                      className="p-1 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      className="p-1 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
                       title="Vista siguiente"
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -3523,7 +3544,7 @@ export function SceneDirectorView({
                       type="button"
                       onClick={splitViewBeatAtPlayhead}
                       title="Dividir vista en el cabezal (S)"
-                      className="px-2.5 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="px-2.5 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Scissors className="w-3 h-3" />
                       Corte aquí
@@ -3532,7 +3553,7 @@ export function SceneDirectorView({
                       type="button"
                       onClick={() => duplicateViewBeat(activeViewBeat.id)}
                       title="Duplicar bloque de vista (D)"
-                      className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Copy className="w-3 h-3" />
                       Duplicar
@@ -3541,7 +3562,7 @@ export function SceneDirectorView({
                       <button
                         type="button"
                         onClick={() => deleteViewBeat(activeViewBeat.id)}
-                        className="p-1.5 rounded border border-red-500/30 text-red-300 hover:bg-red-500/15 cursor-pointer"
+                        className="p-1.5 rounded border border-red-600/35 dark:border-red-500/30 text-red-700 dark:text-red-300 hover:bg-red-500/15 cursor-pointer"
                         title="Eliminar corte de vista (Supr)"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -3551,7 +3572,7 @@ export function SceneDirectorView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="text-[11px] text-slate-400">Vista de Personaje</div>
+                  <div className="text-[11px] text-md-on-surface-variant">Vista de Personaje</div>
                   <div className="grid grid-cols-3 gap-1.5">
                     {(
                       [
@@ -3567,10 +3588,10 @@ export function SceneDirectorView({
                         type="button"
                         disabled={!avail}
                         onClick={() => updateViewBeat(activeViewBeat.id, { ang: angId })}
-                        className={`py-1.5 px-2 text-xs rounded border cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap ${
+                        className={`py-1.5 px-2 text-xs rounded border cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap transition-colors ${
                           activeViewBeat.ang === angId
-                            ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                            : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                         }`}
                       >
                         {lbl}
@@ -3579,7 +3600,7 @@ export function SceneDirectorView({
                   </div>
                 </div>
 
-                <label className="flex items-center justify-between gap-2 px-3 py-2 rounded border border-slate-800 bg-[#0F172A] text-xs text-slate-200 cursor-pointer">
+                <label className="flex items-center justify-between gap-2 px-3 py-2 rounded border border-md-outline-variant bg-md-surface-lowest text-xs text-md-on-surface cursor-pointer">
                   <span>Espejo Horizontal (3/4 Invertido · conserva lunar)</span>
                   <input
                     type="checkbox"
@@ -3587,22 +3608,22 @@ export function SceneDirectorView({
                     onChange={(e) =>
                       updateViewBeat(activeViewBeat.id, { flipX: e.target.checked })
                     }
-                    className="accent-blue-500"
+                    className="accent-md-primary"
                   />
                 </label>
 
                 <div className="space-y-1.5">
-                  <div className="text-[11px] text-slate-400">Encuadre de Cámara</div>
+                  <div className="text-[11px] text-md-on-surface-variant">Encuadre de Cámara</div>
                   <div className="grid grid-cols-4 gap-1.5">
                     {(Object.keys(getCameraViewsForBundle(bundle)) as CameraViewId[]).map((vId) => (
                       <button
                         key={vId}
                         type="button"
                         onClick={() => updateViewBeat(activeViewBeat.id, { framing: vId })}
-                        className={`py-1.5 text-xs rounded border cursor-pointer whitespace-nowrap ${
+                        className={`py-1.5 text-xs rounded border cursor-pointer whitespace-nowrap transition-colors ${
                           activeViewBeat.framing === vId
-                            ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                            : 'border-slate-700/70 bg-[#0F172A] text-slate-300'
+                            ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                         }`}
                       >
                         {getCameraViewsForBundle(bundle)[vId].label}
@@ -3611,8 +3632,8 @@ export function SceneDirectorView({
                   </div>
                 </div>
 
-                <div className="space-y-1.5 pt-2 border-t border-slate-800">
-                  <div className="text-[11px] text-slate-400">Movimiento de cámara</div>
+                <div className="space-y-1.5 pt-2 border-t border-md-outline-variant">
+                  <div className="text-[11px] text-md-on-surface-variant">Movimiento de cámara</div>
                   <div className="grid grid-cols-3 gap-1.5">
                     {(Object.keys(CAMERA_MOTION_LABELS) as CameraMotionMode[]).map((cm) => {
                       const active = (activeViewBeat.cameraMotion ?? 'static') === cm;
@@ -3621,10 +3642,10 @@ export function SceneDirectorView({
                           key={cm}
                           type="button"
                           onClick={() => updateViewBeat(activeViewBeat.id, { cameraMotion: cm })}
-                          className={`py-1.5 px-1.5 text-[11px] rounded border cursor-pointer whitespace-nowrap ${
+                          className={`py-1.5 px-1.5 text-[11px] rounded border cursor-pointer whitespace-nowrap transition-colors ${
                             active
-                              ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                              : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                           }`}
                         >
                           {CAMERA_MOTION_LABELS[cm]}
@@ -3635,7 +3656,7 @@ export function SceneDirectorView({
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="text-[11px] text-slate-400">Zoom del plano</div>
+                  <div className="text-[11px] text-md-on-surface-variant">Zoom del plano</div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {(Object.keys(CAMERA_ZOOM_LABELS) as CameraZoomMode[]).map((zm) => {
                       const active = (activeViewBeat.zoomMode ?? 'none') === zm;
@@ -3651,10 +3672,10 @@ export function SceneDirectorView({
                                 : {}),
                             })
                           }
-                          className={`py-1.5 px-2 text-[11px] rounded border cursor-pointer whitespace-nowrap ${
+                          className={`py-1.5 px-2 text-[11px] rounded border cursor-pointer whitespace-nowrap transition-colors ${
                             active
-                              ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                              : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                           }`}
                         >
                           {CAMERA_ZOOM_LABELS[zm]}
@@ -3664,9 +3685,9 @@ export function SceneDirectorView({
                   </div>
                   {(activeViewBeat.zoomMode ?? 'none') !== 'none' && (
                     <label className="block space-y-1 pt-1">
-                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                      <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                         <span>Intensidad de zoom</span>
-                        <span className="font-mono text-slate-200">
+                        <span className="font-mono text-md-on-surface">
                           {Math.round((activeViewBeat.zoomAmount ?? 1.14) * 100)}%
                         </span>
                       </div>
@@ -3681,18 +3702,18 @@ export function SceneDirectorView({
                             zoomAmount: Number(e.target.value),
                           })
                         }
-                        className="w-full accent-blue-500"
+                        className="studio-slider"
                       />
                     </label>
                   )}
                 </div>
 
-                <div className="space-y-2 pt-2 border-t border-slate-800">
-                  <div className="text-[11px] text-slate-400">
+                <div className="space-y-2 pt-2 border-t border-md-outline-variant">
+                  <div className="text-[11px] text-md-on-surface-variant">
                     Posición y entrada en cámara (Vlog)
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
-                    <label className="space-y-1 text-[10px] text-slate-400">
+                    <label className="space-y-1 text-[10px] text-md-on-surface-variant">
                       <span>Origen</span>
                       <select
                         value={activeViewBeat.stageFrom ?? 'center'}
@@ -3702,7 +3723,7 @@ export function SceneDirectorView({
                             ...(activeViewBeat.stageTo ? {} : { stageTo: 'center' }),
                           })
                         }
-                        className="w-full px-1.5 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] text-slate-200"
+                        className="w-full px-1.5 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest text-md-on-surface focus:outline-none focus:border-md-primary"
                       >
                         {(Object.keys(STAGE_POSITION_LABELS) as StagePositionPreset[]).map((pos) => (
                           <option key={pos} value={pos}>
@@ -3711,7 +3732,7 @@ export function SceneDirectorView({
                         ))}
                       </select>
                     </label>
-                    <label className="space-y-1 text-[10px] text-slate-400">
+                    <label className="space-y-1 text-[10px] text-md-on-surface-variant">
                       <span>Destino</span>
                       <select
                         value={activeViewBeat.stageTo ?? 'center'}
@@ -3720,7 +3741,7 @@ export function SceneDirectorView({
                             stageTo: e.target.value as StagePositionPreset,
                           })
                         }
-                        className="w-full px-1.5 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] text-slate-200"
+                        className="w-full px-1.5 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest text-md-on-surface focus:outline-none focus:border-md-primary"
                       >
                         {(Object.keys(STAGE_POSITION_LABELS) as StagePositionPreset[]).map((pos) => (
                           <option key={pos} value={pos}>
@@ -3730,7 +3751,7 @@ export function SceneDirectorView({
                       </select>
                     </label>
                   </div>
-                  <div className="grid grid-cols-4 gap-1">
+                  <div className="grid grid-cols-3 gap-1">
                     {(Object.keys(STAGE_MOVE_STYLE_LABELS) as StageMoveStyle[]).map((ms) => {
                       const active = (activeViewBeat.stageMoveStyle ?? 'static') === ms;
                       return (
@@ -3738,10 +3759,10 @@ export function SceneDirectorView({
                           key={ms}
                           type="button"
                           onClick={() => updateViewBeat(activeViewBeat.id, { stageMoveStyle: ms })}
-                          className={`py-1.5 px-1 text-[11px] rounded border cursor-pointer whitespace-nowrap ${
+                          className={`py-1.5 px-1 text-[11px] rounded border cursor-pointer whitespace-nowrap transition-colors ${
                             active
-                              ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                              : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                           }`}
                         >
                           {STAGE_MOVE_STYLE_LABELS[ms]}
@@ -3751,12 +3772,20 @@ export function SceneDirectorView({
                   </div>
                   {(activeViewBeat.stageMoveStyle ?? 'static') !== 'static' && (
                     <label className="block space-y-1 pt-0.5">
-                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                      <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                         <span>Duración del movimiento</span>
-                        <span className="font-mono text-slate-200">
+                        <span className="font-mono text-md-on-surface">
                           {(
                             activeViewBeat.stageMoveDurationSec ??
-                            (activeViewBeat.stageMoveStyle === 'walk' ? 2.0 : 0.65)
+                            (activeViewBeat.stageMoveStyle === 'walk'
+                              ? 2.0
+                              : activeViewBeat.stageMoveStyle === 'hop'
+                                ? 0.75
+                                : activeViewBeat.stageMoveStyle === 'drop'
+                                  ? 0.55
+                                  : activeViewBeat.stageMoveStyle === 'pop'
+                                    ? 0.26
+                                    : 0.65)
                           ).toFixed(2)}
                           s
                         </span>
@@ -3768,21 +3797,29 @@ export function SceneDirectorView({
                         step={0.05}
                         value={
                           activeViewBeat.stageMoveDurationSec ??
-                          (activeViewBeat.stageMoveStyle === 'walk' ? 2.0 : 0.65)
+                          (activeViewBeat.stageMoveStyle === 'walk'
+                            ? 2.0
+                            : activeViewBeat.stageMoveStyle === 'hop'
+                              ? 0.75
+                              : activeViewBeat.stageMoveStyle === 'drop'
+                                ? 0.55
+                                : activeViewBeat.stageMoveStyle === 'pop'
+                                  ? 0.26
+                                  : 0.65)
                         }
                         onChange={(e) =>
                           updateViewBeat(activeViewBeat.id, {
                             stageMoveDurationSec: Number(e.target.value),
                           })
                         }
-                        className="w-full accent-blue-500"
+                        className="studio-slider"
                       />
                     </label>
                   )}
 
-                  <div className="space-y-2 pt-2 border-t border-slate-800/70">
+                  <div className="space-y-2 pt-2 border-t border-md-outline-variant/70">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] text-slate-400">
+                      <span className="text-[11px] text-md-on-surface-variant">
                         Modo Picture-in-Picture (Reacción)
                       </span>
                       {(activeViewBeat.pipMode ?? 'none') !== 'none' && (
@@ -3796,10 +3833,10 @@ export function SceneDirectorView({
                                 onClick={() =>
                                   updateViewBeat(activeViewBeat.id, { pipShape: sh })
                                 }
-                                className={`px-1.5 py-0.5 text-[10px] rounded border cursor-pointer ${
+                                className={`px-1.5 py-0.5 text-[10px] rounded border cursor-pointer transition-colors ${
                                   activeShape
-                                    ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                                    : 'border-slate-700/70 bg-[#0F172A] text-slate-400 hover:text-slate-200'
+                                    ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                    : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface'
                                 }`}
                               >
                                 {PIP_SHAPE_LABELS[sh]}
@@ -3817,10 +3854,10 @@ export function SceneDirectorView({
                             key={pm}
                             type="button"
                             onClick={() => updateViewBeat(activeViewBeat.id, { pipMode: pm })}
-                            className={`py-1.5 px-1 text-[10px] rounded border cursor-pointer whitespace-nowrap ${
+                            className={`py-1.5 px-1 text-[10px] rounded border cursor-pointer whitespace-nowrap transition-colors ${
                               active
-                                ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                                : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                                ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                             }`}
                           >
                             {pm === 'none' ? 'Off' : PIP_MODE_LABELS[pm]}
@@ -3830,9 +3867,9 @@ export function SceneDirectorView({
                     </div>
 
                     <label className="block space-y-1 pt-0.5">
-                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                      <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                         <span>Paralaje del fondo (este plano)</span>
-                        <span className="font-mono text-slate-200">
+                        <span className="font-mono text-md-on-surface">
                           {activeViewBeat.bgParallax === undefined
                             ? `Global (${Math.round((bgCfg.parallaxStrength ?? 0) * 100)}%)`
                             : `${Math.round(activeViewBeat.bgParallax * 100)}%`}
@@ -3849,7 +3886,7 @@ export function SceneDirectorView({
                             bgParallax: Number(e.target.value),
                           })
                         }
-                        className="w-full accent-blue-500"
+                        className="studio-slider"
                       />
                       {activeViewBeat.bgParallax !== undefined && (
                         <button
@@ -3857,7 +3894,7 @@ export function SceneDirectorView({
                           onClick={() =>
                             updateViewBeat(activeViewBeat.id, { bgParallax: undefined })
                           }
-                          className="text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                          className="text-[10px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                         >
                           Usar paralaje global del fondo
                         </button>
@@ -3866,8 +3903,8 @@ export function SceneDirectorView({
                   </div>
                 </div>
 
-                <div className="space-y-2 pt-2 border-t border-slate-800">
-                  <div className="text-[11px] text-slate-400">
+                <div className="space-y-2 pt-2 border-t border-md-outline-variant">
+                  <div className="text-[11px] text-md-on-surface-variant">
                     Dinámica de entrada al pasar a esta vista
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -3879,10 +3916,10 @@ export function SceneDirectorView({
                           onClick={() =>
                             updateViewBeat(activeViewBeat.id, { transition: tr })
                           }
-                          className={`py-1.5 px-2 text-[11px] text-left rounded border cursor-pointer ${
+                          className={`py-1.5 px-2 text-[11px] text-left rounded border cursor-pointer transition-colors ${
                             activeViewBeat.transition === tr
-                              ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                              : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                           }`}
                         >
                           {VIEW_TRANSITION_LABELS[tr]}
@@ -3893,9 +3930,9 @@ export function SceneDirectorView({
 
                   {activeViewBeat.transition !== 'cut' && (
                     <label className="block space-y-1 pt-1">
-                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                      <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                         <span>Duración de transición</span>
-                        <span className="font-mono text-slate-200">
+                        <span className="font-mono text-md-on-surface">
                           {activeViewBeat.transitionFrames} frames
                         </span>
                       </div>
@@ -3923,16 +3960,16 @@ export function SceneDirectorView({
             {inspectorTab === 'escena' && (
               <div className="space-y-4">
                 {/* Estilo de Animación y Cadencia por Canal */}
-                <div className="space-y-2 pb-3 border-b border-slate-800">
+                <div className="space-y-2 pb-3 border-b border-md-outline-variant">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-200">
+                    <span className="text-xs font-medium text-md-on-surface">
                       Estilo de Animación (Exportación fija a 24 fps)
                     </span>
-                    <span className="text-[10px] font-mono text-slate-400">
+                    <span className="text-[10px] font-mono text-md-on-surface-variant">
                       {ANIMATION_STYLE_LABELS[activeAnimationStyle]}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
                     {VALID_ANIMATION_STYLES.map((styleId) => (
                       <button
                         key={styleId}
@@ -3940,15 +3977,15 @@ export function SceneDirectorView({
                         onClick={() => handleSelectAnimationStyle(styleId)}
                         className={`py-1.5 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
                           activeAnimationStyle === styleId
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-400 hover:text-slate-100'
+                            ? 'bg-md-primary text-md-on-primary'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                       >
                         {ANIMATION_STYLE_LABELS[styleId]}
                       </button>
                     ))}
                   </div>
-                  <p className="text-[10px] text-slate-400 leading-snug">
+                  <p className="text-[10px] text-md-on-surface-variant leading-snug">
                     {activeAnimationStyle === 'limitada'
                       ? 'Cadencias mixtas (cuerpo/cabeza/boca en 2s, cabello en 3s con desfase, pestañeo en tabla, pose puente y smear limpio en brazo). Fonemas mínimos de 2 frames.'
                       : activeAnimationStyle === 'fluida'
@@ -3956,8 +3993,8 @@ export function SceneDirectorView({
                         : 'Ajusta manualmente cada canal (1s a 4s) y su desfase en frames.'}
                   </p>
                   {activeAnimationStyle === 'personalizada' && (
-                    <div className="space-y-1.5 pt-1 p-2 rounded border border-slate-800 bg-[#0F172A]">
-                      <div className="grid grid-cols-[1fr_auto_auto] gap-x-2 text-[10px] text-slate-500 px-0.5 pb-0.5 border-b border-slate-800/80">
+                    <div className="space-y-1.5 pt-1 p-2 rounded border border-md-outline-variant bg-md-surface-lowest">
+                      <div className="grid grid-cols-[1fr_auto_auto] gap-x-2 text-[10px] text-md-on-surface-variant/80 px-0.5 pb-0.5 border-b border-md-outline-variant/80">
                         <span>Canal</span>
                         <span className="w-[62px] text-center">Cadencia</span>
                         <span className="w-[62px] text-center">Fase</span>
@@ -3969,7 +4006,7 @@ export function SceneDirectorView({
                             key={ch}
                             className="grid grid-cols-[1fr_auto_auto] items-center gap-x-2"
                           >
-                            <span className="text-[11px] text-slate-200 truncate">
+                            <span className="text-[11px] text-md-on-surface truncate">
                               {ANIMATION_CHANNEL_LABELS[ch]}
                             </span>
                             <select
@@ -3980,7 +4017,7 @@ export function SceneDirectorView({
                                   cadence: Number(e.target.value) as 1 | 2 | 3 | 4,
                                 })
                               }
-                              className="w-[62px] px-1.5 py-1 text-[11px] font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                              className="w-[62px] px-1.5 py-1 text-[11px] font-mono bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                             >
                               {([1, 2, 3, 4] as const).map((c) => (
                                 <option key={c} value={c}>
@@ -3997,7 +4034,7 @@ export function SceneDirectorView({
                                   phase: Number(e.target.value),
                                 })
                               }
-                              className="w-[62px] px-1.5 py-1 text-[11px] font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-100 disabled:opacity-45"
+                              className="w-[62px] px-1.5 py-1 text-[11px] font-mono bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary disabled:opacity-45"
                             >
                               {Array.from({ length: cfg.cadence }, (_, p) => (
                                 <option key={p} value={p}>
@@ -4015,10 +4052,10 @@ export function SceneDirectorView({
                 {/* Formato de Salida (Presets estándar redes) */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-200">
+                    <span className="text-xs font-medium text-md-on-surface">
                       Formato de Escena (Lienzo de Salida)
                     </span>
-                    <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                    <span className="text-[11px] font-mono tabular-nums text-md-on-surface-variant">
                       {outputCfg.width}×{outputCfg.height}
                     </span>
                   </div>
@@ -4030,8 +4067,8 @@ export function SceneDirectorView({
                         onClick={() => handleSelectOutputPreset(preset.id)}
                         className={`py-1.5 px-2 text-left rounded border cursor-pointer transition-colors ${
                           outputCfg.preset === preset.id
-                            ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                            : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                         }`}
                       >
                         <div className="text-[11px] font-medium whitespace-nowrap">
@@ -4040,7 +4077,7 @@ export function SceneDirectorView({
                             {preset.id === 'custom' ? '' : `${preset.width}×${preset.height}`}
                           </span>
                         </div>
-                        <div className="text-[10px] text-slate-400 truncate">{preset.hint}</div>
+                        <div className="text-[10px] text-md-on-surface-variant truncate">{preset.hint}</div>
                       </button>
                     ))}
                   </div>
@@ -4048,7 +4085,7 @@ export function SceneDirectorView({
                   {outputCfg.preset === 'custom' && (
                     <div className="grid grid-cols-2 gap-2 pt-1">
                       <label className="space-y-1">
-                        <span className="text-[11px] text-slate-400">Ancho (px par)</span>
+                        <span className="text-[11px] text-md-on-surface-variant">Ancho (px par)</span>
                         <input
                           type="number"
                           min={256}
@@ -4060,11 +4097,11 @@ export function SceneDirectorView({
                               width: clampEvenDimension(Number(e.target.value), outputCfg.width),
                             })
                           }
-                          className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                         />
                       </label>
                       <label className="space-y-1">
-                        <span className="text-[11px] text-slate-400">Alto (px par)</span>
+                        <span className="text-[11px] text-md-on-surface-variant">Alto (px par)</span>
                         <input
                           type="number"
                           min={256}
@@ -4076,13 +4113,13 @@ export function SceneDirectorView({
                               height: clampEvenDimension(Number(e.target.value), outputCfg.height),
                             })
                           }
-                          className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                         />
                       </label>
                     </div>
                   )}
 
-                  <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-slate-800 bg-[#0F172A] text-xs text-slate-300 cursor-pointer">
+                  <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest text-xs text-md-on-surface cursor-pointer">
                     <span>
                       Guías seguras (Acción 90% · Título 80%
                       {outputCfg.height / Math.max(1, outputCfg.width) > 1.35 ? ' · UI Reels/TikTok' : ''})
@@ -4091,15 +4128,15 @@ export function SceneDirectorView({
                       type="checkbox"
                       checked={outputCfg.showSafeGuides}
                       onChange={(e) => updateOutput({ showSafeGuides: e.target.checked })}
-                      className="accent-blue-500"
+                      className="accent-md-primary"
                     />
                   </label>
                 </div>
 
                 {/* Encuadre del Personaje */}
-                <div className="space-y-2.5 pt-3 border-t border-slate-800">
+                <div className="space-y-2.5 pt-3 border-t border-md-outline-variant">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-200">
+                    <span className="text-xs font-medium text-md-on-surface">
                       Encuadre del Personaje en Escena
                     </span>
                     <button
@@ -4107,7 +4144,7 @@ export function SceneDirectorView({
                       onClick={() =>
                         updateOutput({ charScale: 1, charOffsetX: 0, charOffsetY: 0 })
                       }
-                      className="text-[11px] text-slate-400 hover:text-slate-100 cursor-pointer"
+                      className="text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                     >
                       Restablecer
                     </button>
@@ -4126,7 +4163,7 @@ export function SceneDirectorView({
                         key={label}
                         type="button"
                         onClick={() => updateOutput(patch)}
-                        className="py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                        className="py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
                       >
                         {label}
                       </button>
@@ -4134,9 +4171,9 @@ export function SceneDirectorView({
                   </div>
 
                   <label className="block space-y-1">
-                    <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                    <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                       <span>Escala del personaje</span>
-                      <span className="font-mono text-slate-200">
+                      <span className="font-mono text-md-on-surface">
                         {Math.round(outputCfg.charScale * 100)}%
                       </span>
                     </div>
@@ -4153,9 +4190,9 @@ export function SceneDirectorView({
 
                   <div className="grid grid-cols-2 gap-3">
                     <label className="block space-y-1">
-                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                      <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                         <span>Posición X</span>
-                        <span className="font-mono text-slate-200">
+                        <span className="font-mono text-md-on-surface">
                           {Math.round(outputCfg.charOffsetX * 100)}%
                         </span>
                       </div>
@@ -4170,9 +4207,9 @@ export function SceneDirectorView({
                       />
                     </label>
                     <label className="block space-y-1">
-                      <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                      <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                         <span>Posición Y</span>
-                        <span className="font-mono text-slate-200">
+                        <span className="font-mono text-md-on-surface">
                           {Math.round(outputCfg.charOffsetY * 100)}%
                         </span>
                       </div>
@@ -4190,9 +4227,9 @@ export function SceneDirectorView({
                 </div>
 
                 {/* Fondo de Escena */}
-                <div className="space-y-2.5 pt-3 border-t border-slate-800">
-                  <div className="text-xs font-medium text-slate-200">Fondo de Escena</div>
-                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                <div className="space-y-2.5 pt-3 border-t border-md-outline-variant">
+                  <div className="text-xs font-medium text-md-on-surface">Fondo de Escena</div>
+                  <div className="grid grid-cols-3 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
                     {(
                       [
                         ['transparent', 'Transparente'],
@@ -4206,8 +4243,8 @@ export function SceneDirectorView({
                         onClick={() => updateBackground({ mode })}
                         className={`py-1.5 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
                           bgCfg.mode === mode
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-400 hover:text-slate-100'
+                            ? 'bg-md-primary text-md-on-primary'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                       >
                         {label}
@@ -4216,8 +4253,8 @@ export function SceneDirectorView({
                   </div>
 
                   {bgCfg.mode === 'transparent' && (
-                    <div className="space-y-2 p-2.5 rounded border border-slate-800 bg-[#0F172A]">
-                      <div className="text-[11px] text-slate-400">
+                    <div className="space-y-2 p-2.5 rounded border border-md-outline-variant bg-md-surface-lowest">
+                      <div className="text-[11px] text-md-on-surface-variant">
                         PNG y WebM conservan canal alfa. Para exportar MP4 (sin alfa), elige el color de respaldo:
                       </div>
                       <div className="flex items-center gap-2">
@@ -4225,9 +4262,9 @@ export function SceneDirectorView({
                           type="color"
                           value={outputCfg.mp4FallbackColor}
                           onChange={(e) => updateOutput({ mp4FallbackColor: e.target.value })}
-                          className="w-8 h-7 bg-transparent border border-slate-700 rounded cursor-pointer"
+                          className="w-8 h-7 bg-transparent border border-md-outline-variant rounded cursor-pointer"
                         />
-                        <span className="text-xs font-mono text-slate-200 tabular-nums">
+                        <span className="text-xs font-mono text-md-on-surface tabular-nums">
                           {outputCfg.mp4FallbackColor.toUpperCase()}
                         </span>
                         <div className="flex items-center gap-1 ml-auto">
@@ -4239,8 +4276,8 @@ export function SceneDirectorView({
                               title={sw.label}
                               className={`w-5 h-5 rounded border cursor-pointer ${
                                 outputCfg.mp4FallbackColor.toLowerCase() === sw.hex.toLowerCase()
-                                  ? 'border-blue-400 scale-110'
-                                  : 'border-slate-600'
+                                  ? 'border-md-primary scale-110'
+                                  : 'border-md-outline'
                               }`}
                               style={{ backgroundColor: sw.hex }}
                             />
@@ -4251,7 +4288,7 @@ export function SceneDirectorView({
                   )}
 
                   {bgCfg.mode === 'color' && (
-                    <div className="space-y-2 p-2.5 rounded border border-slate-800 bg-[#0F172A]">
+                    <div className="space-y-2 p-2.5 rounded border border-md-outline-variant bg-md-surface-lowest">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {BG_COLOR_SWATCHES.map((sw) => (
                           <button
@@ -4260,12 +4297,12 @@ export function SceneDirectorView({
                             onClick={() => updateBackground({ color: sw.hex })}
                             className={`px-2 py-1 text-[10px] rounded border flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                               bgCfg.color.toLowerCase() === sw.hex.toLowerCase()
-                                ? 'border-blue-400 bg-slate-800 text-white'
-                                : 'border-slate-700 bg-[#141C2B] text-slate-300 hover:bg-slate-800'
+                                ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                : 'border-md-outline-variant bg-md-surface-low text-md-on-surface hover:bg-md-surface-container'
                             }`}
                           >
                             <span
-                              className="w-3 h-3 rounded-xs border border-slate-500 shrink-0"
+                              className="w-3 h-3 rounded-xs border border-md-outline shrink-0"
                               style={{ backgroundColor: sw.hex }}
                             />
                             {sw.label}
@@ -4277,18 +4314,18 @@ export function SceneDirectorView({
                           type="color"
                           value={bgCfg.color}
                           onChange={(e) => updateBackground({ color: e.target.value })}
-                          className="w-9 h-7 bg-transparent border border-slate-700 rounded cursor-pointer"
+                          className="w-9 h-7 bg-transparent border border-md-outline-variant rounded cursor-pointer"
                         />
-                        <span className="text-xs font-mono text-slate-200">{bgCfg.color}</span>
+                        <span className="text-xs font-mono text-md-on-surface">{bgCfg.color}</span>
                       </div>
                     </div>
                   )}
 
                   {bgCfg.mode === 'image' && (
-                    <div className="space-y-2.5 p-2.5 rounded border border-slate-800 bg-[#0F172A]">
+                    <div className="space-y-2.5 p-2.5 rounded border border-md-outline-variant bg-md-surface-lowest">
                       <div className="flex items-center gap-2">
-                        <label className="flex-1 py-1.5 px-2.5 text-xs font-medium rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap">
-                          <Upload className="w-3.5 h-3.5 text-sky-400" />
+                        <label className="flex-1 py-1.5 px-2.5 text-xs font-medium rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap">
+                          <Upload className="w-3.5 h-3.5 text-md-primary" />
                           {bgImageEl ? 'Cambiar imagen' : 'Subir imagen de fondo'}
                           <input
                             type="file"
@@ -4301,7 +4338,7 @@ export function SceneDirectorView({
                           <button
                             type="button"
                             onClick={handleClearBgImage}
-                            className="p-1.5 rounded border border-red-500/30 text-red-300 hover:bg-red-500/15 cursor-pointer"
+                            className="p-1.5 rounded border border-red-600/35 dark:border-red-500/30 text-red-700 dark:text-red-300 hover:bg-red-500/15 cursor-pointer"
                             title="Quitar imagen"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -4310,7 +4347,7 @@ export function SceneDirectorView({
                       </div>
 
                       {!bgImageEl && bgCfg.imageName && (
-                        <div className="text-[11px] text-amber-300">
+                        <div className="text-[11px] text-amber-700 dark:text-amber-300">
                           La escena recuerda "{bgCfg.imageName}". Vuelve a seleccionar el archivo para previsualizar y exportar.
                         </div>
                       )}
@@ -4318,7 +4355,7 @@ export function SceneDirectorView({
                       {bgImageEl && (
                         <>
                           <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="text-slate-400 truncate">{bgCfg.imageName}</span>
+                            <span className="text-md-on-surface-variant truncate">{bgCfg.imageName}</span>
                             <div className="flex items-center gap-1 shrink-0">
                               {(['cover', 'contain'] as const).map((fit) => (
                                 <button
@@ -4327,8 +4364,8 @@ export function SceneDirectorView({
                                   onClick={() => updateBackground({ imageFit: fit })}
                                   className={`px-2 py-0.5 rounded border cursor-pointer ${
                                     bgCfg.imageFit === fit
-                                      ? 'border-blue-500 bg-blue-600/25 text-blue-100'
-                                      : 'border-slate-700 text-slate-300'
+                                      ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                      : 'border-md-outline-variant text-md-on-surface hover:bg-md-surface-container'
                                   }`}
                                 >
                                   {fit === 'cover' ? 'Rellenar' : 'Ajustar'}
@@ -4339,9 +4376,9 @@ export function SceneDirectorView({
 
                           <div className="grid grid-cols-2 gap-3">
                             <label className="block space-y-1">
-                              <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                              <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                                 <span>Opacidad</span>
-                                <span className="font-mono text-slate-200">
+                                <span className="font-mono text-md-on-surface">
                                   {Math.round(bgCfg.imageOpacity * 100)}%
                                 </span>
                               </div>
@@ -4358,9 +4395,9 @@ export function SceneDirectorView({
                               />
                             </label>
                             <label className="block space-y-1">
-                              <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                              <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                                 <span>Desenfoque</span>
-                                <span className="font-mono text-slate-200">
+                                <span className="font-mono text-md-on-surface">
                                   {bgCfg.imageBlurPx}px
                                 </span>
                               </div>
@@ -4379,9 +4416,9 @@ export function SceneDirectorView({
                           </div>
 
                           <label className="block space-y-1">
-                            <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                            <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                               <span>Zoom fondo</span>
-                              <span className="font-mono text-slate-200">
+                              <span className="font-mono text-md-on-surface">
                                 {Math.round(bgCfg.imageScale * 100)}%
                               </span>
                             </div>
@@ -4399,9 +4436,9 @@ export function SceneDirectorView({
                           </label>
 
                           <label className="block space-y-1">
-                            <div className="flex justify-between text-[11px] text-slate-400 tabular-nums">
+                            <div className="flex justify-between text-[11px] text-md-on-surface-variant tabular-nums">
                               <span>Paralaje del fondo (global)</span>
-                              <span className="font-mono text-slate-200">
+                              <span className="font-mono text-md-on-surface">
                                 {Math.round((bgCfg.parallaxStrength ?? 0) * 100)}%
                               </span>
                             </div>
@@ -4419,14 +4456,14 @@ export function SceneDirectorView({
                           </label>
 
                           <div className="flex items-center justify-between text-[11px]">
-                            <span className="text-slate-400">
+                            <span className="text-md-on-surface-variant">
                               Color detrás (si Ajustar o opacidad &lt; 100%)
                             </span>
                             <input
                               type="color"
                               value={bgCfg.color}
                               onChange={(e) => updateBackground({ color: e.target.value })}
-                              className="w-7 h-5 bg-transparent border border-slate-700 rounded cursor-pointer"
+                              className="w-7 h-5 bg-transparent border border-md-outline-variant rounded cursor-pointer"
                             />
                           </div>
 
@@ -4435,7 +4472,7 @@ export function SceneDirectorView({
                             onClick={() =>
                               updateBackground({ imageScale: 1, imageOffsetX: 0, imageOffsetY: 0 })
                             }
-                            className="text-[11px] text-slate-400 hover:text-slate-100 cursor-pointer"
+                            className="text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                           >
                             Centrar imagen de fondo
                           </button>
@@ -4454,19 +4491,19 @@ export function SceneDirectorView({
                     <button
                       type="button"
                       onClick={() => stepGestureBeat(-1)}
-                      className="p-1 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer shrink-0"
+                      className="p-1 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer shrink-0"
                       title="Actuación anterior"
                     >
                       <ChevronLeft className="w-3.5 h-3.5" />
                     </button>
-                    <div className="text-xs font-medium text-slate-200 tabular-nums truncate px-1">
+                    <div className="text-xs font-medium text-md-on-surface tabular-nums truncate px-1">
                       {activeBaseGesture?.name} ({formatTimecode(activeGestureBeat.startSec)} –{' '}
                       {formatTimecode(activeGestureBeat.endSec)})
                     </div>
                     <button
                       type="button"
                       onClick={() => stepGestureBeat(1)}
-                      className="p-1 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer shrink-0"
+                      className="p-1 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer shrink-0"
                       title="Siguiente actuación"
                     >
                       <ChevronRight className="w-3.5 h-3.5" />
@@ -4477,7 +4514,7 @@ export function SceneDirectorView({
                       <button
                         type="button"
                         onClick={() => handleOpenGestureInStudio(activeBaseGesture, false)}
-                        className="px-2.5 py-1 text-[11px] rounded border border-blue-500/45 bg-blue-600/15 hover:bg-blue-600/25 text-blue-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1 text-[11px] rounded border border-md-primary/45 bg-md-secondary-container hover:brightness-110 text-md-on-secondary-container flex items-center gap-1 cursor-pointer whitespace-nowrap"
                         title="Editar esta actuación y su lenguaje corporal en el Estudio sin tocar poses ±1"
                       >
                         <Pencil className="w-3 h-3" />
@@ -4488,7 +4525,7 @@ export function SceneDirectorView({
                       type="button"
                       onClick={() => splitGestureBeatAtPlayhead()}
                       title="Dividir actuación en el cabezal (S)"
-                      className="px-2.5 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="px-2.5 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Scissors className="w-3 h-3" />
                       Dividir aquí
@@ -4497,7 +4534,7 @@ export function SceneDirectorView({
                       type="button"
                       onClick={() => duplicateGestureBeat(activeGestureBeat.id)}
                       title="Duplicar bloque de actuación (D)"
-                      className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
                     >
                       <Copy className="w-3 h-3" />
                       Duplicar
@@ -4506,7 +4543,7 @@ export function SceneDirectorView({
                       <button
                         type="button"
                         onClick={() => deleteGestureBeat(activeGestureBeat.id)}
-                        className="p-1.5 rounded border border-red-500/30 text-red-300 hover:bg-red-500/15 cursor-pointer"
+                        className="p-1.5 rounded border border-red-600/35 dark:border-red-500/30 text-red-700 dark:text-red-300 hover:bg-red-500/15 cursor-pointer"
                         title="Eliminar beat de actuación (Supr)"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -4517,7 +4554,7 @@ export function SceneDirectorView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2.5">
                   <div className="space-y-1">
-                    <span className="text-[11px] text-slate-400 block">
+                    <span className="text-[11px] text-md-on-surface-variant block">
                       Postura Corporal Base (Actuación y Ficha)
                     </span>
                     <select
@@ -4527,7 +4564,7 @@ export function SceneDirectorView({
                           bodyPoseId: e.target.value || undefined,
                         })
                       }
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       <option value="">Usar brazos propios de la actuación</option>
                       {resolveBodyPosesForRig(bundle.rigDefinition, bundle.capabilities).map((bp) => (
@@ -4539,7 +4576,7 @@ export function SceneDirectorView({
                   </div>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400 block">Ritmo del beat</span>
+                    <span className="text-[11px] text-md-on-surface-variant block">Ritmo del beat</span>
                     <select
                       value={activeGestureBeat.cadence ?? ''}
                       onChange={(e) => {
@@ -4549,7 +4586,7 @@ export function SceneDirectorView({
                         });
                       }}
                       title="En estilo Limitada o Personalizada, ajusta la cadencia de cuerpo y cabeza para este tramo"
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       <option value="">Auto (estilo)</option>
                       <option value="3">Reposo (3s)</option>
@@ -4561,7 +4598,7 @@ export function SceneDirectorView({
 
                 <div className="grid grid-cols-2 gap-2.5">
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Dinámica de entrada</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Dinámica de entrada</span>
                     <select
                       value={
                         activeGestureBeat.entryDynamic ??
@@ -4573,7 +4610,7 @@ export function SceneDirectorView({
                           entryDynamic: e.target.value as GestureEntryDynamic,
                         })
                       }
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {(Object.keys(GESTURE_DYNAMIC_LABELS) as GestureEntryDynamic[]).map(
                         (d) => (
@@ -4586,7 +4623,7 @@ export function SceneDirectorView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Mouth Chart</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Mouth Chart</span>
                     <select
                       value={
                         activeGestureBeat.overrides?.mouthChart ??
@@ -4609,7 +4646,7 @@ export function SceneDirectorView({
                           },
                         });
                       }}
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {bundle.capabilities.mouthCharts.map((mc) => (
                         <option key={mc} value={mc}>
@@ -4620,7 +4657,7 @@ export function SceneDirectorView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Ojos (Override)</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Ojos (Override)</span>
                     <select
                       value={activeGestureBeat.overrides?.eyeR ?? ''}
                       onChange={(e) => {
@@ -4637,7 +4674,7 @@ export function SceneDirectorView({
                           overrides: Object.keys(nextOv).length > 0 ? nextOv : undefined,
                         });
                       }}
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       <option value="">Según gesto base</option>
                       {bundle.capabilities.eyeStates.map((es) => (
@@ -4649,7 +4686,7 @@ export function SceneDirectorView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Boca Reposo (Mood)</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Boca Reposo (Mood)</span>
                     <select
                       value={
                         activeGestureBeat.overrides?.restMouth ??
@@ -4665,7 +4702,7 @@ export function SceneDirectorView({
                           },
                         })
                       }
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {(bundle.capabilities.restingMouths.length > 0
                         ? bundle.capabilities.restingMouths
@@ -4679,7 +4716,7 @@ export function SceneDirectorView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Ojo Derecho</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Ojo Derecho</span>
                     <select
                       value={
                         activeGestureBeat.overrides?.eyeR ??
@@ -4694,7 +4731,7 @@ export function SceneDirectorView({
                           },
                         })
                       }
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {(bundle.capabilities.eyeStates.length > 0
                         ? bundle.capabilities.eyeStates
@@ -4708,7 +4745,7 @@ export function SceneDirectorView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Ojo Izquierdo</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Ojo Izquierdo</span>
                     <select
                       value={
                         activeGestureBeat.overrides?.eyeL ??
@@ -4723,7 +4760,7 @@ export function SceneDirectorView({
                           },
                         })
                       }
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {(bundle.capabilities.eyeStates.length > 0
                         ? bundle.capabilities.eyeStates
@@ -4751,7 +4788,7 @@ export function SceneDirectorView({
                     return (
                       <>
                         <label className="space-y-1">
-                          <span className="text-[11px] text-slate-400">Ceja Derecha</span>
+                          <span className="text-[11px] text-md-on-surface-variant">Ceja Derecha</span>
                           <select
                             value={
                               activeGestureBeat.overrides?.browR ??
@@ -4767,7 +4804,7 @@ export function SceneDirectorView({
                                 },
                               })
                             }
-                            className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                            className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                           >
                             {bundle.capabilities.browStates.map((br) => (
                               <option key={br} value={br}>
@@ -4778,7 +4815,7 @@ export function SceneDirectorView({
                         </label>
 
                         <label className="space-y-1">
-                          <span className="text-[11px] text-slate-400">Ceja Izquierda</span>
+                          <span className="text-[11px] text-md-on-surface-variant">Ceja Izquierda</span>
                           <select
                             value={
                               activeGestureBeat.overrides?.browL ??
@@ -4794,7 +4831,7 @@ export function SceneDirectorView({
                                 },
                               })
                             }
-                            className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                            className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                           >
                             {bundle.capabilities.browStates.map((br) => (
                               <option key={br} value={br}>
@@ -4804,9 +4841,9 @@ export function SceneDirectorView({
                           </select>
                         </label>
 
-                        <div className="col-span-2 pt-1.5 border-t border-slate-800/80 space-y-2">
+                        <div className="col-span-2 pt-1.5 border-t border-md-outline-variant/80 space-y-2">
                           <div className="flex items-center justify-between text-[10px]">
-                            <span className="text-slate-400">
+                            <span className="text-md-on-surface-variant">
                               {unlocked
                                 ? 'Cejas independientes (altura y ángulo)'
                                 : 'Altura y ángulo de cejas (vinculadas)'}
@@ -4829,8 +4866,8 @@ export function SceneDirectorView({
                               }}
                               className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border cursor-pointer transition-colors ${
                                 unlocked
-                                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                                  : 'border-slate-700 bg-[#0F172A] text-slate-300 hover:text-slate-100'
+                                  ? 'border-amber-600/40 dark:border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-200 hover:bg-amber-500/20'
+                                  : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                               }`}
                             >
                               {unlocked ? (
@@ -4851,8 +4888,8 @@ export function SceneDirectorView({
                             <div className="grid grid-cols-2 gap-2">
                               <label className="space-y-0.5">
                                 <div className="flex justify-between text-[10px]">
-                                  <span className="text-slate-400">Altura Der</span>
-                                  <span className="font-mono tabular-nums text-slate-300">{browRyVal}px</span>
+                                  <span className="text-md-on-surface-variant">Altura Der</span>
+                                  <span className="font-mono tabular-nums text-md-on-surface">{browRyVal}px</span>
                                 </div>
                                 <input
                                   type="range"
@@ -4873,8 +4910,8 @@ export function SceneDirectorView({
                               </label>
                               <label className="space-y-0.5">
                                 <div className="flex justify-between text-[10px]">
-                                  <span className="text-slate-400">Altura Izq</span>
-                                  <span className="font-mono tabular-nums text-slate-300">{browLyVal}px</span>
+                                  <span className="text-md-on-surface-variant">Altura Izq</span>
+                                  <span className="font-mono tabular-nums text-md-on-surface">{browLyVal}px</span>
                                 </div>
                                 <input
                                   type="range"
@@ -4895,8 +4932,8 @@ export function SceneDirectorView({
                               </label>
                               <label className="space-y-0.5">
                                 <div className="flex justify-between text-[10px]">
-                                  <span className="text-slate-400">Ángulo Der</span>
-                                  <span className="font-mono tabular-nums text-slate-300">{browRrVal}°</span>
+                                  <span className="text-md-on-surface-variant">Ángulo Der</span>
+                                  <span className="font-mono tabular-nums text-md-on-surface">{browRrVal}°</span>
                                 </div>
                                 <input
                                   type="range"
@@ -4917,8 +4954,8 @@ export function SceneDirectorView({
                               </label>
                               <label className="space-y-0.5">
                                 <div className="flex justify-between text-[10px]">
-                                  <span className="text-slate-400">Ángulo Izq</span>
-                                  <span className="font-mono tabular-nums text-slate-300">{browLrVal}°</span>
+                                  <span className="text-md-on-surface-variant">Ángulo Izq</span>
+                                  <span className="font-mono tabular-nums text-md-on-surface">{browLrVal}°</span>
                                 </div>
                                 <input
                                   type="range"
@@ -4942,8 +4979,8 @@ export function SceneDirectorView({
                             <div className="grid grid-cols-2 gap-2">
                               <label className="space-y-0.5">
                                 <div className="flex justify-between text-[10px]">
-                                  <span className="text-slate-400">Altura Der / Izq</span>
-                                  <span className="font-mono tabular-nums text-slate-300">{browRyVal}px</span>
+                                  <span className="text-md-on-surface-variant">Altura Der / Izq</span>
+                                  <span className="font-mono tabular-nums text-md-on-surface">{browRyVal}px</span>
                                 </div>
                                 <input
                                   type="range"
@@ -4966,8 +5003,8 @@ export function SceneDirectorView({
                               </label>
                               <label className="space-y-0.5">
                                 <div className="flex justify-between text-[10px]">
-                                  <span className="text-slate-400">Ángulo Der / Izq</span>
-                                  <span className="font-mono tabular-nums text-slate-300">{browRrVal}°</span>
+                                  <span className="text-md-on-surface-variant">Ángulo Der / Izq</span>
+                                  <span className="font-mono tabular-nums text-md-on-surface">{browRrVal}°</span>
                                 </div>
                                 <input
                                   type="range"
@@ -4996,7 +5033,7 @@ export function SceneDirectorView({
                   })()}
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Brazo Derecho</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Brazo Derecho</span>
                     <select
                       value={
                         activeGestureBeat.overrides?.armR ??
@@ -5012,7 +5049,7 @@ export function SceneDirectorView({
                           },
                         })
                       }
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {bundle.capabilities.armPosesRight.map((a) => {
                         const clean = formatArmPoseLabelClean(a);
@@ -5029,7 +5066,7 @@ export function SceneDirectorView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Brazo Izquierdo</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Brazo Izquierdo</span>
                     <select
                       value={
                         activeGestureBeat.overrides?.armL ??
@@ -5045,7 +5082,7 @@ export function SceneDirectorView({
                           },
                         })
                       }
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {bundle.capabilities.armPosesLeft.map((a) => {
                         const clean = formatArmPoseLabelClean(a);
@@ -5090,7 +5127,7 @@ export function SceneDirectorView({
                     }
                     if (warnings.length === 0) return null;
                     return (
-                      <div className="col-span-2 px-2 py-1 rounded border border-amber-500/30 bg-amber-500/10 text-[10px] text-amber-200/90">
+                      <div className="col-span-2 px-2 py-1 rounded border border-amber-600/35 dark:border-amber-500/30 bg-amber-500/12 text-[10px] text-amber-800 dark:text-amber-200">
                         {warnings.join(' · ')}
                       </div>
                     );
@@ -5151,9 +5188,9 @@ export function SceneDirectorView({
                     };
 
                     return (
-                      <div className="col-span-2 pt-2 border-t border-slate-800/80 space-y-2.5">
+                      <div className="col-span-2 pt-2 border-t border-md-outline-variant/80 space-y-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-medium text-slate-300">
+                          <span className="text-[11px] font-medium text-md-on-surface">
                             Mirada, Pupilas y Lágrimas
                           </span>
                           <button
@@ -5169,8 +5206,8 @@ export function SceneDirectorView({
                             }
                             className={`px-2 py-0.5 text-[10px] rounded border cursor-pointer whitespace-nowrap transition-colors ${
                               gxVal === 0 && gyVal === 0
-                                ? 'border-blue-500/60 bg-blue-600/20 text-blue-200'
-                                : 'border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200'
+                                ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                : 'border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface'
                             }`}
                           >
                             Mirar a cámara (0,0)
@@ -5180,8 +5217,8 @@ export function SceneDirectorView({
                         <div className="grid grid-cols-2 gap-2.5">
                           <label className="space-y-1">
                             <div className="flex justify-between text-[11px]">
-                              <span className="text-slate-400">Mirada X</span>
-                              <span className="font-mono tabular-nums text-slate-300">
+                              <span className="text-md-on-surface-variant">Mirada X</span>
+                              <span className="font-mono tabular-nums text-md-on-surface">
                                 {gxVal}px
                               </span>
                             </div>
@@ -5205,8 +5242,8 @@ export function SceneDirectorView({
 
                           <label className="space-y-1">
                             <div className="flex justify-between text-[11px]">
-                              <span className="text-slate-400">Mirada Y</span>
-                              <span className="font-mono tabular-nums text-slate-300">
+                              <span className="text-md-on-surface-variant">Mirada Y</span>
+                              <span className="font-mono tabular-nums text-md-on-surface">
                                 {gyVal}px
                               </span>
                             </div>
@@ -5229,7 +5266,7 @@ export function SceneDirectorView({
                           </label>
 
                           <label className="space-y-1">
-                            <span className="text-[11px] text-slate-400">Pupila Der</span>
+                            <span className="text-[11px] text-md-on-surface-variant">Pupila Der</span>
                             <select
                               value={pupRVal}
                               onChange={(e) =>
@@ -5240,7 +5277,7 @@ export function SceneDirectorView({
                                   },
                                 })
                               }
-                              className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                              className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                             >
                               {pupilChoices.map(([v, lbl]) => (
                                 <option key={v} value={v}>
@@ -5251,7 +5288,7 @@ export function SceneDirectorView({
                           </label>
 
                           <label className="space-y-1">
-                            <span className="text-[11px] text-slate-400">Pupila Izq</span>
+                            <span className="text-[11px] text-md-on-surface-variant">Pupila Izq</span>
                             <select
                               value={pupLVal}
                               onChange={(e) =>
@@ -5262,7 +5299,7 @@ export function SceneDirectorView({
                                   },
                                 })
                               }
-                              className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                              className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                             >
                               {pupilChoices.map(([v, lbl]) => (
                                 <option key={v} value={v}>
@@ -5274,8 +5311,8 @@ export function SceneDirectorView({
                         </div>
 
                         <div className="space-y-1">
-                          <span className="text-[11px] text-slate-400">Lágrimas</span>
-                          <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                          <span className="text-[11px] text-md-on-surface-variant">Lágrimas</span>
+                          <div className="grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-md">
                             {(
                               [
                                 ['none', 'Sin lágrimas'],
@@ -5296,8 +5333,8 @@ export function SceneDirectorView({
                                 }
                                 className={`py-1 text-[11px] rounded cursor-pointer transition-colors ${
                                   tearsVal === lvl
-                                    ? 'bg-blue-600 text-white'
-                                    : 'text-slate-400 hover:text-slate-200'
+                                    ? 'bg-md-primary text-md-on-primary'
+                                    : 'text-md-on-surface-variant hover:text-md-on-surface'
                                 }`}
                               >
                                 {lbl}
@@ -5308,7 +5345,7 @@ export function SceneDirectorView({
 
                         {bundle.capabilities.reactions.length > 0 && (
                           <div className="space-y-1">
-                            <span className="text-[11px] text-slate-400">
+                            <span className="text-[11px] text-md-on-surface-variant">
                               Reacciones Faciales
                             </span>
                             <div className="flex flex-wrap gap-1.5">
@@ -5331,8 +5368,8 @@ export function SceneDirectorView({
                                     }
                                     className={`px-2 py-1 text-[11px] rounded border cursor-pointer transition-colors ${
                                       active
-                                        ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                                        : 'border-slate-700 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                                        ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                        : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
                                     }`}
                                   >
                                     {REACTION_LABEL_MAP[flag]}
@@ -5348,11 +5385,11 @@ export function SceneDirectorView({
                 </div>
 
                 {/* Phoneme Overrides for Active / Selected Word */}
-                <div className="pt-2 border-t border-slate-800 space-y-2">
+                <div className="pt-2 border-t border-md-outline-variant space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] text-md-on-surface-variant">
                       Bocas de la palabra:{' '}
-                      <strong className="text-slate-100">
+                      <strong className="text-md-on-surface">
                         {activeWordForEditor?.text ?? '—'}
                       </strong>
                     </span>
@@ -5365,9 +5402,9 @@ export function SceneDirectorView({
                         return (
                           <div
                             key={ph.id}
-                            className="px-2 py-1 rounded border border-slate-700 bg-[#0F172A] flex items-center gap-1.5"
+                            className="px-2 py-1 rounded border border-md-outline-variant bg-md-surface-lowest flex items-center gap-1.5"
                           >
-                            <span className="text-[11px] text-slate-400">{ph.txt}</span>
+                            <span className="text-[11px] text-md-on-surface-variant">{ph.txt}</span>
                             <select
                               value={eff}
                               onChange={(e) =>
@@ -5376,7 +5413,7 @@ export function SceneDirectorView({
                                   e.target.value as MouthLetter | 'X'
                                 )
                               }
-                              className="text-xs font-mono bg-transparent text-amber-300 cursor-pointer"
+                              className="text-xs font-mono bg-transparent text-amber-700 dark:text-amber-300 cursor-pointer focus:outline-none"
                             >
                               {[
                                 ...(bundle.capabilities.mouthLetters.length > 0
@@ -5384,7 +5421,7 @@ export function SceneDirectorView({
                                   : RIG_CONSTANTS.letters),
                                 'X',
                               ].map((lt) => (
-                                <option key={lt} value={lt} className="bg-slate-900">
+                                <option key={lt} value={lt} className="bg-md-surface-low text-md-on-surface">
                                   {lt}
                                 </option>
                               ))}
@@ -5394,7 +5431,7 @@ export function SceneDirectorView({
                       })}
                     </div>
                   ) : (
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-md-on-surface-variant/80">
                       Selecciona una palabra en el guion inferior para editar sus fonemas A–H.
                     </div>
                   )}
@@ -5410,11 +5447,11 @@ export function SceneDirectorView({
       </div>
 
       {/* Bottom Interactive Transcript + Multi-Track Timeline */}
-      <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+      <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3">
         {/* Clickable Transcript Ribbon */}
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-xs font-medium text-slate-200">
+            <div className="text-xs font-medium text-md-on-surface">
               Guion Sincronizado (clic para saltar y editar boca)
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
@@ -5422,7 +5459,7 @@ export function SceneDirectorView({
                 type="button"
                 onClick={splitViewBeatAtPlayhead}
                 title="Dividir vista en el cabezal"
-                className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <Scissors className="w-3 h-3" />
                 Dividir vista
@@ -5431,7 +5468,7 @@ export function SceneDirectorView({
                 type="button"
                 onClick={() => splitGestureBeatAtPlayhead()}
                 title="Dividir actuación en el cabezal"
-                className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <Scissors className="w-3 h-3" />
                 Dividir gesto
@@ -5440,7 +5477,7 @@ export function SceneDirectorView({
                 type="button"
                 onClick={handleDuplicateSelected}
                 title="Duplicar elemento seleccionado (D)"
-                className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <Copy className="w-3 h-3" />
                 Duplicar
@@ -5448,50 +5485,50 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('squash_pop')}
-                className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
-                <Sparkles className="w-3 h-3 text-amber-400" />
+                <Sparkles className="w-3 h-3 text-amber-600 dark:text-amber-400" />
                 + Squash Pop
               </button>
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('impact_bw')}
-                className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
               >
                 + Impacto B/N
               </button>
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('cam_shake')}
-                className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
               >
                 + Sacudida
               </button>
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('cam_shake_heavy')}
-                className="px-2 py-1 text-[11px] rounded border border-rose-500/40 bg-rose-600/15 hover:bg-rose-600/25 text-rose-100 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-rose-600/40 dark:border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/20 text-rose-800 dark:text-rose-200 cursor-pointer whitespace-nowrap"
               >
                 + Golpe fuerte
               </button>
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('jump_pop')}
-                className="px-2 py-1 text-[11px] rounded border border-emerald-500/40 bg-emerald-600/15 hover:bg-emerald-600/25 text-emerald-100 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-emerald-600/40 dark:border-emerald-500/40 bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 cursor-pointer whitespace-nowrap"
               >
                 + Salto
               </button>
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('cam_zoom_pop')}
-                className="px-2 py-1 text-[11px] rounded border border-cyan-500/40 bg-cyan-600/15 hover:bg-cyan-600/25 text-cyan-100 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-cyan-600/40 dark:border-cyan-500/40 bg-cyan-500/12 hover:bg-cyan-500/20 text-cyan-800 dark:text-cyan-200 cursor-pointer whitespace-nowrap"
               >
                 + Zoom golpe
               </button>
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('blink')}
-                className="px-2 py-1 text-[11px] rounded border border-sky-500/40 bg-sky-600/15 hover:bg-sky-600/25 text-sky-100 cursor-pointer whitespace-nowrap"
+                className="px-2 py-1 text-[11px] rounded border border-sky-600/40 dark:border-sky-500/40 bg-sky-500/12 hover:bg-sky-500/20 text-sky-800 dark:text-sky-200 cursor-pointer whitespace-nowrap"
               >
                 + Parpadeo
               </button>
@@ -5502,13 +5539,13 @@ export function SceneDirectorView({
                   onChange={(e) => {
                     if (e.target.value) handleAddAnimatedGestureAtPlayhead(e.target.value);
                   }}
-                  className="px-2 py-1 text-[11px] rounded border border-violet-500/45 bg-violet-600/15 hover:bg-violet-600/25 text-violet-100 cursor-pointer whitespace-nowrap"
+                  className="px-2 py-1 text-[11px] rounded border border-violet-600/40 dark:border-violet-500/45 bg-violet-500/12 hover:bg-violet-500/20 text-violet-800 dark:text-violet-100 cursor-pointer whitespace-nowrap focus:outline-none focus:border-md-primary"
                 >
-                  <option value="" className="bg-[#0F172A] text-slate-200">
+                  <option value="" className="bg-md-surface-low text-md-on-surface">
                     + Acción (Taller)…
                   </option>
                   {supportedAnimatedGestures.map((ag) => (
-                    <option key={ag.id} value={ag.id} className="bg-[#0F172A] text-slate-100">
+                    <option key={ag.id} value={ag.id} className="bg-md-surface-low text-md-on-surface">
                       {ag.name} ({getAnimatedGestureDurationSec(ag).toFixed(2)}s)
                     </option>
                   ))}
@@ -5517,9 +5554,9 @@ export function SceneDirectorView({
             </div>
           </div>
 
-          <div className="max-h-24 overflow-y-auto studio-scroll p-2.5 rounded border border-slate-800 bg-[#0F172A] flex flex-wrap gap-1.5 text-xs">
+          <div className="max-h-24 overflow-y-auto studio-scroll p-2.5 rounded border border-md-outline-variant bg-md-surface-lowest flex flex-wrap gap-1.5 text-xs">
             {!scene.transcript ? (
-              <span className="text-slate-400">
+              <span className="text-md-on-surface-variant">
                 Carga un archivo JSON de ElevenLabs o haz clic en "Demo: Oye Andrea" para ver el guion sincronizado al milisegundo.
               </span>
             ) : (
@@ -5536,12 +5573,12 @@ export function SceneDirectorView({
                     }}
                     className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
                       w.isAmbientTag
-                        ? 'italic text-slate-400 border border-slate-800'
+                        ? 'italic text-md-on-surface-variant border border-md-outline-variant/60'
                         : isNow
-                          ? 'bg-blue-600 text-white'
+                          ? 'bg-md-primary text-md-on-primary font-medium'
                           : isSelected
-                            ? 'bg-slate-700 text-slate-100'
-                            : 'text-slate-300 hover:bg-slate-800'
+                            ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'text-md-on-surface hover:bg-md-surface-container'
                     }`}
                   >
                     {w.text}
@@ -5557,11 +5594,11 @@ export function SceneDirectorView({
           <div
             ref={timelineRef}
             onClick={handleTimelineScrub}
-            className="relative rounded border border-slate-800 bg-[#0F172A] p-2 space-y-2 cursor-pointer overflow-hidden"
+            className="relative rounded border border-md-outline-variant bg-md-surface-lowest p-2 space-y-2 cursor-pointer overflow-hidden"
           >
             {/* Playhead line */}
             <div
-              className="absolute top-0 bottom-0 w-0.5 bg-red-400 z-20 pointer-events-none"
+              className="absolute top-0 bottom-0 w-0.5 bg-red-500 dark:bg-red-400 z-20 pointer-events-none"
               style={{
                 left: `${Math.min(100, Math.max(0, (timeSec / Math.max(0.1, scene.durationSec)) * 100))}%`,
               }}
@@ -5572,7 +5609,7 @@ export function SceneDirectorView({
               {waveformBars.map((v, i) => (
                 <div
                   key={i}
-                  className="flex-1 bg-blue-500/45 rounded-xs"
+                  className="flex-1 bg-md-primary/45 rounded-xs"
                   style={{ height: `${Math.max(10, Math.round(v * 100))}%` }}
                 />
               ))}
@@ -5580,10 +5617,10 @@ export function SceneDirectorView({
 
             {/* Track 1: Vistas (Exclusive View Track) */}
             <div className="space-y-0.5">
-              <div className="text-[10px] text-slate-400 font-medium">
+              <div className="text-[10px] text-md-on-surface-variant font-medium">
                 Pista 1 · Vistas y Transiciones (independientes de los gestos)
               </div>
-              <div className="relative h-7 bg-slate-900/80 rounded overflow-hidden">
+              <div className="relative h-7 bg-md-surface-container/60 border border-md-outline-variant/60 rounded overflow-hidden">
                 {scene.viewBeats.map((vb) => {
                   const leftPct = (vb.startSec / scene.durationSec) * 100;
                   const widthPct = ((vb.endSec - vb.startSec) / scene.durationSec) * 100;
@@ -5602,8 +5639,8 @@ export function SceneDirectorView({
                       style={{ left: `${leftPct}%`, width: `${Math.max(2, widthPct)}%` }}
                       className={`absolute top-0.5 bottom-0.5 px-2 text-left text-[11px] rounded border truncate cursor-pointer ${
                         selected
-                          ? 'border-sky-400 bg-sky-600/35 text-white'
-                          : 'border-slate-700 bg-slate-800/90 text-slate-200 hover:bg-slate-700/80'
+                          ? 'border-sky-600/50 dark:border-sky-400 bg-sky-500/20 text-sky-900 dark:text-sky-100 font-medium'
+                          : 'border-md-outline-variant bg-md-surface-low text-md-on-surface hover:bg-md-surface-high'
                       }`}
                     >
                       {HEAD_ANGLE_LABELS[vb.ang]}
@@ -5616,10 +5653,10 @@ export function SceneDirectorView({
 
             {/* Track 2: Actuaciones (Reusable View-Agnostic Gestures) */}
             <div className="space-y-0.5">
-              <div className="text-[10px] text-slate-400 font-medium">
+              <div className="text-[10px] text-md-on-surface-variant font-medium">
                 Pista 2 · Actuaciones y Gestos (se adaptan a cualquier vista)
               </div>
-              <div className="relative h-7 bg-slate-900/80 rounded overflow-hidden">
+              <div className="relative h-7 bg-md-surface-container/60 border border-md-outline-variant/60 rounded overflow-hidden">
                 {scene.gestureBeats.map((gb) => {
                   const leftPct = (gb.startSec / scene.durationSec) * 100;
                   const widthPct = ((gb.endSec - gb.startSec) / scene.durationSec) * 100;
@@ -5639,8 +5676,8 @@ export function SceneDirectorView({
                       style={{ left: `${leftPct}%`, width: `${Math.max(2, widthPct)}%` }}
                       className={`absolute top-0.5 bottom-0.5 px-2 text-left text-[11px] rounded border truncate cursor-pointer ${
                         selected
-                          ? 'border-amber-400 bg-amber-600/30 text-amber-100'
-                          : 'border-slate-700 bg-slate-800/90 text-slate-300 hover:bg-slate-700/80'
+                          ? 'border-amber-600/50 dark:border-amber-400 bg-amber-500/20 text-amber-900 dark:text-amber-100 font-medium'
+                          : 'border-md-outline-variant bg-md-surface-low text-md-on-surface hover:bg-md-surface-high'
                       }`}
                     >
                       {g?.name ?? gb.gestureId}
@@ -5652,13 +5689,13 @@ export function SceneDirectorView({
 
             {/* Track 3: Unified Actions & Accents (Blinks, Squash, Impact, Animated Gestures) */}
             <div className="space-y-0.5">
-              <div className="flex items-center justify-between text-[10px] text-slate-400 font-medium">
+              <div className="flex items-center justify-between text-[10px] text-md-on-surface-variant font-medium">
                 <span>Pista 3 · Acciones y Acentos (clic en acción para editar tiempo o repeticiones)</span>
-                <span className="text-slate-500">
+                <span className="text-md-on-surface-variant/80">
                   {scene.accents.filter((a) => a.kind === 'animated_gesture').length} acciones
                 </span>
               </div>
-              <div className="relative h-6 bg-slate-900/80 rounded overflow-hidden">
+              <div className="relative h-6 bg-md-surface-container/60 border border-md-outline-variant/60 rounded overflow-hidden">
                 {scene.accents.map((ac) => {
                   const leftPct = (ac.timeSec / scene.durationSec) * 100;
                   if (ac.kind === 'animated_gesture') {
@@ -5698,10 +5735,10 @@ export function SceneDirectorView({
                           auditIssue
                             ? isSelected
                               ? 'bg-amber-600 border-amber-200 ring-1 ring-amber-300'
-                              : 'bg-amber-700/85 hover:bg-amber-600 border-amber-300/70'
+                              : 'bg-amber-700/90 hover:bg-amber-600 border-amber-300/70'
                             : isSelected
-                              ? 'bg-violet-500 border-violet-200 ring-1 ring-violet-300'
-                              : 'bg-violet-600/80 hover:bg-violet-500/90 border-violet-300/40'
+                              ? 'bg-violet-600 border-violet-200 ring-1 ring-violet-300'
+                              : 'bg-violet-600/85 hover:bg-violet-500 border-violet-300/40'
                         }`}
                       >
                         {auditIssue && <AlertTriangle className="w-2.5 h-2.5 shrink-0" />}
@@ -5711,25 +5748,34 @@ export function SceneDirectorView({
                   }
                   const color =
                     ac.kind === 'impact_bw'
-                      ? 'bg-rose-400'
+                      ? 'bg-rose-500 dark:bg-rose-400'
                       : ac.kind === 'cam_shake_heavy'
                         ? 'bg-red-500'
                         : ac.kind === 'cam_shake'
-                          ? 'bg-orange-400'
+                          ? 'bg-orange-500 dark:bg-orange-400'
                           : ac.kind === 'jump_pop'
-                            ? 'bg-emerald-400'
+                            ? 'bg-emerald-500 dark:bg-emerald-400'
                             : ac.kind === 'cam_zoom_pop'
-                              ? 'bg-cyan-400'
+                              ? 'bg-cyan-500 dark:bg-cyan-400'
                               : ac.kind === 'squash_pop'
-                                ? 'bg-amber-400'
+                                ? 'bg-amber-500 dark:bg-amber-400'
                                 : ac.kind === 'head_bob'
-                                  ? 'bg-teal-400'
-                                  : 'bg-sky-400';
+                                  ? 'bg-teal-500 dark:bg-teal-400'
+                                  : 'bg-sky-500 dark:bg-sky-400';
                   const isSelected = selectedAccentId === ac.id;
+                  const accentLabelMap: Record<string, string> = {
+                    cam_shake: 'Sacudida de cámara',
+                    cam_shake_heavy: 'Golpe fuerte',
+                    impact_bw: 'Impacto B/N',
+                    cam_zoom_pop: 'Zoom golpe',
+                    jump_pop: 'Salto',
+                    squash_pop: 'Squash Pop',
+                    head_bob: 'Cabeceo',
+                  };
                   const accentTitle =
                     ac.kind === 'blink'
                       ? `Parpadeo (${ac.timeSec.toFixed(2)}s · ${ac.blinkEyeState || 'Automático'}) — clic para editar`
-                      : `${ac.kind} (${ac.timeSec.toFixed(2)}s)`;
+                      : `${accentLabelMap[ac.kind] || ac.kind} (${ac.timeSec.toFixed(2)}s · ${ac.durationSec.toFixed(2)}s) — clic para editar`;
                   if (ac.kind === 'blink') {
                     return (
                       <button
@@ -5744,71 +5790,65 @@ export function SceneDirectorView({
                         style={{ left: `${leftPct}%` }}
                         className={`absolute top-0.5 bottom-0.5 w-2 -ml-0.5 rounded-sm cursor-pointer transition-colors ${
                           isSelected
-                            ? 'bg-sky-300 ring-1 ring-white'
-                            : 'bg-sky-400/90 hover:bg-sky-300'
+                            ? 'bg-sky-400 ring-1 ring-md-on-surface'
+                            : 'bg-sky-500/90 dark:bg-sky-400/90 hover:bg-sky-400'
                         }`}
                       />
                     );
                   }
+                  const widthPct = Math.max(
+                    1.2,
+                    (ac.durationSec / Math.max(0.1, scene.durationSec)) * 100
+                  );
                   return (
-                    <span
+                    <button
                       key={ac.id}
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedAccentId(ac.id);
+                        seekTo(ac.timeSec);
+                      }}
                       title={accentTitle}
-                      style={{ left: `${leftPct}%` }}
-                      className={`absolute top-1 bottom-1 w-1 rounded-full ${color}`}
+                      style={{ left: `${leftPct}%`, width: `${Math.min(widthPct, 100 - leftPct)}%` }}
+                      className={`absolute top-0.5 bottom-0.5 rounded-sm cursor-pointer transition-colors ${color} ${
+                        isSelected ? 'ring-1 ring-md-on-surface brightness-110' : 'opacity-90 hover:opacity-100'
+                      }`}
                     />
                   );
                 })}
               </div>
               {(() => {
                 const selectedAccent = selectedAccentId
-                  ? scene.accents.find(
-                      (a) =>
-                        a.id === selectedAccentId &&
-                        (a.kind === 'animated_gesture' || a.kind === 'blink')
-                    )
+                  ? scene.accents.find((a) => a.id === selectedAccentId)
                   : undefined;
                 if (!selectedAccent) return null;
 
-                if (selectedAccent.kind === 'blink') {
-                  const closedChoices =
-                    bundle.capabilities.closedEyeStates.length > 0
-                      ? bundle.capabilities.closedEyeStates
-                      : ['Closed', 'Tight-Closed', 'Softly-Closed'];
+                if (selectedAccent.kind !== 'animated_gesture' && selectedAccent.kind !== 'blink') {
+                  const accentNames: Record<string, string> = {
+                    cam_shake: 'Sacudida de cámara',
+                    cam_shake_heavy: 'Golpe fuerte / Explosión',
+                    impact_bw: 'Impacto B/N',
+                    cam_zoom_pop: 'Zoom de golpe',
+                    jump_pop: 'Salto',
+                    squash_pop: 'Squash Pop',
+                    head_bob: 'Cabeceo',
+                  };
                   return (
                     <div
                       onClick={(e) => e.stopPropagation()}
-                      className="mt-1.5 px-2.5 py-1.5 rounded border border-sky-500/40 bg-[#141C2B] flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                      className="mt-1.5 px-2.5 py-1.5 rounded border border-md-outline bg-md-surface-low flex flex-wrap items-center justify-between gap-2 text-[11px]"
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="font-medium text-sky-200">Parpadeo expresivo</span>
-                        <span className="font-mono tabular-nums text-[10px] text-slate-400">
+                        <span className="font-medium text-md-on-surface">
+                          {accentNames[selectedAccent.kind] || selectedAccent.kind}
+                        </span>
+                        <span className="font-mono tabular-nums text-[10px] text-md-on-surface-variant">
                           {selectedAccent.timeSec.toFixed(2)}s
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <label className="flex items-center gap-1.5 text-[10px] text-slate-300">
-                          Ojo cerrado
-                          <select
-                            value={selectedAccent.blinkEyeState ?? ''}
-                            onChange={(e) =>
-                              handleUpdateAccent(selectedAccent.id, {
-                                blinkEyeState: e.target.value
-                                  ? (e.target.value as EyeState)
-                                  : null,
-                              })
-                            }
-                            className="px-2 py-0.5 rounded border border-slate-700 bg-[#0F172A] text-slate-100 text-[11px]"
-                          >
-                            <option value="">Automático según beat</option>
-                            {closedChoices.map((cs) => (
-                              <option key={cs} value={cs}>
-                                {cs}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                        <label className="flex items-center gap-1 text-[10px] text-md-on-surface-variant">
                           Inicio (s)
                           <input
                             type="number"
@@ -5823,13 +5863,30 @@ export function SceneDirectorView({
                                 seekTo(Math.max(0, Math.min(scene.durationSec, val)));
                               }
                             }}
-                            className="w-16 px-1.5 py-0.5 rounded border border-slate-700 bg-[#0F172A] text-slate-100 font-mono tabular-nums"
+                            className="w-16 px-1.5 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest text-md-on-surface font-mono tabular-nums focus:outline-none focus:border-md-primary"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1 text-[10px] text-md-on-surface-variant">
+                          Duración (s)
+                          <input
+                            type="number"
+                            min={0.08}
+                            max={2.0}
+                            step={0.04}
+                            value={selectedAccent.durationSec}
+                            onChange={(e) => {
+                              const val = parseFloat(e.target.value);
+                              if (Number.isFinite(val)) {
+                                handleUpdateAccent(selectedAccent.id, { durationSec: val });
+                              }
+                            }}
+                            className="w-16 px-1.5 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest text-md-on-surface font-mono tabular-nums focus:outline-none focus:border-md-primary"
                           />
                         </label>
                         <button
                           type="button"
                           onClick={() => handleDuplicateAccent(selectedAccent.id)}
-                          className="px-2 py-0.5 rounded border border-slate-600 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer"
                           title="Duplicar marcador (D)"
                         >
                           <Copy className="w-3 h-3" />
@@ -5838,7 +5895,94 @@ export function SceneDirectorView({
                         <button
                           type="button"
                           onClick={() => handleDeleteAccent(selectedAccent.id)}
-                          className="px-2 py-0.5 rounded border border-rose-500/40 bg-rose-600/15 hover:bg-rose-600/30 text-rose-200 flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-0.5 rounded border border-rose-600/40 dark:border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/25 text-rose-800 dark:text-rose-200 flex items-center gap-1 cursor-pointer"
+                          title="Eliminar marcador (Supr)"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Quitar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAccentId(null)}
+                          className="p-0.5 text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
+                          title="Cerrar editor"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (selectedAccent.kind === 'blink') {
+                  const closedChoices =
+                    bundle.capabilities.closedEyeStates.length > 0
+                      ? bundle.capabilities.closedEyeStates
+                      : ['Closed', 'Tight-Closed', 'Softly-Closed'];
+                  return (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-1.5 px-2.5 py-1.5 rounded border border-sky-600/40 dark:border-sky-500/40 bg-md-surface-low flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-medium text-sky-800 dark:text-sky-200">Parpadeo expresivo</span>
+                        <span className="font-mono tabular-nums text-[10px] text-md-on-surface-variant">
+                          {selectedAccent.timeSec.toFixed(2)}s
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex items-center gap-1.5 text-[10px] text-md-on-surface-variant">
+                          Ojo cerrado
+                          <select
+                            value={selectedAccent.blinkEyeState ?? ''}
+                            onChange={(e) =>
+                              handleUpdateAccent(selectedAccent.id, {
+                                blinkEyeState: e.target.value
+                                  ? (e.target.value as EyeState)
+                                  : null,
+                              })
+                            }
+                            className="px-2 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest text-md-on-surface text-[11px] focus:outline-none focus:border-md-primary"
+                          >
+                            <option value="">Automático según beat</option>
+                            {closedChoices.map((cs) => (
+                              <option key={cs} value={cs}>
+                                {cs}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex items-center gap-1 text-[10px] text-md-on-surface-variant">
+                          Inicio (s)
+                          <input
+                            type="number"
+                            min={0}
+                            max={Number(scene.durationSec.toFixed(2))}
+                            step={0.04}
+                            value={selectedAccent.timeSec}
+                            onChange={(e) => {
+                              const val = parseFloat(e.target.value);
+                              if (Number.isFinite(val)) {
+                                handleUpdateAccent(selectedAccent.id, { timeSec: val });
+                                seekTo(Math.max(0, Math.min(scene.durationSec, val)));
+                              }
+                            }}
+                            className="w-16 px-1.5 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest text-md-on-surface font-mono tabular-nums focus:outline-none focus:border-md-primary"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateAccent(selectedAccent.id)}
+                          className="px-2 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer"
+                          title="Duplicar marcador (D)"
+                        >
+                          <Copy className="w-3 h-3" />
+                          Duplicar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAccent(selectedAccent.id)}
+                          className="px-2 py-0.5 rounded border border-rose-600/40 dark:border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/25 text-rose-800 dark:text-rose-200 flex items-center gap-1 cursor-pointer"
                           title="Eliminar parpadeo (Supr)"
                         >
                           <Trash2 className="w-3 h-3" />
@@ -5847,7 +5991,7 @@ export function SceneDirectorView({
                         <button
                           type="button"
                           onClick={() => setSelectedAccentId(null)}
-                          className="p-0.5 text-slate-400 hover:text-slate-100 cursor-pointer"
+                          className="p-0.5 text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                           title="Cerrar editor"
                         >
                           <X className="w-3.5 h-3.5" />
@@ -5863,18 +6007,18 @@ export function SceneDirectorView({
                 return (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="mt-1.5 px-2.5 py-1.5 rounded border border-violet-500/40 bg-[#141C2B] flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    className="mt-1.5 px-2.5 py-1.5 rounded border border-violet-600/40 dark:border-violet-500/40 bg-md-surface-low flex flex-wrap items-center justify-between gap-2 text-[11px]"
                   >
                     <div className="flex items-center gap-2 min-w-0">
-                      <span className="font-medium text-violet-200 truncate">
+                      <span className="font-medium text-violet-800 dark:text-violet-200 truncate">
                         {selectedPreset?.name ?? selectedAccent.gesturePresetId}
                       </span>
-                      <span className="font-mono tabular-nums text-[10px] text-slate-400">
+                      <span className="font-mono tabular-nums text-[10px] text-md-on-surface-variant">
                         Duración {selectedAccent.durationSec.toFixed(2)}s
                       </span>
                     </div>
                     <div className="flex items-center gap-2">
-                      <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                      <label className="flex items-center gap-1 text-[10px] text-md-on-surface-variant">
                         Inicio (s)
                         <input
                           type="number"
@@ -5889,10 +6033,10 @@ export function SceneDirectorView({
                               seekTo(Math.max(0, Math.min(scene.durationSec, val)));
                             }
                           }}
-                          className="w-16 px-1.5 py-0.5 rounded border border-slate-700 bg-[#0F172A] text-slate-100 font-mono tabular-nums"
+                          className="w-16 px-1.5 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest text-md-on-surface font-mono tabular-nums focus:outline-none focus:border-md-primary"
                         />
                       </label>
-                      <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                      <label className="flex items-center gap-1 text-[10px] text-md-on-surface-variant">
                         Repeticiones
                         <input
                           type="number"
@@ -5906,13 +6050,13 @@ export function SceneDirectorView({
                               handleUpdateAccent(selectedAccent.id, { repeatCount: reps });
                             }
                           }}
-                          className="w-12 px-1.5 py-0.5 rounded border border-slate-700 bg-[#0F172A] text-slate-100 font-mono tabular-nums"
+                          className="w-12 px-1.5 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest text-md-on-surface font-mono tabular-nums focus:outline-none focus:border-md-primary"
                         />
                       </label>
                       <button
                         type="button"
                         onClick={() => handleDuplicateAccent(selectedAccent.id)}
-                        className="px-2 py-0.5 rounded border border-slate-600 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer"
                         title="Duplicar marcador (D)"
                       >
                         <Copy className="w-3 h-3" />
@@ -5921,7 +6065,7 @@ export function SceneDirectorView({
                       <button
                         type="button"
                         onClick={() => handleDeleteAccent(selectedAccent.id)}
-                        className="px-2 py-0.5 rounded border border-rose-500/40 bg-rose-600/15 hover:bg-rose-600/30 text-rose-200 flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-0.5 rounded border border-rose-600/40 dark:border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/25 text-rose-800 dark:text-rose-200 flex items-center gap-1 cursor-pointer"
                         title="Eliminar marcador de acción (Supr)"
                       >
                         <Trash2 className="w-3 h-3" />
@@ -5930,7 +6074,7 @@ export function SceneDirectorView({
                       <button
                         type="button"
                         onClick={() => setSelectedAccentId(null)}
-                        className="p-0.5 text-slate-400 hover:text-slate-100 cursor-pointer"
+                        className="p-0.5 text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                         title="Cerrar editor"
                       >
                         <X className="w-3.5 h-3.5" />
@@ -5945,12 +6089,12 @@ export function SceneDirectorView({
       </div>
 
       {/* Mobile Floating Ergonomic Toolbar */}
-      <div className="block sm:hidden fixed bottom-3 left-3 right-3 z-30 p-2 rounded-xl border border-slate-700/80 bg-[#0F172A]/95 backdrop-blur shadow-2xl flex items-center justify-around gap-1.5">
+      <div className="block sm:hidden fixed bottom-3 left-3 right-3 z-30 p-2 rounded-xl border border-md-outline bg-md-surface-high/95 backdrop-blur shadow-2xl flex items-center justify-around gap-1.5">
         <button
           type="button"
           onClick={() => setPlaying((p) => !p)}
-          className={`flex-1 py-2 px-3 text-xs font-medium rounded-lg text-white flex items-center justify-center gap-1 cursor-pointer ${
-            playing ? 'bg-amber-600' : 'bg-blue-600'
+          className={`flex-1 py-2 px-3 text-xs font-medium rounded-lg flex items-center justify-center gap-1 cursor-pointer ${
+            playing ? 'bg-amber-600 text-white' : 'bg-md-primary text-md-on-primary'
           }`}
         >
           {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
@@ -5960,7 +6104,7 @@ export function SceneDirectorView({
           type="button"
           onClick={handleUndoScene}
           disabled={sceneHistory.past.length === 0}
-          className="p-2.5 rounded-lg border border-slate-700 bg-[#141C2B] disabled:opacity-35 text-slate-200 cursor-pointer flex items-center justify-center"
+          className="p-2.5 rounded-lg border border-md-outline-variant bg-md-surface-low disabled:opacity-35 text-md-on-surface cursor-pointer flex items-center justify-center"
           title="Deshacer"
         >
           <Undo2 className="w-4 h-4" />
@@ -5969,7 +6113,7 @@ export function SceneDirectorView({
           type="button"
           onClick={handleRedoScene}
           disabled={sceneHistory.future.length === 0}
-          className="p-2.5 rounded-lg border border-slate-700 bg-[#141C2B] disabled:opacity-35 text-slate-200 cursor-pointer flex items-center justify-center"
+          className="p-2.5 rounded-lg border border-md-outline-variant bg-md-surface-low disabled:opacity-35 text-md-on-surface cursor-pointer flex items-center justify-center"
           title="Rehacer"
         >
           <Redo2 className="w-4 h-4" />
@@ -5977,7 +6121,7 @@ export function SceneDirectorView({
         <button
           type="button"
           onClick={handleSplitSelectedAtPlayhead}
-          className="p-2.5 rounded-lg border border-slate-700 bg-[#141C2B] text-slate-200 cursor-pointer flex items-center justify-center"
+          className="p-2.5 rounded-lg border border-md-outline-variant bg-md-surface-low text-md-on-surface cursor-pointer flex items-center justify-center"
           title="Dividir en cabezal"
         >
           <Scissors className="w-4 h-4" />
@@ -5985,7 +6129,7 @@ export function SceneDirectorView({
         <button
           type="button"
           onClick={handleDuplicateSelected}
-          className="p-2.5 rounded-lg border border-slate-700 bg-[#141C2B] text-slate-200 cursor-pointer flex items-center justify-center"
+          className="p-2.5 rounded-lg border border-md-outline-variant bg-md-surface-low text-md-on-surface cursor-pointer flex items-center justify-center"
           title="Duplicar"
         >
           <Copy className="w-4 h-4" />

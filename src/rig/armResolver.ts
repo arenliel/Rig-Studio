@@ -55,15 +55,52 @@ const INTENT_LEGACY_ID: Record<'Right' | 'Left', Record<Exclude<ArmSemanticInten
 };
 
 const INTENT_KEYWORDS: Record<Exclude<ArmSemanticIntent, 'split'>, RegExp> = {
-  rest: /(rest|descanso|down|0°|0deg|\b0\b|neutral|relaxed|relax|idle)/i,
-  palm: /(palm|palma|open|45°|45deg|bent-45|present|wave)/i,
-  point: /(point|señal|seña|raise|up|75°|75deg|135°|135deg|90°)/i,
+  rest: /(rest|reposo|descanso|\bdown\b|0°|0deg|\b0\b|neutral|relaxed|relax|idle)/i,
+  palm: /(palm|palma|\bopen\b|45°|45deg|bent-45|present|wave)/i,
+  point: /(point|señal|seña|raise|75°|75deg|135°|135deg|90°|90deg)/i,
   waist: /(waist|cintura|hip|cadera|on-waist|chest|pecho|crossed|cruz)/i,
 };
+
+const EXPLICIT_POINT_KEYWORD_RX =
+  /(point|señal|seña|finger|dedo|index|índice|indice|raise|arriba|75°|75deg|90°|90deg|135°|135deg|enfas|énfas|acus)/i;
 
 function getArmList(caps: RigCapabilities | undefined, side: 'Right' | 'Left'): DiscoveredArmPose[] {
   if (!caps) return [];
   return side === 'Right' ? caps.armPosesRight : caps.armPosesLeft;
+}
+
+/**
+ * Extracts only the meaningful pose name/leaf tokens, ignoring structural PSD
+ * scaffolding such as `Upper-Arm`, `Fore-Arm`, `Shared/Arm-Left-Over`, etc.
+ */
+function buildArmPoseSemanticText(
+  pose: Pick<DiscoveredArmPose, 'id' | 'label' | 'layerPaths'>
+): string {
+  const parts: string[] = [];
+  if (pose.id.startsWith('split:') && pose.id.includes('|')) {
+    const forearmPart = pose.id.split('|').slice(1).join(' ').trim();
+    if (forearmPart) parts.push(forearmPart);
+  } else {
+    parts.push(pose.id);
+  }
+
+  const cleanLabel = pose.label
+    .replace(/^\s*\d{1,3}°\s*\+\s*/i, '')
+    .trim();
+  if (cleanLabel) parts.push(cleanLabel);
+
+  for (const rawPath of pose.layerPaths || []) {
+    const leaf = rawPath.split('/').pop() || rawPath;
+    // Skip pure upper-arm elevation leaf tokens like "0°" or "45°" when Fore-Arm path already describes the pose
+    if (/upper[-_\s]?arm/i.test(rawPath) && /^\d{1,3}(?:°|deg)?$/i.test(leaf.trim())) {
+      continue;
+    }
+    parts.push(leaf);
+  }
+
+  return parts
+    .join(' ')
+    .replace(/\b(upper[-_\s]?arm|fore[-_\s]?arm|arm[-_\s]?(right|left)|behind|front|over|under|shared|body|group)\b/gi, ' ');
 }
 
 /**
@@ -82,10 +119,15 @@ export function detectArmPoseIntent(
   if (idLower === 'b.point' || idLower === 'f.point') return 'point';
   if (idLower === 'f.waist' || idLower === 'b.waist') return 'waist';
 
-  const haystack = `${pose.id} ${pose.label} ${(pose.layerPaths || []).join(' ')}`;
+  const haystack = buildArmPoseSemanticText(pose);
   if (INTENT_KEYWORDS.waist.test(haystack)) return 'waist';
-  if (INTENT_KEYWORDS.point.test(haystack)) return 'point';
-  if (INTENT_KEYWORDS.palm.test(haystack)) return 'palm';
+  if (
+    INTENT_KEYWORDS.palm.test(haystack) &&
+    !/(point|señal|seña|finger|dedo|index|índice|indice)/i.test(haystack)
+  ) {
+    return 'palm';
+  }
+  if (INTENT_KEYWORDS.point.test(haystack) || /\bup\b/i.test(haystack)) return 'point';
   if (INTENT_KEYWORDS.rest.test(haystack)) return 'rest';
   return undefined;
 }
@@ -1336,21 +1378,34 @@ export type ArmSemanticTag =
   | 'shrug';
 
 export const ARM_SEMANTIC_KEYWORDS: Record<ArmSemanticTag, RegExp> = {
-  rest: /(rest|reposo|descanso|down|0°|0deg|\b0\b|neutral|relax|relajad|idle|suelto|bajo)/i,
-  palm: /(palm|palma|open|abiert|45°|45deg|bent-45|present|explic|explain|ofrec|offer|gesto|gesture)/i,
-  point: /(point|señal|seña|finger|dedo|index|índice|indice|raise|up|arriba|75°|75deg|90°|90deg|135°|135deg|enfas|énfas|acus)/i,
+  rest: /(rest|reposo|descanso|\bdown\b|0°|0deg|\b0\b|neutral|relax|relajad|idle|suelto|bajo)/i,
+  palm: /(palm|palma|\bopen\b|abiert|45°|45deg|bent-45|present|explic|explain|ofrec|offer)/i,
+  point: EXPLICIT_POINT_KEYWORD_RX,
   waist: /(waist|cintura|hip|cadera|on-waist|jarra|jarras)/i,
   crossed: /(cross|cruz|chest|pecho|folded|defensiv|cerrad)/i,
   behind: /(behind-back|behind_back|behindback|espalda|atras|atrás|ocult)/i,
-  wave: /(wave|salud|hola|hi\b|hello|bye|adiós|adios|desped)/i,
+  wave: /(wave|salud|hola|\bhi\b|hello|bye|adiós|adios|desped)/i,
   think: /(think|pensar|pensat|chin|barbilla|ment[oó]n|duda|hmm|razon)/i,
   pocket: /(pocket|bolsillo|casual)/i,
   shrug: /(shrug|encog|idk|ni\s?idea|hombros)/i,
 };
 
+const EXPRESSIVE_SEMANTIC_ORDER: readonly ArmSemanticTag[] = [
+  'wave',
+  'think',
+  'waist',
+  'crossed',
+  'behind',
+  'shrug',
+  'pocket',
+  'palm',
+  'point',
+  'rest',
+];
+
 /**
  * Extracts bilingual (ES/EN) semantic tags directly from a real discovered PSD arm pose's
- * id, label, and layer paths without forcing extra manual mapping.
+ * id, label, and leaf layer names without structural parent-folder pollution.
  */
 export function detectArmPoseSemanticTags(
   pose: Pick<DiscoveredArmPose, 'id' | 'label' | 'layerPaths' | 'intent'>
@@ -1359,9 +1414,17 @@ export function detectArmPoseSemanticTags(
   if (pose.intent && STANDARD_ARM_INTENTS.includes(pose.intent)) {
     tags.add(pose.intent);
   }
-  const haystack = `${pose.id} ${pose.label} ${(pose.layerPaths || []).join(' ')}`;
-  for (const [tag, rx] of Object.entries(ARM_SEMANTIC_KEYWORDS) as Array<[ArmSemanticTag, RegExp]>) {
-    if (rx.test(haystack)) tags.add(tag);
+  const haystack = buildArmPoseSemanticText(pose);
+  for (const tag of EXPRESSIVE_SEMANTIC_ORDER) {
+    if (tag === 'point' && tags.has('palm') && !/(point|señal|seña|finger|dedo|index|índice|indice)/i.test(haystack)) {
+      continue;
+    }
+    if (ARM_SEMANTIC_KEYWORDS[tag].test(haystack)) {
+      tags.add(tag);
+    }
+  }
+  if (!tags.has('point') && !tags.has('palm') && /\bup\b/i.test(haystack)) {
+    tags.add('point');
   }
   return Array.from(tags);
 }
@@ -1369,7 +1432,8 @@ export function detectArmPoseSemanticTags(
 /**
  * Detects mirrored non-neutral arm symmetry ("twinning") such as both arms pointing
  * or both hands presenting identically, which reads mechanically in 2D cutout animation.
- * Resting, crossed, and behind-back poses are excluded because symmetry is intentional there.
+ * Resting, crossed, behind-back, and shrug poses are excluded because symmetry is intentional there,
+ * and if either arm's primary posture is neutral/resting it is never considered twinned.
  */
 export function isTwinnedArmPose(
   caps: RigCapabilities | undefined,
@@ -1386,9 +1450,12 @@ export function isTwinnedArmPose(
   if (tagsR.length === 0 || tagsL.length === 0) return false;
 
   const symmetricAllowed = new Set<ArmSemanticTag>(['rest', 'crossed', 'behind', 'shrug']);
-  const primaryR = tagsR.find((t) => !symmetricAllowed.has(t));
-  const primaryL = tagsL.find((t) => !symmetricAllowed.has(t));
+  const primaryR = tagsR[0];
+  const primaryL = tagsL[0];
   if (!primaryR || !primaryL) return false;
+  if (symmetricAllowed.has(primaryR) || symmetricAllowed.has(primaryL)) {
+    return false;
+  }
 
   return primaryR === primaryL;
 }

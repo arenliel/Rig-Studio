@@ -6,6 +6,7 @@ import {
   clearWordEmphasisFromTranscript,
   computeWordEmphasis,
 } from '../audioEmphasis';
+import { analyzeAudioDynamicsForAi } from '../audioLipSyncProbe';
 import { parseElevenLabsJson, type TimedPhoneme } from '../elevenLabsParser';
 import {
   BASE_SCENE_FPS,
@@ -323,3 +324,48 @@ test('Paso 6: evaluateSceneFrame applies emphasis without altering mouthChart, a
   );
   assert.equal(cleared.words[0].emphasis, undefined);
 });
+
+test('analyzeAudioDynamicsForAi detects impact spikes, sustained loud bursts, and quiet spans', () => {
+  const sr = 16000;
+  // Build 4.0s clip at 0.25s blocks:
+  // 0.00-1.00: normal speech (~0.25)
+  // 1.00-1.75: silence (0.0) -> quietSpan >= 0.4s
+  // 1.75-2.00: sharp explosion spike (~0.95) with no speech word
+  // 2.00-2.75: normal speech (~0.25)
+  // 2.75-3.50: sustained loud shout (~0.88)
+  // 3.50-4.00: normal speech (~0.22)
+  const amps = [
+    0.25, 0.24, 0.26, 0.23,
+    0, 0, 0,
+    0.95,
+    0.25, 0.24, 0.26,
+    0.88, 0.9, 0.85,
+    0.22, 0.21,
+  ];
+  const pcm = makeSinePcm(amps, 0.25, sr);
+  const words = [
+    { text: 'hola', startSec: 0.1, endSec: 0.8 },
+    { text: '¡cuidado!', startSec: 2.75, endSec: 3.45 },
+  ];
+
+  const dyn = analyzeAudioDynamicsForAi(pcm, sr, words);
+  assert.equal(dyn.hasDynamicRange, true);
+  assert.ok(dyn.peaks.length >= 2, `Expected at least 2 peaks, got ${dyn.peaks.length}`);
+
+  const spike = dyn.peaks.find((p) => p.peakSec >= 1.7 && p.peakSec <= 2.05);
+  assert.ok(spike, 'Should detect sharp non-verbal explosion spike around 1.75-2.0s');
+  assert.equal(spike.kind, 'impact_spike');
+  assert.ok(spike.intensity === 'extreme' || spike.intensity === 'high');
+  assert.equal(spike.nearestWord, undefined, 'Non-verbal explosion in silence gap has no nearestWord');
+
+  const shout = dyn.peaks.find((p) => p.peakSec >= 2.75 && p.peakSec <= 3.55);
+  assert.ok(shout, 'Should detect sustained loud shout around 2.75-3.5s');
+  assert.equal(shout.kind, 'loud_burst');
+  assert.equal(shout.nearestWord, '¡cuidado!');
+
+  assert.ok(
+    dyn.quietSpans.some((q) => q.startSec >= 0.95 && q.endSec <= 1.8 && q.durationSec >= 0.5),
+    'Should detect quiet silence span before the explosion'
+  );
+});
+

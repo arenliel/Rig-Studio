@@ -101,20 +101,20 @@ export function StudioMobileProbeDock({
 
   return (
     <div
-      className="lg:hidden absolute left-2 right-2 bottom-2 z-20 rounded-xl border border-slate-700/90 bg-[#141C2B]/94 backdrop-blur-md overflow-hidden"
+      className="lg:hidden absolute left-2 right-2 bottom-2 z-20 rounded-xl border border-md-outline-variant bg-md-surface-container/95 backdrop-blur-md shadow-lg overflow-hidden"
       aria-label="Barra flotante de prueba de giros"
     >
       {/* Expanded multi-axis panel (opens above the mini bar) */}
       {expanded && (
-        <div className="max-h-[46dvh] overflow-y-auto studio-scroll px-3 pt-2.5 pb-2 border-b border-slate-800/90 space-y-2.5">
+        <div className="max-h-[46dvh] overflow-y-auto studio-scroll px-3 pt-2.5 pb-2 border-b border-md-outline-variant space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-slate-400 truncate">
+            <span className="text-[11px] text-md-on-surface-variant truncate">
               Todos los ejes · {HEAD_ANGLE_LABELS[expr.ang]}
             </span>
             <button
               type="button"
               onClick={onZeroAll}
-              className="min-h-[34px] px-2.5 text-[11px] font-medium rounded-md border border-slate-700 bg-[#0F172A] text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[34px] px-2.5 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest text-md-on-surface cursor-pointer whitespace-nowrap shrink-0"
             >
               Todo a 0
             </button>
@@ -125,7 +125,7 @@ export function StudioMobileProbeDock({
               value={turntableMode}
               onChange={(e) => onTurntableModeChange(e.target.value as TurntableProbeMode)}
               aria-label="Modo de giro automático"
-              className="w-full min-h-[38px] px-2.5 text-[11px] rounded-md border border-slate-700 bg-[#0F172A] text-slate-200"
+              className="w-full min-h-[38px] px-2.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-lowest text-md-on-surface"
             >
               <option value="active_axis">
                 {inspectorMode === 'groups'
@@ -169,18 +169,18 @@ export function StudioMobileProbeDock({
               return (
                 <div
                   key={row.axis}
-                  className={`space-y-1 rounded-md px-2 py-1 ${
+                  className={`space-y-1 rounded-lg px-2 py-1 ${
                     isActive
                       ? row.axis === 'bodyPitch'
-                        ? 'bg-emerald-500/10 ring-1 ring-emerald-500/35'
-                        : 'bg-blue-500/10 ring-1 ring-blue-500/35'
+                        ? 'bg-emerald-500/15 ring-1 ring-emerald-600/35 dark:ring-emerald-500/35'
+                        : 'bg-md-primary/15 ring-1 ring-md-primary/40'
                       : ''
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 text-[11px]">
                     <span
                       className={`font-medium truncate ${
-                        isActive ? 'text-blue-200' : 'text-slate-200'
+                        isActive ? 'text-md-primary' : 'text-md-on-surface'
                       }`}
                     >
                       {row.label}
@@ -191,27 +191,27 @@ export function StudioMobileProbeDock({
                           <button
                             type="button"
                             onClick={() => onSnapExtreme(row.axis, 'minus1')}
-                            className="min-h-[30px] min-w-[30px] rounded bg-slate-800 text-slate-200 text-[10px] cursor-pointer"
+                            className="min-h-[30px] min-w-[30px] rounded-md bg-md-surface-high text-md-on-surface text-[10px] cursor-pointer"
                           >
                             −1
                           </button>
                           <button
                             type="button"
                             onClick={() => onSnapExtreme(row.axis, 'zero')}
-                            className="min-h-[30px] min-w-[30px] rounded bg-slate-800 text-slate-200 text-[10px] cursor-pointer"
+                            className="min-h-[30px] min-w-[30px] rounded-md bg-md-surface-high text-md-on-surface text-[10px] cursor-pointer"
                           >
                             0
                           </button>
                           <button
                             type="button"
                             onClick={() => onSnapExtreme(row.axis, 'plus1')}
-                            className="min-h-[30px] min-w-[30px] rounded bg-slate-800 text-slate-200 text-[10px] cursor-pointer"
+                            className="min-h-[30px] min-w-[30px] rounded-md bg-md-surface-high text-md-on-surface text-[10px] cursor-pointer"
                           >
                             +1
                           </button>
                         </>
                       )}
-                      <span className="w-10 text-right text-blue-300 text-[10px]">
+                      <span className="w-10 text-right text-md-primary text-[10px]">
                         {fmt(row.value)}
                       </span>
                     </div>
@@ -233,11 +233,11 @@ export function StudioMobileProbeDock({
             })}
           </div>
 
-          <div className="pt-2 border-t border-slate-800/80 grid grid-cols-2 gap-3">
+          <div className="pt-2 border-t border-md-outline-variant grid grid-cols-2 gap-3">
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[10px]">
-                <span className="text-slate-300">Ladeo cabeza</span>
-                <span className="font-mono tabular-nums text-violet-300">
+                <span className="text-md-on-surface-variant">Ladeo cabeza</span>
+                <span className="font-mono tabular-nums text-violet-700 dark:text-violet-300">
                   {Math.round((expr.headRoll ?? 0) * headMaxDeg)}°
                 </span>
               </div>
@@ -256,8 +256,8 @@ export function StudioMobileProbeDock({
             </div>
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[10px]">
-                <span className="text-slate-300">Ladeo torso</span>
-                <span className="font-mono tabular-nums text-violet-300">
+                <span className="text-md-on-surface-variant">Ladeo torso</span>
+                <span className="font-mono tabular-nums text-violet-700 dark:text-violet-300">
                   {Math.round((expr.bodyRoll ?? 0) * bodyMaxDeg)}°
                 </span>
               </div>
@@ -282,11 +282,11 @@ export function StudioMobileProbeDock({
       <div className="px-2.5 py-1.5 space-y-1">
         <div className="flex items-center justify-between gap-2 text-[11px]">
           <div className="flex items-center gap-1.5 min-w-0">
-            <span className="font-medium text-slate-100 truncate">{activeAxisLabel}</span>
-            <span aria-hidden="true" className="text-slate-600">
+            <span className="font-medium text-md-on-surface truncate">{activeAxisLabel}</span>
+            <span aria-hidden="true" className="text-md-outline">
               ·
             </span>
-            <span className="font-mono tabular-nums text-blue-300 shrink-0">
+            <span className="font-mono tabular-nums text-md-primary shrink-0">
               {fmt(activeAxisValue)}
             </span>
           </div>
@@ -298,7 +298,7 @@ export function StudioMobileProbeDock({
                   type="button"
                   onClick={() => onSnapActiveExtreme('minus1')}
                   aria-label={`${activeAxisLabel} −1`}
-                  className="min-h-[34px] min-w-[34px] rounded bg-slate-800 active:bg-amber-600 text-slate-200 font-mono tabular-nums text-[11px] cursor-pointer"
+                  className="min-h-[34px] min-w-[34px] rounded-lg bg-md-surface-high active:bg-amber-600 active:text-white text-md-on-surface font-mono tabular-nums text-[11px] cursor-pointer"
                 >
                   −1
                 </button>
@@ -306,7 +306,7 @@ export function StudioMobileProbeDock({
                   type="button"
                   onClick={() => onSnapActiveExtreme('zero')}
                   aria-label={`${activeAxisLabel} 0`}
-                  className="min-h-[34px] min-w-[34px] rounded bg-slate-800 active:bg-emerald-600 text-slate-200 font-mono tabular-nums text-[11px] cursor-pointer"
+                  className="min-h-[34px] min-w-[34px] rounded-lg bg-md-surface-high active:bg-emerald-600 active:text-white text-md-on-surface font-mono tabular-nums text-[11px] cursor-pointer"
                 >
                   0
                 </button>
@@ -314,7 +314,7 @@ export function StudioMobileProbeDock({
                   type="button"
                   onClick={() => onSnapActiveExtreme('plus1')}
                   aria-label={`${activeAxisLabel} +1`}
-                  className="min-h-[34px] min-w-[34px] rounded bg-slate-800 active:bg-blue-600 text-slate-200 font-mono tabular-nums text-[11px] cursor-pointer"
+                  className="min-h-[34px] min-w-[34px] rounded-lg bg-md-surface-high active:bg-md-primary active:text-md-on-primary text-md-on-surface font-mono tabular-nums text-[11px] cursor-pointer"
                 >
                   +1
                 </button>
@@ -325,8 +325,8 @@ export function StudioMobileProbeDock({
                 type="button"
                 onClick={onToggleTurntable}
                 aria-label={turntablePlaying ? 'Pausar giro' : 'Probar giro'}
-                className={`min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded cursor-pointer ${
-                  turntablePlaying ? 'bg-amber-600 text-white' : 'bg-blue-600 text-white'
+                className={`min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg cursor-pointer ${
+                  turntablePlaying ? 'bg-amber-600 text-white' : 'bg-md-primary text-md-on-primary'
                 }`}
               >
                 {turntablePlaying ? (
@@ -340,7 +340,7 @@ export function StudioMobileProbeDock({
               type="button"
               onClick={onToggleExpand}
               aria-label={expanded ? 'Contraer controles de giro' : 'Expandir controles de giro'}
-              className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded border border-slate-700 bg-[#0F172A] text-slate-200 cursor-pointer"
+              className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-md-outline-variant bg-md-surface-lowest text-md-on-surface cursor-pointer"
             >
               {expanded ? (
                 <ChevronDown className="w-3.5 h-3.5" />

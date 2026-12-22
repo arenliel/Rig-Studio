@@ -16,6 +16,7 @@ import {
   Maximize2,
   Menu,
   Minimize2,
+  Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Pause,
@@ -25,6 +26,7 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Sun,
   Trash2,
   Undo2,
   Upload,
@@ -430,6 +432,26 @@ function clampSelectedSlotForBundle(prevSlot: RigSlotId, nextBundle: RigAssetBun
 }
 
 export default function App() {
+  const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => {
+    if (typeof document !== 'undefined') {
+      return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+    }
+    return 'dark';
+  });
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', themeMode === 'dark');
+    }
+    try {
+      localStorage.setItem('rigstudio_theme_mode', themeMode);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [themeMode]);
+  const toggleThemeMode = useCallback(() => {
+    setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
+  }, []);
+
   const [section, setSection] = useState<TopSection>('psd');
   const [workshopAreaReq, setWorkshopAreaReq] = useState<{
     area: 'workshop' | 'sheet';
@@ -3787,14 +3809,14 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-dvh h-dvh lg:h-screen flex flex-col bg-[#0F172A] text-slate-100 overflow-hidden">
-      {/* Top Navigation Bar — Compact on Mobile (< lg), Full 3-Zone on Desktop */}
-      <header className="h-[52px] lg:h-14 shrink-0 px-3 lg:px-5 pt-safe border-b border-slate-800/90 bg-[#0F172A] flex items-center justify-between gap-2 lg:gap-4">
+    <div className="min-h-dvh h-dvh lg:h-screen flex flex-col bg-md-surface text-md-on-surface overflow-hidden">
+      {/* Top Navigation Bar — Compact on Mobile (< lg), Full 3-Zone M3 Header on Desktop */}
+      <header className="h-[52px] lg:h-14 shrink-0 px-3 lg:px-5 pt-safe border-b border-md-outline-variant bg-md-surface-low flex items-center justify-between gap-2 lg:gap-4">
         <div className="flex items-center gap-2 lg:gap-2.5 min-w-0 shrink">
           <button
             type="button"
             onClick={() => navigateSection(bundle ? 'studio' : 'psd')}
-            className="font-display text-sm sm:text-base font-bold tracking-tight text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+            className="font-display text-sm sm:text-base font-bold tracking-tight text-md-on-surface whitespace-nowrap shrink-0 cursor-pointer"
           >
             Rig Studio 2D
           </button>
@@ -3804,22 +3826,22 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCharDropdownOpen((v) => !v)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 lg:py-1 text-xs rounded-md border border-slate-700/80 bg-[#141C2B] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer whitespace-nowrap min-h-[36px] lg:min-h-0"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 lg:py-1 text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer whitespace-nowrap min-h-[36px] lg:min-h-0"
               title="Cambiar personaje activo o importar uno nuevo desde PSD"
             >
-              <Users className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <Users className="w-3.5 h-3.5 text-md-primary shrink-0" />
               <span className="max-w-[100px] sm:max-w-[140px] truncate font-medium">{activeCharacterLabel}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <ChevronDown className="w-3.5 h-3.5 text-md-on-surface-variant shrink-0" />
             </button>
 
             {charDropdownOpen && (
-              <div className="absolute left-0 top-full mt-1.5 w-64 rounded-lg border border-slate-700/90 bg-[#141C2B] shadow-xl z-50 overflow-hidden">
-                <div className="px-3 py-2 border-b border-slate-800 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+              <div className="absolute left-0 top-full mt-1.5 w-64 rounded-xl border border-md-outline-variant bg-md-surface-high shadow-xl z-50 overflow-hidden">
+                <div className="px-3 py-2 border-b border-md-outline-variant text-[10px] font-medium uppercase tracking-wide text-md-on-surface-variant">
                   Biblioteca de Personajes ({characterList.length})
                 </div>
-                <div className="max-h-60 overflow-y-auto studio-scroll divide-y divide-slate-800/60">
+                <div className="max-h-60 overflow-y-auto studio-scroll divide-y divide-md-outline-variant">
                   {characterList.length === 0 ? (
-                    <div className="px-3 py-3 text-[11px] text-slate-400">
+                    <div className="px-3 py-3 text-[11px] text-md-on-surface-variant">
                       Todavía no hay personajes guardados. Importa un archivo .PSD para comenzar.
                     </div>
                   ) : (
@@ -3830,8 +3852,8 @@ export default function App() {
                           key={char.id}
                           className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
                             isActive
-                              ? 'bg-blue-600/15 text-blue-100'
-                              : 'text-slate-300 hover:bg-slate-800/70'
+                              ? 'bg-md-secondary-container text-md-on-secondary-container'
+                              : 'text-md-on-surface hover:bg-md-surface-highest'
                           }`}
                         >
                           <button
@@ -3840,7 +3862,7 @@ export default function App() {
                             className="flex-1 min-w-0 text-left cursor-pointer"
                           >
                             <div className="font-medium truncate">{char.name}</div>
-                            <div className="text-[10px] text-slate-500 truncate font-mono">
+                            <div className="text-[10px] text-md-on-surface-variant truncate font-mono">
                               {char.canvasWidth}×{char.canvasHeight}
                             </div>
                           </button>
@@ -3851,7 +3873,7 @@ export default function App() {
                               handleDeleteCharacter(char.id);
                             }}
                             title="Eliminar personaje guardado"
-                            className="p-1 rounded text-slate-400 hover:text-red-300 hover:bg-red-500/10 cursor-pointer shrink-0"
+                            className="p-1 rounded-md text-md-on-surface-variant hover:text-red-600 dark:hover:text-red-300 hover:bg-red-500/10 cursor-pointer shrink-0"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -3866,7 +3888,7 @@ export default function App() {
                     setCharDropdownOpen(false);
                     navigateSection('psd');
                   }}
-                  className="w-full px-3 py-2 border-t border-slate-800 bg-[#0F172A] hover:bg-slate-800 text-xs font-medium text-blue-300 flex items-center gap-1.5 cursor-pointer"
+                  className="w-full px-3 py-2 border-t border-md-outline-variant bg-md-surface-container hover:bg-md-surface-highest text-xs font-medium text-md-primary flex items-center gap-1.5 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Nuevo Personaje (PSD)
@@ -3882,9 +3904,9 @@ export default function App() {
               disabled={projectExportBusy || (!bundle && characterList.length === 0)}
               onClick={handleExportProject}
               title="Exportar proyecto completo (.rigproj.zip): personaje activo, escena, transcripción y biblioteca"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-slate-700/80 bg-[#141C2B] hover:bg-slate-800 text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Download className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span>
                 {projectExportBusy ? 'Exportando…' : 'Exportar'}
                 {!projectExportBusy && <span className="hidden xl:inline"> proyecto</span>}
@@ -3896,9 +3918,9 @@ export default function App() {
               disabled={projectImportBusy}
               onClick={() => projectImportInputRef.current?.click()}
               title="Importar proyecto portátil (.rigproj.zip)"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border border-slate-700/80 bg-[#141C2B] hover:bg-slate-800 text-slate-200 disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Upload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <Upload className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
               <span>
                 Importar<span className="hidden xl:inline"> proyecto</span>
               </span>
@@ -3914,7 +3936,8 @@ export default function App() {
           </div>
         </div>
 
-        <nav className="hidden lg:flex items-center gap-5 text-xs font-medium">
+        {/* M3 Primary Tabs */}
+        <nav className="hidden lg:flex h-full items-center gap-1 text-xs font-medium">
           {(
             [
               ['psd', 'Montaje'],
@@ -3922,27 +3945,55 @@ export default function App() {
               ['workshop', 'Actuación y Ficha'],
               ['scene', 'Escenas'],
             ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => navigateSection(id)}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
-                section === id
-                  ? 'text-white border-blue-500'
-                  : 'text-slate-400 hover:text-slate-100 border-transparent'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+          ).map(([id, label]) => {
+            const active = section === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => navigateSection(id)}
+                className={`relative h-full inline-flex items-center px-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded-t-lg hover:bg-md-surface-high/60 ${
+                  active
+                    ? 'text-md-primary font-semibold'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface'
+                }`}
+              >
+                <span>{label}</span>
+                {active && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute bottom-0 left-2.5 right-2.5 h-[2.5px] rounded-t-full bg-md-primary"
+                  />
+                )}
+              </button>
+            );
+          })}
         </nav>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 lg:gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={toggleThemeMode}
+            title={themeMode === 'dark' ? 'Cambiar a Modo Claro' : 'Cambiar a Dark Studio'}
+            aria-label={themeMode === 'dark' ? 'Cambiar a Modo Claro' : 'Cambiar a Dark Studio'}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[36px] lg:min-h-0"
+          >
+            {themeMode === 'dark' ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-amber-500 dark:text-amber-300 shrink-0" />
+                <span className="hidden xl:inline">Modo Claro</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-md-primary shrink-0" />
+                <span className="hidden xl:inline">Dark Studio</span>
+              </>
+            )}
+          </button>
           <button
             type="button"
             onClick={() => navigateSection('export')}
-            className="hidden lg:inline-flex px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden lg:inline-flex px-4 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary shadow-sm transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             Exportar Pose JSON
           </button>
@@ -3950,7 +4001,7 @@ export default function App() {
             type="button"
             onClick={() => setMobileNavOpen(true)}
             aria-label="Abrir menú"
-            className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-md border border-slate-700/80 bg-[#141C2B] text-slate-200 hover:bg-slate-800 active:scale-95 transition-transform cursor-pointer"
+            className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface hover:bg-md-surface-high active:scale-95 transition-transform cursor-pointer"
           >
             <Menu className="w-5 h-5" />
           </button>
@@ -3959,27 +4010,27 @@ export default function App() {
 
       {/* Mobile Navigation & Project Drawer (< lg) */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex flex-col justify-end bg-black/60 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 lg:hidden flex flex-col justify-end bg-md-scrim backdrop-blur-xs">
           <button
             type="button"
             aria-label="Cerrar menú"
             onClick={() => setMobileNavOpen(false)}
             className="flex-1 w-full cursor-default"
           />
-          <div className="bg-[#141C2B] border-t border-slate-700/80 rounded-t-3xl px-4 pt-3 pb-safe max-h-[82dvh] overflow-y-auto studio-scroll shadow-2xl">
-            <div className="w-10 h-1.5 bg-slate-600/80 rounded-full mx-auto mb-3" />
+          <div className="bg-md-surface-high border-t border-md-outline-variant rounded-t-3xl px-4 pt-3 pb-safe max-h-[82dvh] overflow-y-auto studio-scroll shadow-2xl">
+            <div className="w-10 h-1.5 bg-md-outline/50 rounded-full mx-auto mb-3" />
             <div className="flex items-center justify-between mb-2">
-              <span className="font-display text-sm font-semibold text-slate-100">Secciones y Proyecto</span>
+              <span className="font-display text-sm font-semibold text-md-on-surface">Secciones y Proyecto</span>
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(false)}
                 aria-label="Cerrar"
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-highest cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="divide-y divide-slate-800/80">
+            <div className="divide-y divide-md-outline-variant">
               {(
                 [
                   ['psd', 'Montaje'],
@@ -3996,15 +4047,34 @@ export default function App() {
                     setMobileNavOpen(false);
                   }}
                   className={`w-full min-h-[48px] px-3 flex items-center justify-between text-sm font-medium rounded-lg transition-colors cursor-pointer ${
-                    section === id ? 'text-blue-300 bg-blue-600/10' : 'text-slate-200 hover:bg-slate-800/60'
+                    section === id
+                      ? 'bg-md-secondary-container text-md-on-secondary-container'
+                      : 'text-md-on-surface hover:bg-md-surface-highest'
                   }`}
                 >
                   <span>{label}</span>
-                  {section === id && <Check className="w-4 h-4 text-blue-400" />}
+                  {section === id && <Check className="w-4 h-4 text-md-primary" />}
                 </button>
               ))}
             </div>
-            <div className="mt-4 pt-3 border-t border-slate-800 space-y-2 pb-4">
+            <div className="mt-4 pt-3 border-t border-md-outline-variant space-y-2 pb-4">
+              <button
+                type="button"
+                onClick={toggleThemeMode}
+                className="w-full min-h-[44px] inline-flex items-center justify-between px-3.5 text-xs font-medium rounded-xl border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  {themeMode === 'dark' ? (
+                    <Sun className="w-4 h-4 text-amber-500 dark:text-amber-300" />
+                  ) : (
+                    <Moon className="w-4 h-4 text-md-primary" />
+                  )}
+                  <span>Tema visual</span>
+                </span>
+                <span className="text-md-primary font-semibold">
+                  {themeMode === 'dark' ? 'Dark Studio → Claro' : 'Claro → Dark Studio'}
+                </span>
+              </button>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -4013,9 +4083,9 @@ export default function App() {
                     setMobileNavOpen(false);
                     handleExportProject();
                   }}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3 text-xs font-medium rounded-xl border border-slate-700/80 bg-[#0F172A] text-slate-200 disabled:opacity-40 cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3 text-xs font-medium rounded-xl border border-md-outline-variant bg-md-surface-container text-md-on-surface disabled:opacity-40 cursor-pointer"
                 >
-                  <Download className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   <span>{projectExportBusy ? 'Exportando…' : 'Exportar'}</span>
                 </button>
                 <button
@@ -4025,9 +4095,9 @@ export default function App() {
                     setMobileNavOpen(false);
                     projectImportInputRef.current?.click();
                   }}
-                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3 text-xs font-medium rounded-xl border border-slate-700/80 bg-[#0F172A] text-slate-200 disabled:opacity-40 cursor-pointer"
+                  className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3 text-xs font-medium rounded-xl border border-md-outline-variant bg-md-surface-container text-md-on-surface disabled:opacity-40 cursor-pointer"
                 >
-                  <Upload className="w-4 h-4 text-sky-400 shrink-0" />
+                  <Upload className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                   <span>Importar</span>
                 </button>
               </div>
@@ -4037,7 +4107,7 @@ export default function App() {
                   setMobileNavOpen(false);
                   navigateSection('export');
                 }}
-                className="w-full min-h-[48px] px-4 text-sm font-medium rounded-xl bg-blue-600 hover:bg-blue-500 text-white active:scale-[0.98] transition-transform cursor-pointer"
+                className="w-full min-h-[48px] px-4 text-sm font-medium rounded-xl bg-md-primary hover:brightness-110 text-md-on-primary active:scale-[0.98] transition-all cursor-pointer"
               >
                 Exportar Pose JSON
               </button>
@@ -4050,15 +4120,15 @@ export default function App() {
         <div
           className={`px-5 py-1.5 text-xs border-b flex items-center justify-between gap-3 ${
             projectNotice.kind === 'ok'
-              ? 'bg-emerald-950/60 border-emerald-700/50 text-emerald-200'
-              : 'bg-red-950/60 border-red-700/50 text-red-200'
+              ? 'bg-emerald-500/15 border-emerald-600/30 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
+              : 'bg-red-500/15 border-red-600/30 dark:border-red-500/40 text-red-900 dark:text-red-200'
           }`}
         >
           <span className="truncate">{projectNotice.text}</span>
           <button
             type="button"
             onClick={() => setProjectNotice(null)}
-            className="p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+            className="p-0.5 rounded hover:bg-md-surface-highest/60 cursor-pointer shrink-0"
             title="Cerrar aviso"
           >
             <X className="w-3.5 h-3.5" />
@@ -4070,7 +4140,7 @@ export default function App() {
         <main className={section === 'scene' ? 'flex-1 overflow-y-auto studio-scroll' : 'hidden'}>
           <Suspense
             fallback={
-              <div className="p-8 text-center text-xs text-slate-400">
+              <div className="p-8 text-center text-xs text-md-on-surface-variant">
                 Cargando Director de Escenas…
               </div>
             }
@@ -4092,7 +4162,7 @@ export default function App() {
 
       {bootingSaved ? (
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-          <div className="text-sm font-medium text-slate-300">
+          <div className="text-sm font-medium text-md-on-surface-variant">
             Verificando biblioteca de personajes…
           </div>
         </div>
@@ -4100,7 +4170,7 @@ export default function App() {
         <main className="flex-1 overflow-y-auto studio-scroll">
           <Suspense
             fallback={
-              <div className="p-8 text-center text-xs text-slate-400">
+              <div className="p-8 text-center text-xs text-md-on-surface-variant">
                 Cargando Montaje…
               </div>
             }
@@ -4156,19 +4226,19 @@ export default function App() {
         </main>
       ) : !bundle ? (
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
-          <div className="max-w-md rounded-xl border border-slate-800 bg-[#141C2B] p-6 space-y-4">
+          <div className="max-w-md rounded-2xl border border-md-outline-variant bg-md-surface-container p-6 space-y-4">
             {loadError ? (
-              <p className="text-sm font-medium text-red-300">{loadError}</p>
+              <p className="text-sm font-medium text-red-700 dark:text-red-300">{loadError}</p>
             ) : (
               <>
-                <div className="w-11 h-11 rounded-lg bg-blue-600/15 border border-blue-500/30 flex items-center justify-center mx-auto text-blue-400">
+                <div className="w-11 h-11 rounded-xl bg-md-primary-container border border-md-primary/30 flex items-center justify-center mx-auto text-md-on-primary-container">
                   <FileUp className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
-                  <h2 className="text-base font-semibold text-slate-100">
+                  <h2 className="text-base font-semibold text-md-on-surface">
                     No hay ningún personaje cargado
                   </h2>
-                  <p className="text-xs text-slate-400 leading-relaxed">
+                  <p className="text-xs text-md-on-surface-variant leading-relaxed">
                     El estudio comienza vacío para trabajar con el esquema de capas estandarizado.
                     Importa un archivo .PSD para activar el Estudio, Actuación y Ficha y Escenas.
                   </p>
@@ -4176,7 +4246,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setSection('psd')}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white cursor-pointer"
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-md-primary hover:brightness-110 text-xs font-medium text-md-on-primary cursor-pointer"
                 >
                   <FileUp className="w-4 h-4" />
                   Ir a Montaje y Guía Oficial
@@ -4189,7 +4259,7 @@ export default function App() {
         <main className="flex-1 overflow-y-auto studio-scroll">
           <Suspense
             fallback={
-              <div className="p-8 text-center text-xs text-slate-400">
+              <div className="p-8 text-center text-xs text-md-on-surface-variant">
                 Cargando Actuación y Ficha…
               </div>
             }
@@ -4229,7 +4299,7 @@ export default function App() {
         </main>
       ) : section === 'export' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
-          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Exportación…</div>}>
+          <Suspense fallback={<div className="p-8 text-center text-xs text-md-on-surface-variant">Cargando Exportación…</div>}>
             <PoseExportView
               bundle={bundle}
               profile={profile}
@@ -4248,19 +4318,19 @@ export default function App() {
           <aside
             className={`${
               mobilePanel === 'layers'
-                ? 'flex flex-1 min-h-0 w-full order-2 rounded-t-2xl border-t border-slate-700/80'
+                ? 'flex flex-1 min-h-0 w-full order-2 rounded-t-2xl border-t border-md-outline-variant'
                 : 'hidden'
             } ${
               desktopOutlinerOpen ? 'lg:flex' : 'lg:hidden'
-            } lg:order-1 lg:w-[272px] lg:rounded-none lg:border-t-0 lg:border-r lg:border-slate-800/90 shrink-0 bg-[#141C2B] flex-col min-h-0`}
+            } lg:order-1 lg:w-[272px] lg:rounded-none lg:border-t-0 lg:border-r lg:border-md-outline-variant shrink-0 bg-md-surface-low flex-col min-h-0`}
           >
-            <div className="lg:hidden shrink-0 px-3 py-2 border-b border-slate-800/90 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-100">Capas del Rig</span>
+            <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-md-on-surface">Capas del Rig</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setMobileSheetExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-slate-700/80 bg-[#0F172A] text-slate-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
                 >
                   {mobileSheetExpanded ? (
                     <>
@@ -4280,7 +4350,7 @@ export default function App() {
                     setMobileSheetExpanded(false);
                     setMobilePanel('inspector');
                   }}
-                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-blue-600 text-white cursor-pointer"
+                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer"
                 >
                   Ajustes →
                 </button>
@@ -4288,21 +4358,21 @@ export default function App() {
             </div>
             {sceneGestureSession ? (
               <div className="flex-1 overflow-y-auto studio-scroll p-3.5 space-y-4">
-                <div className="pb-3 border-b border-slate-800/80 space-y-1">
-                  <div className="text-[11px] font-medium text-blue-300">
+                <div className="pb-3 border-b border-md-outline-variant space-y-1">
+                  <div className="text-[11px] font-medium text-md-primary">
                     Apartado de Actuación en Escena
                   </div>
-                  <div className="text-sm font-semibold text-slate-100 truncate">
+                  <div className="text-sm font-semibold text-md-on-surface truncate">
                     {sceneGestureSession.gesture.name || 'Actuación sin título'}
                   </div>
-                  <div className="text-[11px] text-slate-400">
+                  <div className="text-[11px] text-md-on-surface-variant">
                     Escena: {sceneGestureSession.sceneName} · Poses clave ±1 protegidas
                   </div>
                 </div>
 
                 <div className="space-y-3">
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-slate-400">Nombre de la Actuación</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Nombre de la Actuación</span>
                     <input
                       type="text"
                       value={sceneGestureSession.gesture.name}
@@ -4314,12 +4384,12 @@ export default function App() {
                             : null
                         );
                       }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface"
                     />
                   </label>
 
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-slate-400">Categoría</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Categoría</span>
                     <select
                       value={sceneGestureSession.gesture.category}
                       onChange={(e) => {
@@ -4330,7 +4400,7 @@ export default function App() {
                             : null
                         );
                       }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface"
                     >
                       {GESTURE_CATEGORIES.map((cat) => (
                         <option key={cat.id} value={cat.id}>
@@ -4341,7 +4411,7 @@ export default function App() {
                   </label>
 
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-slate-400">Dinámica de entrada</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Dinámica de entrada</span>
                     <select
                       value={sceneGestureSession.gesture.entryDynamic}
                       onChange={(e) => {
@@ -4352,7 +4422,7 @@ export default function App() {
                             : null
                         );
                       }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface"
                     >
                       {(Object.keys(GESTURE_DYNAMIC_LABELS) as GestureEntryDynamic[]).map(
                         (d) => (
@@ -4365,7 +4435,7 @@ export default function App() {
                   </label>
 
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-slate-400">Mouth Chart al hablar</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Mouth Chart al hablar</span>
                     <select
                       value={sceneGestureSession.gesture.patch.mouthChart}
                       onChange={(e) => {
@@ -4382,7 +4452,7 @@ export default function App() {
                             : null
                         );
                       }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface"
                     >
                       {bundle.capabilities.mouthCharts.map((mc) => (
                         <option key={mc} value={mc}>
@@ -4393,7 +4463,7 @@ export default function App() {
                   </label>
 
                   <label className="block space-y-1">
-                    <span className="text-[11px] text-slate-400">Notas del gesto</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Notas del gesto</span>
                     <textarea
                       rows={2}
                       value={sceneGestureSession.gesture.description}
@@ -4405,17 +4475,17 @@ export default function App() {
                             : null
                         );
                       }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100 resize-none"
+                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface resize-none"
                     />
                   </label>
                 </div>
 
-                <div className="pt-3 border-t border-slate-800/80 space-y-2">
-                  <div className="text-[11px] text-slate-400">
+                <div className="pt-3 border-t border-md-outline-variant space-y-2">
+                  <div className="text-[11px] text-md-on-surface-variant">
                     Vista de Previsualización (el gesto es independiente de la vista)
                   </div>
                   <div
-                    className={`grid gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md ${
+                    className={`grid gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg ${
                       availableAngles.length <= 2 ? 'grid-cols-2' : 'grid-cols-3'
                     }`}
                   >
@@ -4424,23 +4494,23 @@ export default function App() {
                         key={angOption}
                         type="button"
                         onClick={() => updateExpr({ ang: angOption })}
-                        className={`py-1.5 px-1 text-[11px] font-medium rounded transition-colors cursor-pointer truncate ${
+                        className={`py-1.5 px-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer truncate ${
                           expr.ang === angOption
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-400 hover:text-slate-100'
+                            ? 'bg-md-primary text-md-on-primary'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                       >
                         {HEAD_ANGLE_LABELS[angOption]}
                       </button>
                     ))}
                   </div>
-                  <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-slate-800 bg-[#0F172A] text-xs text-slate-300 cursor-pointer">
+                  <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-xs text-md-on-surface cursor-pointer">
                     <span>Espejo Horizontal (3/4 Inv.)</span>
                     <input
                       type="checkbox"
                       checked={Boolean(expr.flipX)}
                       onChange={(e) => updateExpr({ flipX: e.target.checked })}
-                      className="accent-blue-500"
+                      className="accent-md-primary"
                     />
                   </label>
                 </div>
@@ -4449,7 +4519,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleRevertSceneGestureEdit}
-                    className="w-full py-1.5 px-2.5 text-xs rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 cursor-pointer"
+                    className="w-full py-1.5 px-2.5 text-xs rounded-lg border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/15 dark:bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 cursor-pointer"
                   >
                     Restaurar original de Biblioteca
                   </button>
@@ -4457,11 +4527,11 @@ export default function App() {
               </div>
             ) : (
               <>
-                <div className="px-3 pt-2.5 pb-2 border-b border-slate-800/80 space-y-2 shrink-0">
+                <div className="px-3 pt-2.5 pb-2 border-b border-md-outline-variant space-y-2 shrink-0">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-slate-300 truncate">
-                      Capas <span className="text-slate-600">·</span>{' '}
-                      <span className="text-slate-400 font-normal">
+                    <span className="text-[11px] font-medium text-md-on-surface truncate">
+                      Capas <span className="text-md-outline">·</span>{' '}
+                      <span className="text-md-on-surface-variant font-normal">
                         {HEAD_ANGLE_LABELS[expr.ang]}
                       </span>
                     </span>
@@ -4470,20 +4540,20 @@ export default function App() {
                       onClick={() => setDesktopOutlinerOpen(false)}
                       title="Plegar panel de capas"
                       aria-label="Plegar panel de capas"
-                      className="hidden lg:inline-flex p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer shrink-0"
+                      className="hidden lg:inline-flex p-1 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer shrink-0"
                     >
                       <PanelLeftClose className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md">
+                  <div className="flex items-center gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                     <button
                       type="button"
                       onClick={() => setOutlinerMode('groups')}
-                      className={`flex-1 py-1 px-2 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`flex-1 py-1 px-2 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                         outlinerMode === 'groups'
-                          ? 'bg-slate-800 text-slate-100'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-md-secondary-container text-md-on-secondary-container'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
                       }`}
                     >
                       Anatomía
@@ -4491,10 +4561,10 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setOutlinerMode('zstack')}
-                      className={`flex-1 py-1 px-2 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                      className={`flex-1 py-1 px-2 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                         outlinerMode === 'zstack'
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-md-primary text-md-on-primary'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
                       }`}
                     >
                       Orden Z
@@ -4508,7 +4578,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={handleShowAllLayers}
-                          className="text-cyan-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap font-medium"
+                          className="text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer whitespace-nowrap font-medium"
                         >
                           Mostrar ({hiddenSlots.size})
                         </button>
@@ -4517,7 +4587,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={handleResetZOverrides}
-                          className="text-amber-400 hover:text-amber-300 cursor-pointer whitespace-nowrap font-medium"
+                          className="text-amber-700 dark:text-amber-400 hover:underline cursor-pointer whitespace-nowrap font-medium"
                           title="Restaurar orden anatómico automático"
                         >
                           Restaurar Z
@@ -4555,9 +4625,9 @@ export default function App() {
                   ) : (
                   <div className="space-y-4">
                   <div className="space-y-1">
-                    <div className="px-2 flex items-center justify-between text-[11px] font-medium text-slate-400">
+                    <div className="px-2 flex items-center justify-between text-[11px] font-medium text-md-on-surface-variant">
                       <span>Grupos anatómicos</span>
-                      <span className="text-[10px] text-slate-500">
+                      <span className="text-[10px] text-md-on-surface-variant/80">
                         Z en Orden Z
                       </span>
                     </div>
@@ -4585,7 +4655,7 @@ export default function App() {
                             key={grpId}
                             type="button"
                             onClick={() => handleSelectQuickGroup(grpId)}
-                            className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700/80 bg-[#0F172A] hover:bg-slate-800 text-slate-300 cursor-pointer whitespace-nowrap"
+                            className="px-1.5 py-0.5 text-[10px] rounded-md border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer whitespace-nowrap"
                           >
                             {lbl}
                           </button>
@@ -4594,13 +4664,13 @@ export default function App() {
                         <button
                           type="button"
                           onClick={handleClearMultiSelect}
-                          className="ml-auto px-1.5 py-0.5 text-[10px] font-mono rounded border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 cursor-pointer"
+                          className="ml-auto px-1.5 py-0.5 text-[10px] font-mono rounded-md border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 cursor-pointer"
                           title="Volver a selección de una sola capa"
                         >
                           {selectedSlots.length} sel ×
                         </button>
                       ) : (
-                        <span className="ml-auto text-[10px] text-slate-500 whitespace-nowrap">
+                        <span className="ml-auto text-[10px] text-md-on-surface-variant/80 whitespace-nowrap">
                           Ctrl+clic: multiselección
                         </span>
                       )}
@@ -4615,14 +4685,14 @@ export default function App() {
                       );
                       return (
                         <>
-                          <div className="w-full px-1 py-0.5 mt-1 flex items-center justify-between text-[11px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                          <div className="w-full px-1 py-0.5 mt-1 flex items-center justify-between text-[11px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
                             <div className="flex items-center gap-0.5 min-w-0 flex-1">
                               <button
                                 type="button"
                                 onClick={() =>
                                   setCollapsedGroups((prev) => ({ ...prev, head: !prev.head }))
                                 }
-                                className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                                className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                                 aria-label={headCollapsed ? 'Desplegar cabeza' : 'Plegar cabeza'}
                                 title={headCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
                               >
@@ -4635,13 +4705,13 @@ export default function App() {
                               <button
                                 type="button"
                                 onClick={() => handleSelectQuickGroup('head')}
-                                className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                                className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
                                 title="Seleccionar todas las piezas de la cabeza (cráneo, cabello, orejas y cara)"
                               >
                                 Cabeza
                               </button>
                             </div>
-                            <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
+                            <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
                               {headGroupSlots.length}
                             </span>
                           </div>
@@ -4695,12 +4765,12 @@ export default function App() {
                       <div
                         key={slot}
                         title={provTitle}
-                        className={`group flex items-center justify-between gap-1 ${faceDepthPad} pr-2 py-1 rounded text-xs transition-colors ${
+                        className={`group flex items-center justify-between gap-1 ${faceDepthPad} pr-2 py-1 rounded-md text-xs transition-colors ${
                           isSel
-                            ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                            ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                             : isMultiSel
-                              ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                              : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                              ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                              : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                         }`}
                       >
                         <button
@@ -4722,16 +4792,16 @@ export default function App() {
                                     ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
                                     : `Padre personalizado: ${customParentName}`
                                 }
-                                className="text-[9px] text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
+                                className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
                               >
                                 ↳{customParentName}
                                 {hasViewOverride ? '*' : ''}
                               </span>
                             )}
                             {node?.provenance === 'png_custom' ? (
-                              <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                              <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                             ) : node?.provenance === 'mirrored' ? (
-                              <FlipHorizontal2 className="w-3 h-3 text-cyan-400 shrink-0" />
+                              <FlipHorizontal2 className="w-3 h-3 text-cyan-600 dark:text-cyan-400 shrink-0" />
                             ) : node?.provenance === 'shared' ? (
                               <span
                                 title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
@@ -4739,7 +4809,7 @@ export default function App() {
                               >
                                 <Link2
                                   className={`w-3 h-3 ${
-                                    editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                    editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
                                   }`}
                                 />
                               </span>
@@ -4751,7 +4821,7 @@ export default function App() {
                               return tripletInfo?.hasTriplet ? (
                                 <span
                                   title={formatTripletTooltip(tripletInfo)}
-                                  className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                  className="px-1 py-px rounded border border-cyan-600/35 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                 >
                                   C/S/L
                                 </span>
@@ -4760,12 +4830,12 @@ export default function App() {
                           </span>
                           <span className="flex items-center gap-1 shrink-0">
                             {subZOffset !== 0 && (
-                              <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                              <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
                                 Z{subZOffset > 0 ? `+${subZOffset}` : subZOffset}
                               </span>
                             )}
                             {changed && (
-                              <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                              <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                                 {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
                                 {Math.abs(ev.scaleX - 1) > 0.004
                                   ? ` · ${Math.round(ev.scaleX * 100)}%`
@@ -4788,10 +4858,10 @@ export default function App() {
                                 ? `Mostrar ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`
                                 : `Ocultar ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`
                             }
-                            className={`p-0.5 rounded hover:bg-slate-700 cursor-pointer ${
+                            className={`p-0.5 rounded hover:bg-md-surface-highest cursor-pointer ${
                               isSlotHiddenInPreview(hiddenSlots, slot)
-                                ? 'text-cyan-300 opacity-100'
-                                : 'text-slate-400 hover:text-white'
+                                ? 'text-cyan-700 dark:text-cyan-300 opacity-100'
+                                : 'text-md-on-surface-variant hover:text-md-on-surface'
                             }`}
                           >
                             {isSlotHiddenInPreview(hiddenSlots, slot) ? (
@@ -4826,14 +4896,14 @@ export default function App() {
                       <div key="faceBlock" className="pt-1 pb-1 space-y-1">
                         {visibleCoreFaceSubs.length > 0 && (
                           <div className="space-y-0.5">
-                            <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                            <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
                               <div className="flex items-center gap-0.5 min-w-0 flex-1">
                                 <button
                                   type="button"
                                   onClick={() =>
                                     setCollapsedGroups((prev) => ({ ...prev, face: !prev.face }))
                                   }
-                                  className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                                  className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                                   aria-label={faceCollapsed ? 'Desplegar cara' : 'Plegar cara'}
                                   title={faceCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
                                 >
@@ -4853,13 +4923,13 @@ export default function App() {
                                     setAutoRigNotice(null);
                                     setInspectorTab('poses');
                                   }}
-                                  className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                                  className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
                                   title="Seleccionar ojos, cejas, nariz y boca/cara"
                                 >
                                   {expr.ang === 'profile' ? 'Cara (Perfil 1 lado)' : 'Cara'}
                                 </button>
                               </div>
-                              <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
+                              <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
                                 {visibleCoreFaceSubs.length}
                               </span>
                             </div>
@@ -4868,7 +4938,7 @@ export default function App() {
                         )}
                         {visibleSkinFeatures.length > 0 && (
                           <div className="space-y-0.5">
-                            <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                            <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
                               <div className="flex items-center gap-0.5 min-w-0 flex-1">
                                 <button
                                   type="button"
@@ -4878,7 +4948,7 @@ export default function App() {
                                       features: !prev.features,
                                     }))
                                   }
-                                  className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                                  className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                                   aria-label={featuresCollapsed ? 'Desplegar rasgos' : 'Plegar rasgos'}
                                   title={featuresCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
                                 >
@@ -4898,13 +4968,13 @@ export default function App() {
                                     setAutoRigNotice(null);
                                     setInspectorTab('poses');
                                   }}
-                                  className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                                  className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
                                   title="Seleccionar lunar y vello facial"
                                 >
                                   Rasgos
                                 </button>
                               </div>
-                              <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
+                              <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
                                 {visibleSkinFeatures.length}
                               </span>
                             </div>
@@ -4968,10 +5038,10 @@ export default function App() {
                           title="Cabello unificado (Frontal + Trasero con compresión W% independiente)"
                           className={`group flex items-center justify-between gap-1 pl-2 pr-2 py-1.5 rounded text-xs transition-colors ${
                             isHairPairSel
-                              ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                              ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                               : isHairPairMulti
-                                ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                                : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                                ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                                : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                           }`}
                         >
                           <div className="flex-1 min-w-0 flex items-center gap-0.5">
@@ -4985,7 +5055,7 @@ export default function App() {
                               }
                               title="Mostrar/ocultar subcapas Frontal, Mechón y Trasero"
                               aria-label="Desplegar Cabello"
-                              className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                              className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
                             >
                               {isHairOpen ? (
                                 <ChevronDown className="w-3 h-3" />
@@ -5014,11 +5084,11 @@ export default function App() {
                                 {fNode?.provenance === 'shared' && (
                                   <Link2
                                     className={`w-3 h-3 shrink-0 ${
-                                      fEdited ? 'text-amber-400' : 'text-cyan-400/90'
+                                      fEdited ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
                                     }`}
                                   />
                                 )}
-                                <span className="px-1 py-px rounded border border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-200 shrink-0">
+                                <span className="px-1 py-px rounded border border-purple-600/30 dark:border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-800 dark:text-purple-200 shrink-0">
                                   {hairPair.middleSlots.length > 0
                                     ? 'Frente + Medio + Trasero'
                                     : 'Frente + Trasero'}
@@ -5026,7 +5096,7 @@ export default function App() {
                                 {fTriplet?.hasTriplet && (
                                   <span
                                     title={formatTripletTooltip(fTriplet)}
-                                    className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                    className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                   >
                                     C/S/L
                                   </span>
@@ -5034,12 +5104,12 @@ export default function App() {
                               </span>
                               <span className="flex items-center gap-1 shrink-0">
                                 {fZOffset !== 0 && (
-                                  <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                  <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
                                     Z{fZOffset > 0 ? `+${fZOffset}` : fZOffset}
                                   </span>
                                 )}
                                 {fChanged && (
-                                  <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                  <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                                     {fEv.dx !== 0
                                       ? `${fEv.dx > 0 ? '+' : ''}${Math.round(fEv.dx)}`
                                       : ''}
@@ -5083,8 +5153,8 @@ export default function App() {
                                 key={subSlot}
                                 className={`group flex items-center justify-between gap-1 pl-7 pr-2 py-1 rounded text-[11px] transition-colors ${
                                   isSubSel
-                                    ? 'bg-blue-600/25 text-blue-200 border border-blue-500/45'
-                                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                    ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/45'
+                                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
                                 }`}
                               >
                                 <button
@@ -5100,7 +5170,7 @@ export default function App() {
                                     {subTriplet?.hasTriplet && (
                                       <span
                                         title={formatTripletTooltip(subTriplet)}
-                                        className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-300 shrink-0"
+                                        className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                       >
                                         C/S/L
                                       </span>
@@ -5108,13 +5178,13 @@ export default function App() {
                                   </span>
                                   <span className="flex items-center gap-1 font-mono tabular-nums text-[9px] shrink-0">
                                     {subZ !== 0 && (
-                                      <span className="text-amber-400">
+                                      <span className="text-amber-700 dark:text-amber-400">
                                         Z{subZ > 0 ? `+${subZ}` : subZ}
                                       </span>
                                     )}
                                     {(Math.abs(subEv.dx) > 0.2 ||
                                       Math.abs(subEv.scaleX - 1) > 0.004) && (
-                                      <span className="text-slate-400">
+                                      <span className="text-md-on-surface-variant">
                                         {Math.abs(subEv.dx) > 0.2
                                           ? `${subEv.dx > 0 ? '+' : ''}${Math.round(subEv.dx)}`
                                           : ''}
@@ -5193,10 +5263,10 @@ export default function App() {
                         title={provTitle}
                         className={`group flex items-center justify-between gap-1 ${slotDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
                           isSel
-                            ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                            ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                             : isMultiSel
-                              ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                              : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                              ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                              : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                         }`}
                       >
                         <div className="flex-1 min-w-0 flex items-center gap-1">
@@ -5211,7 +5281,7 @@ export default function App() {
                               }
                               title="Mostrar/ocultar sombra separada"
                               aria-label="Desplegar sombra"
-                              className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                              className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
                             >
                               {isShadowOpen ? (
                                 <ChevronDown className="w-3 h-3" />
@@ -5229,7 +5299,7 @@ export default function App() {
                             className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                           >
                             <span className="flex items-center gap-1.5 min-w-0">
-                              <span className={`truncate ${!node ? 'text-slate-500' : ''}`}>
+                              <span className={`truncate ${!node ? 'text-md-on-surface-variant/60' : ''}`}>
                                 {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
                               </span>
                               {customParentName && (
@@ -5239,16 +5309,16 @@ export default function App() {
                                       ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
                                       : `Padre personalizado: ${customParentName}`
                                   }
-                                  className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
+                                  className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
                                 >
                                   ↳{customParentName}
                                   {hasViewOverride ? '*' : ''}
                                 </span>
                               )}
                               {node?.provenance === 'png_custom' ? (
-                                <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                                <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                               ) : node?.provenance === 'mirrored' ? (
-                                <FlipHorizontal2 className="w-3 h-3 text-cyan-400 shrink-0" />
+                                <FlipHorizontal2 className="w-3 h-3 text-cyan-600 dark:text-cyan-400 shrink-0" />
                               ) : node?.provenance === 'shared' ? (
                                 <span
                                   title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
@@ -5256,13 +5326,13 @@ export default function App() {
                                 >
                                   <Link2
                                     className={`w-3 h-3 ${
-                                      editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                      editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
                                     }`}
                                   />
                                 </span>
                               ) : null}
                               {nestedShadows.length > 0 && (
-                                <span className="px-1 py-px rounded border border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-300 shrink-0">
+                                <span className="px-1 py-px rounded border border-indigo-600/30 dark:border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-800 dark:text-indigo-300 shrink-0">
                                   Sombra
                                 </span>
                               )}
@@ -5273,7 +5343,7 @@ export default function App() {
                                 return tripletInfo?.hasTriplet ? (
                                   <span
                                     title={formatTripletTooltip(tripletInfo)}
-                                    className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                    className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                   >
                                     C/S/L
                                   </span>
@@ -5282,12 +5352,12 @@ export default function App() {
                             </span>
                             <span className="flex items-center gap-1 shrink-0">
                               {zOffset !== 0 && (
-                                <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
                                   Z{zOffset > 0 ? `+${zOffset}` : zOffset}
                                 </span>
                               )}
                               {changed && (
-                                <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                                   {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
                                   {Math.abs(ev.scaleX - 1) > 0.004
                                     ? ` · ${Math.round(ev.scaleX * 100)}%`
@@ -5311,12 +5381,12 @@ export default function App() {
                               }}
                               className={`w-full flex items-center justify-between gap-1.5 pl-7 pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
                                 shSel
-                                  ? 'bg-indigo-600/25 text-indigo-200 border border-indigo-500/45'
-                                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                  ? 'bg-indigo-500/20 text-indigo-900 dark:text-indigo-200 border border-indigo-600/40 dark:border-indigo-500/45'
+                                  : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
                               }`}
                             >
                               <span className="truncate">↳ {sh.label}</span>
-                              <span className="text-[9px] font-mono text-indigo-300/80 shrink-0">
+                              <span className="text-[9px] font-mono text-indigo-700 dark:text-indigo-300/80 shrink-0">
                                 Sombra
                               </span>
                             </button>
@@ -5330,7 +5400,7 @@ export default function App() {
                     })()}
               </div>
 
-              <div className="space-y-1 pt-2 border-t border-slate-800/80">
+              <div className="space-y-1 pt-2 border-t border-md-outline-variant">
                 {(() => {
                   const hasNeckBase = bundle.capabilities.availableHeadSlots.includes('neck');
                   const hasNeckShadow = bundle.capabilities.availableHeadSlots.includes('neckShadow');
@@ -5428,14 +5498,14 @@ export default function App() {
 
                   return (
                     <>
-                      <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                      <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
                         <div className="flex items-center gap-0.5 min-w-0 flex-1">
                           <button
                             type="button"
                             onClick={() =>
                               setCollapsedGroups((prev) => ({ ...prev, body: !prev.body }))
                             }
-                            className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                            className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                             aria-label={bodyCollapsed ? 'Desplegar cuerpo' : 'Plegar cuerpo'}
                             title={bodyCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
                           >
@@ -5461,7 +5531,7 @@ export default function App() {
                               setAutoRigNotice(null);
                               setInspectorTab('poses');
                             }}
-                            className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                            className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
                             title="Seleccionar todas las piezas del cuerpo (cuello, torso, brazos y piernas)"
                           >
                             Cuerpo
@@ -5481,18 +5551,18 @@ export default function App() {
                               setInspectorTab('poses');
                             }}
                             title="Seleccionar y editar ambos brazos a la vez (simetría automática en frontal/trasera)"
-                            className={`px-1.5 py-0.5 rounded text-[9px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                            className={`px-1.5 py-0.5 rounded-md text-[9px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                               showOutlinerSelection &&
                               selectedSlots.includes('armRight') &&
                               selectedSlots.includes('armLeft')
-                                ? 'bg-cyan-500/20 border-cyan-500/50 text-cyan-200'
-                                : 'bg-slate-800/80 border-slate-700/70 text-slate-400 hover:text-cyan-200 hover:border-cyan-500/40'
+                                ? 'bg-cyan-500/20 border-cyan-600/45 dark:border-cyan-500/50 text-cyan-800 dark:text-cyan-200'
+                                : 'bg-md-surface-container border-md-outline-variant text-md-on-surface-variant hover:text-md-primary hover:border-md-primary/40'
                             }`}
                           >
                             Brazos
                           </button>
                         )}
-                        <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
+                        <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
                           {totalBodyCount}
                         </span>
                       </div>
@@ -5509,10 +5579,10 @@ export default function App() {
                               }
                               className={`group flex items-center justify-between gap-1 pl-2 pr-2 py-1.5 rounded text-xs transition-colors ${
                                 showOutlinerSelection && selectedSlot === 'neck'
-                                  ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                                   : showOutlinerSelection && selectedSlots.includes('neck')
-                                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                                    : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                                    ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                                    : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                               }`}
                             >
                               <div className="flex-1 min-w-0 flex items-center gap-0.5">
@@ -5527,7 +5597,7 @@ export default function App() {
                                     }
                                     title="Mostrar/ocultar sombra separada"
                                     aria-label="Desplegar sombra de cuello"
-                                    className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                                    className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
                                   >
                                     {isNeckShadowOpen ? (
                                       <ChevronDown className="w-3 h-3" />
@@ -5545,31 +5615,31 @@ export default function App() {
                                   className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
                                 >
                                   <span className="flex items-center gap-1.5 min-w-0">
-                                    <span className={`truncate ${!neckNode ? 'text-slate-500' : ''}`}>
+                                    <span className={`truncate ${!neckNode ? 'text-md-on-surface-variant/60' : ''}`}>
                                       Cuello
                                     </span>
                                     <span
                                       title="Pertenece a los ejes de Cabeza (Yaw / Pitch). Para bajar cuello + cabeza en inclinación corporal, usa «Ajuste cervical» en Torso o Cuerpo."
-                                      className="px-1 py-px rounded border border-slate-600/60 bg-slate-800/80 text-[9px] leading-none text-slate-400 shrink-0"
+                                      className="px-1 py-px rounded border border-md-outline-variant bg-md-surface-container text-[9px] leading-none text-md-on-surface-variant shrink-0"
                                     >
                                       Cabeza
                                     </span>
                                     {neckNode?.provenance === 'shared' && (
                                       <Link2
                                         className={`w-3 h-3 shrink-0 ${
-                                          neckEditedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                          neckEditedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
                                         }`}
                                       />
                                     )}
                                     {hasNeckShadow && (
-                                      <span className="px-1 py-px rounded border border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-300 shrink-0">
+                                      <span className="px-1 py-px rounded border border-indigo-600/30 dark:border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-800 dark:text-indigo-300 shrink-0">
                                         Sombra
                                       </span>
                                     )}
                                     {neckTripletInfo?.hasTriplet && (
                                       <span
                                         title={formatTripletTooltip(neckTripletInfo)}
-                                        className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                        className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                       >
                                         C/S/L
                                       </span>
@@ -5577,12 +5647,12 @@ export default function App() {
                                   </span>
                                   <span className="flex items-center gap-1 shrink-0">
                                     {zOffsetNeck !== 0 && (
-                                      <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                      <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
                                         Z{zOffsetNeck > 0 ? `+${zOffsetNeck}` : zOffsetNeck}
                                       </span>
                                     )}
                                     {neckChanged && neckEv && (
-                                      <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                      <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                                         {neckEv.dx !== 0
                                           ? `${neckEv.dx > 0 ? '+' : ''}${Math.round(neckEv.dx)}`
                                           : ''}
@@ -5608,16 +5678,16 @@ export default function App() {
                                 hasNeckBase ? 'pl-7' : 'pl-2'
                               } pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
                                 showOutlinerSelection && selectedSlot === 'neckShadow'
-                                  ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                                   : showOutlinerSelection && selectedSlots.includes('neckShadow')
-                                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70 border border-transparent'
+                                    ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                               }`}
                             >
                               <span className="truncate">
                                 {hasNeckBase ? '↳ Sombra del Cuello' : 'Sombra del Cuello'}
                               </span>
-                              <span className="text-[9px] font-mono text-indigo-300/80 shrink-0">
+                              <span className="text-[9px] font-mono text-indigo-700 dark:text-indigo-300/80 shrink-0">
                                 Sombra
                               </span>
                             </button>
@@ -5640,10 +5710,10 @@ export default function App() {
                               title="Cuello de camisa unificado (Frente y Trasero comparten padre y ajuste de paralaje)"
                               className={`group flex items-center justify-between gap-1 pl-2 pr-2 py-1.5 rounded text-xs transition-colors ${
                                 isCollarSelected
-                                  ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                                   : isCollarMultiSel
-                                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                                    : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                                    ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                                    : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                               }`}
                             >
                               <div className="flex-1 min-w-0 flex items-center gap-0.5">
@@ -5658,7 +5728,7 @@ export default function App() {
                                     }
                                     title="Mostrar/ocultar subcapas Frente y Trasero"
                                     aria-label="Desplegar Cuello de Camisa"
-                                    className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                                    className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
                                   >
                                     {isCollarOpen ? (
                                       <ChevronDown className="w-3 h-3" />
@@ -5685,25 +5755,25 @@ export default function App() {
                                   className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                                 >
                                   <span className="flex items-center gap-1.5 min-w-0">
-                                    <span className={`truncate ${!collarNode ? 'text-slate-500' : ''}`}>
+                                    <span className={`truncate ${!collarNode ? 'text-md-on-surface-variant/60' : ''}`}>
                                       Cuello de Camisa
                                     </span>
                                     {collarNode?.provenance === 'shared' && (
                                       <Link2
                                         className={`w-3 h-3 shrink-0 ${
-                                          collarEditedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                          collarEditedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
                                         }`}
                                       />
                                     )}
                                     {collarSlots.length > 1 && (
-                                      <span className="px-1 py-px rounded border border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-200 shrink-0">
+                                      <span className="px-1 py-px rounded border border-purple-600/30 dark:border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-800 dark:text-purple-200 shrink-0">
                                         Frente + Trasero
                                       </span>
                                     )}
                                     {collarTripletInfo?.hasTriplet && (
                                       <span
                                         title={formatTripletTooltip(collarTripletInfo)}
-                                        className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                        className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                       >
                                         C/S/L
                                       </span>
@@ -5711,12 +5781,12 @@ export default function App() {
                                   </span>
                                   <span className="flex items-center gap-1 shrink-0">
                                     {collarZ !== 0 && (
-                                      <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                      <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
                                         Z{collarZ > 0 ? `+${collarZ}` : collarZ}
                                       </span>
                                     )}
                                     {collarChanged && collarEv && (
-                                      <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                      <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                                         {collarEv.dx !== 0
                                           ? `${collarEv.dx > 0 ? '+' : ''}${Math.round(collarEv.dx)}`
                                           : ''}
@@ -5758,8 +5828,8 @@ export default function App() {
                                     key={cSlot}
                                     className={`group flex items-center justify-between gap-1 pl-7 pr-2 py-1 rounded text-[11px] transition-colors ${
                                       isSubSel
-                                        ? 'bg-blue-600/25 text-blue-200 border border-blue-500/45'
-                                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                        ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/45'
+                                        : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
                                     }`}
                                   >
                                     <button
@@ -5775,7 +5845,7 @@ export default function App() {
                                         {subTriplet?.hasTriplet && (
                                           <span
                                             title={formatTripletTooltip(subTriplet)}
-                                            className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-300 shrink-0"
+                                            className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                           >
                                             C/S/L
                                           </span>
@@ -5789,7 +5859,7 @@ export default function App() {
                                         )}
                                         {(Math.abs(subEv.dx) > 0.2 ||
                                           Math.abs(subEv.scaleX - 1) > 0.004) && (
-                                          <span className="text-slate-400">
+                                          <span className="text-md-on-surface-variant">
                                             {Math.abs(subEv.dx) > 0.2
                                               ? `${subEv.dx > 0 ? '+' : ''}${Math.round(subEv.dx)}`
                                               : ''}
@@ -5958,10 +6028,10 @@ export default function App() {
                       <div
                         className={`group flex items-center gap-0.5 ${bodyDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
                           isSel
-                            ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                            ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                             : isMultiSel
-                              ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                              : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                              ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                              : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                         }`}
                       >
                         {(nestedShadows.length > 0 || (isArmNode && armPosesForSide.length > 0)) && (
@@ -5986,7 +6056,7 @@ export default function App() {
                                 : 'Mostrar/ocultar sombra separada'
                             }
                             aria-label={isArmNode ? 'Desplegar brazo' : 'Desplegar sombra'}
-                            className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                            className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
                           >
                             {(isArmNode ? isArmExpanded : isShadowOpen) ? (
                               <ChevronDown className="w-3 h-3" />
@@ -6012,7 +6082,7 @@ export default function App() {
                           <span className="flex items-center gap-1.5 min-w-0">
                             <span className="truncate">{armLabel}</span>
                             {isArmNode && armPosesForSide.length > 0 && (
-                              <span className="text-[9px] font-mono text-slate-500 shrink-0">
+                              <span className="text-[9px] font-mono text-md-on-surface-variant/80 shrink-0">
                                 {armPosesForSide.length}
                               </span>
                             )}
@@ -6023,14 +6093,14 @@ export default function App() {
                                     ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
                                     : `Padre personalizado: ${customParentName}`
                                 }
-                                className="text-[9px] text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
+                                className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
                               >
                                 ↳{customParentName}
                                 {hasViewOverride ? '*' : ''}
                               </span>
                             )}
                             {node?.provenance === 'png_custom' ? (
-                              <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                              <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                             ) : node?.provenance === 'shared' ? (
                               <span
                                 title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
@@ -6038,20 +6108,20 @@ export default function App() {
                               >
                                 <Link2
                                   className={`w-3 h-3 ${
-                                    editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                    editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
                                   }`}
                                 />
                               </span>
                             ) : null}
                             {nestedShadows.length > 0 && (
-                              <span className="px-1 py-px rounded border border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-300 shrink-0">
+                              <span className="px-1 py-px rounded border border-indigo-600/30 dark:border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-800 dark:text-indigo-300 shrink-0">
                                 Sombra
                               </span>
                             )}
                             {tripletInfo?.hasTriplet && (
                               <span
                                 title={formatTripletTooltip(tripletInfo)}
-                                className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                               >
                                 C/S/L
                               </span>
@@ -6059,12 +6129,12 @@ export default function App() {
                           </span>
                           <span className="flex items-center gap-1 shrink-0">
                             {bodyZOffset !== 0 && (
-                              <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                              <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
                                 Z{bodyZOffset > 0 ? `+${bodyZOffset}` : bodyZOffset}
                               </span>
                             )}
                             {changed && (
-                              <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                              <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                                 {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
                                 {Math.abs(ev.scaleX - 1) > 0.004
                                   ? ` · ${Math.round(ev.scaleX * 100)}%`
@@ -6087,10 +6157,10 @@ export default function App() {
                                 ? `Mostrar ${armLabel}`
                                 : `Ocultar ${armLabel}`
                             }
-                            className={`p-0.5 rounded hover:bg-slate-700 cursor-pointer ${
+                            className={`p-0.5 rounded hover:bg-md-surface-highest cursor-pointer ${
                               isSlotHiddenInPreview(hiddenSlots, slot)
-                                ? 'text-cyan-300 opacity-100'
-                                : 'text-slate-400 hover:text-white'
+                                ? 'text-cyan-700 dark:text-cyan-300 opacity-100'
+                                : 'text-md-on-surface-variant hover:text-md-on-surface'
                             }`}
                           >
                             {isSlotHiddenInPreview(hiddenSlots, slot) ? (
@@ -6104,7 +6174,7 @@ export default function App() {
 
                       {/* Hierarchical Arm Tree: Upper-Arm angles -> Forearm poses + inline Anteb. ↑ / Sup. ↑ toggle */}
                       {isArmExpanded && armAngleGroups.length > 0 && (
-                        <div className="pl-3 space-y-1 pt-0.5 pb-1 border-l border-slate-800/90 ml-2.5">
+                        <div className="pl-3 space-y-1 pt-0.5 pb-1 border-l border-md-outline-variant ml-2.5">
                           {armAngleGroups.map((grp) => {
                             const angleStateKey = `${slot}:${grp.groupKey}`;
                             const isAngleOpen =
@@ -6118,10 +6188,10 @@ export default function App() {
                             return (
                               <div key={grp.groupKey} className="space-y-0.5">
                                 <div
-                                  className={`flex items-center justify-between gap-1 px-1 py-1 rounded text-[10px] font-medium transition-colors ${
+                                  className={`flex items-center justify-between gap-1 px-1 py-1 rounded-md text-[10px] font-medium transition-colors ${
                                     isUpperGroupSelected
-                                      ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
-                                      : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                                      ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
+                                      : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                                   }`}
                                 >
                                   <button
@@ -6133,7 +6203,7 @@ export default function App() {
                                       }))
                                     }
                                     title="Desplegar o plegar antebrazos de este ángulo"
-                                    className="p-0.5 rounded hover:bg-slate-700/70 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                                    className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
                                   >
                                     {isAngleOpen ? (
                                       <ChevronDown className="w-2.5 h-2.5" />
@@ -6162,7 +6232,7 @@ export default function App() {
                                     className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                                   >
                                     <span className="truncate">{grp.label}</span>
-                                    <span className="text-[9px] font-mono text-slate-500 shrink-0">
+                                    <span className="text-[9px] font-mono text-md-on-surface-variant/80 shrink-0">
                                       {grp.poses.length}
                                     </span>
                                   </button>
@@ -6193,10 +6263,10 @@ export default function App() {
                                       return (
                                         <div
                                           key={pose.id}
-                                          className={`flex items-center justify-between gap-1 pl-1.5 pr-1 py-1 rounded text-[10px] transition-colors ${
+                                          className={`flex items-center justify-between gap-1 pl-1.5 pr-1 py-1 rounded-md text-[10px] transition-colors ${
                                             isActivePose
-                                              ? 'bg-cyan-600/20 text-cyan-200 border border-cyan-500/40'
-                                              : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                              ? 'bg-cyan-500/20 text-cyan-900 dark:text-cyan-200 border border-cyan-600/40 dark:border-cyan-500/40'
+                                              : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
                                           }`}
                                         >
                                           <button
@@ -6251,8 +6321,8 @@ export default function App() {
                                               }
                                               className={`px-1 py-px rounded font-mono text-[9px] leading-none border cursor-pointer shrink-0 transition-colors ${
                                                 isForearmOver
-                                                  ? 'bg-blue-600/25 border-blue-500/45 text-blue-200 hover:bg-blue-600/40'
-                                                  : 'bg-amber-600/25 border-amber-500/45 text-amber-200 hover:bg-amber-600/40'
+                                                  ? 'bg-md-primary-container border-md-primary/45 text-md-on-primary-container hover:brightness-95 dark:hover:brightness-110'
+                                                  : 'bg-amber-500/20 border-amber-600/40 dark:border-amber-500/45 text-amber-800 dark:text-amber-200 hover:bg-amber-500/30'
                                               }`}
                                             >
                                               {isForearmOver ? 'Anteb. ↑' : 'Sup. ↑'}
@@ -6266,7 +6336,7 @@ export default function App() {
                                                 handleDeleteCustomArmCombination(pose.id, armSide);
                                               }}
                                               title="Eliminar combinación personalizada"
-                                              className="p-0.5 rounded text-slate-500 hover:text-red-300 cursor-pointer shrink-0"
+                                              className="p-0.5 rounded text-md-on-surface-variant hover:text-red-600 dark:hover:text-red-300 cursor-pointer shrink-0"
                                             >
                                               <Trash2 className="w-2.5 h-2.5" />
                                             </button>
@@ -6285,7 +6355,7 @@ export default function App() {
                                             upperAngleLabel: grp.label,
                                           })
                                         }
-                                        className="w-full flex items-center gap-1 px-1.5 py-1 rounded text-[10px] text-blue-300/90 hover:text-blue-200 hover:bg-blue-600/15 border border-dashed border-slate-700/80 cursor-pointer"
+                                        className="w-full flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] text-md-primary hover:bg-md-primary-container/40 border border-dashed border-md-outline-variant cursor-pointer"
                                         title="Combinar este Upper-Arm con otro Forearm del PSD o subir un PNG"
                                       >
                                         <Plus className="w-3 h-3 shrink-0" />
@@ -6313,12 +6383,12 @@ export default function App() {
                               }}
                               className={`w-full flex items-center justify-between gap-1.5 pl-7 pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
                                 shSel
-                                  ? 'bg-indigo-600/25 text-indigo-200 border border-indigo-500/45'
-                                  : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                  ? 'bg-indigo-500/20 text-indigo-900 dark:text-indigo-200 border border-indigo-600/40 dark:border-indigo-500/45'
+                                  : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
                               }`}
                             >
                               <span className="truncate">↳ {sh.label}</span>
-                              <span className="text-[9px] font-mono text-indigo-300/80 shrink-0">
+                              <span className="text-[9px] font-mono text-indigo-700 dark:text-indigo-300/80 shrink-0">
                                 Sombra
                               </span>
                             </button>
@@ -6360,15 +6430,15 @@ export default function App() {
                 const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
                 const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
                 return (
-                  <div className="space-y-1 pt-2 border-t border-slate-800/80">
-                    <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-slate-400 rounded hover:bg-slate-800/50">
+                  <div className="space-y-1 pt-2 border-t border-md-outline-variant">
+                    <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
                       <div className="flex items-center gap-0.5 min-w-0 flex-1">
                         <button
                           type="button"
                           onClick={() =>
                             setCollapsedGroups((prev) => ({ ...prev, secondary: !prev.secondary }))
                           }
-                          className="p-0.5 rounded hover:bg-slate-700/60 text-slate-500 hover:text-slate-200 cursor-pointer"
+                          className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                           aria-label={secondaryCollapsed ? 'Desplegar secundarios y reacciones' : 'Plegar secundarios y reacciones'}
                           title={secondaryCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
                         >
@@ -6392,13 +6462,13 @@ export default function App() {
                             setAutoRigNotice(null);
                             setInspectorTab('poses');
                           }}
-                          className="flex-1 text-left px-1 py-0.5 truncate hover:text-cyan-200 cursor-pointer"
+                          className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
                           title="Seleccionar todas las piezas de secundarios y reacciones"
                         >
                           Secundarios y Reacciones
                         </button>
                       </div>
-                      <span className="px-1 text-[10px] font-mono tabular-nums text-slate-500">
+                      <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
                         {visibleSecondary.length}
                       </span>
                     </div>
@@ -6472,10 +6542,10 @@ export default function App() {
                             }
                             className={`group flex items-center justify-between gap-1 ${secDepthPad} pr-2 py-1 rounded text-xs transition-colors ${
                               isSel
-                                ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                                 : isMultiSel
-                                  ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                                  : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                                  ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                                  : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                             }`}
                           >
                             <button
@@ -6497,14 +6567,14 @@ export default function App() {
                                         ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
                                         : `Padre personalizado: ${customParentName}`
                                     }
-                                    className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
+                                    className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
                                   >
                                     ↳{customParentName}
                                     {hasViewOverride ? '*' : ''}
                                   </span>
                                 )}
                                 {node?.provenance === 'png_custom' ? (
-                                  <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                                  <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                                 ) : node?.provenance === 'shared' ? (
                                   <span
                                     title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
@@ -6512,7 +6582,7 @@ export default function App() {
                                   >
                                     <Link2
                                       className={`w-3 h-3 ${
-                                        editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                        editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
                                       }`}
                                     />
                                   </span>
@@ -6520,7 +6590,7 @@ export default function App() {
                                 {tripletInfo?.hasTriplet && (
                                   <span
                                     title={formatTripletTooltip(tripletInfo)}
-                                    className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                    className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                   >
                                     C/S/L
                                   </span>
@@ -6528,12 +6598,12 @@ export default function App() {
                               </span>
                               <span className="flex items-center gap-1 shrink-0">
                                 {secZOffset !== 0 && (
-                                  <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                  <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
                                     Z{secZOffset > 0 ? `+${secZOffset}` : secZOffset}
                                   </span>
                                 )}
                                 {changed && (
-                                  <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                  <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                                     {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
                                     {Math.abs(ev.scaleX - 1) > 0.004
                                       ? ` · ${Math.round(ev.scaleX * 100)}%`
@@ -6552,7 +6622,7 @@ export default function App() {
               {bundle.capabilities.customSlots.some(
                 (cs) => cs.views === 'all' || cs.views.includes(expr.ang)
               ) && (
-                <div className="space-y-1 pt-2 border-t border-slate-800/80">
+                <div className="space-y-1 pt-2 border-t border-md-outline-variant">
                   {(() => {
                     const visibleCustomSlots = bundle.capabilities.customSlots.filter(
                       (cs) => cs.views === 'all' || cs.views.includes(expr.ang)
@@ -6573,14 +6643,14 @@ export default function App() {
                     const customCollapsed = Boolean(collapsedGroups.custom);
                     return (
                       <>
-                        <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-amber-300/90 rounded hover:bg-slate-800/50">
+                        <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-amber-700 dark:text-amber-300/90 rounded-md hover:bg-md-surface-high/60">
                           <div className="flex items-center gap-0.5 min-w-0 flex-1">
                             <button
                               type="button"
                               onClick={() =>
                                 setCollapsedGroups((prev) => ({ ...prev, custom: !prev.custom }))
                               }
-                              className="p-0.5 rounded hover:bg-slate-700/60 text-amber-400/70 hover:text-amber-200 cursor-pointer"
+                              className="p-0.5 rounded hover:bg-md-surface-highest text-amber-700/80 dark:text-amber-400/70 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
                               aria-label={customCollapsed ? 'Desplegar slots personalizados' : 'Plegar slots personalizados'}
                               title={customCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
                             >
@@ -6611,7 +6681,7 @@ export default function App() {
                               Slots Personalizados
                             </button>
                           </div>
-                          <span className="px-1 text-[10px] font-mono tabular-nums text-amber-400/70">
+                          <span className="px-1 text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400/70">
                             {visibleCustomSlots.length}
                           </span>
                         </div>
@@ -6696,10 +6766,10 @@ export default function App() {
                               title={`${pairedCustom.label} (par Frente + Trasero detectado automáticamente)`}
                               className={`group flex items-center justify-between gap-1 ${customDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
                                 isPairSel
-                                  ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                                   : isPairMulti
-                                    ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                                    : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                                    ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                                    : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                               }`}
                             >
                               <div className="flex-1 min-w-0 flex items-center gap-0.5">
@@ -6712,7 +6782,7 @@ export default function App() {
                                     }))
                                   }
                                   title="Mostrar/ocultar subcapas Frente y Trasero"
-                                  className="p-0.5 -ml-1 rounded hover:bg-slate-700/80 text-slate-400 hover:text-slate-200 cursor-pointer shrink-0"
+                                  className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
                                 >
                                   {isPairOpen ? (
                                     <ChevronDown className="w-3 h-3" />
@@ -6746,12 +6816,12 @@ export default function App() {
                                           ? `Adjunto en ${HEAD_ANGLE_LABELS[expr.ang]} a: ${customParentName}`
                                           : `Adjunto a: ${customParentName}`
                                       }
-                                      className="text-[9px] text-amber-300/85 font-mono truncate max-w-[56px] shrink-0"
+                                      className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[56px] shrink-0"
                                     >
                                       ↳{customParentName}
                                       {hasViewOverride ? '*' : ''}
                                     </span>
-                                    <span className="px-1 py-px rounded border border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-200 shrink-0">
+                                    <span className="px-1 py-px rounded border border-purple-600/30 dark:border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-800 dark:text-purple-200 shrink-0">
                                       {pairedCustom.middleSlots.length > 0
                                         ? 'Frente + Medio + Trasero'
                                         : 'Frente + Trasero'}
@@ -6759,12 +6829,12 @@ export default function App() {
                                   </span>
                                   <span className="flex items-center gap-1 shrink-0">
                                     {customZOffset !== 0 && (
-                                      <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                      <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
                                         Z{customZOffset > 0 ? `+${customZOffset}` : customZOffset}
                                       </span>
                                     )}
                                     {changed && (
-                                      <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                      <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                                         {ev.dx !== 0
                                           ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}`
                                           : ''}
@@ -6818,8 +6888,8 @@ export default function App() {
                                     key={def.id}
                                     className={`group flex items-center justify-between gap-1 pl-7 pr-2 py-1 rounded text-[11px] transition-colors ${
                                       isSubSel
-                                        ? 'bg-blue-600/25 text-blue-200 border border-blue-500/45'
-                                        : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60 border border-transparent'
+                                        ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/45'
+                                        : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
                                     }`}
                                   >
                                     <button
@@ -6837,7 +6907,7 @@ export default function App() {
                                         {subTriplet?.hasTriplet && (
                                           <span
                                             title={formatTripletTooltip(subTriplet)}
-                                            className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-300 shrink-0"
+                                            className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                           >
                                             C/S/L
                                           </span>
@@ -6851,7 +6921,7 @@ export default function App() {
                                         )}
                                         {(Math.abs(subEv.dx) > 0.2 ||
                                           Math.abs(subEv.scaleX - 1) > 0.004) && (
-                                          <span className="text-slate-400">
+                                          <span className="text-md-on-surface-variant">
                                             {Math.abs(subEv.dx) > 0.2
                                               ? `${subEv.dx > 0 ? '+' : ''}${Math.round(subEv.dx)}`
                                               : ''}
@@ -6874,10 +6944,10 @@ export default function App() {
                           key={cs.id}
                           className={`group flex items-center justify-between gap-1 ${customDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
                             isSel
-                              ? 'bg-blue-600/20 text-blue-200 border border-blue-500/40'
+                              ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
                               : isMultiSel
-                                ? 'bg-cyan-500/15 text-cyan-200 border border-cyan-500/35'
-                                : 'text-slate-300 hover:bg-slate-800/70 border border-transparent'
+                                ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
+                                : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
                           }`}
                         >
                           <button
@@ -6896,13 +6966,13 @@ export default function App() {
                                     ? `Adjunto en ${HEAD_ANGLE_LABELS[expr.ang]} a: ${customParentName}`
                                     : `Adjunto a: ${customParentName}`
                                 }
-                                className="text-[9px] text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
+                                className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
                               >
                                 ↳{customParentName}
                                 {hasViewOverride ? '*' : ''}
                               </span>
                               {node?.provenance === 'png_custom' ? (
-                                <ImagePlus className="w-3 h-3 text-emerald-400 shrink-0" />
+                                <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                               ) : node?.provenance === 'shared' ? (
                                 <span
                                   title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
@@ -6910,12 +6980,12 @@ export default function App() {
                                 >
                                   <Link2
                                     className={`w-3 h-3 ${
-                                      editedInView ? 'text-amber-400' : 'text-cyan-400/90'
+                                      editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
                                     }`}
                                   />
                                 </span>
                               ) : editedInView ? (
-                                <Link2 className="w-3 h-3 text-amber-400 shrink-0" />
+                                <Link2 className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
                               ) : null}
                               {(() => {
                                 const tripletInfo = node
@@ -6924,7 +6994,7 @@ export default function App() {
                                 return tripletInfo?.hasTriplet ? (
                                   <span
                                     title={formatTripletTooltip(tripletInfo)}
-                                    className="px-1 py-px rounded border border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-300 shrink-0"
+                                    className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
                                   >
                                     C/S/L
                                   </span>
@@ -6933,12 +7003,12 @@ export default function App() {
                             </span>
                             <span className="flex items-center gap-1 shrink-0">
                               {customZOffset !== 0 && (
-                                <span className="text-[10px] font-mono tabular-nums text-amber-400">
+                                <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
                                   Z{customZOffset > 0 ? `+${customZOffset}` : customZOffset}
                                 </span>
                               )}
                               {changed && (
-                                <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                                <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                                   {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
                                   {Math.abs(ev.scaleX - 1) > 0.004
                                     ? ` · ${Math.round(ev.scaleX * 100)}%`
@@ -6970,15 +7040,15 @@ export default function App() {
                 : mobileSheetExpanded
                   ? 'hidden'
                   : 'flex h-[38dvh] shrink-0'
-            } lg:flex lg:flex-1 lg:h-auto order-1 lg:order-2 flex-col min-w-0 min-h-0 bg-[#0F172A]`}
+            } lg:flex lg:flex-1 lg:h-auto order-1 lg:order-2 flex-col min-w-0 min-h-0 bg-md-surface-lowest`}
           >
             {sceneGestureSession && (
-              <div className="px-4 py-2 border-b border-blue-500/40 bg-blue-950/45 flex flex-wrap items-center justify-between gap-3">
+              <div className="px-4 py-2 border-b border-md-primary/35 bg-md-primary-container/35 flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-xs font-semibold text-slate-100 truncate">
+                  <div className="text-xs font-semibold text-md-on-surface truncate">
                     Actuación de Escena: {sceneGestureSession.gesture.name || 'Sin título'}
                   </div>
-                  <div className="text-[11px] text-blue-200/80 truncate">
+                  <div className="text-[11px] text-md-primary truncate">
                     Editando solo para «{sceneGestureSession.sceneName}» · Las poses clave ±1 del Estudio no se alteran
                   </div>
                 </div>
@@ -6986,7 +7056,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleCancelSceneGestureEdit}
-                    className="px-2.5 py-1.5 text-xs rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    className="px-2.5 py-1.5 text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
                     <X className="w-3.5 h-3.5" />
                     Cancelar
@@ -6994,7 +7064,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleCommitSceneGestureEdit('save_library')}
-                    className="px-2.5 py-1.5 text-xs font-medium rounded border border-emerald-500/45 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-600/35 dark:border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
                     <BookmarkPlus className="w-3.5 h-3.5" />
                     Guardar en Biblioteca y Volver
@@ -7002,7 +7072,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleCommitSceneGestureEdit('save_scene')}
-                    className="px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-3 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
                     <Check className="w-3.5 h-3.5" />
                     Guardar en Escena y Volver
@@ -7012,7 +7082,7 @@ export default function App() {
             )}
 
             {/* Unified Workspace Stage Toolbar (Capas · Vista · Encuadre · Comparar · Ayudas · Zoom) */}
-            <div className="px-2.5 lg:px-4 py-1.5 lg:py-2 border-b border-slate-800/90 bg-[#141C2B]/80 flex items-center justify-between gap-2 lg:gap-3 flex-nowrap shrink-0">
+            <div className="px-2.5 lg:px-4 py-1.5 lg:py-2 border-b border-md-outline-variant bg-md-surface-low flex items-center justify-between gap-2 lg:gap-3 flex-nowrap shrink-0">
               <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar">
                 {/* Desktop Outliner Toggle */}
                 <button
@@ -7020,10 +7090,10 @@ export default function App() {
                   onClick={() => setDesktopOutlinerOpen((v) => !v)}
                   title={desktopOutlinerOpen ? 'Plegar capas' : 'Mostrar capas'}
                   aria-label={desktopOutlinerOpen ? 'Plegar capas' : 'Mostrar capas'}
-                  className={`hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                     desktopOutlinerOpen
-                      ? 'border-blue-500/45 bg-blue-500/15 text-blue-200'
-                      : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-white'
+                      ? 'border-md-primary/45 bg-md-secondary-container text-md-on-secondary-container'
+                      : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                   }`}
                 >
                   {desktopOutlinerOpen ? (
@@ -7037,7 +7107,7 @@ export default function App() {
                 {/* View Selector (moved next to framing; preserves live turn angles) */}
                 {!sceneGestureSession && (
                   <div
-                    className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md shrink-0"
+                    className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0"
                     role="group"
                     aria-label="Vista del personaje"
                   >
@@ -7046,10 +7116,10 @@ export default function App() {
                         key={angOption}
                         type="button"
                         onClick={() => handleSwitchViewAngle(angOption)}
-                        className={`px-2 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                           expr.ang === angOption
-                            ? 'bg-blue-600 text-white font-medium'
-                            : 'text-slate-400 hover:text-slate-100'
+                            ? 'bg-md-primary text-md-on-primary font-medium'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                       >
                         {HEAD_ANGLE_LABELS[angOption]}
@@ -7060,7 +7130,7 @@ export default function App() {
 
                 {/* Camera Framing */}
                 <div
-                  className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md shrink-0"
+                  className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0"
                   role="group"
                   aria-label="Encuadre de cámara"
                 >
@@ -7073,10 +7143,10 @@ export default function App() {
                         setZoom(1);
                         setPan({ x: 0, y: 0 });
                       }}
-                      className={`px-2 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                         expr.view === vId
-                          ? 'bg-slate-800 text-white font-medium'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
                       }`}
                     >
                       {cameraViews[vId].label}
@@ -7093,10 +7163,10 @@ export default function App() {
                     onClick={handleToggleCompareView}
                     title="Ver otra vista sincronizada al mismo giro"
                     aria-pressed={compareEnabled}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       compareEnabled
-                        ? 'border-blue-500/55 bg-blue-600/20 text-blue-200'
-                        : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-white'
+                        ? 'border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container'
+                        : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                     }`}
                   >
                     <Columns2 className="w-3.5 h-3.5" />
@@ -7121,34 +7191,34 @@ export default function App() {
                           onClick={() => setStageAidsOpen((v) => !v)}
                           aria-expanded={stageAidsOpen}
                           aria-haspopup="menu"
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                             stageAidsOpen
-                              ? 'border-slate-600 bg-slate-800 text-white'
-                              : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-white'
+                              ? 'border-md-primary/45 bg-md-secondary-container text-md-on-secondary-container'
+                              : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                           }`}
                         >
                           <span>Ayudas</span>
                           {activeCount > 0 && (
-                            <span className="font-mono tabular-nums text-[10px] text-slate-400">
+                            <span className="font-mono tabular-nums text-[10px] text-md-on-surface-variant">
                               · {activeCount}
                             </span>
                           )}
-                          <ChevronDown className="w-3 h-3 text-slate-400" />
+                          <ChevronDown className="w-3 h-3 text-md-on-surface-variant" />
                         </button>
                         {stageAidsOpen && (
                           <div
                             role="menu"
-                            className="absolute right-0 mt-1.5 w-48 p-1.5 rounded-lg border border-slate-700/90 bg-[#141C2B] z-40 space-y-1"
+                            className="absolute right-0 mt-1.5 w-48 p-1.5 rounded-xl border border-md-outline-variant bg-md-surface-high shadow-xl z-40 space-y-1"
                           >
                             <button
                               type="button"
                               role="menuitemcheckbox"
                               aria-checked={onionSkinZero}
                               onClick={() => setOnionSkinZero((v) => !v)}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded transition-colors cursor-pointer ${
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
                                 onionSkinZero
-                                  ? 'bg-amber-500/15 text-amber-200'
-                                  : 'text-slate-300 hover:bg-slate-800'
+                                  ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                                  : 'text-md-on-surface hover:bg-md-surface-highest'
                               }`}
                             >
                               <span className="inline-flex items-center gap-2">
@@ -7164,10 +7234,10 @@ export default function App() {
                               role="menuitemcheckbox"
                               aria-checked={showGizmo}
                               onClick={() => setShowGizmo((v) => !v)}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded transition-colors cursor-pointer ${
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
                                 showGizmo
-                                  ? 'bg-blue-500/15 text-blue-200'
-                                  : 'text-slate-300 hover:bg-slate-800'
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container'
+                                  : 'text-md-on-surface hover:bg-md-surface-highest'
                               }`}
                             >
                               <span className="inline-flex items-center gap-2">
@@ -7183,10 +7253,10 @@ export default function App() {
                               role="menuitemcheckbox"
                               aria-checked={hideHair}
                               onClick={() => setHideHair((v) => !v)}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded transition-colors cursor-pointer ${
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
                                 hideHair
-                                  ? 'bg-blue-500/15 text-blue-200'
-                                  : 'text-slate-300 hover:bg-slate-800'
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container'
+                                  : 'text-md-on-surface hover:bg-md-surface-highest'
                               }`}
                             >
                               <span className="inline-flex items-center gap-2">
@@ -7207,10 +7277,10 @@ export default function App() {
                               aria-checked={activeBlink}
                               disabled={expr.ang === 'back34' || expr.ang === 'back0'}
                               onClick={() => setAutoBlink((v) => !v)}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${
                                 activeBlink
-                                  ? 'bg-blue-500/15 text-blue-200'
-                                  : 'text-slate-300 hover:bg-slate-800'
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container'
+                                  : 'text-md-on-surface hover:bg-md-surface-highest'
                               }`}
                             >
                               <span>Parpadeo</span>
@@ -7225,14 +7295,14 @@ export default function App() {
                   })()}
                 </div>
 
-                <div className="hidden sm:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-slate-800">
+                <div className="hidden sm:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
                   <button
                     type="button"
                     disabled={historyPast.length === 0}
                     onClick={handleUndo}
                     title="Deshacer (Ctrl+Z)"
                     aria-label="Deshacer"
-                    className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                    className="p-1.5 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
                   >
                     <Undo2 className="w-3.5 h-3.5" />
                   </button>
@@ -7242,29 +7312,29 @@ export default function App() {
                     onClick={handleRedo}
                     title="Rehacer (Ctrl+Shift+Z)"
                     aria-label="Rehacer"
-                    className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                    className="p-1.5 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
                   >
                     <Redo2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
 
-                <div className="hidden md:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-slate-800">
+                <div className="hidden md:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
                   <button
                     type="button"
                     onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
                     aria-label="Alejar"
-                    className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
+                    className="p-1 text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                   >
                     <ZoomOut className="w-3.5 h-3.5" />
                   </button>
-                  <span className="text-[11px] font-mono tabular-nums text-slate-300 w-9 text-center">
+                  <span className="text-[11px] font-mono tabular-nums text-md-on-surface w-9 text-center">
                     {Math.round(zoom * 100)}%
                   </span>
                   <button
                     type="button"
                     onClick={() => setZoom((z) => Math.min(4, Number((z + 0.15).toFixed(2))))}
                     aria-label="Acercar"
-                    className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
+                    className="p-1 text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                   >
                     <ZoomIn className="w-3.5 h-3.5" />
                   </button>
@@ -7277,7 +7347,7 @@ export default function App() {
                       }}
                       title="Restablecer cámara"
                       aria-label="Restablecer cámara"
-                      className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
+                      className="p-1 text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                     </button>
@@ -7308,61 +7378,61 @@ export default function App() {
 
                 {/* Quiet contextual readout: hide noisy slot telemetry in Grupos mode */}
                 {sceneGestureSession ? (
-                  <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-200 bg-[#0F172A]/85 backdrop-blur-sm px-2.5 py-1 rounded border border-blue-500/40">
-                    <span className="font-medium text-blue-200">
+                  <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-md-on-surface bg-md-surface-container/90 backdrop-blur-sm px-2.5 py-1 rounded-lg border border-md-primary/40 shadow-sm">
+                    <span className="font-medium text-md-primary">
                       {sceneGestureSession.gesture.name || 'Actuación'}
                     </span>
-                    <span aria-hidden="true" className="text-slate-600">
+                    <span aria-hidden="true" className="text-md-outline">
                       ·
                     </span>
-                    <span className="text-slate-300">
+                    <span className="text-md-on-surface-variant">
                       Previsualizando {HEAD_ANGLE_LABELS[expr.ang]}
                       {expr.flipX ? ' Inv.' : ''}
                     </span>
                   </div>
                 ) : inspectorMode === 'piece' ? (
-                  <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-300 bg-[#0F172A]/80 backdrop-blur-sm px-2.5 py-1 rounded border border-slate-800/80">
-                    <span className="font-medium text-slate-100">{activeSlotInfo.label}</span>
-                    <span aria-hidden="true" className="text-slate-600">
+                  <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-md-on-surface-variant bg-md-surface-container/90 backdrop-blur-sm px-2.5 py-1 rounded-lg border border-md-outline-variant shadow-sm">
+                    <span className="font-medium text-md-on-surface">{activeSlotInfo.label}</span>
+                    <span aria-hidden="true" className="text-md-outline">
                       ·
                     </span>
-                    <span className="font-mono tabular-nums text-slate-300">
+                    <span className="font-mono tabular-nums text-md-on-surface-variant">
                       Pivote: {activeSlotInfo.pivot9}
                     </span>
-                    <span aria-hidden="true" className="text-slate-600">
+                    <span aria-hidden="true" className="text-md-outline">
                       ·
                     </span>
-                    <span className="font-mono tabular-nums text-blue-300">
+                    <span className="font-mono tabular-nums text-md-primary">
                       ΔX{' '}
                       {activeSlotInfo.dx >= 0
                         ? `+${activeSlotInfo.dx.toFixed(1)}`
                         : activeSlotInfo.dx.toFixed(1)}
                       px
                     </span>
-                    <span aria-hidden="true" className="text-slate-600">
+                    <span aria-hidden="true" className="text-md-outline">
                       ·
                     </span>
-                    <span className="font-mono tabular-nums text-blue-300">
+                    <span className="font-mono tabular-nums text-md-primary">
                       W {(activeSlotInfo.scaleX * 100).toFixed(1)}%
                     </span>
-                    <span aria-hidden="true" className="text-slate-600">
+                    <span aria-hidden="true" className="text-md-outline">
                       ·
                     </span>
-                    <span className="font-mono tabular-nums text-slate-300">
+                    <span className="font-mono tabular-nums text-md-on-surface-variant">
                       {activeSlotInfo.rotation.toFixed(1)}°
                     </span>
                   </div>
                 ) : compareEnabled ? (
-                  <div className="pointer-events-none absolute top-2.5 left-3 text-[11px] text-slate-300">
+                  <div className="pointer-events-none absolute top-2.5 left-3 text-[11px] text-md-on-surface-variant">
                     Editando <span aria-hidden="true">·</span>{' '}
-                    <span className="font-medium text-slate-100">
+                    <span className="font-medium text-md-on-surface">
                       {HEAD_ANGLE_LABELS[expr.ang]}
                     </span>
                   </div>
                 ) : null}
 
                 {/* Subtle desktop canvas hint */}
-                <div className="hidden lg:block pointer-events-none absolute bottom-2.5 right-3 text-[11px] text-slate-500">
+                <div className="hidden lg:block pointer-events-none absolute bottom-2.5 right-3 text-[11px] text-md-on-surface-variant/80">
                   {sceneGestureSession
                     ? 'Rueda zoom · Shift+Arrastrar encuadre'
                     : pickingElbowPivot
@@ -7564,14 +7634,14 @@ export default function App() {
               const bodyDeg = Math.round(bodyRollVal * (expr.ang === 'profile' ? 11 : 14));
 
               return (
-                <div className="hidden lg:block px-4 py-2.5 border-t border-slate-800/90 bg-[#141C2B] space-y-2.5 shrink-0">
+                <div className="hidden lg:block px-4 py-2.5 border-t border-md-outline-variant bg-md-surface-low space-y-2.5 shrink-0">
                   {/* Compact Single-Row Primary Bar */}
                   <div className="flex items-center gap-3">
                     <div className="flex items-center gap-2 shrink-0 text-xs">
-                      <span className="font-medium text-slate-200 whitespace-nowrap">
+                      <span className="font-medium text-md-on-surface whitespace-nowrap">
                         {sceneGestureSession ? 'Gesto ·' : activeAxisLabel}
                       </span>
-                      <span className="font-mono tabular-nums text-[11px] text-blue-300 w-11 text-right">
+                      <span className="font-mono tabular-nums text-[11px] text-md-primary w-11 text-right">
                         {fmtAxis(activeAxisValue)}
                       </span>
                     </div>
@@ -7606,7 +7676,7 @@ export default function App() {
                               ? handleStudioExtremeChange('minus1')
                               : snapToKeyExtreme(activeAxisKey, 'minus1')
                           }
-                          className="px-2 py-1 rounded bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white cursor-pointer"
+                          className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-amber-600 text-md-on-surface hover:text-white transition-colors cursor-pointer"
                         >
                           −1
                         </button>
@@ -7623,7 +7693,7 @@ export default function App() {
                             snapToKeyExtreme(activeAxisKey, 'zero');
                           }
                         }}
-                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                        className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface transition-colors cursor-pointer"
                       >
                         0
                       </button>
@@ -7635,22 +7705,22 @@ export default function App() {
                               ? handleStudioExtremeChange('plus1')
                               : snapToKeyExtreme(activeAxisKey, 'plus1')
                           }
-                          className="px-2 py-1 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white cursor-pointer"
+                          className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-md-primary text-md-on-surface hover:text-md-on-primary transition-colors cursor-pointer"
                         >
                           +1
                         </button>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-1.5 pl-2 border-l border-slate-800 shrink-0">
+                    <div className="flex items-center gap-1.5 pl-2 border-l border-md-outline-variant shrink-0">
                       {!sceneGestureSession && (
                         <button
                           type="button"
                           onClick={handleToggleTurntable}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                             turntablePlaying
                               ? 'bg-amber-600 text-white'
-                              : 'bg-blue-600 hover:bg-blue-500 text-white'
+                              : 'bg-md-primary hover:brightness-110 text-md-on-primary'
                           }`}
                         >
                           {turntablePlaying ? (
@@ -7679,7 +7749,7 @@ export default function App() {
                             bodyRoll: 0,
                           });
                         }}
-                        className="px-2.5 py-1 text-[11px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                        className="px-2.5 py-1 text-[11px] rounded-lg border border-md-outline-variant text-md-on-surface hover:bg-md-surface-high cursor-pointer whitespace-nowrap"
                       >
                         Todo a 0
                       </button>
@@ -7687,10 +7757,10 @@ export default function App() {
                         type="button"
                         onClick={() => setProbeAdvancedOpen((v) => !v)}
                         aria-expanded={probeAdvancedOpen}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
                           probeAdvancedOpen
-                            ? 'border-slate-600 bg-slate-800 text-white'
-                            : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-white'
+                            ? 'border-md-primary/45 bg-md-secondary-container text-md-on-secondary-container'
+                            : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                         }`}
                       >
                         Avanzada
@@ -7705,10 +7775,10 @@ export default function App() {
 
                   {/* Expandable Advanced Drawer (all 4 axes + turntable mode + lateral roll) */}
                   {probeAdvancedOpen && (
-                    <div className="pt-2.5 border-t border-slate-800/80 space-y-2.5">
+                    <div className="pt-2.5 border-t border-md-outline-variant space-y-2.5">
                       {!sceneGestureSession && (
                         <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className="text-slate-400">
+                          <span className="text-md-on-surface-variant">
                             Todos los ejes <span aria-hidden="true">·</span>{' '}
                             {HEAD_ANGLE_LABELS[expr.ang]}
                           </span>
@@ -7718,7 +7788,7 @@ export default function App() {
                               setTurntableMode(e.target.value as TurntableProbeMode)
                             }
                             title="Alcance contextual de la animación continua de giro"
-                            className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] text-slate-200 cursor-pointer"
+                            className="px-2 py-1 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-lowest text-md-on-surface cursor-pointer"
                           >
                             <option value="active_axis">
                               {inspectorMode === 'groups'
@@ -7791,11 +7861,11 @@ export default function App() {
                           return (
                             <div
                               key={item.axis}
-                              className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
+                              className={`space-y-1 rounded-lg px-2 py-1 -mx-2 -my-1 transition-colors ${
                                 isActive
                                   ? isBp
-                                    ? 'bg-emerald-500/10 ring-1 ring-emerald-500/35'
-                                    : 'bg-blue-500/10 ring-1 ring-blue-500/35'
+                                    ? 'bg-emerald-500/10 ring-1 ring-emerald-600/35 dark:ring-emerald-500/35'
+                                    : 'bg-md-primary-container/35 ring-1 ring-md-primary/35'
                                   : ''
                               }`}
                             >
@@ -7804,9 +7874,9 @@ export default function App() {
                                   className={`truncate ${
                                     isActive
                                       ? isBp
-                                        ? 'text-emerald-200 font-medium'
-                                        : 'text-blue-200 font-medium'
-                                      : 'text-slate-300'
+                                        ? 'text-emerald-800 dark:text-emerald-200 font-medium'
+                                        : 'text-md-primary font-medium'
+                                      : 'text-md-on-surface'
                                   }`}
                                 >
                                   {item.label}
@@ -7816,7 +7886,7 @@ export default function App() {
                                     <button
                                       type="button"
                                       onClick={() => snapToKeyExtreme(item.axis, 'minus1')}
-                                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white cursor-pointer"
+                                      className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-amber-600 text-md-on-surface hover:text-white cursor-pointer"
                                     >
                                       −1
                                     </button>
@@ -7831,7 +7901,7 @@ export default function App() {
                                         snapToKeyExtreme(item.axis, 'zero');
                                       }
                                     }}
-                                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                    className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer"
                                   >
                                     0
                                   </button>
@@ -7839,14 +7909,14 @@ export default function App() {
                                     <button
                                       type="button"
                                       onClick={() => snapToKeyExtreme(item.axis, 'plus1')}
-                                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white cursor-pointer"
+                                      className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-md-primary text-md-on-surface hover:text-md-on-primary cursor-pointer"
                                     >
                                       +1
                                     </button>
                                   )}
                                   <span
                                     className={`w-11 text-right ${
-                                      isBp ? 'text-emerald-300' : 'text-blue-300'
+                                      isBp ? 'text-emerald-700 dark:text-emerald-300' : 'text-md-primary'
                                     }`}
                                   >
                                     {fmtAxis(isBp ? bpEff : item.val)}
@@ -7866,14 +7936,14 @@ export default function App() {
                                 className="studio-slider"
                               />
                               {isBp && (
-                                <label className="flex items-center gap-1.5 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer select-none pt-0.5">
+                                <label className="flex items-center gap-1.5 text-[10px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer select-none pt-0.5">
                                   <input
                                     type="checkbox"
                                     checked={Boolean(expr.bodyPitchFollowHead)}
                                     onChange={(e) =>
                                       updateExpr({ bodyPitchFollowHead: e.target.checked })
                                     }
-                                    className="accent-emerald-500 cursor-pointer w-3 h-3"
+                                    className="accent-emerald-600 dark:accent-emerald-500 cursor-pointer w-3 h-3"
                                   />
                                   <span>Seguir cabeza</span>
                                 </label>
@@ -7883,12 +7953,12 @@ export default function App() {
                         })}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800/70">
-                        <span className="text-[11px] font-medium text-violet-200 shrink-0">
+                      <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-md-outline-variant">
+                        <span className="text-[11px] font-medium text-violet-700 dark:text-violet-200 shrink-0">
                           Ladeo lateral
                         </span>
                         <div className="flex-1 min-w-[160px] flex items-center gap-2">
-                          <span className="text-[11px] text-slate-300 shrink-0">Cabeza</span>
+                          <span className="text-[11px] text-md-on-surface-variant shrink-0">Cabeza</span>
                           <input
                             type="range"
                             min={-1}
@@ -7907,16 +7977,16 @@ export default function App() {
                               setTurntablePlaying(false);
                               updateExpr({ headRoll: 0 });
                             }}
-                            className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer"
                           >
                             0
                           </button>
-                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-300">
+                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-700 dark:text-violet-300">
                             {headDeg > 0 ? `+${headDeg}°` : `${headDeg}°`}
                           </span>
                         </div>
                         <div className="flex-1 min-w-[160px] flex items-center gap-2">
-                          <span className="text-[11px] text-slate-300 shrink-0">Torso</span>
+                          <span className="text-[11px] text-md-on-surface-variant shrink-0">Torso</span>
                           <input
                             type="range"
                             min={-1}
@@ -7935,11 +8005,11 @@ export default function App() {
                               setTurntablePlaying(false);
                               updateExpr({ bodyRoll: 0 });
                             }}
-                            className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                            className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer"
                           >
                             0
                           </button>
-                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-300">
+                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-700 dark:text-violet-300">
                             {bodyDeg > 0 ? `+${bodyDeg}°` : `${bodyDeg}°`}
                           </span>
                         </div>
@@ -7955,12 +8025,12 @@ export default function App() {
           <aside
             className={`${
               mobilePanel === 'inspector'
-                ? 'flex flex-1 min-h-0 w-full order-3 rounded-t-2xl border-t border-slate-700/80'
+                ? 'flex flex-1 min-h-0 w-full order-3 rounded-t-2xl border-t border-md-outline-variant'
                 : 'hidden'
-            } lg:flex lg:order-3 lg:w-[356px] lg:rounded-none lg:border-t-0 lg:border-l lg:border-slate-800/90 shrink-0 bg-[#141C2B] flex-col min-h-0`}
+            } lg:flex lg:order-3 lg:w-[356px] lg:rounded-none lg:border-t-0 lg:border-l lg:border-md-outline-variant shrink-0 bg-md-surface-low flex-col min-h-0`}
           >
-            <div className="lg:hidden shrink-0 px-3 py-2 border-b border-slate-800/90 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-100 truncate">
+            <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-md-on-surface truncate">
                 {inspectorMode === 'groups'
                   ? `Ajustes · Grupos (${studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})`
                   : `Ajustes · ${activeSlotInfo.label.split(' (')[0]}`}
@@ -7969,7 +8039,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setMobileSheetExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-slate-700/80 bg-[#0F172A] text-slate-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
                 >
                   {mobileSheetExpanded ? (
                     <>
@@ -7989,7 +8059,7 @@ export default function App() {
                     setMobileSheetExpanded(false);
                     setMobilePanel('canvas');
                   }}
-                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-slate-700/80 bg-[#0F172A] text-slate-200 cursor-pointer"
+                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
                 >
                   Lienzo
                 </button>
@@ -8014,19 +8084,19 @@ export default function App() {
                     ? 'grid-cols-3'
                     : 'grid-cols-2';
               return (
-                <div className="p-2.5 border-b border-slate-800/80">
-                  <div className={`grid gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md ${gridColsClass}`}>
+                <div className="p-2.5 border-b border-md-outline-variant">
+                  <div className={`grid gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg ${gridColsClass}`}>
                     {visibleInspectorTabs.map(([id, lbl]) => (
                       <button
                         key={id}
                         type="button"
                         onClick={() => setInspectorTab(id)}
-                        className={`py-1.5 px-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                        className={`py-1.5 px-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
                           inspectorTab === id
                             ? id === 'ai'
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-800 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
+                              ? 'bg-md-primary text-md-on-primary'
+                              : 'bg-md-secondary-container text-md-on-secondary-container'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                       >
                         {id === 'ai' ? (
@@ -8177,12 +8247,12 @@ export default function App() {
             </div>
           </aside>
 
-          {/* Fixed Bottom Thumb-Zone Tab Bar (Mobile < lg) */}
+          {/* Fixed Bottom M3 Navigation Bar (Mobile < lg) */}
           <nav
             aria-label="Navegación del Estudio"
-            className="lg:hidden order-4 shrink-0 bg-[#141C2B]/95 backdrop-blur-md border-t border-slate-800/90 pb-safe z-30"
+            className="lg:hidden order-4 shrink-0 bg-md-surface-container/95 backdrop-blur-md border-t border-md-outline-variant pb-safe z-30"
           >
-            <div className="grid grid-cols-3 h-14">
+            <div className="grid grid-cols-3 h-15">
               {(
                 [
                   { id: 'canvas' as const, label: 'Lienzo', Icon: Maximize2 },
@@ -8201,17 +8271,19 @@ export default function App() {
                       }
                       setMobilePanel(id);
                     }}
-                    className={`relative min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-                      active ? 'text-blue-400' : 'text-slate-400 active:text-slate-200'
+                    className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                      active ? 'text-md-on-surface font-semibold' : 'text-md-on-surface-variant'
                     }`}
                   >
-                    {active && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute top-0 left-3 right-3 h-0.5 rounded-full bg-blue-500"
-                      />
-                    )}
-                    <Icon className="w-4 h-4" />
+                    <span
+                      className={`px-3.5 py-0.5 rounded-full transition-colors ${
+                        active
+                          ? 'bg-md-secondary-container text-md-on-secondary-container'
+                          : ''
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                    </span>
                     <span>{label}</span>
                   </button>
                 );

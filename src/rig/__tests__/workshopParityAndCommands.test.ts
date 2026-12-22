@@ -13,6 +13,7 @@ import {
   filterDirectionCommands,
   resolveExplicitDirectives,
 } from '../directionCommands';
+import { analyzeAudioDynamicsForAi } from '../audioLipSyncProbe';
 import type { ParsedTranscript } from '../elevenLabsParser';
 import {
   buildRigBundleFromRaw,
@@ -373,4 +374,49 @@ test('directionCommands builds human-friendly catalog, filters without accents, 
   assert.ok(resolved.some((d) => d.targetType === 'axis' && d.targetId === 'bodyPitch'));
   assert.ok(resolved.some((d) => d.targetType === 'animated_gesture' && d.targetId === 'asentir'));
   assert.ok(resolved.some((d) => d.targetType === 'tears' && d.targetId === 'small'));
+
+  const shakeResolved = resolveExplicitDirectives(
+    'Pon @sacudida-camara y luego @golpe-fuerte en la explosión',
+    catalog
+  );
+  assert.ok(shakeResolved.some((d) => d.targetType === 'accent' && d.targetId === 'cam_shake'));
+  assert.ok(shakeResolved.some((d) => d.targetType === 'accent' && d.targetId === 'cam_shake_heavy'));
 });
+
+test('buildAiContextPackage includes audioDynamics peaks and word emphasis when audio is loaded', () => {
+  const bundle = makeTestBundle();
+  const sr = 8000;
+  const pcm = new Float32Array(sr * 2);
+  // 0.0-1.0s quiet speech, 1.1-1.3s loud explosion peak
+  for (let i = 0; i < sr; i++) {
+    pcm[i] = Math.sin((2 * Math.PI * 200 * i) / sr) * 0.2;
+  }
+  for (let i = Math.floor(1.1 * sr); i < Math.floor(1.3 * sr); i++) {
+    pcm[i] = Math.sin((2 * Math.PI * 120 * i) / sr) * 0.95;
+  }
+
+  const scene = createDefaultSceneProject();
+  scene.durationSec = 2.0;
+  const transcript: ParsedTranscript = {
+    sourceFormat: 'elevenlabs_scribe',
+    languageCode: 'es',
+    durationSec: 2.0,
+    words: [
+      { id: 'w0', index: 0, text: 'calma', cleanText: 'calma', startSec: 0.1, endSec: 0.9, punctuation: '', isWhitespace: false, isAmbientTag: false, phonemes: [], emphasis: -1 },
+      { id: 'w1', index: 1, text: '¡BOOM!', cleanText: 'boom', startSec: 1.1, endSec: 1.35, punctuation: '!', isWhitespace: false, isAmbientTag: false, phonemes: [], emphasis: 1 },
+    ],
+    phonemes: [],
+    segments: [],
+  };
+  scene.transcript = transcript;
+
+  const dyn = analyzeAudioDynamicsForAi(pcm, sr, transcript.words);
+  const pkg = buildAiContextPackage(scene, bundle, DEFAULT_GESTURES, false, DEFAULT_ANIMATED_GESTURES, dyn);
+
+  assert.equal(pkg.transcript[0].emphasis, 'soft');
+  assert.equal(pkg.transcript[1].emphasis, 'loud');
+  assert.ok(pkg.audioDynamics, 'audioDynamics should be attached to AiSceneContextPackage');
+  assert.ok(pkg.audioDynamics.peaks.length >= 1);
+  assert.equal(pkg.audioDynamics.peaks[0].nearestWord, '¡BOOM!');
+});
+

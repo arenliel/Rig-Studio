@@ -161,6 +161,260 @@ export function mapEnergyToMouthLetter(
   return pick(['D', 'E', 'C', 'F']);
 }
 
+export interface AudioPeakEventForAi {
+  timeSec: number;
+  peakSec: number;
+  endSec: number;
+  durationSec: number;
+  peakNorm: number;
+  ratioToMedian: number;
+  intensity: 'medium' | 'high' | 'extreme';
+  kind: 'impact_spike' | 'loud_burst';
+  nearestWord?: string;
+}
+
+export interface AudioQuietSpanForAi {
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+}
+
+export interface AudioDynamicsForAi {
+  durationSec: number;
+  hasDynamicRange: boolean;
+  dynamicRangeRatio: number;
+  peakCount: number;
+  peaks: AudioPeakEventForAi[];
+  quietSpans: AudioQuietSpanForAi[];
+}
+
+export interface AudioWordHint {
+  text: string;
+  startSec: number;
+  endSec: number;
+  isWhitespace?: boolean;
+}
+
+const round3 = (n: number): number => Math.round(n * 1000) / 1000;
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/**
+ * Extracts acoustic volume peaks (loud speech bursts AND non-verbal transient
+ * spikes such as hits, falls, or explosions) plus quiet spans so the AI
+ * Scene Director can synchronize camera shakes, accents, and dramatic beats
+ * directly to real audio energy.
+ */
+export function analyzeAudioDynamicsForAi(
+  pcm: ArrayLike<number>,
+  sampleRate: number,
+  words: AudioWordHint[] = [],
+  fps = LIP_SYNC_CONFIG.fps
+): AudioDynamicsForAi {
+  const env = analyzeAudioRmsEnvelope(pcm, sampleRate, fps, 96);
+  const safeRate = Math.max(1, sampleRate);
+  const len = pcm.length;
+  const frameCount = env.frameRms.length;
+  const frameMaxAbs = new Float32Array(frameCount);
+
+  for (let f = 0; f < frameCount; f++) {
+    const start = Math.floor((f / fps) * safeRate);
+    const end = Math.min(len, Math.ceil(((f + 1) / fps) * safeRate));
+    let maxA = 0;
+    for (let i = start; i < end; i++) {
+      const a = Math.abs(pcm[i] || 0);
+      if (a > maxA) maxA = a;
+    }
+    frameMaxAbs[f] = maxA;
+  }
+
+  const nonZeroAbs: number[] = [];
+  for (let f = 0; f < frameCount; f++) {
+    if (frameMaxAbs[f] > 0.01) nonZeroAbs.push(frameMaxAbs[f]);
+  }
+  nonZeroAbs.sort((a, b) => a - b);
+  const p98Abs = Math.max(0.05, quantile(nonZeroAbs, 0.98));
+  const medianAbs = Math.max(0.01, quantile(nonZeroAbs, 0.5));
+  const dynamicRangeRatio =
+    env.p10 > 1e-5 ? round2(env.p90 / env.p10) : env.hasDynamicRange ? 2 : 1;
+
+  const isPeakFrame = new Uint8Array(frameCount);
+  const mergeGapFrames = Math.max(1, Math.round(0.14 * fps));
+
+  for (let f = 0; f < frameCount; f++) {
+    const rms = env.frameRms[f];
+    const norm = env.frameNorm[f];
+    const absPeak = frameMaxAbs[f];
+    const ratio = env.medianRms > 1e-5 ? rms / env.medianRms : norm * 2;
+    const prevRms = f > 0 ? env.frameRms[f - 1] : 0;
+    const sharpTransient =
+      absPeak >= Math.max(0.18, p98Abs * 0.72) &&
+      absPeak >= medianAbs * 1.6 &&
+      (prevRms <= 1e-5 || rms / Math.max(1e-4, prevRms) >= 1.75);
+
+    const sustainedLoud =
+      norm >= 0.6 && (env.hasDynamicRange ? ratio >= 1.3 : norm >= 0.84);
+
+    if (sharpTransient || sustainedLoud) {
+      isPeakFrame[f] = 1;
+    }
+  }
+
+  // Bridge brief micro-dips inside the same burst/explosion
+  let lastOn = -1;
+  for (let f = 0; f < frameCount; f++) {
+    if (isPeakFrame[f]) {
+      if (lastOn >= 0 && f - lastOn <= mergeGapFrames + 1) {
+        for (let k = lastOn + 1; k < f; k++) isPeakFrame[k] = 1;
+      }
+      lastOn = f;
+    }
+  }
+
+  const findNearestWord = (tSec: number): string | undefined => {
+    let bestText: string | undefined;
+    let bestDist = 0.28;
+    for (const w of words) {
+      if (w.isWhitespace || !w.text.trim()) continue;
+      if (tSec >= w.startSec && tSec <= w.endSec) {
+        return w.text.trim();
+      }
+      const dist = Math.min(Math.abs(tSec - w.startSec), Math.abs(tSec - w.endSec));
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestText = w.text.trim();
+      }
+    }
+    return bestText;
+  };
+
+  const rawPeaks: AudioPeakEventForAi[] = [];
+  let f = 0;
+  while (f < frameCount) {
+    if (!isPeakFrame[f]) {
+      f++;
+      continue;
+    }
+    const startF = f;
+    let endF = f;
+    let bestF = f;
+    let maxNorm = env.frameNorm[f];
+    let maxRms = env.frameRms[f];
+    let maxAbs = frameMaxAbs[f];
+
+    while (endF + 1 < frameCount && isPeakFrame[endF + 1]) {
+      endF++;
+      const n = env.frameNorm[endF];
+      const r = env.frameRms[endF];
+      const a = frameMaxAbs[endF];
+      if (n > maxNorm || (Math.abs(n - maxNorm) < 0.02 && a > maxAbs)) {
+        maxNorm = n;
+        bestF = endF;
+      }
+      if (r > maxRms) maxRms = r;
+      if (a > maxAbs) maxAbs = a;
+    }
+
+    const timeSec = round3(startF / fps);
+    const endSec = round3((endF + 1) / fps);
+    const durationSec = round3(Math.max(1 / fps, endSec - timeSec));
+    const peakSec = round3(
+      Math.max(timeSec, Math.min(endSec, (bestF + 0.5) / fps))
+    );
+    const ratioToMedian = round2(
+      env.medianRms > 1e-5 ? maxRms / env.medianRms : maxNorm * 2.5
+    );
+    const riseFrames = bestF - startF;
+    const prevAbs = startF > 0 ? frameMaxAbs[startF - 1] : 0;
+    const hasSharpAttack =
+      durationSec <= 0.45 ||
+      (durationSec <= 0.68 &&
+        riseFrames <= 2 &&
+        maxAbs / Math.max(0.015, prevAbs) >= 1.8);
+
+    const kind: AudioPeakEventForAi['kind'] = hasSharpAttack
+      ? 'impact_spike'
+      : 'loud_burst';
+    const intensity: AudioPeakEventForAi['intensity'] =
+      maxNorm >= 0.86 || ratioToMedian >= 1.85
+        ? 'extreme'
+        : maxNorm >= 0.68 || ratioToMedian >= 1.45
+          ? 'high'
+          : 'medium';
+
+    const nearestWord = findNearestWord(peakSec);
+    rawPeaks.push({
+      timeSec,
+      peakSec,
+      endSec,
+      durationSec,
+      peakNorm: round2(maxNorm),
+      ratioToMedian,
+      intensity,
+      kind,
+      ...(nearestWord ? { nearestWord } : {}),
+    });
+
+    f = endF + 1;
+  }
+
+  // Keep up to 32 most salient peaks, ordered chronologically
+  const peaks =
+    rawPeaks.length <= 32
+      ? rawPeaks
+      : [...rawPeaks]
+          .sort(
+            (a, b) =>
+              b.peakNorm * (b.kind === 'impact_spike' ? 1.1 : 1) -
+              a.peakNorm * (a.kind === 'impact_spike' ? 1.1 : 1)
+          )
+          .slice(0, 32)
+          .sort((a, b) => a.timeSec - b.timeSec);
+
+  // Quiet / silence valleys >= 0.40s
+  const quietMinFrames = Math.max(2, Math.ceil(0.4 * fps));
+  const rawQuiet: AudioQuietSpanForAi[] = [];
+  let q = 0;
+  while (q < frameCount) {
+    if (env.frameNorm[q] > 0.08) {
+      q++;
+      continue;
+    }
+    const qStart = q;
+    let qEnd = q;
+    while (qEnd + 1 < frameCount && env.frameNorm[qEnd + 1] <= 0.08) {
+      qEnd++;
+    }
+    const qLen = qEnd - qStart + 1;
+    if (qLen >= quietMinFrames) {
+      const startSec = round3(qStart / fps);
+      const endSec = round3((qEnd + 1) / fps);
+      rawQuiet.push({
+        startSec,
+        endSec,
+        durationSec: round3(endSec - startSec),
+      });
+    }
+    q = qEnd + 1;
+  }
+
+  const quietSpans =
+    rawQuiet.length <= 20
+      ? rawQuiet
+      : [...rawQuiet]
+          .sort((a, b) => b.durationSec - a.durationSec)
+          .slice(0, 20)
+          .sort((a, b) => a.startSec - b.startSec);
+
+  return {
+    durationSec: round3(env.durationSec),
+    hasDynamicRange: env.hasDynamicRange,
+    dynamicRangeRatio,
+    peakCount: peaks.length,
+    peaks,
+    quietSpans,
+  };
+}
+
 /**
  * Encodes mono Float32 PCM [-1, 1] into a 16-bit PCM WAV Blob.
  */

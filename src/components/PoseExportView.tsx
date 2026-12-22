@@ -275,12 +275,12 @@ export function PoseExportView({
 
   return (
     <div className="max-w-[1320px] mx-auto px-6 py-6 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-100">
+          <h1 className="text-xl font-semibold text-md-on-surface">
             Especificación JSON Compatible con Photoshop
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-md-on-surface-variant mt-1">
             Genera valores exactos de Transformación Libre (ΔX, ΔY, W%, H%, Ángulo y Punto de Referencia 3×3) para humanos, editores de imagen o IAs.
           </p>
         </div>
@@ -296,7 +296,7 @@ export function PoseExportView({
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-md-outline-variant text-md-on-surface hover:bg-md-surface-high transition-colors cursor-pointer whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" />
             Importar Perfil .json
@@ -304,7 +304,7 @@ export function PoseExportView({
           <button
             type="button"
             onClick={handleDownloadAllBundle}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-md-outline-variant text-md-on-surface hover:bg-md-surface-high transition-colors cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             Exportar Todas las Poses
@@ -312,7 +312,7 @@ export function PoseExportView({
           <button
             type="button"
             onClick={handleDownloadPose}
-            className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer whitespace-nowrap"
+            className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary transition-all cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             Descargar {poseExport.poseId}.json
@@ -321,15 +321,15 @@ export function PoseExportView({
       </div>
 
       {importError && (
-        <div className="p-3 rounded-md bg-red-500/10 border border-red-500/30 text-xs text-red-200">
+        <div className="p-3 rounded-lg bg-red-500/12 border border-red-600/35 dark:border-red-500/30 text-xs text-red-800 dark:text-red-200">
           {importError}
         </div>
       )}
 
       {/* Pose Selector + Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div className="lg:col-span-3 bg-[#141C2B] border border-slate-800 rounded-lg p-3 space-y-1.5">
-          <div className="text-xs font-medium text-slate-300 px-1 pb-1">
+        <div className="lg:col-span-3 bg-md-surface-container border border-md-outline-variant rounded-xl p-3 space-y-1.5">
+          <div className="text-xs font-medium text-md-on-surface px-1 pb-1">
             Selecciona una Pose Clave
           </div>
           {poseOptions.map((opt) => (
@@ -337,10 +337,10 @@ export function PoseExportView({
               key={opt.id}
               type="button"
               onClick={() => setSelectedId(opt.id)}
-              className={`w-full text-left px-2.5 py-2 rounded-md text-xs transition-colors cursor-pointer ${
+              className={`w-full text-left px-2.5 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
                 selectedId === opt.id
-                  ? 'bg-blue-600 text-white font-medium'
-                  : 'text-slate-300 hover:bg-slate-800/70'
+                  ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                  : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
               }`}
             >
               {opt.label}
@@ -350,22 +350,22 @@ export function PoseExportView({
 
         <div className="lg:col-span-9 space-y-5">
           {/* Photoshop Free Transform Table */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="bg-md-surface-container border border-md-outline-variant rounded-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-md-outline-variant flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-semibold text-slate-100">
+                <h2 className="text-sm font-semibold text-md-on-surface">
                   {poseExport.poseTitle}
                 </h2>
-                <p className="text-[11px] text-slate-400 mt-0.5">
+                <p className="text-[11px] text-md-on-surface-variant mt-0.5">
                   Lienzo PSD: {poseExport.psdCanvas.width}×{poseExport.psdCanvas.height}px · {poseExport.layers.length} capas ordenadas por profundidad (Z)
                 </p>
               </div>
               <button
                 type="button"
                 onClick={handleCopy}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 {copied ? 'JSON Copiado' : 'Copiar JSON'}
               </button>
             </div>
@@ -373,7 +373,7 @@ export function PoseExportView({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-800 text-[11px] text-slate-400 bg-[#0F172A]/60">
+                  <tr className="border-b border-md-outline-variant text-[11px] text-md-on-surface-variant bg-md-surface-lowest">
                     <th className="py-2 px-3 font-medium">Z · Capa</th>
                     <th className="py-2 px-3 font-medium">Pivote 3×3 (PS)</th>
                     <th className="py-2 px-3 font-medium text-right">Ancla PSD (X, Y)</th>
@@ -382,37 +382,37 @@ export function PoseExportView({
                     <th className="py-2 px-3 font-medium text-right">Ángulo</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60 text-xs">
+                <tbody className="divide-y divide-md-outline-variant/60 text-xs">
                   {poseExport.layers.map((layer) => {
                     const ft = layer.photoshopFreeTransform;
                     return (
-                      <tr key={layer.slotId} className="hover:bg-slate-800/30">
+                      <tr key={layer.slotId} className="hover:bg-md-surface-high/60">
                         <td className="py-2 px-3">
-                          <div className="font-medium text-slate-200">
-                            <span className="font-mono text-slate-500 mr-1.5">{layer.zOrder}.</span>
+                          <div className="font-medium text-md-on-surface">
+                            <span className="font-mono text-md-on-surface-variant mr-1.5">{layer.zOrder}.</span>
                             {layer.label}
                           </div>
-                          <div className="text-[11px] text-slate-400 truncate max-w-xs">
+                          <div className="text-[11px] text-md-on-surface-variant truncate max-w-xs">
                             {layer.riggingNote}
                           </div>
                         </td>
                         <td className="py-2 px-3 whitespace-nowrap">
-                          <div className="text-slate-200">{ft.referencePointLabel}</div>
-                          <div className="text-[11px] font-mono text-slate-500">
+                          <div className="text-md-on-surface">{ft.referencePointLabel}</div>
+                          <div className="text-[11px] font-mono text-md-on-surface-variant">
                             {ft.referencePoint9Grid}
                           </div>
                         </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-300 whitespace-nowrap">
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-md-on-surface-variant whitespace-nowrap">
                           {ft.referencePointCanvasPx.x}, {ft.referencePointCanvasPx.y}
                         </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-md-on-surface whitespace-nowrap">
                           {ft.deltaX_px >= 0 ? `+${ft.deltaX_px}` : ft.deltaX_px} /{' '}
                           {ft.deltaY_px >= 0 ? `+${ft.deltaY_px}` : ft.deltaY_px} px
                         </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-blue-300 whitespace-nowrap">
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-md-primary whitespace-nowrap">
                           {ft.scaleX_pct}% / {ft.scaleY_pct}%
                         </td>
-                        <td className="py-2 px-3 text-right font-mono tabular-nums text-slate-200 whitespace-nowrap">
+                        <td className="py-2 px-3 text-right font-mono tabular-nums text-md-on-surface whitespace-nowrap">
                           {ft.rotation_deg >= 0 ? `+${ft.rotation_deg}` : ft.rotation_deg}°
                         </td>
                       </tr>
@@ -424,11 +424,11 @@ export function PoseExportView({
           </div>
 
           {/* Raw JSON Preview */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-slate-800 text-xs font-medium text-slate-300">
+          <div className="bg-md-surface-container border border-md-outline-variant rounded-xl overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-md-outline-variant text-xs font-medium text-md-on-surface">
               Vista previa del archivo {poseExport.poseId}.json
             </div>
-            <pre className="p-4 text-[11px] font-mono text-slate-300 overflow-x-auto max-h-[360px] studio-scroll leading-relaxed">
+            <pre className="p-4 text-[11px] font-mono text-md-on-surface-variant bg-md-surface-lowest overflow-x-auto max-h-[360px] studio-scroll leading-relaxed">
               {jsonString}
             </pre>
           </div>

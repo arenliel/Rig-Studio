@@ -118,14 +118,14 @@ function VariantAiNoteField({
   };
 
   return (
-    <div className="px-2.5 py-2 rounded border border-slate-800 bg-[#0F172A] space-y-1.5">
+    <div className="px-2.5 py-2 rounded-lg border border-md-outline-variant bg-md-surface-lowest space-y-1.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="text-[10px] text-slate-400">
-            Uso IA para <span className="font-mono text-slate-200">{variantId}</span>
+          <div className="text-[10px] text-md-on-surface-variant">
+            Uso IA para <span className="font-mono text-md-on-surface">{variantId}</span>
             {savedNote ? ' · Nota personalizada' : ' · Inferencia automática'}
           </div>
-          <div className="text-[11px] text-slate-300 leading-snug">
+          <div className="text-[11px] text-md-on-surface leading-snug">
             {savedNote || inferredHint}
           </div>
         </div>
@@ -133,14 +133,14 @@ function VariantAiNoteField({
           <button
             type="button"
             onClick={openEditor}
-            className="px-2 py-1 text-[10px] font-medium rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+            className="px-2 py-1 text-[10px] font-medium rounded-md border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-high text-md-on-surface cursor-pointer whitespace-nowrap shrink-0"
           >
             {savedNote ? 'Editar nota' : 'Nota IA'}
           </button>
         )}
       </div>
       {editing && onSave && (
-        <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+        <div className="space-y-1.5 pt-1 border-t border-md-outline-variant">
           <input
             type="text"
             value={draft}
@@ -150,7 +150,7 @@ function VariantAiNoteField({
               if (e.key === 'Escape') setEditing(false);
             }}
             placeholder="Ej: Usar para burla contenida o momento incómodo"
-            className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 placeholder:text-slate-500"
+            className="w-full px-2 py-1 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
           />
           <div className="flex items-center justify-end gap-1.5">
             {savedNote && (
@@ -161,7 +161,7 @@ function VariantAiNoteField({
                   setDraft('');
                   setEditing(false);
                 }}
-                className="px-2 py-1 text-[10px] rounded border border-slate-700 text-slate-400 hover:text-slate-200 cursor-pointer"
+                className="px-2 py-1 text-[10px] rounded border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
               >
                 Restaurar auto
               </button>
@@ -169,14 +169,14 @@ function VariantAiNoteField({
             <button
               type="button"
               onClick={() => setEditing(false)}
-              className="px-2 py-1 text-[10px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+              className="px-2 py-1 text-[10px] rounded border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="button"
               onClick={commitSave}
-              className="px-2.5 py-1 text-[10px] font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+              className="px-2.5 py-1 text-[10px] font-medium rounded bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
             >
               Guardar nota
             </button>
@@ -501,13 +501,13 @@ export function ExpressionControls({
       <div className="space-y-4">
         {/* Editable Per-View Body Pose Presets */}
         {showArmsSection && (
-          <div className="space-y-2 pb-3 border-b border-slate-800/80">
+          <div className="space-y-2 pb-3 border-b border-md-outline-variant">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-xs font-medium text-slate-200 truncate">
+                <span className="text-xs font-medium text-md-on-surface truncate">
                   Poses Corporales Base
                 </span>
-                <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-500/35 text-[9px] font-mono text-blue-300 shrink-0">
+                <span className="px-1.5 py-0.5 rounded bg-md-secondary-container border border-md-primary/35 text-[9px] font-mono text-md-on-secondary-container shrink-0">
                   {HEAD_ANGLE_LABELS[expr.ang]}
                 </span>
               </div>
@@ -515,7 +515,7 @@ export function ExpressionControls({
                 <button
                   type="button"
                   onClick={() => setShowBodyPoseSaver((v) => !v)}
-                  className="text-[11px] text-blue-300 hover:text-blue-200 cursor-pointer whitespace-nowrap"
+                  className="text-[11px] text-md-primary hover:underline cursor-pointer whitespace-nowrap"
                 >
                   {showBodyPoseSaver ? 'Cerrar' : '+ Nueva'}
                 </button>
@@ -537,17 +537,17 @@ export function ExpressionControls({
                       );
                     }}
                     title={bp.aiUsageHint}
-                    className={`px-2 py-1.5 text-left rounded border text-[11px] transition-colors cursor-pointer flex items-center justify-between gap-1 ${
+                    className={`px-2 py-1.5 text-left rounded-lg border text-[11px] transition-colors cursor-pointer flex items-center justify-between gap-1 ${
                       isSelected
-                        ? 'border-blue-500/70 bg-blue-600/20 text-blue-100 font-medium'
-                        : 'border-slate-800 bg-[#0F172A] hover:bg-slate-800 text-slate-300'
+                        ? 'border-md-primary/70 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     <span className="truncate">{bp.name}</span>
                     {hasViewEdit && (
                       <span
                         title={`Editada en ${HEAD_ANGLE_LABELS[expr.ang]}`}
-                        className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                        className="w-1.5 h-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400 shrink-0"
                       />
                     )}
                   </button>
@@ -560,36 +560,36 @@ export function ExpressionControls({
                 <button
                   type="button"
                   onClick={handleUpdateActiveBodyPoseForView}
-                  className="w-full px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/85 hover:bg-blue-500 text-white transition-colors cursor-pointer truncate"
+                  className="w-full px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary transition-all cursor-pointer truncate"
                 >
                   Guardar cambios en «{activeBodyPose.name}» ({HEAD_ANGLE_LABELS[expr.ang]})
                 </button>
-                <p className="text-[10px] text-slate-400">
+                <p className="text-[10px] text-md-on-surface-variant">
                   Ajusta brazos o manos abajo y guarda para actualizar esta postura en la vista actual.
                 </p>
               </div>
             )}
 
             {bodyPoseSavedMsg && (
-              <div className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded px-2 py-1">
+              <div className="text-[11px] text-emerald-800 dark:text-emerald-200 bg-emerald-500/12 border border-emerald-600/35 dark:border-emerald-500/35 rounded-lg px-2 py-1">
                 {bodyPoseSavedMsg}
               </div>
             )}
 
             {showBodyPoseSaver && onSaveBodyPose && (
-              <div className="p-2.5 rounded-lg bg-[#0F172A] border border-slate-700/80 space-y-2">
+              <div className="p-2.5 rounded-xl bg-md-surface-lowest border border-md-outline-variant space-y-2">
                 <input
                   type="text"
                   value={bodyPoseName}
                   onChange={(e) => setBodyPoseName(e.target.value)}
                   placeholder="Nombre (ej. Brazos en cintura altivo)"
-                  className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                  className="w-full px-2 py-1 text-xs bg-md-surface-low border border-md-outline-variant rounded-lg text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                 />
                 <div className="grid grid-cols-2 gap-1.5">
                   <select
                     value={bodyPoseCat}
                     onChange={(e) => setBodyPoseCat(e.target.value as BodyPoseCategory)}
-                    className="px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                    className="px-2 py-1 text-xs bg-md-surface-low border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {(Object.keys(BODY_POSE_CATEGORY_LABEL) as BodyPoseCategory[]).map((c) => (
                       <option key={c} value={c}>
@@ -600,7 +600,7 @@ export function ExpressionControls({
                   <button
                     type="button"
                     onClick={handleSaveNewBodyPose}
-                    className="px-2 py-1 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                    className="px-2 py-1 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
                   >
                     Crear Pose
                   </button>
@@ -610,7 +610,7 @@ export function ExpressionControls({
                   value={bodyPoseHint}
                   onChange={(e) => setBodyPoseHint(e.target.value)}
                   placeholder="Cuándo usarla (nota para Escenas / IA)…"
-                  className="w-full px-2 py-1 text-[11px] bg-[#141C2B] border border-slate-700 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                  className="w-full px-2 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded-lg text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                 />
               </div>
             )}
@@ -619,12 +619,12 @@ export function ExpressionControls({
 
         {/* Arms for Full-Body Scene Posture Composition */}
         {(showArmsSection || showLegsOption) && (
-          <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+          <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-200">
+              <span className="text-xs font-medium text-md-on-surface">
                 Brazos de la Postura
               </span>
-              <span className="text-[10px] text-slate-400">
+              <span className="text-[10px] text-md-on-surface-variant">
                 {expr.ang === 'q3' || expr.ang === 'back34'
                   ? 'Por cercanía · calibración en lista Z'
                   : 'Under = detrás · Over = apoyo'}
@@ -641,10 +641,10 @@ export function ExpressionControls({
                   <div key={arm.side} className="space-y-1.5">
                     <label className="block space-y-1">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-slate-300 font-medium truncate">
+                        <span className="text-md-on-surface font-medium truncate">
                           {arm.role.label}
                         </span>
-                        <span className="text-[10px] text-slate-400 font-mono truncate">
+                        <span className="text-[10px] text-md-on-surface-variant font-mono truncate">
                           {arm.role.passFilter
                             ? arm.role.hint
                             : describeArmRuleShort(arm.rule)}
@@ -659,7 +659,7 @@ export function ExpressionControls({
                               : { armL: e.target.value as ArmPoseCode }
                           )
                         }
-                        className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                        className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                       >
                         {renderArmOptions(arm.list, arm.role.passFilter)}
                       </select>
@@ -676,7 +676,7 @@ export function ExpressionControls({
                       return (
                         <div className="space-y-1">
                           <div className="flex items-center gap-1.5 text-[10px]">
-                            <span className="text-slate-400 shrink-0">Intención:</span>
+                            <span className="text-md-on-surface-variant shrink-0">Intención:</span>
                             <select
                               value={currentIntent || ''}
                               onChange={(e) => {
@@ -685,7 +685,7 @@ export function ExpressionControls({
                                   | undefined;
                                 onUpdateArmIntent(arm.side, activePose.id, nextIntent, override?.label);
                               }}
-                              className="px-1.5 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                              className="px-1.5 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                             >
                               <option value="">Sin etiqueta</option>
                               {STANDARD_ARM_INTENTS.map((i) => (
@@ -708,7 +708,7 @@ export function ExpressionControls({
                                   )
                                 }
                                 title="Etiqueta editable para esta intención en este personaje"
-                                className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                                className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                               />
                             )}
                           </div>
@@ -717,14 +717,14 @@ export function ExpressionControls({
                     })()}
 
                     {(arm.hasSplit || arm.hands.length > 0) && (
-                      <div className="p-2 rounded border border-slate-800 bg-[#0F172A]/60 space-y-2">
+                      <div className="p-2 rounded-lg border border-md-outline-variant bg-md-surface-lowest space-y-2">
                         {arm.hasSplit && (
                           <label className="block space-y-1">
                             <div className="flex justify-between text-[11px]">
-                              <span className="text-slate-300">
+                              <span className="text-md-on-surface">
                                 Codo {arm.role.role === 'near' ? 'Cercano' : arm.role.role === 'far' ? 'Lejano' : isRight ? 'Derecho' : 'Izquierdo'}
                               </span>
-                              <span className="font-mono tabular-nums text-blue-300">
+                              <span className="font-mono tabular-nums text-md-primary">
                                 {arm.forearmRot}°
                               </span>
                             </div>
@@ -755,7 +755,7 @@ export function ExpressionControls({
                         )}
                         {arm.hands.length > 0 && (
                           <label className="block space-y-1">
-                            <span className="text-[11px] text-slate-400">
+                            <span className="text-[11px] text-md-on-surface-variant">
                               Mano {isRight ? 'Derecha' : 'Izquierda'} (PSD)
                             </span>
                             <select
@@ -771,7 +771,7 @@ export function ExpressionControls({
                                     : { handL: e.target.value || undefined }
                                 )
                               }
-                              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                              className="w-full px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                             >
                               {!isSplitArmPose(caps, arm.side, arm.code) && (
                                 <option value="">Integrada en dibujo de brazo</option>
@@ -792,8 +792,8 @@ export function ExpressionControls({
 
               {showLegsOption && (
                 <div className="space-y-1 pt-1">
-                  <span className="text-[11px] text-slate-400">Piernas</span>
-                  <div className="flex flex-wrap gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                  <span className="text-[11px] text-md-on-surface-variant">Piernas</span>
+                  <div className="flex flex-wrap gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                     {(
                       [
                         { id: 'auto' as const, lbl: 'Auto', show: true },
@@ -818,10 +818,10 @@ export function ExpressionControls({
                           key={opt.id}
                           type="button"
                           onClick={() => onChange({ legsMode: opt.id })}
-                          className={`flex-1 min-w-[60px] py-1 px-1.5 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`flex-1 min-w-[60px] py-1 px-1.5 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                             expr.legsMode === opt.id || (opt.id === 'q3' && expr.legsMode === 'side' && !caps.hasLegsSide)
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-400 hover:text-slate-200'
+                              ? 'bg-md-primary text-md-on-primary font-medium'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60'
                           }`}
                         >
                           {opt.lbl}
@@ -835,13 +835,13 @@ export function ExpressionControls({
         )}
 
         {/* Neck & Body Offsets */}
-        <div className="space-y-3 pb-3 border-b border-slate-800/80">
-          <div className="text-xs font-medium text-slate-200">Cuello, Torso y Sombra</div>
+        <div className="space-y-3 pb-3 border-b border-md-outline-variant">
+          <div className="text-xs font-medium text-md-on-surface">Cuello, Torso y Sombra</div>
 
           <label className="block space-y-1">
             <div className="flex justify-between text-xs">
-              <span className="text-slate-300">Gesto de cuello</span>
-              <span className="font-mono tabular-nums text-slate-400">{expr.neck.toFixed(2)}</span>
+              <span className="text-md-on-surface">Gesto de cuello</span>
+              <span className="font-mono tabular-nums text-md-on-surface-variant">{expr.neck.toFixed(2)}</span>
             </div>
             <input
               type="range"
@@ -856,8 +856,8 @@ export function ExpressionControls({
 
           <label className="block space-y-1">
             <div className="flex justify-between text-xs">
-              <span className="text-slate-300">Sombra del torso (X)</span>
-              <span className="font-mono tabular-nums text-slate-400">
+              <span className="text-md-on-surface">Sombra del torso (X)</span>
+              <span className="font-mono tabular-nums text-md-on-surface-variant">
                 {expr.tsh !== null
                   ? `${expr.tsh}px`
                   : expr.ang === 'fr' || expr.ang === 'back0'
@@ -878,8 +878,8 @@ export function ExpressionControls({
 
           <label className="block space-y-1">
             <div className="flex justify-between text-xs">
-              <span className="text-slate-300">Rebote vertical del cuerpo (Dy)</span>
-              <span className="font-mono tabular-nums text-slate-400">{expr.bodyDy}px</span>
+              <span className="text-md-on-surface">Rebote vertical del cuerpo (Dy)</span>
+              <span className="font-mono tabular-nums text-md-on-surface-variant">{expr.bodyDy}px</span>
             </div>
             <input
               type="range"
@@ -892,12 +892,12 @@ export function ExpressionControls({
             />
           </label>
 
-          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+          <label className="flex items-center gap-2 text-xs text-md-on-surface cursor-pointer pt-1">
             <input
               type="checkbox"
               checked={expr.shadowFollow}
               onChange={(e) => onChange({ shadowFollow: e.target.checked })}
-              className="rounded border-slate-700 bg-[#0F172A] text-blue-500"
+              className="accent-md-primary"
             />
             Sombra del cuello sigue a la cabeza
           </label>
@@ -906,11 +906,11 @@ export function ExpressionControls({
         {/* Hair Spring */}
         {showHairInertia && (
           <div className="space-y-3">
-            <div className="text-xs font-medium text-slate-200">Inercia del Cabello (Secundario)</div>
+            <div className="text-xs font-medium text-md-on-surface">Inercia del Cabello (Secundario)</div>
             <label className="block space-y-1">
               <div className="flex justify-between text-xs">
-                <span className="text-slate-300">Sacudida del pelo X</span>
-                <span className="font-mono tabular-nums text-slate-400">{expr.hairX.toFixed(2)}</span>
+                <span className="text-md-on-surface">Sacudida del pelo X</span>
+                <span className="font-mono tabular-nums text-md-on-surface-variant">{expr.hairX.toFixed(2)}</span>
               </div>
               <input
                 type="range"
@@ -925,8 +925,8 @@ export function ExpressionControls({
 
             <label className="block space-y-1">
               <div className="flex justify-between text-xs">
-                <span className="text-slate-300">Sacudida del pelo Y</span>
-                <span className="font-mono tabular-nums text-slate-400">{expr.hairY.toFixed(2)}</span>
+                <span className="text-md-on-surface">Sacudida del pelo Y</span>
+                <span className="font-mono tabular-nums text-md-on-surface-variant">{expr.hairY.toFixed(2)}</span>
               </div>
               <input
                 type="range"
@@ -940,12 +940,12 @@ export function ExpressionControls({
             </label>
 
             {caps.hasCloak && (
-              <div className="pt-2 border-t border-slate-800/80 space-y-2.5">
-                <div className="text-xs font-medium text-slate-200">Capa / Chaqueta (Secondary/Cloak)</div>
+              <div className="pt-2 border-t border-md-outline-variant space-y-2.5">
+                <div className="text-xs font-medium text-md-on-surface">Capa / Chaqueta (Secondary/Cloak)</div>
                 <label className="block space-y-1">
                   <div className="flex justify-between text-xs">
-                    <span className="text-slate-300">Ondeo horizontal</span>
-                    <span className="font-mono tabular-nums text-slate-400">
+                    <span className="text-md-on-surface">Ondeo horizontal</span>
+                    <span className="font-mono tabular-nums text-md-on-surface-variant">
                       {(expr.cloakX ?? 0).toFixed(2)}
                     </span>
                   </div>
@@ -961,8 +961,8 @@ export function ExpressionControls({
                 </label>
                 <label className="block space-y-1">
                   <div className="flex justify-between text-xs">
-                    <span className="text-slate-300">Ondeo vertical</span>
-                    <span className="font-mono tabular-nums text-slate-400">
+                    <span className="text-md-on-surface">Ondeo vertical</span>
+                    <span className="font-mono tabular-nums text-md-on-surface-variant">
                       {(expr.cloakY ?? 0).toFixed(2)}
                     </span>
                   </div>
@@ -1012,21 +1012,21 @@ export function ExpressionControls({
   return (
     <div className="space-y-4">
       {/* Presets Compartidos + Creador de Variantes */}
-      <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+      <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-slate-200">Biblioteca de Expresiones</span>
+          <span className="text-xs font-medium text-md-on-surface">Biblioteca de Expresiones</span>
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onRandomize}
-              className="text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer"
+              className="text-[11px] text-md-primary hover:underline cursor-pointer"
             >
               Aleatorio
             </button>
             <button
               type="button"
               onClick={onResetExpression}
-              className="text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+              className="text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
             >
               Neutro
             </button>
@@ -1037,7 +1037,7 @@ export function ExpressionControls({
           <select
             value={catFilter}
             onChange={(e) => setCatFilter(e.target.value as 'all' | GestureCategory)}
-            className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-[#0F172A] border border-slate-700/70 rounded text-slate-200"
+            className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
           >
             <option value="all">Todas las categorías ({expressionLibrary.length})</option>
             {activeCategories.map((c) => (
@@ -1051,10 +1051,10 @@ export function ExpressionControls({
               <button
                 type="button"
                 onClick={handleOpenSaver}
-                className={`px-2 py-1 text-[11px] font-medium rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                className={`px-2 py-1 text-[11px] font-medium rounded-lg border flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                   showSaver
-                    ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                    : 'border-blue-500/40 bg-blue-600/10 hover:bg-blue-600/20 text-blue-300'
+                    ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
+                    : 'border-md-primary/40 bg-md-secondary-container/60 hover:bg-md-secondary-container text-md-on-secondary-container'
                 }`}
               >
                 <BookmarkPlus className="w-3 h-3" />
@@ -1064,7 +1064,7 @@ export function ExpressionControls({
                 type="button"
                 onClick={onOpenShowcase}
                 title="Ver todas las variantes en el Showcase de Expresiones"
-                className="p-1 rounded border border-slate-700/70 bg-[#0F172A] hover:bg-slate-800 text-slate-300 cursor-pointer shrink-0"
+                className="p-1 rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface cursor-pointer shrink-0"
               >
                 <ExternalLink className="w-3.5 h-3.5" />
               </button>
@@ -1073,31 +1073,31 @@ export function ExpressionControls({
         </div>
 
         {savedNotice && (
-          <div className="px-2.5 py-1.5 rounded border border-emerald-500/40 bg-emerald-500/10 text-[11px] text-emerald-200">
+          <div className="px-2.5 py-1.5 rounded-lg border border-emerald-600/35 dark:border-emerald-500/40 bg-emerald-500/12 text-[11px] text-emerald-800 dark:text-emerald-200">
             {savedNotice}
           </div>
         )}
 
         {showSaver && (
-          <div className="p-2.5 rounded-md border border-slate-700/80 bg-[#0F172A] space-y-2">
-            <div className="text-[11px] font-medium text-slate-200">
+          <div className="p-2.5 rounded-xl border border-md-outline-variant bg-md-surface-lowest space-y-2">
+            <div className="text-[11px] font-medium text-md-on-surface">
               Guardar pose actual (ojos, cejas, boca, brazos) sin vista fija
             </div>
 
             <div className="grid grid-cols-2 gap-2">
               <label className="col-span-2 space-y-0.5">
-                <span className="text-[10px] text-slate-400">Nombre de la variante</span>
+                <span className="text-[10px] text-md-on-surface-variant">Nombre de la variante</span>
                 <input
                   type="text"
                   value={saveName}
                   onChange={(e) => setSaveName(e.target.value)}
                   placeholder="Ej: Enojo frío, Duda sarcástica…"
-                  className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                  className="w-full px-2 py-1 text-xs bg-md-surface-low border border-md-outline-variant rounded-lg text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                 />
               </label>
 
               <label className="space-y-0.5">
-                <span className="text-[10px] text-slate-400">Categoría</span>
+                <span className="text-[10px] text-md-on-surface-variant">Categoría</span>
                 <select
                   value={saveCategory}
                   onChange={(e) => {
@@ -1107,7 +1107,7 @@ export function ExpressionControls({
                       setSaveMouthChart(inferMouthChartForCategory(nextCat));
                     }
                   }}
-                  className="w-full px-2 py-1 text-[11px] bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                  className="w-full px-2 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                 >
                   {GESTURE_CATEGORIES.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -1118,11 +1118,11 @@ export function ExpressionControls({
               </label>
 
               <label className="space-y-0.5">
-                <span className="text-[10px] text-slate-400">Mouth Chart al hablar</span>
+                <span className="text-[10px] text-md-on-surface-variant">Mouth Chart al hablar</span>
                 <select
                   value={saveMouthChart}
                   onChange={(e) => setSaveMouthChart(e.target.value as MouthChartId)}
-                  className="w-full px-2 py-1 text-[11px] bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                  className="w-full px-2 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                 >
                   {caps.mouthCharts.map((mc) => (
                     <option key={mc} value={mc}>
@@ -1133,11 +1133,11 @@ export function ExpressionControls({
               </label>
 
               <label className="space-y-0.5">
-                <span className="text-[10px] text-slate-400">Dinámica en Escenas</span>
+                <span className="text-[10px] text-md-on-surface-variant">Dinámica en Escenas</span>
                 <select
                   value={saveDynamic}
                   onChange={(e) => setSaveDynamic(e.target.value as GestureEntryDynamic)}
-                  className="w-full px-2 py-1 text-[11px] bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                  className="w-full px-2 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                 >
                   {(Object.keys(GESTURE_DYNAMIC_LABELS) as GestureEntryDynamic[]).map((d) => (
                     <option key={d} value={d}>
@@ -1148,7 +1148,7 @@ export function ExpressionControls({
               </label>
 
               <label className="space-y-0.5">
-                <span className="text-[10px] text-slate-400">Destino</span>
+                <span className="text-[10px] text-md-on-surface-variant">Destino</span>
                 <select
                   value={overwriteId}
                   onChange={(e) => {
@@ -1161,7 +1161,7 @@ export function ExpressionControls({
                       setSaveDynamic(found.entryDynamic);
                     }
                   }}
-                  className="w-full px-2 py-1 text-[11px] bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                  className="w-full px-2 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                 >
                   <option value="">+ Crear nueva variante</option>
                   {expressionLibrary.map((g) => (
@@ -1177,14 +1177,14 @@ export function ExpressionControls({
               <button
                 type="button"
                 onClick={() => setShowSaver(false)}
-                className="px-2.5 py-1 text-[11px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                className="px-2.5 py-1 text-[11px] rounded-lg border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={handleConfirmSave}
-                className="px-3 py-1 text-[11px] font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                className="px-3 py-1 text-[11px] font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
               >
                 Guardar en Biblioteca
               </button>
@@ -1203,7 +1203,7 @@ export function ExpressionControls({
                 )
               }
               title={`${GESTURE_CATEGORY_LABEL[p.category]} · ${p.description}`}
-              className="px-2 py-1 text-[11px] rounded bg-[#0F172A] hover:bg-slate-800 border border-slate-700/70 text-slate-300 transition-colors cursor-pointer"
+              className="px-2 py-1 text-[11px] rounded-lg bg-md-surface-lowest hover:bg-md-surface-high border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface transition-colors cursor-pointer"
             >
               {p.name}
             </button>
@@ -1213,15 +1213,15 @@ export function ExpressionControls({
 
       {/* View-specific note when Back views omit facial anatomy */}
       {(expr.ang === 'back34' || expr.ang === 'back0') ? (
-        <div className="p-3 rounded-md border border-slate-800 bg-[#0F172A]/70 text-xs text-slate-400 leading-relaxed">
+        <div className="p-3 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-xs text-md-on-surface-variant leading-relaxed">
           Vista trasera ({expr.ang === 'back0' ? 'Espalda 0' : 'Espalda 3/4'}): ojos, cejas, nariz y boca están desactivados por regla anatómica. Cambia a Frontal, 3/4 o Perfil para editar expresiones faciales.
         </div>
       ) : (
         <>
           {/* Optional Anime Reactions (only shown if PSD contains Reactions/*) */}
           {caps.reactions.length > 0 && (
-            <div className="space-y-2 pb-3 border-b border-slate-800/80">
-              <div className="text-xs font-medium text-slate-200">Reacciones Faciales (PSD)</div>
+            <div className="space-y-2 pb-3 border-b border-md-outline-variant">
+              <div className="text-xs font-medium text-md-on-surface">Reacciones Faciales (PSD)</div>
               <div className="flex flex-wrap gap-1.5">
                 {caps.reactions.map((flag) => {
                   const active = Boolean(expr.reactions?.[flag]);
@@ -1234,10 +1234,10 @@ export function ExpressionControls({
                           reactions: { ...expr.reactions, [flag]: !active },
                         })
                       }
-                      className={`px-2 py-1 text-[11px] rounded border transition-colors cursor-pointer ${
+                      className={`px-2 py-1 text-[11px] rounded-lg border transition-colors cursor-pointer ${
                         active
-                          ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                          : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                          ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                          : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                       }`}
                     >
                       {REACTION_LABELS[flag]}
@@ -1250,10 +1250,10 @@ export function ExpressionControls({
 
           {/* Eyes & Pupils (Hidden in Back views; Single Eye in Profile; Anatomical L/R in Frontal; Near/Far in 3/4) */}
           {eyeOptions.length > 0 && (
-            <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
-              <div className="flex items-center justify-between text-xs font-medium text-slate-200">
+            <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
+              <div className="flex items-center justify-between text-xs font-medium text-md-on-surface">
                 <span>Ojos y Pupilas ({eyeOptions.length})</span>
-                <span className="text-[11px] font-normal text-slate-400">
+                <span className="text-[11px] font-normal text-md-on-surface-variant">
                   {expr.ang === 'fr'
                     ? 'Simetría Frontal (Izq/Der)'
                     : expr.ang === 'profile'
@@ -1267,14 +1267,14 @@ export function ExpressionControls({
               {expr.ang === 'profile' ? (
                 <div className="grid grid-cols-2 gap-2">
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Ojo de Perfil</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Ojo de Perfil</span>
                     <select
                       value={expr.eyeL}
                       onChange={(e) => {
                         const val = e.target.value as EyeState;
                         onChange({ eyeL: val, eyeR: val });
                       }}
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {eyeOptions.map((o) => (
                         <option key={o} value={o}>
@@ -1284,14 +1284,14 @@ export function ExpressionControls({
                     </select>
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Pupila de Perfil</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Pupila de Perfil</span>
                     <select
                       value={expr.pupL}
                       onChange={(e) => {
                         const val = e.target.value as PupilChoice;
                         onChange({ pupL: val, pupR: val });
                       }}
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {RIG_CONSTANTS.pupilOptions.map(([v, lbl]) => (
                         <option key={v} value={v}>
@@ -1304,7 +1304,7 @@ export function ExpressionControls({
               ) : (
                 <div className="grid grid-cols-2 gap-2">
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] text-md-on-surface-variant">
                       {expr.ang === 'fr'
                         ? 'Ojo Derecho (anatómico)'
                         : expr.flipX
@@ -1314,7 +1314,7 @@ export function ExpressionControls({
                     <select
                       value={expr.eyeR}
                       onChange={(e) => onChange({ eyeR: e.target.value as EyeState })}
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {eyeOptions.map((o) => (
                         <option key={o} value={o}>
@@ -1324,7 +1324,7 @@ export function ExpressionControls({
                     </select>
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] text-md-on-surface-variant">
                       {expr.ang === 'fr'
                         ? 'Ojo Izquierdo (anatómico)'
                         : expr.flipX
@@ -1334,7 +1334,7 @@ export function ExpressionControls({
                     <select
                       value={expr.eyeL}
                       onChange={(e) => onChange({ eyeL: e.target.value as EyeState })}
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {eyeOptions.map((o) => (
                         <option key={o} value={o}>
@@ -1344,11 +1344,11 @@ export function ExpressionControls({
                     </select>
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Pupila Der</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Pupila Der</span>
                     <select
                       value={expr.pupR}
                       onChange={(e) => onChange({ pupR: e.target.value as PupilChoice })}
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {RIG_CONSTANTS.pupilOptions.map(([v, lbl]) => (
                         <option key={v} value={v}>
@@ -1358,11 +1358,11 @@ export function ExpressionControls({
                     </select>
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[11px] text-slate-400">Pupila Izq</span>
+                    <span className="text-[11px] text-md-on-surface-variant">Pupila Izq</span>
                     <select
                       value={expr.pupL}
                       onChange={(e) => onChange({ pupL: e.target.value as PupilChoice })}
-                      className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {RIG_CONSTANTS.pupilOptions.map(([v, lbl]) => (
                         <option key={v} value={v}>
@@ -1377,8 +1377,8 @@ export function ExpressionControls({
               <div className="grid grid-cols-2 gap-3 pt-1">
                 <label className="space-y-1">
                   <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-400">Mirada X</span>
-                    <span className="font-mono tabular-nums text-slate-300">{expr.gx}px</span>
+                    <span className="text-md-on-surface-variant">Mirada X</span>
+                    <span className="font-mono tabular-nums text-md-on-surface">{expr.gx}px</span>
                   </div>
                   <input
                     type="range"
@@ -1392,8 +1392,8 @@ export function ExpressionControls({
                 </label>
                 <label className="space-y-1">
                   <div className="flex justify-between text-[11px]">
-                    <span className="text-slate-400">Mirada Y</span>
-                    <span className="font-mono tabular-nums text-slate-300">{expr.gy}px</span>
+                    <span className="text-md-on-surface-variant">Mirada Y</span>
+                    <span className="font-mono tabular-nums text-md-on-surface">{expr.gy}px</span>
                   </div>
                   <input
                     type="range"
@@ -1407,12 +1407,12 @@ export function ExpressionControls({
                 </label>
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+              <label className="flex items-center gap-2 text-xs text-md-on-surface cursor-pointer pt-1">
                 <input
                   type="checkbox"
                   checked={expr.clip}
                   onChange={(e) => onChange({ clip: e.target.checked })}
-                  className="rounded border-slate-700 bg-[#0F172A] text-blue-500"
+                  className="accent-md-primary"
                 />
                 Recortar pupilas dentro de la esclerótica
               </label>
@@ -1438,7 +1438,9 @@ export function ExpressionControls({
                           type="button"
                           onClick={() => setNoteEyeSide('R')}
                           className={`px-1.5 py-0.5 rounded cursor-pointer ${
-                            noteEyeSide === 'R' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                            noteEyeSide === 'R'
+                              ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface'
                           }`}
                         >
                           Der ({expr.eyeR})
@@ -1447,7 +1449,9 @@ export function ExpressionControls({
                           type="button"
                           onClick={() => setNoteEyeSide('L')}
                           className={`px-1.5 py-0.5 rounded cursor-pointer ${
-                            noteEyeSide === 'L' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                            noteEyeSide === 'L'
+                              ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface'
                           }`}
                         >
                           Izq ({expr.eyeL})
@@ -1469,19 +1473,19 @@ export function ExpressionControls({
 
           {/* Brows */}
           {browOptions.length > 0 && (
-            <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+            <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-slate-200">
+                <span className="text-xs font-medium text-md-on-surface">
                   Cejas ({browOptions.length})
                 </span>
-                <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                <div className="flex items-center gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                   {(['center', 'inner'] as const).map((pv) => (
                     <button
                       key={pv}
                       type="button"
                       onClick={() => onChange({ bpivot: pv })}
                       className={`px-2 py-0.5 text-[11px] rounded cursor-pointer ${
-                        expr.bpivot === pv ? 'bg-blue-600 text-white' : 'text-slate-400'
+                        expr.bpivot === pv ? 'bg-md-primary text-md-on-primary' : 'text-md-on-surface-variant hover:text-md-on-surface'
                       }`}
                     >
                       {pv === 'center' ? 'Centro' : 'Interno'}
@@ -1497,7 +1501,7 @@ export function ExpressionControls({
                     const val = e.target.value as BrowState;
                     onChange({ browL: val, browR: val });
                   }}
-                  className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                  className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                 >
                   {browOptions.map((o) => (
                     <option key={o} value={o}>
@@ -1510,7 +1514,7 @@ export function ExpressionControls({
                   <select
                     value={expr.browR}
                     onChange={(e) => onChange({ browR: e.target.value as BrowState })}
-                    className="px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    className="px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {browOptions.map((o) => (
                       <option key={o} value={o}>
@@ -1521,7 +1525,7 @@ export function ExpressionControls({
                   <select
                     value={expr.browL}
                     onChange={(e) => onChange({ browL: e.target.value as BrowState })}
-                    className="px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    className="px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {browOptions.map((o) => (
                       <option key={o} value={o}>
@@ -1541,7 +1545,7 @@ export function ExpressionControls({
                   <div className="space-y-2">
                     {!isProfile && (
                       <div className="flex items-center justify-between text-[10px]">
-                        <span className="text-slate-500">
+                        <span className="text-md-on-surface-variant">
                           {effectiveUnlocked ? 'Cejas independientes (4 controles)' : 'Cejas vinculadas (simétricas)'}
                         </span>
                         <button
@@ -1556,8 +1560,8 @@ export function ExpressionControls({
                           }}
                           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border cursor-pointer transition-colors ${
                             effectiveUnlocked
-                              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                              : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-slate-100'
+                              ? 'border-amber-600/40 dark:border-amber-500/40 bg-amber-500/12 text-amber-800 dark:text-amber-200 hover:bg-amber-500/20'
+                              : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface'
                           }`}
                           title={
                             effectiveUnlocked
@@ -1584,8 +1588,8 @@ export function ExpressionControls({
                       <div className="grid grid-cols-2 gap-3">
                         <label className="space-y-1">
                           <div className="flex justify-between text-[11px]">
-                            <span className="text-slate-400">Altura Der</span>
-                            <span className="font-mono tabular-nums text-slate-300">{expr.browRy}px</span>
+                            <span className="text-md-on-surface-variant">Altura Der</span>
+                            <span className="font-mono tabular-nums text-md-on-surface">{expr.browRy}px</span>
                           </div>
                           <input
                             type="range"
@@ -1599,8 +1603,8 @@ export function ExpressionControls({
                         </label>
                         <label className="space-y-1">
                           <div className="flex justify-between text-[11px]">
-                            <span className="text-slate-400">Altura Izq</span>
-                            <span className="font-mono tabular-nums text-slate-300">{expr.browLy}px</span>
+                            <span className="text-md-on-surface-variant">Altura Izq</span>
+                            <span className="font-mono tabular-nums text-md-on-surface">{expr.browLy}px</span>
                           </div>
                           <input
                             type="range"
@@ -1614,8 +1618,8 @@ export function ExpressionControls({
                         </label>
                         <label className="space-y-1">
                           <div className="flex justify-between text-[11px]">
-                            <span className="text-slate-400">Ángulo Der</span>
-                            <span className="font-mono tabular-nums text-slate-300">{expr.browRr}°</span>
+                            <span className="text-md-on-surface-variant">Ángulo Der</span>
+                            <span className="font-mono tabular-nums text-md-on-surface">{expr.browRr}°</span>
                           </div>
                           <input
                             type="range"
@@ -1629,8 +1633,8 @@ export function ExpressionControls({
                         </label>
                         <label className="space-y-1">
                           <div className="flex justify-between text-[11px]">
-                            <span className="text-slate-400">Ángulo Izq</span>
-                            <span className="font-mono tabular-nums text-slate-300">{expr.browLr}°</span>
+                            <span className="text-md-on-surface-variant">Ángulo Izq</span>
+                            <span className="font-mono tabular-nums text-md-on-surface">{expr.browLr}°</span>
                           </div>
                           <input
                             type="range"
@@ -1647,8 +1651,8 @@ export function ExpressionControls({
                       <div className="grid grid-cols-2 gap-3">
                         <label className="space-y-1">
                           <div className="flex justify-between text-[11px]">
-                            <span className="text-slate-400">Altura {isProfile ? 'Perfil' : 'Der / Izq'}</span>
-                            <span className="font-mono tabular-nums text-slate-300">{expr.browRy}px</span>
+                            <span className="text-md-on-surface-variant">Altura {isProfile ? 'Perfil' : 'Der / Izq'}</span>
+                            <span className="font-mono tabular-nums text-md-on-surface">{expr.browRy}px</span>
                           </div>
                           <input
                             type="range"
@@ -1665,8 +1669,8 @@ export function ExpressionControls({
                         </label>
                         <label className="space-y-1">
                           <div className="flex justify-between text-[11px]">
-                            <span className="text-slate-400">Ángulo {isProfile ? 'Perfil' : 'Der / Izq'}</span>
-                            <span className="font-mono tabular-nums text-slate-300">{expr.browRr}°</span>
+                            <span className="text-md-on-surface-variant">Ángulo {isProfile ? 'Perfil' : 'Der / Izq'}</span>
+                            <span className="font-mono tabular-nums text-md-on-surface">{expr.browRr}°</span>
                           </div>
                           <input
                             type="range"
@@ -1708,7 +1712,9 @@ export function ExpressionControls({
                           type="button"
                           onClick={() => setNoteBrowSide('R')}
                           className={`px-1.5 py-0.5 rounded cursor-pointer ${
-                            noteBrowSide === 'R' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                            noteBrowSide === 'R'
+                              ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface'
                           }`}
                         >
                           Der ({expr.browR})
@@ -1717,7 +1723,9 @@ export function ExpressionControls({
                           type="button"
                           onClick={() => setNoteBrowSide('L')}
                           className={`px-1.5 py-0.5 rounded cursor-pointer ${
-                            noteBrowSide === 'L' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                            noteBrowSide === 'L'
+                              ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface'
                           }`}
                         >
                           Izq ({expr.browL})
@@ -1740,18 +1748,18 @@ export function ExpressionControls({
           {/* Mouth & Tears */}
           {(restOptions.length > 0 || caps.mouthCharts.length > 0 || eyeOptions.length > 0) && (
             <div className="space-y-2.5">
-              <div className="text-xs font-medium text-slate-200">Boca y Lágrimas</div>
+              <div className="text-xs font-medium text-md-on-surface">Boca y Lágrimas</div>
               {(restOptions.length > 0 || caps.mouthCharts.length > 0) ? (
                 <>
-                  <div className="flex flex-wrap gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                  <div className="flex flex-wrap gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                     {restOptions.length > 0 && (
                       <button
                         type="button"
                         onClick={() => onChange({ mouthMode: 'rest' })}
-                        className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap ${
                           expr.mouthMode === 'rest'
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-md-primary text-md-on-primary'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                       >
                         Resting
@@ -1762,10 +1770,10 @@ export function ExpressionControls({
                         key={chart}
                         type="button"
                         onClick={() => onChange({ mouthMode: chart })}
-                        className={`px-2.5 py-1 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap ${
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-md cursor-pointer whitespace-nowrap ${
                           expr.mouthMode === chart
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-md-primary text-md-on-primary'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                       >
                         {chart}
@@ -1777,7 +1785,7 @@ export function ExpressionControls({
                     <select
                       value={expr.rest}
                       onChange={(e) => onChange({ rest: e.target.value })}
-                      className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     >
                       {restOptions.map((m) => (
                         <option key={m} value={m}>
@@ -1792,10 +1800,10 @@ export function ExpressionControls({
                           key={l}
                           type="button"
                           onClick={() => onChange({ letter: l })}
-                          className={`py-1.5 text-xs font-mono rounded border cursor-pointer ${
+                          className={`py-1.5 text-xs font-mono rounded-lg border cursor-pointer ${
                             expr.letter === l
-                              ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                              : 'border-slate-700/70 bg-[#0F172A] text-slate-300'
+                              ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                           }`}
                           title={RIG_CONSTANTS.sounds[l] || l}
                         >
@@ -1827,13 +1835,13 @@ export function ExpressionControls({
                   })()}
                 </>
               ) : (
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-md-on-surface-variant">
                   No hay variantes de boca asignadas a este personaje.
                 </div>
               )}
 
               {eyeOptions.length > 0 && (
-                <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                <div className="grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                   {(
                     [
                       ['none', 'Sin lágrimas'],
@@ -1845,10 +1853,10 @@ export function ExpressionControls({
                       key={v}
                       type="button"
                       onClick={() => onChange({ tears: v as TearLevel })}
-                      className={`py-1 text-[11px] rounded cursor-pointer ${
+                      className={`py-1 text-[11px] rounded-md cursor-pointer ${
                         expr.tears === v
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-md-primary text-md-on-primary font-medium'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
                       }`}
                     >
                       {lbl}

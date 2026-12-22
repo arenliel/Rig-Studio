@@ -22,7 +22,7 @@ export function Pivot9Selector({ value, onChange }: Pivot9SelectorProps) {
   return (
     <div className="flex items-center gap-3">
       <div
-        className="grid grid-cols-3 gap-1 p-1.5 bg-[#0F172A] border border-slate-700/60 rounded-md w-[74px] h-[74px] shrink-0"
+        className="grid grid-cols-3 gap-1 p-1.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg w-[74px] h-[74px] shrink-0"
         role="radiogroup"
         aria-label="Punto de pivote de 9 cuadrantes"
       >
@@ -37,15 +37,15 @@ export function Pivot9Selector({ value, onChange }: Pivot9SelectorProps) {
               aria-label={PIVOT_LABELS[pt]}
               aria-checked={active}
               role="radio"
-              className={`flex items-center justify-center rounded-[3px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-blue-500 ${
+              className={`flex items-center justify-center rounded-[4px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-md-primary ${
                 active
-                  ? 'bg-blue-500 text-white'
-                  : 'bg-slate-800/80 hover:bg-slate-700 text-slate-400'
+                  ? 'bg-md-primary text-md-on-primary'
+                  : 'bg-md-surface-container hover:bg-md-surface-high text-md-on-surface-variant'
               }`}
             >
               <span
                 className={`block rounded-full ${
-                  active ? 'w-2 h-2 bg-white' : 'w-1.5 h-1.5 bg-slate-500'
+                  active ? 'w-2 h-2 bg-md-on-primary' : 'w-1.5 h-1.5 bg-md-outline'
                 }`}
               />
             </button>
@@ -53,9 +53,9 @@ export function Pivot9Selector({ value, onChange }: Pivot9SelectorProps) {
         })}
       </div>
       <div className="min-w-0">
-        <div className="text-xs font-medium text-slate-200">{PIVOT_LABELS[value]}</div>
-        <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">{value}</div>
-        <p className="text-[11px] text-slate-500 leading-snug mt-1">
+        <div className="text-xs font-medium text-md-on-surface">{PIVOT_LABELS[value]}</div>
+        <div className="text-[11px] text-md-on-surface-variant font-mono tabular-nums mt-0.5">{value}</div>
+        <p className="text-[11px] text-md-on-surface-variant leading-snug mt-1">
           Ancla fija al encoger o ensanchar (idéntico al selector 3×3 de Photoshop).
         </p>
       </div>

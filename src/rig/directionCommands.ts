@@ -36,6 +36,7 @@ export interface DirectionCommandItem {
     label: string;
     targetType:
       | 'axis'
+      | 'accent'
       | 'animated_gesture'
       | 'gesture'
       | 'body_pose'
@@ -291,6 +292,48 @@ export function buildDirectionCommandCatalog(
       targetId: 'gaze',
       axisPatch: { gx: 7, gy: 0 },
       enabled: caps.hasSeparatePupils || (caps.pupilTypes && caps.pupilTypes.length > 0),
+    },
+    {
+      slug: 'sacudida-camara',
+      label: 'Sacudida de cámara',
+      meta: 'Acento · Sacudida breve de impacto (cam_shake)',
+      keywords: ['camara', 'shake', 'temblor', 'sacudir', 'golpe', 'acento'],
+      targetType: 'accent',
+      targetId: 'cam_shake',
+      note: 'Dispara un acento cam_shake en el instante o pico indicado.',
+    },
+    {
+      slug: 'golpe-fuerte',
+      label: 'Golpe fuerte / Explosión',
+      meta: 'Acento · Sacudida intensa + destello (cam_shake_heavy)',
+      keywords: ['explosion', 'impacto', 'golpe', 'sacudida', 'fuerte', 'shake', 'boom'],
+      targetType: 'accent',
+      targetId: 'cam_shake_heavy',
+      note: 'Dispara un acento cam_shake_heavy para golpes fuertes, caídas o explosiones.',
+    },
+    {
+      slug: 'impacto-bn',
+      label: 'Impacto B/N',
+      meta: 'Acento · Flash invertido de impacto (impact_bw)',
+      keywords: ['impacto', 'flash', 'blanco y negro', 'comic', 'golpe'],
+      targetType: 'accent',
+      targetId: 'impact_bw',
+    },
+    {
+      slug: 'zoom-golpe',
+      label: 'Zoom de golpe',
+      meta: 'Acento · Empujón rápido de zoom (cam_zoom_pop)',
+      keywords: ['zoom', 'camara', 'golpe', 'remate', 'punch'],
+      targetType: 'accent',
+      targetId: 'cam_zoom_pop',
+    },
+    {
+      slug: 'salto',
+      label: 'Salto',
+      meta: 'Acento · Salto en el sitio con squash/stretch (jump_pop)',
+      keywords: ['saltar', 'salto', 'brinco', 'jump', 'squash'],
+      targetType: 'accent',
+      targetId: 'jump_pop',
     },
   ];
 

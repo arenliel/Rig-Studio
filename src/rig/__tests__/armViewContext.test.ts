@@ -290,3 +290,88 @@ test('all resolveArmPoseForIntent / resolveArmPoseForIntentWithFallback calls pa
 
   assert.deepEqual(missingView, [], `Found arm intent calls missing view: ${missingView.join(', ')}`);
 });
+
+test('split PSD arm paths (Upper-Arm / Fore-Arm) classify accurately and never false-positive twinning against Resting-Down-0°', () => {
+  const splitCaps: RigCapabilities = {
+    ...makeDualPassCaps(),
+    hasSplitArmsRight: true,
+    hasSplitArmsLeft: true,
+    armPosesRight: [
+      {
+        id: 'split:Behind:75°|Pointing-Up-75°',
+        side: 'Right',
+        pass: 'Behind',
+        label: '75° + Pointing-Up-75°',
+        layerPaths: ['Body/Right-Arm-Behind/Upper-Arm/75°', 'Body/Right-Arm-Behind/Fore-Arm/Pointing-Up-75°'],
+        isExtra: false,
+      },
+      {
+        id: 'split:Behind:45°|Palm-Up-45°',
+        side: 'Right',
+        pass: 'Behind',
+        label: '45° + Palm-Up-45°',
+        layerPaths: ['Body/Right-Arm-Behind/Upper-Arm/45°', 'Body/Right-Arm-Behind/Fore-Arm/Palm-Up-45°'],
+        isExtra: false,
+      },
+      {
+        id: 'split:Front:45°|Palm-Up-45°',
+        side: 'Right',
+        pass: 'Front',
+        label: '45° + Palm-Up-45°',
+        layerPaths: ['Body/Right-Arm-Front/Upper-Arm/45°', 'Body/Right-Arm-Front/Fore-Arm/Palm-Up-45°'],
+        isExtra: false,
+      },
+      {
+        id: 'split:Front:0°|Resting-Down-0°',
+        side: 'Right',
+        pass: 'Front',
+        label: '0° + Resting-Down-0°',
+        layerPaths: ['Body/Right-Arm-Front/Upper-Arm/0°', 'Body/Right-Arm-Front/Fore-Arm/Resting-Down-0°'],
+        isExtra: false,
+      },
+    ],
+    armPosesLeft: [
+      {
+        id: 'split:Front:0°|Resting-Down-0°',
+        side: 'Left',
+        pass: 'Front',
+        label: '0° + Resting-Down-0°',
+        layerPaths: ['Body/Left-Arm-Front/Upper-Arm/0°', 'Body/Left-Arm-Front/Fore-Arm/Resting-Down-0°'],
+        isExtra: false,
+      },
+      {
+        id: 'split:Behind:45°|Palm-Up-45°',
+        side: 'Left',
+        pass: 'Behind',
+        label: '45° + Palm-Up-45°',
+        layerPaths: ['Body/Left-Arm-Behind/Upper-Arm/45°', 'Body/Left-Arm-Behind/Fore-Arm/Palm-Up-45°'],
+        isExtra: false,
+      },
+    ],
+  };
+
+  assert.equal(detectArmPoseSemanticTags(splitCaps.armPosesLeft[0])[0], 'rest');
+  assert.equal(detectArmPoseSemanticTags(splitCaps.armPosesRight[1])[0], 'palm');
+  assert.equal(detectArmPoseSemanticTags(splitCaps.armPosesRight[0])[0], 'point');
+
+  // Expressive right + resting left => NOT twinned
+  assert.equal(
+    isTwinnedArmPose(splitCaps, 'split:Behind:75°|Pointing-Up-75°', 'split:Front:0°|Resting-Down-0°'),
+    false
+  );
+  assert.equal(
+    isTwinnedArmPose(splitCaps, 'split:Front:45°|Palm-Up-45°', 'split:Front:0°|Resting-Down-0°'),
+    false
+  );
+  // Both resting => NOT twinned
+  assert.equal(
+    isTwinnedArmPose(splitCaps, 'split:Front:0°|Resting-Down-0°', 'split:Front:0°|Resting-Down-0°'),
+    false
+  );
+  // Both expressive Palm-Up => IS twinned
+  assert.equal(
+    isTwinnedArmPose(splitCaps, 'split:Behind:45°|Palm-Up-45°', 'split:Behind:45°|Palm-Up-45°'),
+    true
+  );
+});
+

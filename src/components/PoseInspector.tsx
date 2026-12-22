@@ -254,7 +254,7 @@ function SliderRow({
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="text-slate-300 truncate">{label}</span>
+        <span className="text-md-on-surface truncate">{label}</span>
         <div className="flex items-center gap-1 shrink-0">
           <input
             type="number"
@@ -265,9 +265,9 @@ function SliderRow({
               if (!Number.isFinite(parsed)) return;
               onChange(unit === '%' ? parsed / 100 : parsed);
             }}
-            className="w-16 px-1.5 py-0.5 text-right font-mono tabular-nums text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+            className="w-16 px-1.5 py-0.5 text-right font-mono tabular-nums text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
           />
-          <span className="text-[11px] text-slate-500 font-mono w-5">{unit}</span>
+          <span className="text-[11px] text-md-on-surface-variant font-mono w-5">{unit}</span>
         </div>
       </div>
       <input
@@ -501,9 +501,9 @@ export function PoseInspector({
   return (
     <div className="space-y-4">
       {/* Unified Axis, Key Extreme, Preview Scope & Auto-rig Bar */}
-      <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+      <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-slate-300 truncate">
+          <span className="text-xs font-medium text-md-on-surface truncate">
             {isUnifiedGroupsView
               ? `${studioAxis === 'yaw' ? 'Yaw · Giro' : 'Pitch · Inclinación'} (${HEAD_ANGLE_LABELS[ang]})`
               : axis === 'bodyPitch'
@@ -516,7 +516,7 @@ export function PoseInspector({
             <button
               type="button"
               onClick={() => setConfirmResetProfile(true)}
-              className="text-[11px] text-slate-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="text-[11px] text-md-on-surface-variant hover:text-amber-700 dark:hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
               title="Restaurar todas las poses clave de todas las vistas al perfil neutro"
             >
               Restaurar perfil base
@@ -536,7 +536,7 @@ export function PoseInspector({
               <button
                 type="button"
                 onClick={() => setConfirmResetProfile(false)}
-                className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer"
               >
                 Cancelar
               </button>
@@ -548,7 +548,7 @@ export function PoseInspector({
         {(() => {
           const displayAxis = liveAxis ?? studioAxis;
           return (
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+            <div className="grid grid-cols-2 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
               {(
                 [
                   ['yaw', 'Yaw (Horizontal)'],
@@ -565,10 +565,10 @@ export function PoseInspector({
                       onAxisChange(isBodyAxis ? (id === 'pitch' ? 'bodyPitch' : 'body') : id);
                     }
                   }}
-                  className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                     displayAxis === id
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                      ? 'bg-md-primary text-md-on-primary'
+                      : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
                   }`}
                 >
                   {lbl}
@@ -582,14 +582,14 @@ export function PoseInspector({
         {(() => {
           const displayExtreme = liveExtreme ?? extreme;
           return (
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+            <div className="grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
               <button
                 type="button"
                 onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('minus1') : onExtremeChange('minus1'))}
-                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
+                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
                   displayExtreme === 'minus1'
                     ? 'bg-amber-600/90 text-white'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
                 }`}
               >
                 Pose −1
@@ -597,10 +597,10 @@ export function PoseInspector({
               <button
                 type="button"
                 onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('zero') : onExtremeChange('zero'))}
-                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
+                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
                   displayExtreme === 'zero'
                     ? 'bg-emerald-600/90 text-white'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
                 }`}
               >
                 Pose 0
@@ -608,10 +608,10 @@ export function PoseInspector({
               <button
                 type="button"
                 onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('plus1') : onExtremeChange('plus1'))}
-                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
+                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
                   displayExtreme === 'plus1'
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                    ? 'bg-md-primary text-md-on-primary'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
                 }`}
               >
                 Pose +1
@@ -623,9 +623,9 @@ export function PoseInspector({
         {/* 3-Way Preview Isolation Toggle (Ambos | Cabeza | Cuerpo) */}
         {onPreviewScopeChange && (
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10px] text-slate-400 px-0.5">
+            <div className="flex items-center justify-between text-[10px] text-md-on-surface-variant px-0.5">
               <span>Previsualizar en lienzo</span>
-              <span className="text-slate-500">
+              <span>
                 {previewScope === 'both'
                   ? 'Cabeza + Cuerpo juntos'
                   : previewScope === 'head'
@@ -633,7 +633,7 @@ export function PoseInspector({
                     : 'Solo Cuerpo'}
               </span>
             </div>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+            <div className="grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
               {(
                 [
                   ['both', 'Ambos'],
@@ -645,10 +645,10 @@ export function PoseInspector({
                   key={scId}
                   type="button"
                   onClick={() => onPreviewScopeChange(scId)}
-                  className={`min-h-[32px] px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`min-h-[32px] px-2 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                     previewScope === scId
-                      ? 'bg-slate-700 text-white'
-                      : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                      ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
+                      : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
                   }`}
                 >
                   {scLabel}
@@ -659,17 +659,17 @@ export function PoseInspector({
         )}
 
         {(onToggleIsolateAxisPreview || onToggleLockZeroDrag) && (
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-0.5 text-[10px] text-slate-400">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-0.5 text-[10px] text-md-on-surface-variant">
             {onToggleIsolateAxisPreview && (
               <label
                 title="Al cambiar o editar un eje (p. ej. Pitch), pone automáticamente el eje opuesto (Yaw) en 0 para evitar vistas diagonales confusas."
-                className="flex items-center gap-1.5 cursor-pointer hover:text-slate-200 select-none"
+                className="flex items-center gap-1.5 cursor-pointer hover:text-md-on-surface select-none"
               >
                 <input
                   type="checkbox"
                   checked={isolateAxisPreview}
                   onChange={onToggleIsolateAxisPreview}
-                  className="accent-cyan-500 w-3 h-3"
+                  className="accent-md-primary w-3 h-3"
                 />
                 <span>Aislar eje al editar</span>
               </label>
@@ -677,7 +677,7 @@ export function PoseInspector({
             {onToggleLockZeroDrag && (
               <label
                 title="Evita mover accidentalmente la Pose 0 al hacer clic y arrastrar capas en el lienzo."
-                className="flex items-center gap-1.5 cursor-pointer hover:text-slate-200 select-none"
+                className="flex items-center gap-1.5 cursor-pointer hover:text-md-on-surface select-none"
               >
                 <input
                   type="checkbox"
@@ -701,7 +701,7 @@ export function PoseInspector({
                 : onSuggestFullPose(axis, extreme)
             }
             title="Calcula automáticamente −1 y +1 en esta vista respetando capas editadas manualmente"
-            className="w-full min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-100 border border-blue-500/40 transition-colors cursor-pointer whitespace-nowrap"
+            className="w-full min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container border border-md-primary/40 transition-all cursor-pointer whitespace-nowrap"
           >
             <Wand2 className="w-3.5 h-3.5 shrink-0" />
             <span>
@@ -725,18 +725,18 @@ export function PoseInspector({
           <button
             type="button"
             onClick={() => onInspectorModeChange('groups')}
-            className="w-full min-h-[38px] flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium rounded border border-slate-700/80 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer transition-colors"
+            className="w-full min-h-[38px] flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer transition-colors"
           >
             <span className="flex items-center gap-1.5">
-              <ArrowLeft className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+              <ArrowLeft className="w-3.5 h-3.5 text-md-primary shrink-0" />
               <span>Volver a Grupos ({studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})</span>
             </span>
-            <span className="text-[10px] text-slate-400">Modo Pieza</span>
+            <span className="text-[10px] text-md-on-surface-variant">Modo Pieza</span>
           </button>
         )}
 
         {autoRigNotice && (
-          <div className="text-[11px] text-amber-200/90 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1.5 leading-snug">
+          <div className="text-[11px] text-amber-800 dark:text-amber-200/90 bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/30 rounded-lg px-2 py-1.5 leading-snug">
             {autoRigNotice}
           </div>
         )}
@@ -786,18 +786,18 @@ export function PoseInspector({
       <>
 
       {/* Selected Slot / Group Header */}
-      <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+      <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
         {isGenericMultiSelect ? (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-cyan-200 leading-tight">
+              <h3 className="text-sm font-semibold text-cyan-700 dark:text-cyan-200 leading-tight">
                 Selección múltiple ({selectedSlots?.length} capas)
               </h3>
               {onClearMultiSelect && (
                 <button
                   type="button"
                   onClick={onClearMultiSelect}
-                  className="text-[11px] text-cyan-300/90 hover:text-cyan-100 cursor-pointer whitespace-nowrap"
+                  className="text-[11px] text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer whitespace-nowrap"
                 >
                   Editar solo 1 capa
                 </button>
@@ -814,7 +814,7 @@ export function PoseInspector({
                     type="button"
                     onClick={() => onSelectSlot(slotId)}
                     title={`Clic para calibrar únicamente «${chipLabel}»`}
-                    className="px-2 py-0.5 text-[10px] rounded border border-slate-700/80 bg-[#0F172A] hover:border-blue-500/60 hover:bg-blue-600/15 text-slate-300 hover:text-blue-200 cursor-pointer transition-colors"
+                    className="px-2 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-lowest hover:border-md-primary/60 hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container cursor-pointer transition-colors"
                   >
                     {chipLabel}
                   </button>
@@ -823,71 +823,71 @@ export function PoseInspector({
             </div>
 
             {onApplyRelativeMultiDelta && (
-              <div className="p-2 rounded-md bg-cyan-950/35 border border-cyan-500/35 space-y-2">
-                <p className="text-[10px] text-slate-300 leading-snug">
+              <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-600/35 dark:border-cyan-500/35 space-y-2">
+                <p className="text-[10px] text-md-on-surface leading-snug">
                   Ajuste relativo conjunto en {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} (cada capa usa su propio pivote):
                 </p>
                 <div className="grid grid-cols-4 gap-1">
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dx: -2 })}
-                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     ΔX −2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dx: 2 })}
-                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     ΔX +2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dy: -2 })}
-                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     ΔY −2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dy: 2 })}
-                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     ΔY +2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ scaleDelta: -0.02 })}
-                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     Esc −2%
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ scaleDelta: 0.02 })}
-                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     Esc +2%
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1 })}
-                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     Rot −1°
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ rotDelta: 1 })}
-                    className="py-1 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 cursor-pointer"
+                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     Rot +1°
                   </button>
                 </div>
                 {selectedSlots?.includes('armRight') && selectedSlots?.includes('armLeft') && (
-                  <div className="space-y-1.5 pt-1.5 border-t border-cyan-500/25">
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-cyan-200">
+                  <div className="space-y-1.5 pt-1.5 border-t border-cyan-600/25 dark:border-cyan-500/25">
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-cyan-800 dark:text-cyan-200">
                       <span>Simetría de ambos brazos</span>
                       {onToggleSyncBothArms && (
                         <label className="flex items-center gap-1 cursor-pointer">
@@ -905,7 +905,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ dx: 2, mirrorArms: true })}
-                        className="py-1 text-[10px] font-mono rounded bg-cyan-950/80 hover:bg-cyan-900 text-cyan-100 border border-cyan-500/40 cursor-pointer"
+                        className="py-1 text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
                         title="Abrir ambos brazos hacia afuera de forma simétrica"
                       >
                         Abrir
@@ -913,7 +913,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ dx: -2, mirrorArms: true })}
-                        className="py-1 text-[10px] font-mono rounded bg-cyan-950/80 hover:bg-cyan-900 text-cyan-100 border border-cyan-500/40 cursor-pointer"
+                        className="py-1 text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
                         title="Cerrar ambos brazos hacia el centro de forma simétrica"
                       >
                         Cerrar
@@ -921,7 +921,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1, mirrorArms: true })}
-                        className="py-1 text-[10px] font-mono rounded bg-cyan-950/80 hover:bg-cyan-900 text-cyan-100 border border-cyan-500/40 cursor-pointer"
+                        className="py-1 text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
                         title="Rotación opuesta (-1° / +1°)"
                       >
                         ∠ −/+
@@ -929,7 +929,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ rotDelta: 1, mirrorArms: true })}
-                        className="py-1 text-[10px] font-mono rounded bg-cyan-950/80 hover:bg-cyan-900 text-cyan-100 border border-cyan-500/40 cursor-pointer"
+                        className="py-1 text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
                         title="Rotación opuesta (+1° / -1°)"
                       >
                         ∠ +/−
@@ -942,10 +942,10 @@ export function PoseInspector({
                     <button
                       type="button"
                       onClick={() => onMirrorToOpposite(axis, extreme, selectedSlots || [])}
-                      className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-cyan-900/70 hover:bg-cyan-800 text-cyan-100 border border-cyan-500/50 transition-colors cursor-pointer shadow-sm"
+                      className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/40 dark:border-cyan-500/50 transition-colors cursor-pointer"
                       title="Copia todas las capas seleccionadas al extremo opuesto invirtiendo X, rotación y pivote (intercambiando pares Izq/Der y sombras separadas)"
                     >
-                      <Copy className="w-3.5 h-3.5 text-cyan-300" />
+                      <Copy className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-300" />
                       Simetrizar selección a {extreme === 'plus1' ? '−1' : '+1'}
                     </button>
                   </div>
@@ -957,9 +957,9 @@ export function PoseInspector({
                 type="button"
                 onClick={() => onResetSlots(axis, extreme, selectedSlots || [])}
                 title={`Restaura todas las capas seleccionadas en ${extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} a valores neutros (incluye sombras separadas y pares Frente/Trasero)`}
-                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded bg-slate-800/90 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer"
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant transition-colors cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+                <RotateCcw className="w-3.5 h-3.5 text-md-on-surface-variant" />
                 Restablecer selección en {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} ({selectedSlots?.length})
               </button>
             )}
@@ -969,14 +969,14 @@ export function PoseInspector({
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm font-semibold text-slate-100 leading-tight">
+                  <h3 className="text-sm font-semibold text-md-on-surface leading-tight">
                     {selectedSlot === 'neckShadow' ? 'Sombra del Cuello' : 'Cuello'}
                   </h3>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/12 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35">
                     {axis === 'bodyPitch' ? 'Inclinación Corporal' : 'Giro Corporal'}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-400 leading-relaxed mt-1">
+                <p className="text-[11px] text-md-on-surface-variant leading-relaxed mt-1">
                   {axis === 'bodyPitch'
                     ? 'En inclinación corporal el cuello y la cabeza se ajustan desde «Ajuste cervical en inclinación» sin alterar las poses de Cabeza (Yaw/Pitch).'
                     : 'En giro corporal el cuello sigue al torso y la cabeza automáticamente. Para moverlo de forma independiente en el giro de cabeza, cambia al eje de Cabeza.'}
@@ -989,14 +989,14 @@ export function PoseInspector({
                   <button
                     type="button"
                     onClick={() => onExtremeChange('minus1')}
-                    className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 cursor-pointer"
+                    className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer"
                   >
                     Ir a Pose −1 (atrás)
                   </button>
                   <button
                     type="button"
                     onClick={() => onExtremeChange('plus1')}
-                    className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 cursor-pointer"
+                    className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-200 cursor-pointer"
                   >
                     Ir a Pose +1 (adelante)
                   </button>
@@ -1006,7 +1006,7 @@ export function PoseInspector({
                 <button
                   type="button"
                   onClick={() => onAxisChange('bodyPitch')}
-                  className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 cursor-pointer"
+                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-200 cursor-pointer"
                 >
                   Ir a Inclinación Corporal (Cervical)
                 </button>
@@ -1014,7 +1014,7 @@ export function PoseInspector({
               <button
                 type="button"
                 onClick={() => onAxisChange(axis === 'bodyPitch' ? 'pitch' : 'yaw')}
-                className="px-2.5 py-1.5 text-[11px] font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
               >
                 Editar Cuello en Cabeza ({axis === 'bodyPitch' ? 'Pitch' : 'Yaw'}) →
               </button>
@@ -1025,7 +1025,7 @@ export function PoseInspector({
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm font-semibold text-slate-100 leading-tight">
+                  <h3 className="text-sm font-semibold text-md-on-surface leading-tight">
                     {unifiedPair
                       ? `${unifiedPair.label} (${
                           unifiedPair.middleSlots.length > 0
@@ -1035,14 +1035,14 @@ export function PoseInspector({
                       : meta.label}
                   </h3>
                   {unifiedPair && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/12 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35">
                       {unifiedPair.middleSlots.length > 0
                         ? 'Frente + Medio + Trasero'
                         : 'Frente + Trasero'}
                     </span>
                   )}
                   {isCustomSlot && (
-                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-300 border border-blue-500/30">
+                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-md-secondary-container text-md-on-secondary-container border border-md-primary/35">
                       Custom
                     </span>
                   )}
@@ -1051,13 +1051,13 @@ export function PoseInspector({
                       type="button"
                       onClick={() => onToggleEditedManually?.(axis, extreme, effectiveSlot, false)}
                       title="Editada manualmente: Auto-rig la respeta y no la sobrescribe. Clic para liberar."
-                      className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/25 cursor-pointer"
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-600/35 dark:border-amber-500/35 hover:bg-amber-500/25 cursor-pointer"
                     >
                       Protegida (manual)
                     </button>
                   )}
                 </div>
-                <p className="text-[11px] text-slate-400 leading-relaxed mt-1">
+                <p className="text-[11px] text-md-on-surface-variant leading-relaxed mt-1">
                   {unifiedPair
                     ? isVerticalAxis
                       ? 'Frente y Trasero se mueven juntos en este eje vertical manteniendo el paralaje vertical (arriba/abajo) entre ambos planos.'
@@ -1071,23 +1071,23 @@ export function PoseInspector({
                 type="button"
                 onClick={() => onResetSlot(axis, extreme, effectiveSlot)}
                 title="Restaurar esta capa a valores neutros (0)"
-                className="p-1.5 rounded border border-slate-700/70 text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                className="p-1.5 rounded border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container transition-colors cursor-pointer shrink-0"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             </div>
 
             {unifiedPair && (
-              <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-cyan-500/30 space-y-2.5">
+              <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-cyan-600/35 dark:border-cyan-500/30 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-cyan-200">
+                  <span className="text-[11px] font-semibold text-cyan-800 dark:text-cyan-200">
                     Dinámica Frente ↔ Trasero
                   </span>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => onSelectSlot(unifiedPair.frontSlot)}
-                      className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer"
                       title="Calibrar únicamente la capa Frontal"
                     >
                       Solo Frontal
@@ -1097,7 +1097,7 @@ export function PoseInspector({
                         key={ms}
                         type="button"
                         onClick={() => onSelectSlot(ms)}
-                        className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                        className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer"
                       >
                         {getSlotMeta(ms, customSlots, ang).label.split(' (')[0]}
                       </button>
@@ -1105,7 +1105,7 @@ export function PoseInspector({
                     <button
                       type="button"
                       onClick={() => onSelectSlot(unifiedPair.backSlot)}
-                      className="px-1.5 py-0.5 text-[10px] rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer"
                       title="Calibrar únicamente la capa Trasera"
                     >
                       Solo Trasero
@@ -1117,14 +1117,14 @@ export function PoseInspector({
                   <>
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-slate-300">
+                        <span className="text-md-on-surface">
                           {isVerticalAxis
                             ? 'Paralaje vertical frente ↔ trasero'
                             : 'Paralaje horizontal frente ↔ trasero'}{' '}
                           ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
                         </span>
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono tabular-nums text-cyan-300">
+                          <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
                             {pairParallaxPx > 0 ? `+${pairParallaxPx}` : pairParallaxPx}px
                           </span>
                           {Math.abs(pairParallaxPx) > 0.1 && (
@@ -1140,7 +1140,7 @@ export function PoseInspector({
                                     : { dx: Math.round(pairFrontTransform.dx * 100) / 100 }
                                 )
                               }
-                              className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                              className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
                             >
                               0px
                             </button>
@@ -1169,7 +1169,7 @@ export function PoseInspector({
                     </div>
 
                     {!unifiedPair.shareHorizontalScale && (
-                      <div className="pt-1.5 border-t border-slate-800/80 space-y-2">
+                      <div className="pt-1.5 border-t border-md-outline-variant space-y-2">
                         <SliderRow
                           label="Compresión horizontal Trasero (W%)"
                           value={pairBackTransform.scaleX}
@@ -1182,7 +1182,7 @@ export function PoseInspector({
                             onUpdateTransform(axis, extreme, unifiedPair.backSlot, { scaleX })
                           }
                         />
-                        <p className="text-[10px] text-slate-400 leading-snug">
+                        <p className="text-[10px] text-md-on-surface-variant leading-snug">
                           El ancho del trasero se conserva independiente para que encoga hacia dentro al girar sin aplastar el frontal.
                         </p>
                       </div>
@@ -1197,10 +1197,10 @@ export function PoseInspector({
                 <button
                   type="button"
                   onClick={() => onMirrorToOpposite(axis, extreme, effectiveSlot)}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition-colors cursor-pointer whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-lg bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant transition-colors cursor-pointer whitespace-nowrap"
                   title="Copia esta capa al extremo opuesto invirtiendo X, rotación y pivote (intercambiando pares Izq/Der en ejes horizontales)"
                 >
-                  <Copy className="w-3 h-3 text-slate-400" />
+                  <Copy className="w-3 h-3 text-md-on-surface-variant" />
                   Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}
                 </button>
               </div>
@@ -1213,7 +1213,7 @@ export function PoseInspector({
           - Upper-Arm link + Elbow order saved ONCE PER POSE (stable key: side + poseId)
           - Fine Forearm transforms saved PER VIEW (stable key: view + side + poseId) */}
       {isArmSlot && onUpdateArmConfig && (
-        <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-2.5">
+        <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-2.5">
           {(() => {
             const roleInfo = getArmPerspectiveRole(ang, activeArmSide);
             const poseId = activeArmPoseInfo?.id || activeArmCode || '';
@@ -1284,21 +1284,21 @@ export function PoseInspector({
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] font-semibold text-slate-200 truncate">
+                      <span className="text-[11px] font-semibold text-md-on-surface truncate">
                         {roleInfo.label}
                       </span>
-                      <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-500/35 text-[9px] font-mono text-blue-300 shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-md-secondary-container border border-md-primary/35 text-[9px] font-mono text-md-on-secondary-container shrink-0">
                         Solo {HEAD_ANGLE_LABELS[ang]}
                       </span>
                     </div>
-                    <div className="text-[10px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    <div className="text-[10px] text-md-on-surface-variant mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                       <span>
                         {pass === 'Behind' ? 'Detrás (Under)' : 'Delante (Over)'}
                       </span>
                       {activeArmPoseInfo && (
                         <>
-                          <span className="text-slate-600">·</span>
-                          <span className="text-cyan-200/90 font-medium truncate">
+                          <span className="text-md-outline">·</span>
+                          <span className="text-cyan-700 dark:text-cyan-200 font-medium truncate">
                             {formatArmPoseLabelClean(activeArmPoseInfo)}
                           </span>
                         </>
@@ -1312,7 +1312,7 @@ export function PoseInspector({
                         if (linkRule.hasViewOverride) updateViewFineTransform(null);
                         else updatePoseLink(null);
                       }}
-                      className="text-[10px] text-amber-300/90 hover:text-amber-200 cursor-pointer whitespace-nowrap shrink-0"
+                      className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {linkRule.hasViewOverride ? 'Restaurar vista' : 'Restaurar pose'}
                     </button>
@@ -1323,17 +1323,17 @@ export function PoseInspector({
                   <>
                     {/* Segmented toggle: Brazo superior (Padre) vs Antebrazo (Hijo) */}
                     <div className="space-y-1 pt-0.5">
-                      <span className="text-[10px] text-slate-400 block">
+                      <span className="text-[10px] text-md-on-surface-variant block">
                         Segmento a posicionar ({HEAD_ANGLE_LABELS[ang]})
                       </span>
-                      <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                      <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-low border border-md-outline-variant rounded-md">
                         <button
                           type="button"
                           onClick={() => setActiveArmEditTarget('upper')}
                           className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
                             activeArmEditTarget === 'upper'
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-400 hover:text-slate-200'
+                              ? 'bg-md-primary text-md-on-primary'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface'
                           }`}
                         >
                           Brazo superior (Padre)
@@ -1344,7 +1344,7 @@ export function PoseInspector({
                           className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
                             activeArmEditTarget === 'forearm'
                               ? 'bg-cyan-600 text-white'
-                              : 'text-slate-400 hover:text-slate-200'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface'
                           }`}
                         >
                           Antebrazo (Hijo)
@@ -1355,10 +1355,10 @@ export function PoseInspector({
                     {/* Forearm-only vs Upper-Arm-only controls */}
                     {activeArmEditTarget === 'upper' ? (
                       <div className="space-y-2">
-                        <p className="text-[10px] text-slate-400 leading-relaxed">
-                          Calibrando el <strong className="text-slate-200">brazo superior</strong>{' '}
+                        <p className="text-[10px] text-md-on-surface-variant leading-relaxed">
+                          Calibrando el <strong className="text-md-on-surface">brazo superior</strong>{' '}
                           (pivote de transformación, giro del cuerpo, anclaje al torso y uso en Escenas).
-                          Para el codo y antebrazo, cambia a <strong className="text-cyan-200">Antebrazo (Hijo)</strong>.
+                          Para el codo y antebrazo, cambia a <strong className="text-cyan-700 dark:text-cyan-200">Antebrazo (Hijo)</strong>.
                         </p>
                         {onOpenAddArmCombo && linkRule.upperArmPath && linkRule.upperArmPath !== 'none' && (
                           <button
@@ -1374,7 +1374,7 @@ export function PoseInspector({
                                 upperAngleLabel: `${upperName} (${pass === 'Behind' ? 'Under' : 'Over'})`,
                               });
                             }}
-                            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded border border-dashed border-blue-500/45 bg-blue-600/10 hover:bg-blue-600/20 text-blue-200 transition-colors cursor-pointer"
+                            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-dashed border-md-primary/50 bg-md-secondary-container/70 hover:bg-md-secondary-container text-md-on-secondary-container transition-colors cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5 shrink-0" />
                             <span>Combinar con otro Antebrazo (PSD o PNG)</span>
@@ -1386,24 +1386,24 @@ export function PoseInspector({
                         {/* Reglas generales de esta pose de Antebrazo (todas las vistas) */}
                         <div className="space-y-1">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] text-slate-400">
+                            <span className="text-[10px] text-md-on-surface-variant">
                               En el codo, ¿qué se ve encima? (todas las vistas)
                             </span>
-                            <span className="text-[9px] font-mono text-slate-500">
+                            <span className="text-[9px] font-mono text-md-on-surface-variant">
                               Sugerido:{' '}
                               {linkRule.suggestedElbowOrder === 'upper_over_forearm'
                                 ? 'Brazo sup.'
                                 : 'Antebrazo'}
                             </span>
                           </div>
-                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-low border border-md-outline-variant rounded-md">
                             <button
                               type="button"
                               onClick={() => updatePoseLink({ elbowOrder: 'forearm_over_upper' })}
                               className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
                                 linkRule.elbowOrder === 'forearm_over_upper'
-                                  ? 'bg-blue-600/85 text-white'
-                                  : 'text-slate-400 hover:text-slate-200'
+                                  ? 'bg-md-primary text-md-on-primary'
+                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
                               }`}
                             >
                               Antebrazo encima
@@ -1413,8 +1413,8 @@ export function PoseInspector({
                               onClick={() => updatePoseLink({ elbowOrder: 'upper_over_forearm' })}
                               className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
                                 linkRule.elbowOrder === 'upper_over_forearm'
-                                  ? 'bg-blue-600/85 text-white'
-                                  : 'text-slate-400 hover:text-slate-200'
+                                  ? 'bg-md-primary text-md-on-primary'
+                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
                               }`}
                             >
                               Brazo superior encima
@@ -1423,9 +1423,9 @@ export function PoseInspector({
                         </div>
 
                         {/* Exact Child Transform Editor for Forearm in current view */}
-                        <div className="pt-2 border-t border-cyan-500/25 space-y-2.5">
+                        <div className="pt-2 border-t border-cyan-600/25 dark:border-cyan-500/25 space-y-2.5">
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-semibold text-cyan-200">
+                            <span className="text-[11px] font-semibold text-cyan-800 dark:text-cyan-200">
                               Posición exacta de Antebrazo ({HEAD_ANGLE_LABELS[ang]})
                             </span>
                             <button
@@ -1439,12 +1439,12 @@ export function PoseInspector({
                                   scaleY: 1,
                                 })
                               }
-                              className="text-[10px] text-amber-300/90 hover:text-amber-200 cursor-pointer whitespace-nowrap"
+                              className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer whitespace-nowrap"
                             >
                               Restaurar Antebrazo
                             </button>
                           </div>
-                          <p className="text-[10px] text-slate-400 leading-relaxed">
+                          <p className="text-[10px] text-md-on-surface-variant leading-relaxed">
                             El antebrazo hereda el movimiento del Brazo superior. Estos ajustes finos
                             solo afectan a esta pose en {HEAD_ANGLE_LABELS[ang]}.
                           </p>
@@ -1525,12 +1525,12 @@ export function PoseInspector({
                           );
                           const effectiveElbow = linkRule.elbowPivotNorm || smartElbow;
                           return (
-                            <div className="pt-1.5 border-t border-slate-800/80 space-y-1.5">
+                            <div className="pt-1.5 border-t border-md-outline-variant space-y-1.5">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-[10px] text-slate-300">
+                                <span className="text-[10px] text-md-on-surface">
                                   Pivote de giro del codo
                                 </span>
-                                <span className="text-[10px] font-mono tabular-nums text-cyan-300">
+                                <span className="text-[10px] font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
                                   {Math.round(effectiveElbow.x * 100)}%,{' '}
                                   {Math.round(effectiveElbow.y * 100)}%
                                   {linkRule.elbowPivotNorm ? '' : ' (auto)'}
@@ -1541,10 +1541,10 @@ export function PoseInspector({
                                   <button
                                     type="button"
                                     onClick={onTogglePickingElbowPivot}
-                                    className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded border transition-colors cursor-pointer ${
+                                    className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border transition-colors cursor-pointer ${
                                       pickingElbowPivot
-                                        ? 'bg-cyan-600 text-white border-cyan-400'
-                                        : 'bg-[#141C2B] hover:bg-slate-800 text-cyan-200 border-cyan-500/40'
+                                        ? 'bg-cyan-600 text-white border-cyan-500'
+                                        : 'bg-md-surface-low hover:bg-md-surface-container text-cyan-800 dark:text-cyan-200 border-cyan-600/40 dark:border-cyan-500/40'
                                     }`}
                                   >
                                     <Crosshair className="w-3.5 h-3.5 shrink-0" />
@@ -1560,7 +1560,7 @@ export function PoseInspector({
                                     type="button"
                                     onClick={() => updateViewFineTransform({ elbowPivotNorm: undefined })}
                                     title="Volver al pivote de codo automático"
-                                    className="px-2 py-1.5 text-[10px] rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-300 cursor-pointer shrink-0"
+                                    className="px-2 py-1.5 text-[10px] rounded-lg border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer shrink-0"
                                   >
                                     Auto
                                   </button>
@@ -1575,11 +1575,11 @@ export function PoseInspector({
 
                     {/* Collapsible Elbow Limits: only when editing Forearm (todas las vistas) */}
                     {activeArmEditTarget === 'forearm' && (
-                      <div className="pt-1 border-t border-slate-800/80">
+                      <div className="pt-1 border-t border-md-outline-variant">
                         <button
                           type="button"
                           onClick={() => setArmAdvancedOpen((v) => !v)}
-                          className="w-full flex items-center justify-between text-[10px] text-slate-400 hover:text-slate-200 py-0.5 cursor-pointer"
+                          className="w-full flex items-center justify-between text-[10px] text-md-on-surface-variant hover:text-md-on-surface py-0.5 cursor-pointer"
                         >
                           <span>Límites de rotación del codo (todas las vistas)</span>
                           {armAdvancedOpen ? (
@@ -1592,7 +1592,7 @@ export function PoseInspector({
                         {armAdvancedOpen && (
                           <div className="mt-2 grid grid-cols-2 gap-2">
                             <label className="space-y-1">
-                              <span className="text-[10px] text-slate-400 block">Codo Mín (°)</span>
+                              <span className="text-[10px] text-md-on-surface-variant block">Codo Mín (°)</span>
                               <input
                                 type="number"
                                 min={-160}
@@ -1604,11 +1604,11 @@ export function PoseInspector({
                                     forearmRotMinDeg: Number(e.target.value) || -90,
                                   })
                                 }
-                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                               />
                             </label>
                             <label className="space-y-1">
-                              <span className="text-[10px] text-slate-400 block">Codo Máx (°)</span>
+                              <span className="text-[10px] text-md-on-surface-variant block">Codo Máx (°)</span>
                               <input
                                 type="number"
                                 min={0}
@@ -1620,7 +1620,7 @@ export function PoseInspector({
                                     forearmRotMaxDeg: Number(e.target.value) || 90,
                                   })
                                 }
-                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                               />
                             </label>
                           </div>
@@ -1629,7 +1629,7 @@ export function PoseInspector({
                     )}
                   </>
                 ) : (
-                  <p className="text-[10px] text-slate-400 leading-relaxed">
+                  <p className="text-[10px] text-md-on-surface-variant leading-relaxed">
                     Esta pose es de 1 pieza completa. Su profundidad respecto al torso viene fijada
                     por su carpeta PSD ({pass === 'Behind' ? 'Under' : 'Over'}).
                   </p>
@@ -1637,14 +1637,14 @@ export function PoseInspector({
 
                 {isArmSlot && onToggleSyncBothArms && (
                   <div
-                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded border text-[10px] ${
+                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-[10px] ${
                       syncBothArms
-                        ? 'bg-cyan-950/50 border-cyan-500/45'
-                        : 'bg-slate-900/70 border-slate-800'
+                        ? 'bg-cyan-500/12 border-cyan-600/40 dark:border-cyan-500/45'
+                        : 'bg-md-surface-low border-md-outline-variant'
                     }`}
                   >
                     <label
-                      className="flex items-center gap-1.5 text-slate-200 cursor-pointer"
+                      className="flex items-center gap-1.5 text-md-on-surface cursor-pointer"
                       title="Copia valores exactos (espejados o idénticos) al brazo opuesto sin sumar sobre valores antiguos."
                     >
                       <input
@@ -1663,7 +1663,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={onToggleSyncArmsMirror}
-                        className="px-1.5 py-0.5 rounded border border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
+                        className="px-1.5 py-0.5 rounded border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
                         title="Alternar entre copia exacta espejada (opuesto en X/rotación/pivote) o copia exacta en el mismo sentido"
                       >
                         {syncArmsMirror ? 'Espejo ↔' : 'Igual →'}
@@ -1713,14 +1713,14 @@ export function PoseInspector({
                   if (!showElbowTest && !showHandSelect && !showSceneIntent) return null;
 
                   return (
-                    <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                    <div className="pt-2 border-t border-md-outline-variant space-y-2">
                       {showElbowTest && (
                         <label className="block space-y-1">
                           <div className="flex justify-between text-[10px]">
-                            <span className="text-slate-300">
-                              Prueba de ángulo de codo <span className="text-slate-500">(vista previa)</span>
+                            <span className="text-md-on-surface">
+                              Prueba de ángulo de codo <span className="text-md-on-surface-variant">(vista previa)</span>
                             </span>
-                            <span className="font-mono tabular-nums text-blue-300">
+                            <span className="font-mono tabular-nums text-md-primary">
                               {forearmRot}°
                             </span>
                           </div>
@@ -1754,7 +1754,7 @@ export function PoseInspector({
 
                       {showHandSelect && (
                         <label className="block space-y-1">
-                          <span className="text-[10px] text-slate-400 block">
+                          <span className="text-[10px] text-md-on-surface-variant block">
                             Mano {isRightArm ? 'Derecha' : 'Izquierda'} (PSD)
                           </span>
                           <select
@@ -1770,7 +1770,7 @@ export function PoseInspector({
                                   : { handL: e.target.value || undefined }
                               )
                             }
-                            className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                            className="w-full px-2 py-1 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
                           >
                             {capabilities && !isSplitArmPose(capabilities, activeArmSide, poseId) && (
                               <option value="">Integrada en dibujo de brazo</option>
@@ -1787,7 +1787,7 @@ export function PoseInspector({
                       {showSceneIntent && activeArmPoseInfo && onUpdateArmIntent && (
                         <div className="space-y-1">
                           <div className="flex items-center gap-1.5 text-[10px]">
-                            <span className="text-slate-400 shrink-0">Uso en Escenas:</span>
+                            <span className="text-md-on-surface-variant shrink-0">Uso en Escenas:</span>
                             <select
                               value={currentIntent || ''}
                               onChange={(e) => {
@@ -1801,7 +1801,7 @@ export function PoseInspector({
                                   intentOverride?.label
                                 );
                               }}
-                              className="px-1.5 py-0.5 text-[10px] bg-[#141C2B] border border-slate-700 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                              className="px-1.5 py-0.5 text-[10px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                             >
                               <option value="">Sin etiqueta</option>
                               {STANDARD_ARM_INTENTS.map((i) => (
@@ -1824,7 +1824,7 @@ export function PoseInspector({
                                   )
                                 }
                                 title="Etiqueta editable para esta intención en este personaje"
-                                className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-[#141C2B] border border-slate-700 rounded text-slate-200 focus:outline-none focus:border-blue-500"
+                                className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                               />
                             )}
                           </div>
@@ -1923,9 +1923,9 @@ export function PoseInspector({
         const cervicalScaleY = Math.round((cervicalExtAdj?.scaleY ?? 1) * 100);
 
         return (
-          <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-3">
+          <div className="p-2.5 rounded-lg bg-md-surface-low border border-md-outline-variant space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-slate-200">
+              <span className="text-[11px] font-semibold text-md-on-surface">
                 {isGroupEdit
                   ? 'Ajustes generales del grupo'
                   : showLegsOpts
@@ -1937,33 +1937,33 @@ export function PoseInspector({
                         : 'Pruebas y física en vivo'}
               </span>
               {isGroupEdit && (
-                <span className="text-[10px] text-slate-400">Edición conjunta</span>
+                <span className="text-[10px] text-md-on-surface-variant">Edición conjunta</span>
               )}
             </div>
 
             {showNeckOpts && (
-              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+              <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer">
                 <input
                   type="checkbox"
                   checked={expr.shadowFollow}
                   onChange={(e) => onChangeExpr({ shadowFollow: e.target.checked })}
-                  className="rounded border-slate-700 bg-[#141C2B] text-blue-500"
+                  className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
                 />
                 Sombra del cuello sigue a la cabeza
               </label>
             )}
 
             {showGroupShirtParallax && (
-              <div className="space-y-2 pt-1 border-t border-slate-800/70 first:pt-0 first:border-t-0">
+              <div className="space-y-2 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-slate-300">
+                  <span className="text-md-on-surface">
                     {collarIsVertical
                       ? 'Paralaje vertical cuello de camisa'
                       : 'Paralaje horizontal cuello de camisa'}{' '}
                     ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <span className="font-mono tabular-nums text-cyan-300">
+                    <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
                       {collarParallaxPx > 0 ? `+${collarParallaxPx}` : collarParallaxPx}px
                     </span>
                     {Math.abs(collarParallaxPx) > 0.1 && (
@@ -1979,7 +1979,7 @@ export function PoseInspector({
                               : { dx: Math.round(collarFrontT.dx * 100) / 100 }
                           )
                         }
-                        className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                        className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
                       >
                         0px
                       </button>
@@ -2009,14 +2009,14 @@ export function PoseInspector({
             )}
 
             {showGroupTorsoShadow && (
-              <div className="space-y-2 pt-1 border-t border-slate-800/70 first:pt-0 first:border-t-0">
+              <div className="space-y-2 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
                 <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-slate-300">
+                  <span className="text-md-on-surface">
                     {collarIsVertical ? 'Sombra del torso (Y)' : 'Sombra del torso (X)'} (
                     {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <span className="font-mono tabular-nums text-cyan-300">
+                    <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
                       {torsoShadowOffsetPx > 0 ? `+${torsoShadowOffsetPx}` : torsoShadowOffsetPx}px
                     </span>
                     {Math.abs(torsoShadowOffsetPx) > 0.1 && (
@@ -2030,7 +2030,7 @@ export function PoseInspector({
                             collarIsVertical ? { dy: 0 } : { dx: 0 }
                           )
                         }
-                        className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                        className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
                       >
                         0px
                       </button>
@@ -2058,28 +2058,28 @@ export function PoseInspector({
             )}
 
             {showBodyPitchCervical && extreme !== 'zero' && onUpdateBodyPitchCervical && (
-              <div className="space-y-2.5 pt-2 border-t border-cyan-500/25 first:pt-0 first:border-t-0">
+              <div className="space-y-2.5 pt-2 border-t border-cyan-600/30 dark:border-cyan-500/25 first:pt-0 first:border-t-0">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-cyan-200">
+                  <span className="text-[11px] font-medium text-cyan-800 dark:text-cyan-200">
                     Ajuste cervical en inclinación ({extreme === 'plus1' ? '+1 adelante' : '−1 atrás'})
                   </span>
                   {(Math.abs(cervicalDx) > 0.1 || Math.abs(cervicalDy) > 0.1 || cervicalScaleY !== 100) && (
                     <button
                       type="button"
                       onClick={() => onUpdateBodyPitchCervical(extreme, { dx: 0, dy: 0, scaleY: 1 })}
-                      className="text-[10px] text-amber-300 hover:text-amber-200 cursor-pointer"
+                      className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
                     >
                       Reiniciar
                     </button>
                   )}
                 </div>
-                <p className="text-[10px] text-slate-400 leading-snug">
+                <p className="text-[10px] text-md-on-surface-variant leading-snug">
                   Mueve el cuello y la cabeza juntos respecto al torso sin tocar las poses de Cabeza (Yaw/Pitch).
                 </p>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-300">Bajar / subir cuello + cabeza (ΔY)</span>
-                    <span className="font-mono tabular-nums text-cyan-300">
+                    <span className="text-md-on-surface">Bajar / subir cuello + cabeza (ΔY)</span>
+                    <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
                       {cervicalDy > 0 ? `+${cervicalDy}` : cervicalDy}px
                     </span>
                   </div>
@@ -2095,8 +2095,8 @@ export function PoseInspector({
                 </div>
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-300">Altura del cuello (H%)</span>
-                    <span className="font-mono tabular-nums text-cyan-300">{cervicalScaleY}%</span>
+                    <span className="text-md-on-surface">Altura del cuello (H%)</span>
+                    <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">{cervicalScaleY}%</span>
                   </div>
                   <input
                     type="range"
@@ -2110,25 +2110,25 @@ export function PoseInspector({
                     className="studio-slider"
                   />
                 </div>
-                <div className="pt-1 border-t border-slate-800/70">
+                <div className="pt-1 border-t border-md-outline-variant/70">
                   <button
                     type="button"
                     onClick={() => setCervicalFineOpen((v) => !v)}
-                    className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                   >
                     <span className="flex items-center gap-1">
                       {cervicalFineOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
                       <span>Ajuste fino · desplazamiento horizontal (ΔX)</span>
                     </span>
-                    <span className="font-mono text-[10px] text-cyan-300">
+                    <span className="font-mono text-[10px] text-cyan-700 dark:text-cyan-300">
                       {Math.abs(cervicalDx) > 0.1 ? `${cervicalDx > 0 ? `+${cervicalDx}` : cervicalDx}px` : '0px'}
                     </span>
                   </button>
                   {cervicalFineOpen && (
                     <div className="space-y-1 pt-1.5">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-slate-300">Desplazar cuello + cabeza (ΔX)</span>
-                        <span className="font-mono tabular-nums text-cyan-300">
+                        <span className="text-md-on-surface">Desplazar cuello + cabeza (ΔX)</span>
+                        <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
                           {cervicalDx > 0 ? `+${cervicalDx}` : cervicalDx}px
                         </span>
                       </div>
@@ -2148,9 +2148,9 @@ export function PoseInspector({
             )}
 
             {showLegsOpts && (
-              <div className="space-y-1.5 pt-1 border-t border-slate-800/70 first:pt-0 first:border-t-0">
-                <span className="text-[11px] text-slate-300 block">Vista de Piernas</span>
-                <div className="flex flex-wrap gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+              <div className="space-y-1.5 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
+                <span className="text-[11px] text-md-on-surface block">Vista de Piernas</span>
+                <div className="flex flex-wrap gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-md">
                   {(
                     [
                       { id: 'auto' as const, lbl: 'Auto', show: true },
@@ -2184,8 +2184,8 @@ export function PoseInspector({
                         className={`flex-1 min-w-[54px] py-1 px-1.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
                           expr.legsMode === opt.id ||
                           (opt.id === 'q3' && expr.legsMode === 'side' && !capabilities?.hasLegsSide)
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-md-primary text-md-on-primary font-medium'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                       >
                         {opt.lbl}
@@ -2199,10 +2199,10 @@ export function PoseInspector({
               <button
                 type="button"
                 onClick={onJumpToPhysicsTab}
-                className="w-full py-1.5 px-2.5 text-[11px] font-medium rounded border border-slate-700/80 bg-[#141C2B] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer text-left flex items-center justify-between"
+                className="w-full py-1.5 px-2.5 text-[11px] font-medium rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface transition-colors cursor-pointer text-left flex items-center justify-between"
               >
                 <span>Probar física, sombra y balanceo en vivo</span>
-                <span className="text-blue-300">Posturas y Física →</span>
+                <span className="text-md-primary">Posturas y Física →</span>
               </button>
             )}
           </div>
@@ -2211,7 +2211,7 @@ export function PoseInspector({
 
       {/* Configurable Parent-Child Hierarchy (hidden on multi-select, neck-in-body & Forearm) */}
       {onUpdateParentRule && !isGenericMultiSelect && !isNeckInBodyAxis && !isEditingForearmSegment && (
-        <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-2.5">
+        <div className="p-2.5 rounded-lg bg-md-surface-low border border-md-outline-variant space-y-2.5">
           {(() => {
             const effMap = resolveEffectiveParentMap(rigDefinition, ang, customSlots);
             const curRule = effMap[effectiveSlot] || {
@@ -2239,10 +2239,10 @@ export function PoseInspector({
               <>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[11px] font-semibold text-slate-200 whitespace-nowrap">
+                    <span className="text-[11px] font-semibold text-md-on-surface whitespace-nowrap">
                       Jerarquía Padre–Hijo
                     </span>
-                    <span className="text-[10px] text-slate-400 truncate">
+                    <span className="text-[10px] text-md-on-surface-variant truncate">
                       ·{' '}
                       {hasViewOverride
                         ? `Vista ${HEAD_ANGLE_LABELS[ang]}`
@@ -2255,7 +2255,7 @@ export function PoseInspector({
                     <button
                       type="button"
                       onClick={() => onUpdateParentRule(effectiveSlot, null, hierarchyScope)}
-                      className="text-[10px] text-amber-300/90 hover:text-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      className="text-[10px] text-amber-700 dark:text-amber-300/90 hover:text-amber-800 dark:hover:text-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
                       {hierarchyScope === 'view'
                         ? 'Quitar override vista'
@@ -2265,14 +2265,14 @@ export function PoseInspector({
                 </div>
 
                 {/* Scope selector: Global vs Current View */}
-                <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
                   <button
                     type="button"
                     onClick={() => setHierarchyScope('global')}
                     className={`py-1 px-1.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
                       hierarchyScope === 'global'
-                        ? 'bg-slate-700 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-secondary-container text-md-on-secondary-container'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     Todas las vistas
@@ -2282,8 +2282,8 @@ export function PoseInspector({
                     onClick={() => setHierarchyScope('view')}
                     className={`py-1 px-1.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
                       hierarchyScope === 'view'
-                        ? 'bg-blue-600/80 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-primary text-md-on-primary'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     Solo {HEAD_ANGLE_LABELS[ang]}
@@ -2294,7 +2294,7 @@ export function PoseInspector({
                 <div className="flex items-center gap-2">
                   <label
                     htmlFor="slot-parent-select"
-                    className="text-[11px] text-slate-400 shrink-0"
+                    className="text-[11px] text-md-on-surface-variant shrink-0"
                   >
                     Padre:
                   </label>
@@ -2307,7 +2307,7 @@ export function PoseInspector({
                         parentSlotId: e.target.value as RigSlotId | 'root',
                       })
                     }
-                    className="flex-1 min-w-0 px-2 py-1 text-xs bg-[#1E293B] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                    className="flex-1 min-w-0 px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {parentOpts.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -2329,7 +2329,7 @@ export function PoseInspector({
                       ).map(([flag, lbl]) => (
                         <label
                           key={flag}
-                          className="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer select-none"
+                          className="flex items-center gap-1.5 text-[11px] text-md-on-surface cursor-pointer select-none"
                         >
                           <input
                             type="checkbox"
@@ -2343,7 +2343,7 @@ export function PoseInspector({
                                 },
                               })
                             }
-                            className="rounded border-slate-600 bg-slate-900 text-blue-500 focus:ring-0"
+                            className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
                           />
                           <span>{lbl}</span>
                         </label>
@@ -2351,12 +2351,12 @@ export function PoseInspector({
                     </div>
 
                     {/* Socket Anchor Config (Auto vs Manual) */}
-                    <div className="pt-2 border-t border-slate-800/80 space-y-2">
+                    <div className="pt-2 border-t border-md-outline-variant/80 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-slate-300 whitespace-nowrap">
+                        <span className="text-[11px] text-md-on-surface whitespace-nowrap">
                           Anclaje (Socket)
                         </span>
-                        <div className="flex items-center gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                        <div className="flex items-center gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
                           <button
                             type="button"
                             onClick={() =>
@@ -2367,8 +2367,8 @@ export function PoseInspector({
                             }
                             className={`px-2 py-0.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
                               socketMode === 'auto'
-                                ? 'bg-slate-700 text-white'
-                                : 'text-slate-400 hover:text-slate-200'
+                                ? 'bg-md-secondary-container text-md-on-secondary-container'
+                                : 'text-md-on-surface-variant hover:text-md-on-surface'
                             }`}
                           >
                             Auto
@@ -2386,8 +2386,8 @@ export function PoseInspector({
                             }
                             className={`px-2 py-0.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
                               socketMode === 'manual'
-                                ? 'bg-emerald-600/85 text-white'
-                                : 'text-slate-400 hover:text-slate-200'
+                                ? 'bg-emerald-600 text-white'
+                                : 'text-md-on-surface-variant hover:text-md-on-surface'
                             }`}
                           >
                             Manual
@@ -2419,7 +2419,7 @@ export function PoseInspector({
                                     },
                                   })
                                 }
-                                className="py-1 text-[10px] rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/70 transition-colors cursor-pointer whitespace-nowrap"
+                                className="py-1 text-[10px] rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant transition-colors cursor-pointer whitespace-nowrap"
                               >
                                 {lbl}
                               </button>
@@ -2428,8 +2428,8 @@ export function PoseInspector({
 
                           <div className="space-y-1">
                             <div className="flex items-center justify-between text-[10px]">
-                              <span className="text-slate-400">Ancla X en Padre</span>
-                              <span className="font-mono tabular-nums text-emerald-300">
+                              <span className="text-md-on-surface-variant">Ancla X en Padre</span>
+                              <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
                                 {anchorXPct}%
                               </span>
                             </div>
@@ -2457,8 +2457,8 @@ export function PoseInspector({
 
                           <div className="space-y-1">
                             <div className="flex items-center justify-between text-[10px]">
-                              <span className="text-slate-400">Ancla Y en Padre</span>
-                              <span className="font-mono tabular-nums text-emerald-300">
+                              <span className="text-md-on-surface-variant">Ancla Y en Padre</span>
+                              <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
                                 {anchorYPct}%
                               </span>
                             </div>
@@ -2492,7 +2492,7 @@ export function PoseInspector({
                 {onUpdateHierarchyMode && (
                   <label
                     title="Activo: los hijos heredan también los extremos Yaw/Pitch/Body ±1 del padre. Desactivado: protege poses ±1 pre-calibradas heredando Pose 0, squash y re-emparentados."
-                    className="flex items-center gap-1.5 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400 cursor-pointer select-none"
+                    className="flex items-center gap-1.5 pt-1.5 border-t border-md-outline-variant/80 text-[10px] text-md-on-surface-variant cursor-pointer select-none"
                   >
                     <input
                       type="checkbox"
@@ -2502,7 +2502,7 @@ export function PoseInspector({
                           e.target.checked ? 'additive_from_bind' : 'socket_deltas_only'
                         )
                       }
-                      className="rounded border-slate-600 bg-slate-900 text-blue-500 focus:ring-0"
+                      className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
                     />
                     <span>Heredar también poses ±1 del padre (modo estricto)</span>
                   </label>
@@ -2512,7 +2512,7 @@ export function PoseInspector({
                   (effectiveSlot === 'faceHair' || effectiveSlot === 'mole') && (
                     <label
                       title="Recorta esta capa usando la silueta de la Cabeza Base para que nunca se salga hacia el cuello ni fuera del contorno en 3/4 o diagonales. Desactívalo si el personaje lleva barba larga colgante."
-                      className="flex items-center gap-1.5 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-300 cursor-pointer select-none"
+                      className="flex items-center gap-1.5 pt-1.5 border-t border-md-outline-variant/80 text-[10px] text-md-on-surface cursor-pointer select-none"
                     >
                       <input
                         type="checkbox"
@@ -2527,7 +2527,7 @@ export function PoseInspector({
                             e.target.checked
                           )
                         }
-                        className="rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-0"
+                        className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
                       />
                       <span>
                         Recortar a la silueta de la Cabeza Base
@@ -2544,8 +2544,8 @@ export function PoseInspector({
       {!isGenericMultiSelect && !isNeckInBodyAxis && !(isArmSlot && activeArmPoseInfo?.isSplit && activeArmEditTarget === 'forearm') && (
         <>
           {/* 9-Point Pivot Anchor */}
-          <div className="space-y-2 pb-3 border-b border-slate-800/80">
-            <div className="text-xs font-medium text-slate-300">Pivote de Transformación (Ancla)</div>
+          <div className="space-y-2 pb-3 border-b border-md-outline-variant/80">
+            <div className="text-xs font-medium text-md-on-surface">Pivote de Transformación (Ancla)</div>
             <Pivot9Selector
               value={currentTransform.pivot9}
               onChange={(pivot9) => update({ pivot9 })}
@@ -2553,7 +2553,7 @@ export function PoseInspector({
           </div>
 
           {/* Translation, Scale, Rotation Sliders (Strict Non-Destructive Axis Filter on -1/+1) */}
-          <div className="space-y-3 pb-3 border-b border-slate-800/80">
+          <div className="space-y-3 pb-3 border-b border-md-outline-variant/80">
             {(isHorizontalAxis || extreme === 'zero') && (
               <>
                 <SliderRow
@@ -2626,23 +2626,23 @@ export function PoseInspector({
       {!isGenericMultiSelect && !isNeckInBodyAxis && !isEditingForearmSegment && (
         <>
           {/* Interpolation Curve */}
-          <div className="space-y-2.5 pb-3 border-b border-slate-800/80">
+          <div className="space-y-2.5 pb-3 border-b border-md-outline-variant/80">
             {extreme === 'zero' ? (
-              <div className="text-[11px] text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/25 rounded px-2.5 py-2 leading-relaxed">
+              <div className="text-[11px] text-emerald-800 dark:text-emerald-300/90 bg-emerald-500/12 border border-emerald-600/35 dark:border-emerald-500/25 rounded px-2.5 py-2 leading-relaxed">
                 Pose neutra de referencia (valor <span className="font-mono font-semibold">0</span>).
                 Los extremos −1 y +1 interpolan suavemente partiendo desde este ajuste.
               </div>
             ) : (
               <>
                 <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-medium text-slate-300" htmlFor="interp-curve-select">
+                  <label className="text-xs font-medium text-md-on-surface" htmlFor="interp-curve-select">
                     Curva de Interpolación (0 → {extreme === 'plus1' ? '+1' : '−1'})
                   </label>
                   <select
                     id="interp-curve-select"
                     value={currentTransform.curve}
                     onChange={(e) => update({ curve: e.target.value as InterpCurve })}
-                    className="px-2 py-1 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+                    className="px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     <option value="smoothstep">Suave cilíndrica (Smoothstep)</option>
                     <option value="linear">Lineal uniforme</option>
@@ -2669,12 +2669,12 @@ export function PoseInspector({
 
           {/* Layer PNG Swap / Cross-view Share (moved from Outliner footer into Inspector) */}
           {!unifiedPair && layerMapping && (onReplaceLayerPng || onOpenLayerPicker) && (
-            <div className="p-2.5 rounded-lg bg-[#0F172A]/90 border border-slate-800 space-y-2">
+            <div className="p-2.5 rounded-lg bg-md-surface-low border border-md-outline-variant space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-200 truncate">
+                <span className="text-[11px] font-semibold text-md-on-surface truncate">
                   Imagen de capa (PNG / PSD)
                 </span>
-                <span className="text-[10px] text-slate-400 shrink-0">
+                <span className="text-[10px] text-md-on-surface-variant shrink-0">
                   {layerMapping.node
                     ? layerMapping.node.provenance === 'mirrored'
                       ? 'Espejada'
@@ -2689,9 +2689,9 @@ export function PoseInspector({
                 </span>
               </div>
 
-              <div title={layerMapping.overrideKey} className="text-[10px] text-slate-400 truncate">
+              <div title={layerMapping.overrideKey} className="text-[10px] text-md-on-surface-variant truncate">
                 Destino:{' '}
-                <span className="text-slate-200 font-medium">{layerMapping.targetLabel}</span>
+                <span className="text-md-on-surface font-medium">{layerMapping.targetLabel}</span>
               </div>
 
               {onReplaceLayerPng && (
@@ -2711,9 +2711,9 @@ export function PoseInspector({
                     <button
                       type="button"
                       onClick={() => layerPngInputRef.current?.click()}
-                      className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                      className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
                     >
-                      <ImagePlus className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                      <ImagePlus className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       <span>
                         {layerMapping.node ? 'Reemplazar PNG' : 'Añadir PNG a esta pose'}
                       </span>
@@ -2723,7 +2723,7 @@ export function PoseInspector({
                         type="button"
                         onClick={onRestoreLayerOrigin}
                         title="Restaurar capa original del PSD"
-                        className="p-1.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 cursor-pointer shrink-0"
+                        className="p-1.5 rounded border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 cursor-pointer shrink-0"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                       </button>
@@ -2736,29 +2736,29 @@ export function PoseInspector({
                 <button
                   type="button"
                   onClick={onOpenLayerPicker}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-[#141C2B] hover:bg-slate-800 border border-slate-700/90 rounded text-slate-200 cursor-pointer"
+                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-md-surface-lowest hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer"
                   title="Abrir selector visual con miniaturas del PSD o subir PNG"
                 >
                   <span className="flex items-center gap-1.5 min-w-0 truncate">
-                    <Layers className="w-3.5 h-3.5 text-blue-400 shrink-0" />
+                    <Layers className="w-3.5 h-3.5 text-md-primary shrink-0" />
                     <span className="truncate">
                       {layerMapping.override?.sourceRawPath
                         ? layerMapping.override.sourceRawPath
                         : 'Compartir desde otra vista o capa…'}
                     </span>
                   </span>
-                  <span className="text-[10px] text-blue-300 shrink-0">Elegir</span>
+                  <span className="text-[10px] text-md-primary shrink-0">Elegir</span>
                 </button>
               )}
             </div>
           )}
 
           {/* Technical Rigging Note for JSON (collapsed by default) */}
-          <div className="pt-1 border-t border-slate-800/70">
+          <div className="pt-1 border-t border-md-outline-variant/70">
             <button
               type="button"
               onClick={() => setNoteOpen((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
             >
               <span className="flex items-center gap-1.5">
                 {noteOpen ? (
@@ -2769,7 +2769,7 @@ export function PoseInspector({
                 <span>Nota técnica para exportación JSON / IA</span>
               </span>
               {currentTransform.note?.trim() && (
-                <span className="text-[10px] text-blue-300">Con nota</span>
+                <span className="text-[10px] text-md-primary">Con nota</span>
               )}
             </button>
             {noteOpen && (
@@ -2779,7 +2779,7 @@ export function PoseInspector({
                 value={currentTransform.note || ''}
                 placeholder={meta.tip}
                 onChange={(e) => update({ note: e.target.value })}
-                className="mt-1.5 w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-200 placeholder:text-slate-600 focus:outline-none focus:border-blue-500 resize-none"
+                className="mt-1.5 w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary resize-none"
               />
             )}
           </div>
@@ -2807,29 +2807,29 @@ export function PoseInspector({
         };
 
         return (
-          <div className="pt-2 border-t border-slate-800/70">
+          <div className="pt-2 border-t border-md-outline-variant/70">
             <button
               type="button"
               onClick={() => setBridgePosesOpen((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-slate-300 hover:text-white cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-md-on-surface hover:text-md-primary cursor-pointer"
             >
               <span className="flex items-center gap-1.5 font-medium">
                 {bridgePosesOpen ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                  <ChevronDown className="w-3.5 h-3.5 text-md-on-surface-variant" />
                 ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                  <ChevronRight className="w-3.5 h-3.5 text-md-on-surface-variant" />
                 )}
                 <span>Poses puente entre vistas (Limitada)</span>
               </span>
-              <span className="text-[10px] font-mono tabular-nums text-slate-400">
+              <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                 {customCount > 0 ? `${customCount} config.` : `${pairs.length} pares`}
               </span>
             </button>
 
             {bridgePosesOpen && (
               <div className="mt-2 space-y-2">
-                <p className="text-[10px] text-slate-400 leading-snug">
-                  Define el dibujo intermedio al cambiar entre 3/4, perfil o espalda y Frontal en <span className="text-slate-200">smear_turn</span> o <span className="text-slate-200">anticipate_squash</span>.
+                <p className="text-[10px] text-md-on-surface-variant leading-snug">
+                  Define el dibujo intermedio al cambiar entre 3/4, perfil o espalda y Frontal en <span className="text-md-on-surface font-medium">smear_turn</span> o <span className="text-md-on-surface font-medium">anticipate_squash</span>.
                 </p>
 
                 <div className="space-y-2">
@@ -2852,10 +2852,10 @@ export function PoseInspector({
                     return (
                       <div
                         key={pairKey}
-                        className="p-2 rounded bg-[#0F172A] border border-slate-800 space-y-1.5"
+                        className="p-2 rounded bg-md-surface-low border border-md-outline-variant space-y-1.5"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-medium text-slate-200 truncate">
+                          <span className="text-[11px] font-medium text-md-on-surface truncate">
                             {HEAD_ANGLE_LABELS[from]} → {HEAD_ANGLE_LABELS[to]}
                           </span>
                           <div className="flex items-center gap-1 shrink-0">
@@ -2871,7 +2871,7 @@ export function PoseInspector({
                                   })
                                 }
                                 title="Previsualizar esta pose puente en el lienzo"
-                                className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700/80 cursor-pointer"
+                                className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-md-surface-container hover:bg-md-surface-high text-cyan-700 dark:text-cyan-300 border border-md-outline-variant cursor-pointer"
                               >
                                 <Eye className="w-2.5 h-2.5" />
                                 Ver
@@ -2880,7 +2880,7 @@ export function PoseInspector({
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded">
+                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
                           {(
                             [
                               ['auto', 'Automático'],
@@ -2907,9 +2907,9 @@ export function PoseInspector({
                               className={`py-1 px-1 text-[10px] font-medium rounded transition-colors cursor-pointer truncate ${
                                 mode === opt
                                   ? opt === 'off'
-                                    ? 'bg-slate-700 text-slate-200'
-                                    : 'bg-blue-600 text-white'
-                                  : 'text-slate-400 hover:text-slate-200'
+                                    ? 'bg-md-secondary-container text-md-on-secondary-container'
+                                    : 'bg-md-primary text-md-on-primary'
+                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
                               }`}
                             >
                               {lbl}
@@ -2918,7 +2918,7 @@ export function PoseInspector({
                         </div>
 
                         {mode === 'auto' && resolved && (
-                          <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                          <div className="text-[10px] text-md-on-surface-variant font-mono tabular-nums">
                             Puente: {HEAD_ANGLE_LABELS[resolved.ang]} · Yaw{' '}
                             {resolved.yaw > 0 ? `+${resolved.yaw.toFixed(2)}` : resolved.yaw.toFixed(2)}{' '}
                             · Body{' '}
@@ -2929,16 +2929,16 @@ export function PoseInspector({
                         )}
 
                         {mode === 'off' && (
-                          <div className="text-[10px] text-slate-500">
+                          <div className="text-[10px] text-md-on-surface-variant/80">
                             Corte directo sin dibujo intermedio.
                           </div>
                         )}
 
                         {mode === 'custom' && (
-                          <div className="space-y-2 pt-1 border-t border-slate-800/80">
+                          <div className="space-y-2 pt-1 border-t border-md-outline-variant/80">
                             <div className="space-y-1">
                               <div className="flex items-center justify-between text-[10px]">
-                                <span className="text-slate-300">Giro cabeza (Yaw)</span>
+                                <span className="text-md-on-surface">Giro cabeza (Yaw)</span>
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
@@ -2949,7 +2949,7 @@ export function PoseInspector({
                                         bodyTurn: customBodyTurn,
                                       })
                                     }
-                                    className="px-1 py-px text-[9px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                    className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
                                   >
                                     −1
                                   </button>
@@ -2962,11 +2962,11 @@ export function PoseInspector({
                                         bodyTurn: customBodyTurn,
                                       })
                                     }
-                                    className="px-1 py-px text-[9px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                    className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
                                   >
                                     +1
                                   </button>
-                                  <span className="font-mono tabular-nums text-cyan-300 w-10 text-right">
+                                  <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300 w-10 text-right">
                                     {customYaw > 0 ? `+${customYaw.toFixed(2)}` : customYaw.toFixed(2)}
                                   </span>
                                 </div>
@@ -2990,7 +2990,7 @@ export function PoseInspector({
 
                             <div className="space-y-1">
                               <div className="flex items-center justify-between text-[10px]">
-                                <span className="text-slate-300">Giro cuerpo (Body)</span>
+                                <span className="text-md-on-surface">Giro cuerpo (Body)</span>
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
@@ -3001,7 +3001,7 @@ export function PoseInspector({
                                         bodyTurn: -1,
                                       })
                                     }
-                                    className="px-1 py-px text-[9px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                    className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
                                   >
                                     −1
                                   </button>
@@ -3014,11 +3014,11 @@ export function PoseInspector({
                                         bodyTurn: 1,
                                       })
                                     }
-                                    className="px-1 py-px text-[9px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                    className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
                                   >
                                     +1
                                   </button>
-                                  <span className="font-mono tabular-nums text-cyan-300 w-10 text-right">
+                                  <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300 w-10 text-right">
                                     {customBodyTurn > 0
                                       ? `+${customBodyTurn.toFixed(2)}`
                                       : customBodyTurn.toFixed(2)}
@@ -3141,23 +3141,23 @@ export function PoseInspector({
         };
 
         return (
-          <div className="pt-2 border-t border-slate-800/70">
+          <div className="pt-2 border-t border-md-outline-variant/70">
             <button
               type="button"
               onClick={() => setTurnCalibOpen((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-slate-300 hover:text-white cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-md-on-surface hover:text-md-primary cursor-pointer"
             >
               <span className="flex items-center gap-1.5 font-medium">
                 {turnCalibOpen ? (
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                  <ChevronDown className="w-3.5 h-3.5 text-md-on-surface-variant" />
                 ) : (
-                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                  <ChevronRight className="w-3.5 h-3.5 text-md-on-surface-variant" />
                 )}
                 <span>Calibración de giro por personaje</span>
               </span>
-              <span className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-slate-400">
+              <span className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                 {(poseWarnings.length > 0 || auditReport.usesFallbacks) && (
-                  <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                  <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
                 )}
                 {isCustomCalib
                   ? `${turnCalib.globalIntensity.toFixed(2)}×`
@@ -3168,24 +3168,24 @@ export function PoseInspector({
             {turnCalibOpen && (
               <div className="mt-2 space-y-2.5">
                 {/* Load-time calibration report */}
-                <div className="p-2 rounded bg-[#0F172A] border border-slate-800 space-y-1">
+                <div className="p-2 rounded bg-md-surface-low border border-md-outline-variant space-y-1">
                   <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <span className="flex items-center gap-1 font-medium text-slate-200">
+                    <span className="flex items-center gap-1 font-medium text-md-on-surface">
                       {auditReport.usesFallbacks ? (
-                        <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />
+                        <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
                       ) : (
-                        <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                        <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       )}
                       <span>
                         Medidas reales en {HEAD_ANGLE_LABELS[ang]}
                       </span>
                     </span>
-                    <span className="font-mono tabular-nums text-slate-400">
+                    <span className="font-mono tabular-nums text-md-on-surface-variant">
                       {auditReport.measuredCount} med. · {auditReport.fallbackCount} res.
                     </span>
                   </div>
                   {auditReport.usesFallbacks && (
-                    <p className="text-[10px] text-amber-200/90 leading-snug">
+                    <p className="text-[10px] text-amber-800 dark:text-amber-200/90 leading-snug">
                       Piezas con medida de reserva:{' '}
                       {fallbackPieces.map((p) => p.label).join(', ')}.
                     </p>
@@ -3194,11 +3194,11 @@ export function PoseInspector({
 
                 {/* Global & group multipliers */}
                 {onUpdateTurnCalibrationProfile && (
-                  <div className="p-2 rounded bg-[#0F172A] border border-slate-800 space-y-2">
+                  <div className="p-2 rounded bg-md-surface-low border border-md-outline-variant space-y-2">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between text-[10px]">
-                        <span className="text-slate-200 font-medium">Intensidad global</span>
-                        <span className="font-mono tabular-nums text-cyan-300">
+                        <span className="text-md-on-surface font-medium">Intensidad global</span>
+                        <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
                           {turnCalib.globalIntensity.toFixed(2)}×
                         </span>
                       </div>
@@ -3215,15 +3215,15 @@ export function PoseInspector({
                       />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-x-2.5 gap-y-1.5 pt-1 border-t border-slate-800/80">
+                    <div className="grid grid-cols-2 gap-x-2.5 gap-y-1.5 pt-1 border-t border-md-outline-variant/80">
                       {(['hair', 'ears', 'faceFeatures', 'eyes'] as TurnCalibrationGroupId[]).map(
                         (gid) => (
                           <label key={gid} className="space-y-0.5">
                             <div className="flex items-center justify-between text-[10px]">
-                              <span className="text-slate-400 truncate">
+                              <span className="text-md-on-surface-variant truncate">
                                 {TURN_CALIBRATION_GROUP_LABELS[gid]}
                               </span>
-                              <span className="font-mono tabular-nums text-slate-200">
+                              <span className="font-mono tabular-nums text-md-on-surface">
                                 {turnCalib.groups[gid].toFixed(2)}×
                               </span>
                             </div>
@@ -3253,7 +3253,7 @@ export function PoseInspector({
                         type="button"
                         onClick={handleProposeTurnCalibWithAi}
                         disabled={turnCalibAiBusy}
-                        className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-[10px] font-medium rounded bg-violet-600/20 hover:bg-violet-600/30 disabled:opacity-50 text-violet-100 border border-violet-500/40 cursor-pointer whitespace-nowrap"
+                        className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-[10px] font-medium rounded bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-50 text-violet-800 dark:text-violet-100 border border-violet-600/35 dark:border-violet-500/40 cursor-pointer whitespace-nowrap"
                       >
                         <Wand2 className="w-3 h-3 shrink-0" />
                         <span>
@@ -3264,7 +3264,7 @@ export function PoseInspector({
                         type="button"
                         onClick={() => onSuggestFullPose(activeHeadAxis, extreme)}
                         title="Reaplica Auto-rig con estos multiplicadores respetando ediciones manuales"
-                        className="px-2 py-1 text-[10px] font-medium rounded bg-blue-600/20 hover:bg-blue-600/30 text-blue-100 border border-blue-500/40 cursor-pointer whitespace-nowrap"
+                        className="px-2 py-1 text-[10px] font-medium rounded bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container border border-md-primary/40 cursor-pointer whitespace-nowrap"
                       >
                         Aplicar
                       </button>
@@ -3276,19 +3276,19 @@ export function PoseInspector({
                         }}
                         disabled={!isCustomCalib}
                         title="Restablecer multiplicadores a 1.00×"
-                        className="p-1 rounded border border-slate-700 text-slate-400 hover:text-slate-100 disabled:opacity-40 cursor-pointer"
+                        className="p-1 rounded border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container disabled:opacity-40 cursor-pointer"
                       >
                         <RotateCcw className="w-3 h-3" />
                       </button>
                     </div>
 
                     {turnCalibAiNotice && (
-                      <p className="text-[10px] text-slate-300 leading-snug">
+                      <p className="text-[10px] text-md-on-surface leading-snug">
                         {turnCalibAiNotice}
                       </p>
                     )}
                     {!turnCalibAiNotice && turnCalib.rationale && (
-                      <p className="text-[10px] text-slate-400 leading-snug">
+                      <p className="text-[10px] text-md-on-surface-variant leading-snug">
                         {turnCalib.rationale}
                       </p>
                     )}
@@ -3297,15 +3297,15 @@ export function PoseInspector({
 
                 {/* Pose-0 geometric invariant warnings */}
                 {poseWarnings.length > 0 && (
-                  <div className="p-2 rounded bg-amber-500/10 border border-amber-500/35 space-y-1">
-                    <div className="flex items-center gap-1 text-[10px] font-medium text-amber-200">
+                  <div className="p-2 rounded bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/35 space-y-1">
+                    <div className="flex items-center gap-1 text-[10px] font-medium text-amber-800 dark:text-amber-200">
                       <AlertTriangle className="w-3 h-3 shrink-0" />
                       <span>
                         Invariantes pose 0 ({activeHeadAxis === 'yaw' ? 'Yaw' : 'Pitch'}):{' '}
                         {poseWarnings.length} aviso(s)
                       </span>
                     </div>
-                    <ul className="space-y-0.5 text-[10px] text-amber-100/90 max-h-24 overflow-y-auto studio-scroll">
+                    <ul className="space-y-0.5 text-[10px] text-amber-800/90 dark:text-amber-100/90 max-h-24 overflow-y-auto studio-scroll">
                       {poseWarnings.slice(0, 6).map((w, idx) => (
                         <li key={`${w.code}_${w.slot}_${w.extreme}_${idx}`} className="leading-snug">
                           {w.message}

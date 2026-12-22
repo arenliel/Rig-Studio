@@ -3699,12 +3699,42 @@ export function computeBackgroundParallaxTransform(
   };
 }
 
+export function computeBackgroundCompositionTransform(
+  s: Pick<ExpressionState, 'camShakeX' | 'camShakeY' | 'camZoom' | 'camRollDeg' | 'stageOffsetX' | 'stageOffsetY' | 'bgParallax'>,
+  fallbackParallax = 0
+): BackgroundParallaxTransform {
+  const parallax = computeBackgroundParallaxTransform(s, fallbackParallax);
+  const camShakeXNorm = Math.max(-0.22, Math.min(0.22, (s.camShakeX ?? 0) * 0.0022));
+  const camShakeYNorm = Math.max(-0.22, Math.min(0.22, (s.camShakeY ?? 0) * 0.0022));
+  const camZoom = Math.max(0.75, Math.min(1.6, s.camZoom ?? 1));
+  const camRollDeg = Math.max(-5, Math.min(5, s.camRollDeg ?? 0));
+
+  const offsetXNorm = camShakeXNorm + parallax.offsetXNorm;
+  const offsetYNorm = camShakeYNorm + parallax.offsetYNorm;
+  const rollDeg = camRollDeg + parallax.rollDeg;
+
+  const hasCamShakeOrRoll =
+    Math.abs(camShakeXNorm) > 0.0005 ||
+    Math.abs(camShakeYNorm) > 0.0005 ||
+    Math.abs(camRollDeg) > 0.01;
+  const camOverscan = hasCamShakeOrRoll
+    ? 1 + Math.max(Math.abs(offsetXNorm), Math.abs(offsetYNorm)) * 1.15 + Math.abs(rollDeg) * 0.025
+    : 1;
+
+  return {
+    offsetXNorm,
+    offsetYNorm,
+    scaleMult: Math.max(parallax.scaleMult, camZoom * camOverscan, parallax.scaleMult * camOverscan),
+    rollDeg,
+  };
+}
+
 function drawCompositionBackground(
   ctx: CanvasRenderingContext2D,
   outWidth: number,
   outHeight: number,
   opts: SceneCompositionOptions,
-  parallax: BackgroundParallaxTransform
+  bgTransform: BackgroundParallaxTransform
 ): void {
   const mode = opts.backgroundMode ?? 'transparent';
   const fallback = opts.opaqueFallbackColor;
@@ -3730,16 +3760,16 @@ function drawCompositionBackground(
       fit === 'contain'
         ? Math.min(outWidth / iw, outHeight / ih)
         : Math.max(outWidth / iw, outHeight / ih);
-    const scale = baseScale * (opts.backgroundScale ?? 1) * parallax.scaleMult;
+    const scale = baseScale * (opts.backgroundScale ?? 1) * bgTransform.scaleMult;
     const dw = iw * scale;
     const dh = ih * scale;
-    const dx = (outWidth - dw) / 2 + ((opts.backgroundOffsetX ?? 0) + parallax.offsetXNorm) * outWidth * 0.5;
-    const dy = (outHeight - dh) / 2 + ((opts.backgroundOffsetY ?? 0) + parallax.offsetYNorm) * outHeight * 0.5;
+    const dx = (outWidth - dw) / 2 + ((opts.backgroundOffsetX ?? 0) + bgTransform.offsetXNorm) * outWidth * 0.5;
+    const dy = (outHeight - dh) / 2 + ((opts.backgroundOffsetY ?? 0) + bgTransform.offsetYNorm) * outHeight * 0.5;
 
     ctx.save();
-    if (Math.abs(parallax.rollDeg) > 0.01) {
+    if (Math.abs(bgTransform.rollDeg) > 0.01) {
       ctx.translate(outWidth * 0.5, outHeight * 0.5);
-      ctx.rotate((parallax.rollDeg * Math.PI) / 180);
+      ctx.rotate((bgTransform.rollDeg * Math.PI) / 180);
       ctx.translate(-outWidth * 0.5, -outHeight * 0.5);
     }
     ctx.globalAlpha = Math.max(0.05, Math.min(1, opts.backgroundOpacity ?? 1));
@@ -3845,12 +3875,12 @@ export function paintRigCompositionFrame(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, safeW, safeH);
 
-  // 1. Background layer (transparent / solid / image) with optional counter-parallax
-  const parallax = computeBackgroundParallaxTransform(s, opts.backgroundParallax ?? 0);
-  drawCompositionBackground(ctx, safeW, safeH, opts, parallax);
+  // 1. Background layer (transparent / solid / image) moves with camera shake/zoom/roll + optional counter-parallax
+  const bgTransform = computeBackgroundCompositionTransform(s, opts.backgroundParallax ?? 0);
+  drawCompositionBackground(ctx, safeW, safeH, opts, bgTransform);
 
   const dynZoom = Math.max(0.75, Math.min(1.6, s.camZoom ?? 1));
-  const rollDeg = Math.max(-3, Math.min(3, s.camRollDeg ?? 0));
+  const rollDeg = Math.max(-5, Math.min(5, s.camRollDeg ?? 0));
   const hasHandheldMotion =
     Math.abs(rollDeg) > 0.01 || Math.abs(s.camShakeX || 0) > 0.25 || Math.abs(s.camShakeY || 0) > 0.25;
   // Tiny safety overscan when camera tilts/oscillates so borders never flash empty
@@ -3930,42 +3960,46 @@ export function paintRigCompositionFrame(
     ctx.stroke();
     ctx.restore();
   } else {
-    const baseScale = Math.max(
-      0.25,
-      (opts.charScale ?? 1) * Math.max(0.5, Math.min(1.8, s.stageScale ?? 1))
-    );
-    const zoom = baseScale * dynZoom * safetyScale;
-    const shake = scaleCameraShakeToView(bundle, opts.framing, s.camShakeX || 0, s.camShakeY || 0);
-    const vt = getViewportTransform(
-      safeW,
-      safeH,
-      opts.framing,
-      zoom,
-      shake.x,
-      shake.y,
-      bundle,
-      true
-    );
-    const shiftX = ((opts.charOffsetX ?? 0) + (s.stageOffsetX ?? 0)) * safeW * 0.5;
-    const shiftY = ((opts.charOffsetY ?? 0) + (s.stageOffsetY ?? 0)) * safeH * 0.5;
+    const rawStageScale = Math.max(0, Math.min(1.8, s.stageScale ?? 1));
+    const isOffscreenRest =
+      rawStageScale <= 0.015 ||
+      Math.abs(s.stageOffsetX ?? 0) >= 2.45 ||
+      Math.abs(s.stageOffsetY ?? 0) >= 2.45;
+    if (!isOffscreenRest) {
+      const baseScale = Math.max(0.01, (opts.charScale ?? 1) * rawStageScale);
+      const zoom = baseScale * dynZoom * safetyScale;
+      const shake = scaleCameraShakeToView(bundle, opts.framing, s.camShakeX || 0, s.camShakeY || 0);
+      const vt = getViewportTransform(
+        safeW,
+        safeH,
+        opts.framing,
+        zoom,
+        shake.x,
+        shake.y,
+        bundle,
+        true
+      );
+      const shiftX = ((opts.charOffsetX ?? 0) + (s.stageOffsetX ?? 0)) * safeW * 0.5;
+      const shiftY = ((opts.charOffsetY ?? 0) + (s.stageOffsetY ?? 0)) * safeH * 0.5;
 
-    ctx.save();
-    if (Math.abs(rollDeg) > 0.005) {
-      ctx.translate(safeW * 0.5, safeH * 0.5);
-      ctx.rotate((rollDeg * Math.PI) / 180);
-      ctx.translate(-safeW * 0.5, -safeH * 0.5);
+      ctx.save();
+      if (Math.abs(rollDeg) > 0.005) {
+        ctx.translate(safeW * 0.5, safeH * 0.5);
+        ctx.rotate((rollDeg * Math.PI) / 180);
+        ctx.translate(-safeW * 0.5, -safeH * 0.5);
+      }
+      ctx.transform(vt.scale, 0, 0, vt.scale, vt.offsetX + shiftX, vt.offsetY + shiftY);
+      if (s.impactInvert) {
+        ctx.filter = 'invert(1) contrast(1.85) grayscale(1)';
+      }
+      if (s.flipX) {
+        ctx.translate(flipCenter, 0);
+        ctx.scale(-1, 1);
+        ctx.translate(-flipCenter, 0);
+      }
+      drawRigScene(ctx, bundle, s, profile, {});
+      ctx.restore();
     }
-    ctx.transform(vt.scale, 0, 0, vt.scale, vt.offsetX + shiftX, vt.offsetY + shiftY);
-    if (s.impactInvert) {
-      ctx.filter = 'invert(1) contrast(1.85) grayscale(1)';
-    }
-    if (s.flipX) {
-      ctx.translate(flipCenter, 0);
-      ctx.scale(-1, 1);
-      ctx.translate(-flipCenter, 0);
-    }
-    drawRigScene(ctx, bundle, s, profile, {});
-    ctx.restore();
   }
 
   // 3. Impact flash overlay

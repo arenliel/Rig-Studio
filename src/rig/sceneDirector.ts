@@ -192,10 +192,11 @@ export type StagePositionPreset =
   | 'corner_br'
   | 'offscreen_l'
   | 'offscreen_r'
+  | 'offscreen_t'
   | 'offscreen_b'
   | 'close_center';
 
-export type StageMoveStyle = 'static' | 'slide' | 'walk' | 'hop';
+export type StageMoveStyle = 'static' | 'slide' | 'walk' | 'hop' | 'drop' | 'pop';
 
 export const STAGE_POSITION_COORDS: Record<
   StagePositionPreset,
@@ -206,9 +207,10 @@ export const STAGE_POSITION_COORDS: Record<
   right: { x: 0.38, y: 0, scale: 1 },
   corner_bl: { x: -0.58, y: 0.24, scale: 0.86 },
   corner_br: { x: 0.58, y: 0.24, scale: 0.86 },
-  offscreen_l: { x: -1.15, y: 0, scale: 1 },
-  offscreen_r: { x: 1.15, y: 0, scale: 1 },
-  offscreen_b: { x: 0, y: 1.15, scale: 1 },
+  offscreen_l: { x: -2.6, y: 0, scale: 1 },
+  offscreen_r: { x: 2.6, y: 0, scale: 1 },
+  offscreen_t: { x: 0, y: -2.6, scale: 1 },
+  offscreen_b: { x: 0, y: 2.6, scale: 1 },
   close_center: { x: 0, y: 0.08, scale: 1.16 },
 };
 
@@ -220,6 +222,7 @@ export const STAGE_POSITION_LABELS: Record<StagePositionPreset, string> = {
   corner_br: 'Esquina inf. der.',
   offscreen_l: 'Fuera izq.',
   offscreen_r: 'Fuera der.',
+  offscreen_t: 'Fuera arriba',
   offscreen_b: 'Fuera abajo',
   close_center: 'Primer plano',
 };
@@ -229,6 +232,8 @@ export const STAGE_MOVE_STYLE_LABELS: Record<StageMoveStyle, string> = {
   slide: 'Deslizar',
   walk: 'Caminar',
   hop: 'Saltar',
+  drop: 'Caída',
+  pop: 'Aparición',
 };
 
 export type PipMode = 'none' | 'corner_bl' | 'corner_br' | 'corner_tl' | 'corner_tr';
@@ -4430,7 +4435,7 @@ export function evaluateSceneFrame(
     const toCoord = STAGE_POSITION_COORDS[stToKey] ?? STAGE_POSITION_COORDS.center;
     const isMoving =
       stStyle !== 'static' &&
-      (stFromKey !== stToKey || stStyle === 'walk' || stStyle === 'hop');
+      (stFromKey !== stToKey || stStyle === 'walk' || stStyle === 'hop' || stStyle === 'pop');
 
     if (!isMoving) {
       stageOffsetX = toCoord.x;
@@ -4438,34 +4443,112 @@ export function evaluateSceneFrame(
       stageScale = toCoord.scale;
     } else {
       const defaultMoveDur =
-        stStyle === 'walk' ? Math.min(vbDur, 2.2) : stStyle === 'hop' ? Math.min(vbDur, 0.75) : Math.min(vbDur, 0.65);
+        stStyle === 'walk'
+          ? Math.min(vbDur, 2.2)
+          : stStyle === 'hop'
+            ? Math.min(vbDur, 0.75)
+            : stStyle === 'drop'
+              ? Math.min(vbDur, 0.55)
+              : stStyle === 'pop'
+                ? Math.min(vbDur, 0.26)
+                : Math.min(vbDur, 0.65);
       const moveDur = Math.max(
         0.18,
         Math.min(vbDur, activeViewBeat.stageMoveDurationSec ?? defaultMoveDur)
       );
       const elapsedInBeat = Math.max(0, tOptic - activeViewBeat.startSec);
       const moveU = clamp01(elapsedInBeat / moveDur);
-      const eased = stStyle === 'walk' ? moveU : easeOutCubic(moveU);
-      stageOffsetX = lerp(fromCoord.x, toCoord.x, eased);
-      stageOffsetY = lerp(fromCoord.y, toCoord.y, eased);
-      stageScale = lerp(fromCoord.scale, toCoord.scale, eased);
 
-      if (stStyle === 'walk' && moveU < 1) {
-        stageWalkActive = true;
-        stageWalkElapsed = elapsedInBeat;
-      } else if (stStyle === 'hop' && moveU < 1) {
-        const arc = Math.sin(moveU * Math.PI);
-        stageOffsetY -= arc * 0.24;
-        if (moveU < 0.14) {
-          bodySquashX *= 1.07;
-          bodySquashY *= 0.93;
-        } else if (moveU > 0.84) {
-          const landK = Math.sin(((moveU - 0.84) / 0.16) * Math.PI);
-          bodySquashX *= 1 + 0.08 * landK;
-          bodySquashY *= 1 - 0.07 * landK;
+      if (stStyle === 'drop') {
+        const exitingOffscreen =
+          stToKey.startsWith('offscreen_') && !stFromKey.startsWith('offscreen_');
+        if (exitingOffscreen) {
+          const grav = moveU * moveU;
+          stageOffsetX = lerp(fromCoord.x, toCoord.x, moveU);
+          stageOffsetY = lerp(fromCoord.y, toCoord.y, grav);
+          stageScale = lerp(fromCoord.scale, toCoord.scale, moveU);
+          bodySquashX *= 1 - 0.05 * moveU;
+          bodySquashY *= 1 + 0.08 * moveU;
+        } else if (moveU < 0.78) {
+          const fallU = moveU / 0.78;
+          const grav = fallU * fallU;
+          stageOffsetX = lerp(fromCoord.x, toCoord.x, fallU);
+          stageOffsetY = lerp(fromCoord.y, toCoord.y, grav);
+          stageScale = lerp(fromCoord.scale, toCoord.scale, grav);
+          bodySquashX *= 1 - 0.05 * fallU;
+          bodySquashY *= 1 + 0.08 * fallU;
+        } else if (moveU < 1) {
+          const landU = (moveU - 0.78) / 0.22;
+          const sq = Math.sin(landU * Math.PI);
+          const bounceY =
+            landU < 0.55 ? 0 : Math.sin(((landU - 0.55) / 0.45) * Math.PI) * -0.045;
+          stageOffsetX = toCoord.x;
+          stageOffsetY = toCoord.y + bounceY + sq * 0.025;
+          stageScale = toCoord.scale;
+          bodySquashX *= 1 + 0.14 * sq;
+          bodySquashY *= 1 - 0.12 * sq;
         } else {
-          bodySquashX *= 1 - 0.03 * arc;
-          bodySquashY *= 1 + 0.04 * arc;
+          stageOffsetX = toCoord.x;
+          stageOffsetY = toCoord.y;
+          stageScale = toCoord.scale;
+        }
+      } else if (stStyle === 'pop') {
+        const exitingOffscreen =
+          stToKey.startsWith('offscreen_') && !stFromKey.startsWith('offscreen_');
+        if (exitingOffscreen) {
+          if (moveU < 0.85) {
+            const shrinkU = moveU / 0.85;
+            const shrinkScale =
+              shrinkU < 0.25
+                ? 1 + 0.14 * Math.sin((shrinkU / 0.25) * Math.PI)
+                : 1 - easeOutCubic((shrinkU - 0.25) / 0.75);
+            stageOffsetX = fromCoord.x;
+            stageOffsetY = fromCoord.y;
+            stageScale = Math.max(0, fromCoord.scale * shrinkScale);
+          } else {
+            stageOffsetX = toCoord.x;
+            stageOffsetY = toCoord.y;
+            stageScale = 0;
+          }
+        } else {
+          stageOffsetX = toCoord.x;
+          stageOffsetY = toCoord.y;
+          if (moveU < 1) {
+            const popMult =
+              moveU < 0.62
+                ? easeOutCubic(moveU / 0.62) * 1.12
+                : 1.12 - 0.12 * easeOutCubic((moveU - 0.62) / 0.38);
+            stageScale = Math.max(0.05, toCoord.scale * popMult);
+            const k = Math.sin(moveU * Math.PI);
+            bodySquashX *= 1 - 0.05 * k;
+            bodySquashY *= 1 + 0.06 * k;
+          } else {
+            stageScale = toCoord.scale;
+          }
+        }
+      } else {
+        const eased = stStyle === 'walk' ? moveU : easeOutCubic(moveU);
+        stageOffsetX = lerp(fromCoord.x, toCoord.x, eased);
+        stageOffsetY = lerp(fromCoord.y, toCoord.y, eased);
+        stageScale = lerp(fromCoord.scale, toCoord.scale, eased);
+
+        if (stStyle === 'walk' && moveU < 1) {
+          stageWalkActive = true;
+          stageWalkElapsed = elapsedInBeat;
+        } else if (stStyle === 'hop' && moveU < 1) {
+          const arc = Math.sin(moveU * Math.PI);
+          stageOffsetY -= arc * 0.24;
+          if (moveU < 0.14) {
+            bodySquashX *= 1.07;
+            bodySquashY *= 0.93;
+          } else if (moveU > 0.84) {
+            const landK = Math.sin(((moveU - 0.84) / 0.16) * Math.PI);
+            bodySquashX *= 1 + 0.08 * landK;
+            bodySquashY *= 1 - 0.07 * landK;
+          } else {
+            bodySquashX *= 1 - 0.03 * arc;
+            bodySquashY *= 1 + 0.04 * arc;
+          }
         }
       }
     }
@@ -4687,11 +4770,12 @@ export function evaluateSceneFrame(
     }
 
     const dt =
-      ac.kind === 'cam_zoom_pop'
+      ac.kind === 'cam_zoom_pop' ||
+      ac.kind === 'cam_shake' ||
+      ac.kind === 'cam_shake_heavy' ||
+      ac.kind === 'impact_bw'
         ? tOptic - ac.timeSec
-        : ac.kind === 'cam_shake' || ac.kind === 'cam_shake_heavy'
-          ? tCam - ac.timeSec
-          : t - ac.timeSec;
+        : t - ac.timeSec;
     if (dt < 0 || dt > ac.durationSec) continue;
     const u = dt / Math.max(0.02, ac.durationSec);
     if (ac.kind === 'head_bob' && scene.enableHeadBob) {
@@ -4707,18 +4791,16 @@ export function evaluateSceneFrame(
     } else if (ac.kind === 'impact_bw') {
       if (u < 0.25) impactInvert = true;
     } else if (ac.kind === 'cam_shake') {
-      const decay = 1 - u;
-      const env = decay * decay;
-      camShakeX += Math.sin(tCam * 68) * 12 * env;
-      camShakeY += Math.cos(tCam * 82 + 0.4) * 8 * env;
-      camRollDeg += Math.sin(tCam * 54) * 1.1 * env;
+      const env = Math.pow(Math.max(0, 1 - u), 1.35);
+      camShakeX += (Math.cos(dt * 56) * 24 + Math.sin(dt * 34) * 8) * env;
+      camShakeY += (Math.sin(dt * 47 + 0.7) * 16 + Math.cos(dt * 29) * 5) * env;
+      camRollDeg += Math.cos(dt * 43 + 0.4) * 1.6 * env;
     } else if (ac.kind === 'cam_shake_heavy') {
-      const decay = 1 - u;
-      const env = decay * (0.4 + 0.6 * decay);
-      camShakeX += (Math.sin(tCam * 85) * 24 + Math.sin(tCam * 130) * 8) * env;
-      camShakeY += (Math.cos(tCam * 96 + 0.5) * 17 + Math.sin(tCam * 115) * 6) * env;
-      camRollDeg += Math.sin(tCam * 72) * 2.4 * env;
-      if (u < 0.16) impactFlash = Math.max(impactFlash, (1 - u / 0.16) * 0.32);
+      const env = Math.pow(Math.max(0, 1 - u), 1.25);
+      camShakeX += (Math.cos(dt * 60) * 44 + Math.sin(dt * 35) * 14) * env;
+      camShakeY += (Math.sin(dt * 51 + 0.6) * 30 + Math.cos(dt * 31) * 10) * env;
+      camRollDeg += Math.cos(dt * 46 + 0.3) * 3.0 * env;
+      if (u < 0.2) impactFlash = Math.max(impactFlash, (1 - u / 0.2) * 0.42);
     } else if (ac.kind === 'jump_pop') {
       if (u < 0.16) {
         const k = Math.sin((u / 0.16) * Math.PI);

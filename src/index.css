@@ -1,26 +1,104 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
-@theme {
+/* Material Design 3 Color System — Light Mode (:root) & Dark Studio (.dark) */
+:root {
+  color-scheme: light;
+  --md-sys-color-surface: #F7F9FC;
+  --md-sys-color-surface-dim: #EAEFF6;
+  --md-sys-color-surface-bright: #FFFFFF;
+  --md-sys-color-surface-container-lowest: #FFFFFF;
+  --md-sys-color-surface-container-low: #F0F4F9;
+  --md-sys-color-surface-container: #E8EEF6;
+  --md-sys-color-surface-container-high: #DFE7F2;
+  --md-sys-color-surface-container-highest: #D4DFEC;
+  --md-sys-color-on-surface: #181E27;
+  --md-sys-color-on-surface-variant: #4D586B;
+  --md-sys-color-primary: #1D63B8;
+  --md-sys-color-on-primary: #FFFFFF;
+  --md-sys-color-primary-container: #D6E4FF;
+  --md-sys-color-on-primary-container: #001B3E;
+  --md-sys-color-secondary-container: #D4E3FA;
+  --md-sys-color-on-secondary-container: #0D2C54;
+  --md-sys-color-outline: #747E91;
+  --md-sys-color-outline-variant: #CFD8E6;
+  --md-sys-color-inverse-surface: #2C333F;
+  --md-sys-color-inverse-on-surface: #EFF2F8;
+  --md-sys-color-scrim: rgba(15, 23, 42, 0.36);
+
+  /* Legacy aliases kept safe for any non-token reference */
+  --studio-bg: var(--md-sys-color-surface);
+  --studio-panel: var(--md-sys-color-surface-container-low);
+  --studio-surface: var(--md-sys-color-surface-container-high);
+  --studio-border: var(--md-sys-color-outline-variant);
+  --studio-accent: var(--md-sys-color-primary);
+  --studio-amber: #B45309;
+}
+
+.dark {
+  color-scheme: dark;
+  --md-sys-color-surface: #0F141C;
+  --md-sys-color-surface-dim: #0B0F16;
+  --md-sys-color-surface-bright: #2B3342;
+  --md-sys-color-surface-container-lowest: #0A0E14;
+  --md-sys-color-surface-container-low: #151B24;
+  --md-sys-color-surface-container: #1B222E;
+  --md-sys-color-surface-container-high: #232B39;
+  --md-sys-color-surface-container-highest: #2C3647;
+  --md-sys-color-on-surface: #E6EBF2;
+  --md-sys-color-on-surface-variant: #9BA6B8;
+  --md-sys-color-primary: #7EB6FF;
+  --md-sys-color-on-primary: #002F65;
+  --md-sys-color-primary-container: #174986;
+  --md-sys-color-on-primary-container: #D6E4FF;
+  --md-sys-color-secondary-container: #263B57;
+  --md-sys-color-on-secondary-container: #D6E4FF;
+  --md-sys-color-outline: #6B768A;
+  --md-sys-color-outline-variant: #2E3746;
+  --md-sys-color-inverse-surface: #E6EBF2;
+  --md-sys-color-inverse-on-surface: #181E27;
+  --md-sys-color-scrim: rgba(4, 7, 13, 0.72);
+
+  --studio-amber: #D97706;
+}
+
+@theme inline {
   --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
   --font-sans: "DM Sans", system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-}
 
-:root {
-  color-scheme: dark;
-  --studio-bg: #0F172A;
-  --studio-panel: #141C2B;
-  --studio-surface: #1E293B;
-  --studio-border: rgba(148, 163, 184, 0.14);
-  --studio-accent: #3B82F6;
-  --studio-amber: #D97706;
+  --color-md-surface: var(--md-sys-color-surface);
+  --color-md-surface-dim: var(--md-sys-color-surface-dim);
+  --color-md-surface-bright: var(--md-sys-color-surface-bright);
+  --color-md-surface-lowest: var(--md-sys-color-surface-container-lowest);
+  --color-md-surface-low: var(--md-sys-color-surface-container-low);
+  --color-md-surface-container: var(--md-sys-color-surface-container);
+  --color-md-surface-high: var(--md-sys-color-surface-container-high);
+  --color-md-surface-highest: var(--md-sys-color-surface-container-highest);
+  --color-md-on-surface: var(--md-sys-color-on-surface);
+  --color-md-on-surface-variant: var(--md-sys-color-on-surface-variant);
+  --color-md-primary: var(--md-sys-color-primary);
+  --color-md-on-primary: var(--md-sys-color-on-primary);
+  --color-md-primary-container: var(--md-sys-color-primary-container);
+  --color-md-on-primary-container: var(--md-sys-color-on-primary-container);
+  --color-md-secondary-container: var(--md-sys-color-secondary-container);
+  --color-md-on-secondary-container: var(--md-sys-color-on-secondary-container);
+  --color-md-outline: var(--md-sys-color-outline);
+  --color-md-outline-variant: var(--md-sys-color-outline-variant);
+  --color-md-scrim: var(--md-sys-color-scrim);
 }
 
 body {
   font-family: var(--font-sans);
-  background-color: var(--studio-bg);
-  color: #F1F5F9;
+  background-color: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
   margin: 0;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+::selection {
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
 }
 
 h1, h2, h3, h4, .font-display {
@@ -32,15 +110,15 @@ h1, h2, h3, h4, .font-display {
   font-variant-numeric: tabular-nums;
 }
 
-/* Precision studio range sliders */
+/* Material 3 Compact Range Sliders */
 input[type="range"].studio-slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 5px;
+  height: 4px;
   border-radius: 999px;
-  background: #1E293B;
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: var(--md-sys-color-surface-container-highest);
+  border: 1px solid var(--md-sys-color-outline-variant);
   outline: none;
   cursor: pointer;
   touch-action: pan-y;
@@ -52,40 +130,50 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  background: #3B82F6;
-  border: 2px solid #F8FAFC;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
-  transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1), background-color 120ms ease;
+  background: var(--md-sys-color-primary);
+  border: 2px solid var(--md-sys-color-surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms ease;
 }
 
-input[type="range"].studio-slider::-webkit-slider-thumb:hover {
+input[type="range"].studio-slider:hover::-webkit-slider-thumb,
+input[type="range"].studio-slider:focus-visible::-webkit-slider-thumb {
   transform: scale(1.12);
-  background: #60A5FA;
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent);
 }
 
 input[type="range"].studio-slider::-moz-range-thumb {
   width: 14px;
   height: 14px;
   border-radius: 999px;
-  background: #3B82F6;
-  border: 2px solid #F8FAFC;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
+  background: var(--md-sys-color-primary);
+  border: 2px solid var(--md-sys-color-surface);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
   cursor: pointer;
 }
 
-/* Subtle transparency checkerboard for character stage */
+/* Subtle transparency checkerboard adapted for Light Mode & Dark Studio */
 .stage-checker {
-  background-color: #161E2E;
+  background-color: #EDF2F8;
   background-image:
-    linear-gradient(45deg, rgba(255, 255, 255, 0.025) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(255, 255, 255, 0.025) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.025) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.025) 75%);
+    linear-gradient(45deg, rgba(15, 23, 42, 0.045) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(15, 23, 42, 0.045) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(15, 23, 42, 0.045) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(15, 23, 42, 0.045) 75%);
   background-size: 24px 24px;
   background-position: 0 0, 0 12px, 12px -12px, -12px 0;
 }
 
-/* Thin studio scrollbars */
+.dark .stage-checker {
+  background-color: #141A24;
+  background-image:
+    linear-gradient(45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.03) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.03) 75%);
+}
+
+/* M3 Thin Scrollbars */
 .studio-scroll::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -96,12 +184,12 @@ input[type="range"].studio-slider::-moz-range-thumb {
 }
 
 .studio-scroll::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 28%, transparent);
   border-radius: 3px;
 }
 
 .studio-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.38);
+  background: color-mix(in srgb, var(--md-sys-color-on-surface-variant) 48%, transparent);
 }
 
 /* Mobile & touch ergonomics */
@@ -124,7 +212,7 @@ input[type="range"].studio-slider::-moz-range-thumb {
 
 @media (pointer: coarse) {
   input[type="range"].studio-slider {
-    height: 8px;
+    height: 6px;
     touch-action: pan-y;
     -webkit-tap-highlight-color: transparent;
   }
@@ -152,3 +240,9 @@ input[type="range"].studio-slider::-moz-range-thumb {
   -webkit-overflow-scrolling: touch;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

@@ -143,21 +143,21 @@ function ChartTile({
 
   return (
     <div
-      className={`rounded-md border overflow-hidden transition-colors ${
+      className={`rounded-lg border overflow-hidden transition-colors ${
         active
-          ? 'border-blue-500 bg-blue-600/15'
-          : 'border-slate-800 bg-[#0F172A]'
+          ? 'border-md-primary bg-md-secondary-container/70'
+          : 'border-md-outline-variant bg-md-surface-lowest'
       }`}
     >
       <div className="stage-checker aspect-[4/3] flex items-center justify-center p-1">
         <canvas ref={cvRef} className="max-w-full max-h-full object-contain" />
       </div>
-      <div className="px-2 py-1 border-t border-slate-800/80 text-[11px]">
-        <div className="font-mono font-medium text-slate-200 tabular-nums">
+      <div className="px-2 py-1 border-t border-md-outline-variant text-[11px]">
+        <div className="font-mono font-medium text-md-on-surface tabular-nums">
           {letter}
           {letter !== 'X' && mappedLetter !== letter ? ` → ${mappedLetter}` : ''}
         </div>
-        <div className="text-[10px] text-slate-400 truncate">
+        <div className="text-[10px] text-md-on-surface-variant truncate">
           {letter === 'X' ? 'silencio' : RIG_CONSTANTS.sounds[letter]}
         </div>
       </div>
@@ -661,15 +661,15 @@ export function MouthActionView({
       )}
 
       {/* Header row: Animation style + Angle */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-md-outline-variant pb-3">
         {embedded ? (
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-md-on-surface-variant">
             Mezcla libremente ojos, cejas y juego de bocas · prueba en animación fluida o limitada con frase o audio real.
           </p>
         ) : (
           <div>
-            <h1 className="text-xl font-semibold text-slate-100">Probar hablando</h1>
-            <p className="text-xs text-slate-400 mt-1">
+            <h1 className="text-xl font-semibold text-md-on-surface">Probar hablando</h1>
+            <p className="text-xs text-md-on-surface-variant mt-1">
               Simulación fonética en español y respuesta por volumen real de audio.
             </p>
           </div>
@@ -677,16 +677,16 @@ export function MouthActionView({
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {/* Fluida / Limitada */}
-          <div className="flex items-center gap-0.5 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+          <div className="flex items-center gap-0.5 p-1 bg-md-surface-container border border-md-outline-variant rounded-xl">
             {(['limitada', 'fluida'] as AnimationStyle[]).map((st) => (
               <button
                 key={st}
                 type="button"
                 onClick={() => setAnimationStyle(st)}
-                className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                   animationStyle === st
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-slate-100'
+                    ? 'bg-md-primary text-md-on-primary'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60'
                 }`}
               >
                 {st === 'limitada' ? 'Limitada' : 'Fluida'}
@@ -695,16 +695,16 @@ export function MouthActionView({
           </div>
 
           {animationStyle === 'limitada' && (
-            <div className="flex items-center gap-0.5 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+            <div className="flex items-center gap-0.5 p-1 bg-md-surface-container border border-md-outline-variant rounded-xl">
               {([1, 2, 3] as const).map((h) => (
                 <button
                   key={h}
                   type="button"
                   onClick={() => setLimitedCadence(h)}
-                  className={`px-2 py-1 text-xs font-mono tabular-nums rounded cursor-pointer whitespace-nowrap ${
+                  className={`px-2 py-1 text-xs font-mono tabular-nums rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     limitedCadence === h
-                      ? 'bg-slate-700 text-white'
-                      : 'text-slate-400 hover:text-slate-100'
+                      ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                      : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60'
                   }`}
                   title={`Cadencia On ${h}s`}
                 >
@@ -715,14 +715,16 @@ export function MouthActionView({
           )}
 
           {/* Angle selector */}
-          <div className="flex items-center gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+          <div className="flex items-center gap-1 p-1 bg-md-surface-container border border-md-outline-variant rounded-xl">
             {availableAngles.map((angOpt) => (
               <button
                 key={angOpt}
                 type="button"
                 onClick={() => onChangeAngle(angOpt)}
-                className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer whitespace-nowrap ${
-                  ang === angOpt ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-100'
+                className={`px-2.5 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                  ang === angOpt
+                    ? 'bg-md-secondary-container text-md-on-secondary-container'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60'
                 }`}
               >
                 {HEAD_ANGLE_LABELS[angOpt]}
@@ -736,10 +738,10 @@ export function MouthActionView({
         {/* Left: Dual Canvases + Playback + Waveform/Phonemes + Mouth Strip */}
         <div className="lg:col-span-7 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-              <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
+            <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
+              <div className="px-3 py-2 border-b border-md-outline-variant flex items-center justify-between text-xs text-md-on-surface-variant">
                 <span>Cara (Lip-Sync)</span>
-                <span className="font-mono tabular-nums text-[11px] text-slate-300">
+                <span className="font-mono tabular-nums text-[11px] text-md-on-surface">
                   {animationStyle === 'fluida' ? 'Fluida · 24fps' : `Limitada · En ${limitedCadence}s`}
                 </span>
               </div>
@@ -748,15 +750,15 @@ export function MouthActionView({
               </div>
             </div>
 
-            <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-              <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
+            <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
+              <div className="px-3 py-2 border-b border-md-outline-variant flex items-center justify-between text-xs text-md-on-surface-variant">
                 <span>Busto (Acento y Pelo)</span>
                 {frameInfo.expr.mouthScale && frameInfo.expr.mouthScale !== 1 ? (
-                  <span className="font-mono tabular-nums text-[11px] text-blue-300">
+                  <span className="font-mono tabular-nums text-[11px] text-md-primary">
                     Escala boca {(frameInfo.expr.mouthScale * 100).toFixed(0)}%
                   </span>
                 ) : (
-                  <span className="font-mono tabular-nums text-[11px] text-slate-500">100%</span>
+                  <span className="font-mono tabular-nums text-[11px] text-md-on-surface-variant">100%</span>
                 )}
               </div>
               <div className="stage-checker aspect-square flex items-center justify-center p-2">
@@ -766,7 +768,7 @@ export function MouthActionView({
           </div>
 
           {/* Playback + Waveform / Timeline */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <button
@@ -775,7 +777,7 @@ export function MouthActionView({
                     if (!playing && timeSec >= total) seekTo(0);
                     setPlaying((p) => !p);
                   }}
-                  className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white cursor-pointer whitespace-nowrap"
+                  className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary transition-all cursor-pointer whitespace-nowrap"
                 >
                   {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   {playing ? 'Pausar' : 'Reproducir'}
@@ -786,7 +788,7 @@ export function MouthActionView({
                     setPlaying(false);
                     seekTo(0);
                   }}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high cursor-pointer"
                   title="Al inicio"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
@@ -795,29 +797,29 @@ export function MouthActionView({
                   <button
                     type="button"
                     onClick={() => setMuted((m) => !m)}
-                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-lg border border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high cursor-pointer"
                     title={muted ? 'Activar sonido' : 'Silenciar audio'}
                   >
-                    {muted ? <VolumeX className="w-3.5 h-3.5 text-slate-400" /> : <Volume2 className="w-3.5 h-3.5 text-blue-300" />}
+                    {muted ? <VolumeX className="w-3.5 h-3.5 text-md-on-surface-variant" /> : <Volume2 className="w-3.5 h-3.5 text-md-primary" />}
                   </button>
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 font-mono tabular-nums">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-md-on-surface-variant font-mono tabular-nums">
                 {loadedAudio && (
                   <span>
-                    Vol: <strong className="text-slate-100">{Math.round(audioFrameData.norm * 100)}%</strong>
+                    Vol: <strong className="text-md-on-surface">{Math.round(audioFrameData.norm * 100)}%</strong>
                     {emphasisLabel ? ` · ${emphasisLabel}` : ''}
                   </span>
                 )}
                 <span>
-                  Fonema: <strong className="text-blue-300">{frameInfo.phoneme}</strong>
+                  Fonema: <strong className="text-md-primary">{frameInfo.phoneme}</strong>
                 </span>
                 <span>
-                  Boca: <strong className="text-amber-300">{frameInfo.mouthLetter}</strong>
+                  Boca: <strong className="text-amber-700 dark:text-amber-300">{frameInfo.mouthLetter}</strong>
                 </span>
                 <span>
-                  f<strong className="text-slate-100">{frameIdx}</strong>
+                  f<strong className="text-md-on-surface">{frameIdx}</strong>
                 </span>
               </div>
             </div>
@@ -826,7 +828,7 @@ export function MouthActionView({
             {loadedAudio ? (
               <div className="space-y-1.5">
                 <div
-                  className="relative h-14 bg-[#0F172A] border border-slate-800 rounded-md px-1 flex items-center gap-[2px] cursor-pointer overflow-hidden"
+                  className="relative h-14 bg-md-surface-lowest border border-md-outline-variant rounded-lg px-1 flex items-center gap-[2px] cursor-pointer overflow-hidden"
                   onClick={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
                     const u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
@@ -843,12 +845,12 @@ export function MouthActionView({
                     const emph = loadedAudio.envelope.frameEmphasis[barFrame] ?? 0;
                     const passed = barTime <= timeSec;
                     const colorClass = !passed
-                      ? 'bg-slate-700/80'
+                      ? 'bg-md-outline-variant/80'
                       : emph === 1
-                        ? 'bg-amber-400'
+                        ? 'bg-amber-500 dark:bg-amber-400'
                         : emph === -1
-                          ? 'bg-sky-400/75'
-                          : 'bg-blue-500';
+                          ? 'bg-sky-500/80 dark:bg-sky-400/75'
+                          : 'bg-md-primary';
                     return (
                       <div
                         key={idx}
@@ -858,11 +860,11 @@ export function MouthActionView({
                     );
                   })}
                   <div
-                    className="absolute top-0 bottom-0 w-px bg-white pointer-events-none"
+                    className="absolute top-0 bottom-0 w-px bg-md-on-surface pointer-events-none"
                     style={{ left: `${Math.min(100, (timeSec / Math.max(0.01, total)) * 100)}%` }}
                   />
                 </div>
-                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                   <span>{timeSec.toFixed(2)}s</span>
                   <span>
                     Azul: normal · Ámbar: fuerte (+) · Celeste: suave (−)
@@ -891,7 +893,7 @@ export function MouthActionView({
                 {wordsGrouped.map((wg) => (
                   <div
                     key={wg.word}
-                    className="inline-flex items-center gap-0.5 bg-[#0F172A] border border-slate-800 rounded px-1.5 py-0.5"
+                    className="inline-flex items-center gap-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg px-1.5 py-0.5"
                   >
                     {wg.items.map(({ seg, idx }) => {
                       const active = idx === frameInfo.activeSegIndex;
@@ -905,8 +907,8 @@ export function MouthActionView({
                           }}
                           className={`px-1 py-0.5 rounded text-[11px] font-mono transition-colors cursor-pointer ${
                             active
-                              ? 'bg-blue-600 text-white'
-                              : 'text-slate-300 hover:bg-slate-800'
+                              ? 'bg-md-primary text-md-on-primary'
+                              : 'text-md-on-surface hover:bg-md-surface-high'
                           }`}
                         >
                           {seg.txt}
@@ -923,12 +925,12 @@ export function MouthActionView({
           </div>
 
           {/* Live Mouth Chart Strip */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between text-xs">
-              <span className="font-medium text-slate-200">
+              <span className="font-medium text-md-on-surface">
                 Mouth Chart activo ({mouthSet})
               </span>
-              <span className="text-[11px] text-slate-400">
+              <span className="text-[11px] text-md-on-surface-variant">
                 Con los ojos y cejas actuales
               </span>
             </div>
@@ -958,14 +960,14 @@ export function MouthActionView({
         {/* Right: Audio, Phrase, Independent Face Controls, Cadence */}
         <div className="lg:col-span-5 space-y-4">
           {/* Audio Import & Built-in Volume Demo */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-200">Audio para probar volúmenes</span>
+              <span className="text-xs font-medium text-md-on-surface">Audio para probar volúmenes</span>
               {loadedAudio && (
                 <button
                   type="button"
                   onClick={() => replaceAudioState(null)}
-                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-rose-300 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[11px] text-md-on-surface-variant hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
                 >
                   <X className="w-3 h-3" />
                   Quitar audio
@@ -989,15 +991,15 @@ export function MouthActionView({
                 type="button"
                 disabled={audioBusy}
                 onClick={() => audioFileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
-                <Upload className="w-3.5 h-3.5 text-sky-400" />
+                <Upload className="w-3.5 h-3.5 text-md-primary" />
                 {audioBusy ? 'Analizando…' : 'Importar audio'}
               </button>
               <button
                 type="button"
                 onClick={handleLoadDemoAudio}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-200 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-md-secondary-container hover:brightness-105 border border-md-primary/40 text-md-on-secondary-container cursor-pointer whitespace-nowrap"
               >
                 <Wand2 className="w-3.5 h-3.5" />
                 Audio de prueba (volúmenes)
@@ -1005,26 +1007,26 @@ export function MouthActionView({
             </div>
 
             {audioError && (
-              <p className="text-[11px] text-rose-300">{audioError}</p>
+              <p className="text-[11px] text-rose-700 dark:text-rose-300">{audioError}</p>
             )}
 
             {loadedAudio ? (
-              <div className="space-y-2.5 pt-2 border-t border-slate-800">
-                <div className="text-[11px] text-slate-300 flex items-center justify-between gap-2">
+              <div className="space-y-2.5 pt-2 border-t border-md-outline-variant">
+                <div className="text-[11px] text-md-on-surface flex items-center justify-between gap-2">
                   <span className="truncate font-medium">{loadedAudio.name}</span>
-                  <span className="font-mono tabular-nums text-slate-400 shrink-0">
+                  <span className="font-mono tabular-nums text-md-on-surface-variant shrink-0">
                     {loadedAudio.envelope.durationSec.toFixed(1)}s · {loadedAudio.envelope.hasDynamicRange ? 'Rango dinámico' : 'Nivel uniforme'}
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                   <button
                     type="button"
                     onClick={() => setAudioDriverMode('phrase_plus_audio')}
-                    className={`py-1.5 px-2 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                    className={`py-1.5 px-2 text-[11px] rounded-md cursor-pointer whitespace-nowrap ${
                       audioDriverMode === 'phrase_plus_audio'
-                        ? 'bg-blue-600 text-white font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-primary text-md-on-primary font-medium'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     Frase + volumen real
@@ -1032,10 +1034,10 @@ export function MouthActionView({
                   <button
                     type="button"
                     onClick={() => setAudioDriverMode('audio_only')}
-                    className={`py-1.5 px-2 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                    className={`py-1.5 px-2 text-[11px] rounded-md cursor-pointer whitespace-nowrap ${
                       audioDriverMode === 'audio_only'
-                        ? 'bg-blue-600 text-white font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-primary text-md-on-primary font-medium'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     Solo volumen real
@@ -1043,21 +1045,21 @@ export function MouthActionView({
                 </div>
               </div>
             ) : (
-              <p className="text-[11px] text-slate-400 leading-snug">
-                Importa un <span className="font-mono text-slate-300">.mp3 / .wav / .ogg</span> o carga el audio de prueba (suave → normal → fuerte) para ver cómo el volumen abre la boca y acentúa la cabeza.
+              <p className="text-[11px] text-md-on-surface-variant leading-snug">
+                Importa un <span className="font-mono text-md-on-surface">.mp3 / .wav / .ogg</span> o carga el audio de prueba (suave → normal → fuerte) para ver cómo el volumen abre la boca y acentúa la cabeza.
               </p>
             )}
           </div>
 
           {/* Phrase Input (hidden only when audio_only is active) */}
           {(!loadedAudio || audioDriverMode === 'phrase_plus_audio') && (
-            <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-2.5">
-              <div className="text-xs font-medium text-slate-200">Frase de diálogo</div>
+            <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-2.5">
+              <div className="text-xs font-medium text-md-on-surface">Frase de diálogo</div>
               <textarea
                 rows={2}
                 value={phraseInput}
                 onChange={(e) => setPhraseInput(e.target.value)}
-                className="w-full px-3 py-2 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500 resize-none"
+                className="w-full px-3 py-2 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary resize-none"
               />
               <button
                 type="button"
@@ -1065,7 +1067,7 @@ export function MouthActionView({
                   setAppliedPhrase(phraseInput);
                   seekTo(0);
                 }}
-                className="px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                className="px-3 py-1.5 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface cursor-pointer"
               >
                 Aplicar frase
               </button>
@@ -1073,42 +1075,42 @@ export function MouthActionView({
           )}
 
           {/* Independent Face & Mouth Mixer */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3.5">
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3.5">
             <div className="space-y-1.5">
-              <div className="text-xs font-medium text-slate-200">Atajos rápidos de expresión</div>
+              <div className="text-xs font-medium text-md-on-surface">Atajos rápidos de expresión</div>
               <div className="flex flex-wrap gap-1.5">
                 {LIP_SYNC_MOODS.map((m) => (
                   <button
                     key={m.id}
                     type="button"
                     onClick={() => handleApplyPreset(m.id)}
-                    className={`px-2.5 py-1 text-xs rounded border cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1 text-xs rounded-lg border cursor-pointer transition-colors ${
                       activePresetId === m.id
-                        ? 'border-blue-500 bg-blue-600/25 text-blue-100'
-                        : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                        ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                     }`}
                   >
                     {m.name}
                   </button>
                 ))}
               </div>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-md-on-surface-variant">
                 Son solo puntos de partida: debajo puedes combinar ojos, cejas y juego de bocas por separado.
               </p>
             </div>
 
             {/* Mouth Chart + Rest Mouth */}
-            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-md-outline-variant">
               <label className="space-y-1">
-                <span className="text-[11px] text-slate-400">Juego de bocas</span>
-                <div className="flex flex-wrap gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                <span className="text-[11px] text-md-on-surface-variant">Juego de bocas</span>
+                <div className="flex flex-wrap gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                   {caps.mouthCharts.map((s) => (
                     <button
                       key={s}
                       type="button"
                       onClick={() => setMouthSet(s)}
-                      className={`px-2 py-1 text-xs rounded cursor-pointer whitespace-nowrap ${
-                        mouthSet === s ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                      className={`px-2 py-1 text-xs rounded-md cursor-pointer whitespace-nowrap ${
+                        mouthSet === s ? 'bg-md-primary text-md-on-primary' : 'text-md-on-surface-variant hover:text-md-on-surface'
                       }`}
                     >
                       {s}
@@ -1118,11 +1120,11 @@ export function MouthActionView({
               </label>
 
               <label className="space-y-1">
-                <span className="text-[11px] text-slate-400">Boca de reposo (X)</span>
+                <span className="text-[11px] text-md-on-surface-variant">Boca de reposo (X)</span>
                 <select
                   value={restMouth}
                   onChange={(e) => setRestMouth(e.target.value)}
-                  className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                  className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                 >
                   {restOptions.map((rm) => (
                     <option key={rm} value={rm}>
@@ -1134,9 +1136,9 @@ export function MouthActionView({
             </div>
 
             {/* Independent Eyes */}
-            <div className="space-y-1.5 pt-2 border-t border-slate-800">
+            <div className="space-y-1.5 pt-2 border-t border-md-outline-variant">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] text-slate-300 font-medium">Ojos (independientes)</span>
+                <span className="text-[11px] text-md-on-surface font-medium">Ojos (independientes)</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -1146,7 +1148,7 @@ export function MouthActionView({
                       return next;
                     });
                   }}
-                  className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[10px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                 >
                   {eyesLinked ? <Link2 className="w-3 h-3" /> : <Unlink2 className="w-3 h-3" />}
                   {eyesLinked ? 'Enlazados' : 'Asimétricos'}
@@ -1160,7 +1162,7 @@ export function MouthActionView({
                     setEyeR(val);
                     setEyeL(val);
                   }}
-                  className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                  className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                 >
                   {eyeOptions.map((opt) => (
                     <option key={opt} value={opt}>{opt}</option>
@@ -1171,7 +1173,7 @@ export function MouthActionView({
                   <select
                     value={eyeR}
                     onChange={(e) => setEyeR(e.target.value as EyeState)}
-                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     aria-label="Ojo derecho"
                   >
                     {eyeOptions.map((opt) => (
@@ -1181,7 +1183,7 @@ export function MouthActionView({
                   <select
                     value={eyeL}
                     onChange={(e) => setEyeL(e.target.value as EyeState)}
-                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     aria-label="Ojo izquierdo"
                   >
                     {eyeOptions.map((opt) => (
@@ -1193,9 +1195,9 @@ export function MouthActionView({
             </div>
 
             {/* Independent Brows */}
-            <div className="space-y-1.5 pt-2 border-t border-slate-800">
+            <div className="space-y-1.5 pt-2 border-t border-md-outline-variant">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] text-slate-300 font-medium">Cejas (independientes)</span>
+                <span className="text-[11px] text-md-on-surface font-medium">Cejas (independientes)</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -1205,7 +1207,7 @@ export function MouthActionView({
                       return next;
                     });
                   }}
-                  className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 text-[10px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                 >
                   {browsLinked ? <Link2 className="w-3 h-3" /> : <Unlink2 className="w-3 h-3" />}
                   {browsLinked ? 'Enlazadas' : 'Asimétricas'}
@@ -1219,7 +1221,7 @@ export function MouthActionView({
                     setBrowR(val);
                     setBrowL(val);
                   }}
-                  className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                  className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                 >
                   {browOptions.map((opt) => (
                     <option key={opt} value={opt}>{opt}</option>
@@ -1230,7 +1232,7 @@ export function MouthActionView({
                   <select
                     value={browR}
                     onChange={(e) => setBrowR(e.target.value as BrowState)}
-                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     aria-label="Ceja derecha"
                   >
                     {browOptions.map((opt) => (
@@ -1240,7 +1242,7 @@ export function MouthActionView({
                   <select
                     value={browL}
                     onChange={(e) => setBrowL(e.target.value as BrowState)}
-                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
                     aria-label="Ceja izquierda"
                   >
                     {browOptions.map((opt) => (
@@ -1251,7 +1253,7 @@ export function MouthActionView({
               )}
 
               <div className="flex items-center gap-3 pt-1">
-                <span className="text-[11px] text-slate-400 whitespace-nowrap">Altura cejas</span>
+                <span className="text-[11px] text-md-on-surface-variant whitespace-nowrap">Altura cejas</span>
                 <input
                   type="range"
                   min={-14}
@@ -1261,18 +1263,18 @@ export function MouthActionView({
                   onChange={(e) => setBrowY(parseInt(e.target.value, 10))}
                   className="studio-slider flex-1"
                 />
-                <span className="text-[11px] font-mono tabular-nums text-slate-300 w-9 text-right">
+                <span className="text-[11px] font-mono tabular-nums text-md-on-surface w-9 text-right">
                   {browY > 0 ? `+${browY}` : browY}
                 </span>
               </div>
             </div>
 
             {/* Collapsible Phoneme Remap */}
-            <div className="pt-2 border-t border-slate-800">
+            <div className="pt-2 border-t border-md-outline-variant">
               <button
                 type="button"
                 onClick={() => setShowRemap((v) => !v)}
-                className="text-[11px] text-slate-300 hover:text-white underline underline-offset-2 cursor-pointer"
+                className="text-[11px] text-md-on-surface-variant hover:text-md-on-surface underline underline-offset-2 cursor-pointer"
               >
                 {showRemap ? 'Ocultar equivalencia de fonemas (A–H)' : 'Ajustar equivalencia de fonemas (A–H)'}
               </button>
@@ -1280,7 +1282,7 @@ export function MouthActionView({
                 <div className="grid grid-cols-4 gap-2 pt-2">
                   {letterOptions.map((l) => (
                     <label key={l} className="space-y-0.5">
-                      <span className="block text-[10px] text-slate-400 font-mono">
+                      <span className="block text-[10px] text-md-on-surface-variant font-mono">
                         {l} ({(RIG_CONSTANTS.sounds[l] || l).split(' ')[0]})
                       </span>
                       <select
@@ -1288,7 +1290,7 @@ export function MouthActionView({
                         onChange={(e) =>
                           setRemap((prev) => ({ ...prev, [l]: e.target.value }))
                         }
-                        className="w-full px-1.5 py-1 text-xs font-mono bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                        className="w-full px-1.5 py-1 text-xs font-mono bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
                       >
                         {letterOptions.map((opt) => (
                           <option key={opt} value={opt}>
@@ -1304,17 +1306,17 @@ export function MouthActionView({
           </div>
 
           {/* Speed & Playback Toggles */}
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-3">
-              <span className="text-xs font-medium text-slate-200">Velocidad</span>
-              <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+              <span className="text-xs font-medium text-md-on-surface">Velocidad</span>
+              <div className="flex items-center gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                 {([0.5, 1, 1.5] as const).map((sp) => (
                   <button
                     key={sp}
                     type="button"
                     onClick={() => setSpeed(sp)}
-                    className={`px-2.5 py-1 text-xs font-mono tabular-nums rounded cursor-pointer ${
-                      speed === sp ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                    className={`px-2.5 py-1 text-xs font-mono tabular-nums rounded-md cursor-pointer ${
+                      speed === sp ? 'bg-md-primary text-md-on-primary' : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     {sp}×
@@ -1323,13 +1325,13 @@ export function MouthActionView({
               </div>
             </div>
 
-            <div className="space-y-2 pt-1 text-xs text-slate-300">
+            <div className="space-y-2 pt-1 text-xs text-md-on-surface">
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={enableBlink}
                   onChange={(e) => setEnableBlink(e.target.checked)}
-                  className="accent-blue-500"
+                  className="accent-md-primary"
                 />
                 Parpadeo natural automático
               </label>
@@ -1338,7 +1340,7 @@ export function MouthActionView({
                   type="checkbox"
                   checked={enableBob}
                   onChange={(e) => setEnableBob(e.target.checked)}
-                  className="accent-blue-500"
+                  className="accent-md-primary"
                 />
                 Acento de cabeza y retraso de cabello
               </label>
@@ -1347,7 +1349,7 @@ export function MouthActionView({
                   type="checkbox"
                   checked={loop}
                   onChange={(e) => setLoop(e.target.checked)}
-                  className="accent-blue-500"
+                  className="accent-md-primary"
                 />
                 Repetir en bucle
               </label>

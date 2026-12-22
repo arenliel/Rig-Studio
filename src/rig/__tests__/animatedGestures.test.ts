@@ -15,6 +15,7 @@ import {
   createDefaultSceneProject,
   DEFAULT_GESTURES,
   evaluateSceneFrame,
+  type SceneProject,
 } from '../sceneDirector';
 import { buildAiContextPackage, normalizeDirectionForRig } from '../sceneSchema';
 import {
@@ -722,14 +723,16 @@ test('vlog accents evaluate cam_shake, cam_shake_heavy, jump_pop, and cam_zoom_p
   assert.ok((heavyHit.expr.impactFlash ?? 0) > 0, 'cam_shake_heavy should trigger brief impactFlash');
   assert.ok(Math.abs(heavyHit.expr.camShakeX ?? 0) > 0 || Math.abs(heavyHit.expr.camShakeY ?? 0) > 0 || Math.abs(heavyHit.expr.camRollDeg ?? 0) > 0);
 
-  // Light shake shakes without white flash
+  // Light shake shakes without white flash, and fires immediately even in limitada mode on non-aligned timeSec
   const lightScene = {
     ...baseScene,
-    accents: [{ id: 'a2', timeSec: 1.0, kind: 'cam_shake' as const, durationSec: 0.36 }],
+    animationStyle: 'limitada' as const,
+    accents: [{ id: 'a2', timeSec: 1.01, kind: 'cam_shake' as const, durationSec: 0.36 }],
   };
-  const lightHit = evaluateSceneFrame(lightScene, 1.05, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
+  const lightHit = evaluateSceneFrame(lightScene, 1.01, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition, DEFAULT_ANIMATED_GESTURES);
   assert.equal(lightHit.expr.impactFlash ?? 0, 0);
-  assert.ok(Math.abs(lightHit.expr.camShakeX ?? 0) > 0 || Math.abs(lightHit.expr.camShakeY ?? 0) > 0);
+  assert.ok(Math.abs(lightHit.expr.camShakeX ?? 0) > 15, `expected strong immediate shakeX in limitada, got ${lightHit.expr.camShakeX}`);
+  assert.ok(Math.abs(lightHit.expr.camRollDeg ?? 0) > 0.5);
 
   // Jump pop raises character (negative stageOffsetY) at mid-arc
   const jumpScene = {
@@ -857,6 +860,22 @@ test('background parallax counter-shifts with overscan and PiP reaction frame fi
   assert.ok(para.scaleMult > 1.05, 'Parallax must apply overscan to avoid border gaps');
   assert.ok(para.rollDeg < 0, 'Parallax roll must counter camera roll');
 
+  // Even when bgParallax=0, camera shake/roll/zoom MUST still move the background with protective overscan
+  const { computeBackgroundCompositionTransform } = await import('../renderer');
+  const camBg = computeBackgroundCompositionTransform({
+    camShakeX: 28,
+    camShakeY: -16,
+    camZoom: 1.0,
+    camRollDeg: 2.2,
+    stageOffsetX: 0,
+    stageOffsetY: 0,
+    bgParallax: 0,
+  });
+  assert.ok(camBg.offsetXNorm > 0.04, 'Background must shake in same camera direction when bgParallax=0');
+  assert.ok(camBg.offsetYNorm < -0.02);
+  assert.ok(camBg.rollDeg > 2);
+  assert.ok(camBg.scaleMult > 1.08, 'Background must overscan during shake to prevent blank edges');
+
   // Scene evaluation carries ViewBeat pipMode, pipShape, and bgParallax override
   const bundle = makeRigBundle({ separatePupils: false, hasArmLadder45: false });
   const scene = createDefaultSceneProject();
@@ -968,4 +987,95 @@ test('background parallax counter-shifts with overscan and PiP reaction frame fi
   assert.equal(normalized.viewBeats[1].pipMode, undefined);
   assert.equal(normalized.viewBeats[1].pipShape, undefined);
 });
+
+test('offscreen_t, drop gravity fall, and sudden pop appear/vanish work across free stage blocking', () => {
+  const bundle = makeRigBundle({ separatePupils: false, hasArmLadder45: false });
+  const ctx = buildAiContextPackage(
+    createDefaultSceneProject(),
+    bundle,
+    DEFAULT_GESTURES,
+    true,
+    DEFAULT_ANIMATED_GESTURES
+  );
+  const props = ctx.outputJsonSchema.properties as Record<
+    string,
+    { items?: { properties?: Record<string, { enum?: string[] }> } }
+  >;
+  assert.ok(props.viewBeats?.items?.properties?.stageFrom?.enum?.includes('offscreen_t'));
+  assert.ok(props.viewBeats?.items?.properties?.stageMoveStyle?.enum?.includes('drop'));
+  assert.ok(props.viewBeats?.items?.properties?.stageMoveStyle?.enum?.includes('pop'));
+
+  const scene: SceneProject = {
+    ...createDefaultSceneProject(),
+    name: 'Sky Drop & Pop',
+    durationSec: 4,
+    animationStyle: 'fluida',
+    viewBeats: [
+      {
+        id: 'vb_hidden',
+        startSec: 0,
+        endSec: 1.0,
+        ang: 'q3',
+        flipX: false,
+        framing: 'full',
+        transition: 'cut',
+        transitionFrames: 4,
+        stageFrom: 'offscreen_t',
+        stageTo: 'offscreen_t',
+        stageMoveStyle: 'static',
+      },
+      {
+        id: 'vb_drop',
+        startSec: 1.0,
+        endSec: 2.5,
+        ang: 'q3',
+        flipX: false,
+        framing: 'full',
+        transition: 'cut',
+        transitionFrames: 4,
+        stageFrom: 'offscreen_t',
+        stageTo: 'center',
+        stageMoveStyle: 'drop',
+        stageMoveDurationSec: 0.6,
+      },
+      {
+        id: 'vb_pop_vanish',
+        startSec: 2.5,
+        endSec: 4.0,
+        ang: 'q3',
+        flipX: false,
+        framing: 'full',
+        transition: 'cut',
+        transitionFrames: 4,
+        stageFrom: 'center',
+        stageTo: 'offscreen_r',
+        stageMoveStyle: 'pop',
+        stageMoveDurationSec: 0.3,
+      },
+    ],
+    gestureBeats: [
+      { id: 'gb1', startSec: 0, endSec: 4, gestureId: DEFAULT_GESTURES[0].id },
+    ],
+    accents: [],
+    enableHairLag: false,
+    enableSquashStretch: true,
+  };
+
+  // Beat 1: completely offscreen above
+  const fHidden = evaluateSceneFrame(scene, 0.4, DEFAULT_GESTURES, bundle.capabilities);
+  assert.ok((fHidden.expr.stageOffsetY ?? 0) <= -2.4);
+
+  // Beat 2: mid-drop descending and landing squash
+  const fMidDrop = evaluateSceneFrame(scene, 1.25, DEFAULT_GESTURES, bundle.capabilities);
+  assert.ok((fMidDrop.expr.stageOffsetY ?? 0) < -0.2 && (fMidDrop.expr.stageOffsetY ?? 0) > -2.6);
+  const fLand = evaluateSceneFrame(scene, 1.5, DEFAULT_GESTURES, bundle.capabilities);
+  assert.ok((fLand.expr.bodySquashX ?? 1) > 1.02, 'expected horizontal landing squash on drop impact');
+  const fSettled = evaluateSceneFrame(scene, 2.0, DEFAULT_GESTURES, bundle.capabilities);
+  assert.equal(fSettled.expr.stageOffsetY, 0);
+
+  // Beat 3: pop vanish shrinks stageScale cleanly down to 0
+  const fVanished = evaluateSceneFrame(scene, 2.9, DEFAULT_GESTURES, bundle.capabilities);
+  assert.equal(fVanished.expr.stageScale, 0);
+});
+
 

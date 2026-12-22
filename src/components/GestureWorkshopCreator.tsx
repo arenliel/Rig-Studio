@@ -360,13 +360,13 @@ export function GestureWorkshopCreator({
   return (
     <div className="space-y-4">
       {isEditingExisting && (
-        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-md border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-100">
+        <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-amber-600/40 dark:border-amber-500/40 bg-amber-500/12 text-[11px] text-amber-800 dark:text-amber-100">
           <span className="truncate">Editando gesto existente (se conserva su ID).</span>
           {onStartNewDraft && (
             <button
               type="button"
               onClick={onStartNewDraft}
-              className="px-2 py-0.5 rounded border border-amber-400/50 bg-[#0F172A] hover:bg-slate-800 text-amber-100 cursor-pointer shrink-0"
+              className="px-2 py-0.5 rounded-md border border-amber-600/45 dark:border-amber-400/50 bg-md-surface-lowest hover:bg-md-surface-container text-amber-800 dark:text-amber-100 cursor-pointer shrink-0"
             >
               Nuevo
             </button>
@@ -374,12 +374,14 @@ export function GestureWorkshopCreator({
         </div>
       )}
       {/* Sub-mode switch: AI vs Poses clave */}
-      <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+      <div className="grid grid-cols-2 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
         <button
           type="button"
           onClick={() => setSubMode('ai')}
-          className={`flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors ${
-            subMode === 'ai' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+          className={`flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+            subMode === 'ai'
+              ? 'bg-md-primary text-md-on-primary'
+              : 'text-md-on-surface-variant hover:text-md-on-surface'
           }`}
         >
           <Sparkles className="w-3.5 h-3.5" />
@@ -388,8 +390,10 @@ export function GestureWorkshopCreator({
         <button
           type="button"
           onClick={() => setSubMode('manual')}
-          className={`flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors ${
-            subMode === 'manual' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+          className={`flex items-center justify-center gap-1.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors ${
+            subMode === 'manual'
+              ? 'bg-md-primary text-md-on-primary'
+              : 'text-md-on-surface-variant hover:text-md-on-surface'
           }`}
         >
           <Wand2 className="w-3.5 h-3.5" />
@@ -398,16 +402,16 @@ export function GestureWorkshopCreator({
       </div>
 
       {/* Preview-only view picker */}
-      <div className="p-2.5 rounded-md border border-slate-800 bg-[#0F172A] space-y-1.5">
-        <div className="flex items-center justify-between text-[11px] text-slate-400">
+      <div className="p-2.5 rounded-lg border border-md-outline-variant bg-md-surface-lowest space-y-1.5">
+        <div className="flex items-center justify-between text-[11px] text-md-on-surface-variant">
           <span>Vista previa (no se fija en el gesto)</span>
           <button
             type="button"
             onClick={onTogglePreviewFlipX}
-            className={`px-1.5 py-0.5 rounded border text-[10px] cursor-pointer ${
+            className={`px-1.5 py-0.5 rounded-md border text-[10px] cursor-pointer transition-colors ${
               previewFlipX
-                ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                : 'border-slate-700 text-slate-400 hover:text-slate-200'
+                ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
             }`}
           >
             {previewFlipX ? 'Espejado' : 'Original'}
@@ -419,10 +423,10 @@ export function GestureWorkshopCreator({
               key={a}
               type="button"
               onClick={() => onChangePreviewAng(a)}
-              className={`px-2 py-1 text-[11px] rounded border cursor-pointer ${
+              className={`px-2 py-1 text-[11px] rounded-md border cursor-pointer transition-colors ${
                 previewAng === a
-                  ? 'border-blue-500 bg-blue-600/20 text-blue-100'
-                  : 'border-slate-700 text-slate-400 hover:text-slate-200'
+                  ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                  : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               {HEAD_ANGLE_LABELS[a]}
@@ -432,8 +436,8 @@ export function GestureWorkshopCreator({
       </div>
 
       {subMode === 'ai' && (
-        <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3 space-y-2.5">
-          <div className="text-xs font-medium text-slate-200">
+        <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3 space-y-2.5">
+          <div className="text-xs font-medium text-md-on-surface">
             Describe la animación o muletilla
           </div>
           <textarea
@@ -441,7 +445,7 @@ export function GestureWorkshopCreator({
             value={aiPrompt}
             onChange={(e) => setAiPrompt(e.target.value)}
             placeholder="Ej.: risa nerviosa corta mirando a un lado y volviendo..."
-            className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100 placeholder:text-slate-500 resize-none"
+            className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface placeholder:text-md-on-surface-variant/60 resize-none focus:outline-none focus:border-md-primary"
           />
           <div className="flex flex-wrap gap-1">
             {AI_QUICK_IDEAS.map((idea) => (
@@ -449,7 +453,7 @@ export function GestureWorkshopCreator({
                 key={idea}
                 type="button"
                 onClick={() => setAiPrompt(idea)}
-                className="px-2 py-0.5 text-[10px] rounded border border-slate-700 bg-[#0F172A] text-slate-300 hover:bg-slate-800 cursor-pointer"
+                className="px-2 py-0.5 text-[10px] rounded-md border border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface cursor-pointer transition-colors"
               >
                 {idea}
               </button>
@@ -459,47 +463,47 @@ export function GestureWorkshopCreator({
             type="button"
             disabled={aiBusy || !aiPrompt.trim()}
             onClick={handleGenerateWithAi}
-            className="w-full py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white flex items-center justify-center gap-1.5 cursor-pointer"
+            className="w-full py-2 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-50 text-md-on-primary flex items-center justify-center gap-1.5 cursor-pointer transition-all"
           >
             <Sparkles className="w-3.5 h-3.5" />
             {aiBusy ? 'Generando propuesta…' : 'Proponer con IA'}
           </button>
           {aiError && (
-            <div className="text-[11px] text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded px-2.5 py-1.5">
+            <div className="text-[11px] text-rose-700 dark:text-rose-200 bg-rose-500/12 border border-rose-600/35 dark:border-rose-500/35 rounded-lg px-2.5 py-1.5">
               {aiError}
             </div>
           )}
           {aiNotices.length > 0 && (
-            <div className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded px-2.5 py-1.5 space-y-0.5">
+            <div className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-500/12 border border-amber-600/40 dark:border-amber-500/35 rounded-lg px-2.5 py-1.5 space-y-0.5">
               {aiNotices.map((n, i) => (
                 <div key={i}>• {n}</div>
               ))}
             </div>
           )}
-          <div className="text-[10px] text-slate-400">
+          <div className="text-[10px] text-md-on-surface-variant">
             La propuesta se reproduce al instante a la derecha; ajústala en «Por poses clave» antes de guardar.
           </div>
         </div>
       )}
 
       {/* Common preset metadata & channel rules */}
-      <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3 space-y-3">
+      <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3 space-y-3">
         <div className="grid grid-cols-[1fr_118px] gap-2">
           <label className="space-y-1">
-            <span className="text-[10px] text-slate-400">Nombre</span>
+            <span className="text-[10px] text-md-on-surface-variant">Nombre</span>
             <input
               type="text"
               value={draft.name}
               onChange={(e) => updateDraft({ name: e.target.value })}
-              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+              className="w-full px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
             />
           </label>
           <label className="space-y-1">
-            <span className="text-[10px] text-slate-400">Categoría</span>
+            <span className="text-[10px] text-md-on-surface-variant">Categoría</span>
             <select
               value={draft.category}
               onChange={(e) => updateDraft({ category: e.target.value as AnimatedGestureCategory })}
-              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+              className="w-full px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
             >
               {ANIMATED_GESTURE_CATEGORIES.map((c) => (
                 <option key={c} value={c}>
@@ -511,7 +515,7 @@ export function GestureWorkshopCreator({
         </div>
 
         <div className="space-y-1.5">
-          <span className="text-[10px] text-slate-400 block">
+          <span className="text-[10px] text-md-on-surface-variant block">
             Canales que controla este gesto
           </span>
           <div className="grid grid-cols-2 gap-1.5">
@@ -523,17 +527,17 @@ export function GestureWorkshopCreator({
                 return (
                   <label
                     key={ch}
-                    className={`flex items-center gap-1.5 px-2 py-1 rounded border text-[11px] cursor-pointer ${
+                    className={`flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] cursor-pointer transition-colors ${
                       checked
-                        ? 'border-blue-500/60 bg-blue-600/15 text-blue-100'
-                        : 'border-slate-800 bg-[#0F172A] text-slate-400'
+                        ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant'
                     }`}
                   >
                     <input
                       type="checkbox"
                       checked={checked}
                       onChange={() => toggleChannel(ch)}
-                      className="accent-blue-500"
+                      className="accent-md-primary"
                     />
                     <span className="truncate">{ANIMATED_GESTURE_CHANNEL_LABELS[ch]}</span>
                   </label>
@@ -542,7 +546,7 @@ export function GestureWorkshopCreator({
             )}
           </div>
           {draft.channels.includes('eyes') && !pupilsOk && (
-            <div className="text-[10px] text-amber-300">
+            <div className="text-[10px] text-amber-800 dark:text-amber-300">
               Este personaje no tiene pupila separada: usa estados de párpado, no desplazamiento de pupila.
             </div>
           )}
@@ -550,13 +554,13 @@ export function GestureWorkshopCreator({
 
         {draft.channels.includes('mouth') && (
           <label className="space-y-1 block">
-            <span className="text-[10px] text-slate-400">Boca frente al lip-sync</span>
+            <span className="text-[10px] text-md-on-surface-variant">Boca frente al lip-sync</span>
             <select
               value={draft.mouthMode}
               onChange={(e) =>
                 updateDraft({ mouthMode: e.target.value as AnimatedGestureMouthMode })
               }
-              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+              className="w-full px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
             >
               {(Object.keys(ANIMATED_GESTURE_MOUTH_MODE_LABELS) as AnimatedGestureMouthMode[]).map(
                 (m) => (
@@ -571,11 +575,11 @@ export function GestureWorkshopCreator({
 
         <div className="grid grid-cols-2 gap-2">
           <label className="space-y-1">
-            <span className="text-[10px] text-slate-400">Al terminar</span>
+            <span className="text-[10px] text-md-on-surface-variant">Al terminar</span>
             <select
               value={draft.exitMode}
               onChange={(e) => updateDraft({ exitMode: e.target.value as AnimatedGestureExitMode })}
-              className="w-full px-2 py-1 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+              className="w-full px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
             >
               {(Object.keys(ANIMATED_GESTURE_EXIT_LABELS) as AnimatedGestureExitMode[]).map((m) => (
                 <option key={m} value={m}>
@@ -584,12 +588,12 @@ export function GestureWorkshopCreator({
               ))}
             </select>
           </label>
-          <label className="flex items-center gap-2 pt-4 text-[11px] text-slate-300 cursor-pointer">
+          <label className="flex items-center gap-2 pt-4 text-[11px] text-md-on-surface cursor-pointer">
             <input
               type="checkbox"
               checked={draft.loopable}
               onChange={(e) => updateDraft({ loopable: e.target.checked })}
-              className="accent-blue-500"
+              className="accent-md-primary"
             />
             <span>Repetible (ciclo)</span>
           </label>
@@ -600,7 +604,7 @@ export function GestureWorkshopCreator({
       {subMode === 'manual' && (
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-200">
+            <span className="text-xs font-medium text-md-on-surface">
               Poses clave ({draft.keyframes.length}/{MAX_ANIMATED_GESTURE_KEYFRAMES}) ·{' '}
               <span className="font-mono tabular-nums">
                 {getAnimatedGestureDurationSec(draft, 1).toFixed(2)}s
@@ -610,7 +614,7 @@ export function GestureWorkshopCreator({
               type="button"
               disabled={draft.keyframes.length >= MAX_ANIMATED_GESTURE_KEYFRAMES}
               onClick={addKeyframe}
-              className="px-2 py-1 text-[11px] rounded border border-blue-500/50 bg-blue-600/15 hover:bg-blue-600/25 disabled:opacity-40 text-blue-100 flex items-center gap-1 cursor-pointer"
+              className="px-2 py-1 text-[11px] rounded-md border border-md-primary/50 bg-md-secondary-container hover:brightness-110 disabled:opacity-40 text-md-on-secondary-container flex items-center gap-1 cursor-pointer"
             >
               <Plus className="w-3 h-3" />
               Vacía
@@ -618,16 +622,16 @@ export function GestureWorkshopCreator({
           </div>
 
           {currentStudioExpr && (
-            <div className="p-2 rounded-lg bg-[#0F172A] border border-slate-800 space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400">
+            <div className="p-2 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[10px] text-md-on-surface-variant">
                 <span>
-                  Estudio: <strong className="text-slate-200">{HEAD_ANGLE_LABELS[currentStudioExpr.ang]}</strong>
+                  Estudio: <strong className="text-md-on-surface">{HEAD_ANGLE_LABELS[currentStudioExpr.ang]}</strong>
                   {currentStudioExpr.flipX ? ' (volteada)' : ''} · Ojos {currentStudioExpr.eyeR}
                 </span>
               </div>
               <div className="grid grid-cols-[64px_1fr_auto] gap-1.5 items-end">
                 <label className="space-y-0.5">
-                  <span className="text-[9px] text-slate-400 block">Dur. (f)</span>
+                  <span className="text-[9px] text-md-on-surface-variant block">Dur. (f)</span>
                   <input
                     type="number"
                     min={1}
@@ -636,17 +640,17 @@ export function GestureWorkshopCreator({
                     onChange={(e) =>
                       setCaptureDurationFrames(Math.max(1, Math.min(48, Number(e.target.value) || 6)))
                     }
-                    className="w-full px-1.5 py-1 text-[11px] font-mono tabular-nums bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                    className="w-full px-1.5 py-1 text-[11px] font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                   />
                 </label>
                 <label className="space-y-0.5">
-                  <span className="text-[9px] text-slate-400 block">Transición</span>
+                  <span className="text-[9px] text-md-on-surface-variant block">Transición</span>
                   <select
                     value={captureTransition}
                     onChange={(e) =>
                       setCaptureTransition(e.target.value as AnimatedGestureTransition)
                     }
-                    className="w-full px-1.5 py-1 text-[11px] bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+                    className="w-full px-1.5 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {(
                       Object.keys(
@@ -664,14 +668,14 @@ export function GestureWorkshopCreator({
                   disabled={draft.keyframes.length >= MAX_ANIMATED_GESTURE_KEYFRAMES}
                   onClick={handleCaptureCurrentPose}
                   title="Captura el estado actual de Estudio (ojos, cejas, boca, brazos, giros) como nueva pose clave"
-                  className="px-2.5 py-1 text-[11px] font-medium rounded bg-cyan-600 hover:bg-cyan-500 disabled:opacity-40 text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  className="px-2.5 py-1 text-[11px] font-medium rounded-md bg-cyan-700 hover:bg-cyan-600 disabled:opacity-40 text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
                   <Camera className="w-3 h-3" />
                   Capturar pose actual
                 </button>
               </div>
               {captureNotice && (
-                <div className="text-[10px] text-cyan-300">{captureNotice}</div>
+                <div className="text-[10px] text-cyan-800 dark:text-cyan-300">{captureNotice}</div>
               )}
             </div>
           )}
@@ -683,19 +687,19 @@ export function GestureWorkshopCreator({
                 <div
                   key={kf.id}
                   onClick={() => onJumpToKeyframe(idx)}
-                  className={`p-2.5 rounded-lg border space-y-2 cursor-pointer transition-colors ${
+                  className={`p-2.5 rounded-xl border space-y-2 cursor-pointer transition-colors ${
                     isActive
-                      ? 'bg-[#182235] border-blue-500/70'
-                      : 'bg-[#141C2B] border-slate-800 hover:border-slate-700'
+                      ? 'bg-md-secondary-container/45 border-md-primary/70'
+                      : 'bg-md-surface-low border-md-outline-variant hover:border-md-outline'
                   }`}
                 >
                   <div className="flex items-center gap-1.5">
-                    <span className="text-[10px] font-mono text-slate-400 w-5">#{idx + 1}</span>
+                    <span className="text-[10px] font-mono text-md-on-surface-variant w-5">#{idx + 1}</span>
                     <input
                       type="text"
                       value={kf.label}
                       onChange={(e) => updateKeyframe(idx, { label: e.target.value })}
-                      className="flex-1 min-w-0 px-1.5 py-0.5 text-[11px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                      className="flex-1 min-w-0 px-1.5 py-0.5 text-[11px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                     />
                     <button
                       type="button"
@@ -704,7 +708,7 @@ export function GestureWorkshopCreator({
                         moveKeyframe(idx, -1);
                       }}
                       disabled={idx === 0}
-                      className="p-1 text-slate-400 hover:text-slate-100 disabled:opacity-30 cursor-pointer"
+                      className="p-1 text-md-on-surface-variant hover:text-md-on-surface disabled:opacity-30 cursor-pointer"
                       title="Subir"
                     >
                       <ArrowUp className="w-3 h-3" />
@@ -716,7 +720,7 @@ export function GestureWorkshopCreator({
                         moveKeyframe(idx, 1);
                       }}
                       disabled={idx === draft.keyframes.length - 1}
-                      className="p-1 text-slate-400 hover:text-slate-100 disabled:opacity-30 cursor-pointer"
+                      className="p-1 text-md-on-surface-variant hover:text-md-on-surface disabled:opacity-30 cursor-pointer"
                       title="Bajar"
                     >
                       <ArrowDown className="w-3 h-3" />
@@ -728,7 +732,7 @@ export function GestureWorkshopCreator({
                         duplicateKeyframe(idx);
                       }}
                       disabled={draft.keyframes.length >= MAX_ANIMATED_GESTURE_KEYFRAMES}
-                      className="p-1 text-slate-400 hover:text-slate-100 disabled:opacity-30 cursor-pointer"
+                      className="p-1 text-md-on-surface-variant hover:text-md-on-surface disabled:opacity-30 cursor-pointer"
                       title="Duplicar pose"
                     >
                       <Copy className="w-3 h-3" />
@@ -740,7 +744,7 @@ export function GestureWorkshopCreator({
                         removeKeyframe(idx);
                       }}
                       disabled={draft.keyframes.length <= 1}
-                      className="p-1 text-rose-400 hover:text-rose-200 disabled:opacity-30 cursor-pointer"
+                      className="p-1 text-rose-700 dark:text-rose-400 hover:text-rose-900 dark:hover:text-rose-200 disabled:opacity-30 cursor-pointer"
                       title="Eliminar pose"
                     >
                       <Trash2 className="w-3 h-3" />
@@ -749,7 +753,7 @@ export function GestureWorkshopCreator({
 
                   <div className="grid grid-cols-[78px_1fr] gap-2">
                     <label className="space-y-0.5">
-                      <span className="text-[10px] text-slate-400">Duración (f)</span>
+                      <span className="text-[10px] text-md-on-surface-variant">Duración (f)</span>
                       <input
                         type="number"
                         min={1}
@@ -760,11 +764,11 @@ export function GestureWorkshopCreator({
                             durationFrames: Math.max(1, Math.min(48, Number(e.target.value) || 2)),
                           })
                         }
-                        className="w-full px-1.5 py-0.5 text-[11px] font-mono bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        className="w-full px-1.5 py-0.5 text-[11px] font-mono bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                       />
                     </label>
                     <label className="space-y-0.5">
-                      <span className="text-[10px] text-slate-400">Entrada</span>
+                      <span className="text-[10px] text-md-on-surface-variant">Entrada</span>
                       <select
                         value={kf.transition}
                         onChange={(e) =>
@@ -772,7 +776,7 @@ export function GestureWorkshopCreator({
                             transition: e.target.value as AnimatedGestureTransition,
                           })
                         }
-                        className="w-full px-1.5 py-0.5 text-[11px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                        className="w-full px-1.5 py-0.5 text-[11px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                       >
                         {(
                           Object.keys(
@@ -788,8 +792,8 @@ export function GestureWorkshopCreator({
                   </div>
 
                   {draft.channels.includes('headBody') && (
-                    <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 pt-1 border-t border-slate-800/70">
-                      <label className="text-[10px] text-slate-400">
+                    <div className="grid grid-cols-2 gap-x-2 gap-y-1.5 pt-1 border-t border-md-outline-variant/70">
+                      <label className="text-[10px] text-md-on-surface-variant">
                         Δ Yaw {(kf.headYawDelta ?? 0).toFixed(2)}
                         <input
                           type="range"
@@ -803,7 +807,7 @@ export function GestureWorkshopCreator({
                           className="studio-slider"
                         />
                       </label>
-                      <label className="text-[10px] text-slate-400">
+                      <label className="text-[10px] text-md-on-surface-variant">
                         Δ Pitch {(kf.headPitchDelta ?? 0).toFixed(2)}
                         <input
                           type="range"
@@ -817,7 +821,7 @@ export function GestureWorkshopCreator({
                           className="studio-slider"
                         />
                       </label>
-                      <label className="text-[10px] text-slate-400">
+                      <label className="text-[10px] text-md-on-surface-variant">
                         Δ Giro Cuerpo {(kf.bodyTurnDelta ?? 0).toFixed(2)}
                         <input
                           type="range"
@@ -831,7 +835,7 @@ export function GestureWorkshopCreator({
                           className="studio-slider"
                         />
                       </label>
-                      <label className="text-[10px] text-slate-400">
+                      <label className="text-[10px] text-md-on-surface-variant">
                         Δ Incl. Cuerpo {(kf.bodyPitchDelta ?? 0).toFixed(2)}
                         <input
                           type="range"
@@ -845,7 +849,7 @@ export function GestureWorkshopCreator({
                           className="studio-slider"
                         />
                       </label>
-                      <label className="text-[10px] text-cyan-300/90">
+                      <label className="text-[10px] text-cyan-800 dark:text-cyan-300/90">
                         Δ Ladeo Cabeza {(kf.headRollDelta ?? 0).toFixed(2)}
                         <input
                           type="range"
@@ -859,7 +863,7 @@ export function GestureWorkshopCreator({
                           className="studio-slider"
                         />
                       </label>
-                      <label className="text-[10px] text-cyan-300/90">
+                      <label className="text-[10px] text-cyan-800 dark:text-cyan-300/90">
                         Δ Ladeo Torso {(kf.bodyRollDelta ?? 0).toFixed(2)}
                         <input
                           type="range"
@@ -873,7 +877,7 @@ export function GestureWorkshopCreator({
                           className="studio-slider"
                         />
                       </label>
-                      <label className="text-[10px] text-slate-400">
+                      <label className="text-[10px] text-md-on-surface-variant">
                         Cabeza Y {Math.round(kf.headDy ?? 0)}px
                         <input
                           type="range"
@@ -887,7 +891,7 @@ export function GestureWorkshopCreator({
                           className="studio-slider"
                         />
                       </label>
-                      <label className="text-[10px] text-slate-400">
+                      <label className="text-[10px] text-md-on-surface-variant">
                         Cuerpo Y {Math.round(kf.bodyDy ?? 0)}px
                         <input
                           type="range"
@@ -905,16 +909,16 @@ export function GestureWorkshopCreator({
                   )}
 
                   {draft.channels.includes('eyes') && hasEyes && (
-                    <div className="space-y-1.5 pt-1 border-t border-slate-800/70">
+                    <div className="space-y-1.5 pt-1 border-t border-md-outline-variant/70">
                       <div className="grid grid-cols-2 gap-1.5">
                         <label className="space-y-0.5">
-                          <span className="text-[10px] text-slate-400">Ojo Der</span>
+                          <span className="text-[10px] text-md-on-surface-variant">Ojo Der</span>
                           <select
                             value={kf.eyeR ?? ''}
                             onChange={(e) =>
                               updateKeyframe(idx, { eyeR: e.target.value || undefined })
                             }
-                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                            className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                           >
                             <option value="">(Base)</option>
                             {caps.eyeStates.map((st) => (
@@ -925,13 +929,13 @@ export function GestureWorkshopCreator({
                           </select>
                         </label>
                         <label className="space-y-0.5">
-                          <span className="text-[10px] text-slate-400">Ojo Izq</span>
+                          <span className="text-[10px] text-md-on-surface-variant">Ojo Izq</span>
                           <select
                             value={kf.eyeL ?? ''}
                             onChange={(e) =>
                               updateKeyframe(idx, { eyeL: e.target.value || undefined })
                             }
-                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                            className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                           >
                             <option value="">(Base)</option>
                             {caps.eyeStates.map((st) => (
@@ -945,7 +949,7 @@ export function GestureWorkshopCreator({
                       {pupilsOk && (
                         <div className="space-y-1.5">
                           <div className="grid grid-cols-2 gap-2">
-                            <label className="text-[10px] text-slate-400">
+                            <label className="text-[10px] text-md-on-surface-variant">
                               Pupila X {Math.round(kf.gxDelta ?? 0)}
                               <input
                                 type="range"
@@ -959,7 +963,7 @@ export function GestureWorkshopCreator({
                                 className="studio-slider"
                               />
                             </label>
-                            <label className="text-[10px] text-slate-400">
+                            <label className="text-[10px] text-md-on-surface-variant">
                               Pupila Y {Math.round(kf.gyDelta ?? 0)}
                               <input
                                 type="range"
@@ -976,13 +980,13 @@ export function GestureWorkshopCreator({
                           </div>
                           <div className="grid grid-cols-2 gap-1.5">
                             <label className="space-y-0.5">
-                              <span className="text-[10px] text-slate-400">Pupila Der</span>
+                              <span className="text-[10px] text-md-on-surface-variant">Pupila Der</span>
                               <select
                                 value={kf.pupR ?? ''}
                                 onChange={(e) =>
                                   updateKeyframe(idx, { pupR: e.target.value || undefined })
                                 }
-                                className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                                className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                               >
                                 <option value="">(Base)</option>
                                 <option value="auto">Automática</option>
@@ -997,13 +1001,13 @@ export function GestureWorkshopCreator({
                               </select>
                             </label>
                             <label className="space-y-0.5">
-                              <span className="text-[10px] text-slate-400">Pupila Izq</span>
+                              <span className="text-[10px] text-md-on-surface-variant">Pupila Izq</span>
                               <select
                                 value={kf.pupL ?? ''}
                                 onChange={(e) =>
                                   updateKeyframe(idx, { pupL: e.target.value || undefined })
                                 }
-                                className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                                className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                               >
                                 <option value="">(Base)</option>
                                 <option value="auto">Automática</option>
@@ -1022,7 +1026,7 @@ export function GestureWorkshopCreator({
                       )}
                       {(caps.hasSmallTears || caps.hasBigTears) && (
                         <label className="block space-y-0.5">
-                          <span className="text-[10px] text-slate-400">Lágrimas</span>
+                          <span className="text-[10px] text-md-on-surface-variant">Lágrimas</span>
                           <select
                             value={kf.tears ?? ''}
                             onChange={(e) =>
@@ -1030,7 +1034,7 @@ export function GestureWorkshopCreator({
                                 tears: (e.target.value || undefined) as TearLevel | undefined,
                               })
                             }
-                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                            className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                           >
                             <option value="">(Base)</option>
                             <option value="none">Sin lágrimas</option>
@@ -1043,16 +1047,16 @@ export function GestureWorkshopCreator({
                   )}
 
                   {draft.channels.includes('brows') && hasBrows && (
-                    <div className="space-y-1.5 pt-1 border-t border-slate-800/70">
+                    <div className="space-y-1.5 pt-1 border-t border-md-outline-variant/70">
                       <div className="grid grid-cols-2 gap-1.5">
                         <label className="space-y-0.5">
-                          <span className="text-[10px] text-slate-400">Ceja Der</span>
+                          <span className="text-[10px] text-md-on-surface-variant">Ceja Der</span>
                           <select
                             value={kf.browR ?? ''}
                             onChange={(e) =>
                               updateKeyframe(idx, { browR: e.target.value || undefined })
                             }
-                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                            className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                           >
                             <option value="">(Base)</option>
                             {caps.browStates.map((st) => (
@@ -1063,13 +1067,13 @@ export function GestureWorkshopCreator({
                           </select>
                         </label>
                         <label className="space-y-0.5">
-                          <span className="text-[10px] text-slate-400">Ceja Izq</span>
+                          <span className="text-[10px] text-md-on-surface-variant">Ceja Izq</span>
                           <select
                             value={kf.browL ?? ''}
                             onChange={(e) =>
                               updateKeyframe(idx, { browL: e.target.value || undefined })
                             }
-                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                            className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                           >
                             <option value="">(Base)</option>
                             {caps.browStates.map((st) => (
@@ -1081,7 +1085,7 @@ export function GestureWorkshopCreator({
                         </label>
                       </div>
                       <div className="grid grid-cols-2 gap-x-2 gap-y-1">
-                        <label className="text-[10px] text-slate-400">
+                        <label className="text-[10px] text-md-on-surface-variant">
                           Δ Altura Der {Math.round(kf.browRyDelta ?? 0)}px
                           <input
                             type="range"
@@ -1095,7 +1099,7 @@ export function GestureWorkshopCreator({
                             className="studio-slider"
                           />
                         </label>
-                        <label className="text-[10px] text-slate-400">
+                        <label className="text-[10px] text-md-on-surface-variant">
                           Δ Altura Izq {Math.round(kf.browLyDelta ?? 0)}px
                           <input
                             type="range"
@@ -1109,7 +1113,7 @@ export function GestureWorkshopCreator({
                             className="studio-slider"
                           />
                         </label>
-                        <label className="text-[10px] text-slate-400">
+                        <label className="text-[10px] text-md-on-surface-variant">
                           Δ Ángulo Der {Math.round(kf.browRrDelta ?? 0)}°
                           <input
                             type="range"
@@ -1123,7 +1127,7 @@ export function GestureWorkshopCreator({
                             className="studio-slider"
                           />
                         </label>
-                        <label className="text-[10px] text-slate-400">
+                        <label className="text-[10px] text-md-on-surface-variant">
                           Δ Ángulo Izq {Math.round(kf.browLrDelta ?? 0)}°
                           <input
                             type="range"
@@ -1142,15 +1146,15 @@ export function GestureWorkshopCreator({
                   )}
 
                   {draft.channels.includes('mouth') && hasMouth && (
-                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/70">
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-md-outline-variant/70">
                       <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">Mouth Chart</span>
+                        <span className="text-[10px] text-md-on-surface-variant">Mouth Chart</span>
                         <select
                           value={kf.mouthChart ?? ''}
                           onChange={(e) =>
                             updateKeyframe(idx, { mouthChart: e.target.value || undefined })
                           }
-                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                         >
                           <option value="">(Base)</option>
                           {caps.mouthCharts.map((ch) => (
@@ -1161,13 +1165,13 @@ export function GestureWorkshopCreator({
                         </select>
                       </label>
                       <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">Boca reposo</span>
+                        <span className="text-[10px] text-md-on-surface-variant">Boca reposo</span>
                         <select
                           value={kf.restMouth ?? ''}
                           onChange={(e) =>
                             updateKeyframe(idx, { restMouth: e.target.value || undefined })
                           }
-                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                         >
                           <option value="">(Base)</option>
                           {caps.restingMouths.map((rm) => (
@@ -1181,9 +1185,9 @@ export function GestureWorkshopCreator({
                   )}
 
                   {draft.channels.includes('arms') && hasArms && (
-                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-slate-800/70">
+                    <div className="grid grid-cols-2 gap-1.5 pt-1 border-t border-md-outline-variant/70">
                       <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">Brazo Der</span>
+                        <span className="text-[10px] text-md-on-surface-variant">Brazo Der</span>
                         <select
                           value={kf.armIntentR ?? ''}
                           onChange={(e) =>
@@ -1193,7 +1197,7 @@ export function GestureWorkshopCreator({
                                 | undefined,
                             })
                           }
-                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                         >
                           <option value="">(Base)</option>
                           {(Object.keys(ARM_INTENT_LABELS) as StandardArmIntent[]).map((intent) => (
@@ -1204,7 +1208,7 @@ export function GestureWorkshopCreator({
                         </select>
                       </label>
                       <label className="space-y-0.5">
-                        <span className="text-[10px] text-slate-400">Brazo Izq</span>
+                        <span className="text-[10px] text-md-on-surface-variant">Brazo Izq</span>
                         <select
                           value={kf.armIntentL ?? ''}
                           onChange={(e) =>
@@ -1214,7 +1218,7 @@ export function GestureWorkshopCreator({
                                 | undefined,
                             })
                           }
-                          className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          className="w-full px-1 py-0.5 text-[10px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                         >
                           <option value="">(Base)</option>
                           {(Object.keys(ARM_INTENT_LABELS) as StandardArmIntent[]).map((intent) => (
@@ -1228,9 +1232,9 @@ export function GestureWorkshopCreator({
                   )}
 
                   {draft.channels.includes('effects') && (
-                    <div className="space-y-1.5 pt-1 border-t border-slate-800/70 text-[10px] text-slate-300">
+                    <div className="space-y-1.5 pt-1 border-t border-md-outline-variant/70 text-[10px] text-md-on-surface">
                       <div className="grid grid-cols-2 gap-x-2 gap-y-1">
-                        <label className="text-[10px] text-slate-400">
+                        <label className="text-[10px] text-md-on-surface-variant">
                           Squash Cabeza X {(kf.headSquashX ?? 1).toFixed(2)}
                           <input
                             type="range"
@@ -1248,7 +1252,7 @@ export function GestureWorkshopCreator({
                             className="studio-slider"
                           />
                         </label>
-                        <label className="text-[10px] text-slate-400">
+                        <label className="text-[10px] text-md-on-surface-variant">
                           Squash Cuerpo X {(kf.bodySquashX ?? 1).toFixed(2)}
                           <input
                             type="range"
@@ -1290,12 +1294,12 @@ export function GestureWorkshopCreator({
                                   },
                                 })
                               }
-                              className="accent-blue-500"
+                              className="accent-md-primary"
                             />
                             {WORKSHOP_REACTION_LABELS[flag]}
                           </label>
                         ))}
-                        <label className="flex-1 min-w-[120px] text-[10px] text-slate-400">
+                        <label className="flex-1 min-w-[120px] text-[10px] text-md-on-surface-variant">
                           Sacudida cámara {(kf.camShake ?? 0).toFixed(1)}px
                           <input
                             type="range"
@@ -1322,7 +1326,7 @@ export function GestureWorkshopCreator({
       <button
         type="button"
         onClick={handleSave}
-        className="w-full py-2 text-xs font-medium rounded-md bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center gap-1.5 cursor-pointer"
+        className="w-full py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
       >
         <Save className="w-3.5 h-3.5" />
         {isEditingExisting ? 'Actualizar gesto' : 'Guardar en Biblioteca'}

@@ -90,25 +90,25 @@ export function PerformanceSheetView({
   return (
     <div className="max-w-[1400px] mx-auto px-4 lg:px-6 py-5 space-y-5">
       {/* Unified Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold text-slate-100 truncate">
+          <h1 className="text-xl font-semibold text-md-on-surface truncate">
             Actuación y Ficha · {bundle.rigDefinition.name || 'Personaje'}
           </h1>
-          <p className="text-xs text-slate-400 mt-1">
+          <p className="text-xs text-md-on-surface-variant mt-1">
             Biblioteca de gestos, prueba rápida de habla y ficha visual exportable.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <div className="flex items-center gap-0.5 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+          <div className="flex items-center gap-0.5 p-1 bg-md-surface-container border border-md-outline-variant rounded-lg">
             <button
               type="button"
               onClick={() => setArea('workshop')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 area === 'workshop'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-100'
+                  ? 'bg-md-secondary-container text-md-on-secondary-container'
+                  : 'text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               Biblioteca y Taller
@@ -116,10 +116,10 @@ export function PerformanceSheetView({
             <button
               type="button"
               onClick={() => setArea('sheet')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                 area === 'sheet'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-100'
+                  ? 'bg-md-secondary-container text-md-on-secondary-container'
+                  : 'text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               Ficha / Model Sheet
@@ -131,7 +131,7 @@ export function PerformanceSheetView({
       {/* Contextual Sub-navigation Strip */}
       {area === 'workshop' ? (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-2 border-b border-slate-800/80 pb-2">
+          <div className="flex flex-wrap items-center gap-2 border-b border-md-outline-variant pb-2">
             {(
               [
                 ['gestures', 'Gestos animados'],
@@ -146,8 +146,8 @@ export function PerformanceSheetView({
                 onClick={() => setWorkshopTab(id)}
                 className={`px-3 py-1.5 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                   workshopTab === id
-                    ? 'border-blue-500 text-white'
-                    : 'border-transparent text-slate-400 hover:text-slate-100'
+                    ? 'border-md-primary text-md-on-surface'
+                    : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
                 }`}
               >
                 {label}
@@ -219,7 +219,7 @@ export function PerformanceSheetView({
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-md-outline-variant pb-2">
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
@@ -235,8 +235,8 @@ export function PerformanceSheetView({
                   onClick={() => setSheetTab(id)}
                   className={`px-3 py-1.5 text-xs font-medium border-b-2 transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     sheetTab === id
-                      ? 'border-blue-500 text-white'
-                      : 'border-transparent text-slate-400 hover:text-slate-100'
+                      ? 'border-md-primary text-md-on-surface'
+                      : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
                   }`}
                 >
                   {label}
@@ -247,7 +247,7 @@ export function PerformanceSheetView({
             <button
               type="button"
               onClick={onOpenMontaje}
-              className="text-xs font-medium text-slate-300 hover:text-white underline underline-offset-2 cursor-pointer whitespace-nowrap"
+              className="text-xs font-medium text-md-on-surface-variant hover:text-md-on-surface underline underline-offset-2 cursor-pointer whitespace-nowrap"
             >
               Auditoría y capas faltantes en Montaje →
             </button>

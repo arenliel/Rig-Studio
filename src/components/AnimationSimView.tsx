@@ -911,29 +911,29 @@ export function AnimationSimView({
   return (
     <div className={embedded ? 'space-y-4' : 'max-w-[1380px] mx-auto px-4 lg:px-6 py-5 space-y-5'}>
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-md-outline-variant pb-3">
         {embedded ? (
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-md-on-surface-variant">
             Acciones animadas reutilizables en Escenas · filtro automático según las capas del personaje.
           </p>
         ) : (
           <div>
-            <h1 className="text-xl font-semibold text-slate-100">Taller de gestos</h1>
-            <p className="text-xs text-slate-400 mt-1">
+            <h1 className="text-xl font-semibold text-md-on-surface">Taller de gestos</h1>
+            <p className="text-xs text-md-on-surface-variant mt-1">
               Acciones animadas reutilizables en Escenas (con filtro estricto según lo que tiene tu personaje).
             </p>
           </div>
         )}
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-0.5 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+          <div className="flex items-center gap-0.5 p-1 bg-md-surface-container border border-md-outline-variant rounded-lg">
             <button
               type="button"
               onClick={() => setTab('library')}
-              className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
                 tab === 'library'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-100'
+                  ? 'bg-md-secondary-container text-md-on-secondary-container'
+                  : 'text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               Biblioteca ({supportedPresets.length})
@@ -945,24 +945,26 @@ export function AnimationSimView({
                 setTab('create');
                 setFrameFloat(0);
               }}
-              className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
                 tab === 'create'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-100'
+                  ? 'bg-md-secondary-container text-md-on-secondary-container'
+                  : 'text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               Crear
             </button>
           </div>
 
-          <div className="flex items-center gap-0.5 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+          <div className="flex items-center gap-0.5 p-1 bg-md-surface-container border border-md-outline-variant rounded-lg">
             {(['head', 'bust', 'full'] as const).map((vId) => (
               <button
                 key={vId}
                 type="button"
                 onClick={() => setView(vId)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors whitespace-nowrap ${
-                  view === vId ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-100'
+                className={`px-2.5 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
+                  view === vId
+                    ? 'bg-md-secondary-container text-md-on-secondary-container'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface'
                 }`}
               >
                 {getCameraViewsForBundle(bundle)[vId].label}
@@ -973,7 +975,7 @@ export function AnimationSimView({
       </div>
 
       {notice && (
-        <div className="px-3 py-2 text-xs rounded-md border border-emerald-500/40 bg-emerald-600/15 text-emerald-100">
+        <div className="px-3 py-2 text-xs rounded-lg border border-emerald-600/35 dark:border-emerald-500/40 bg-emerald-500/15 text-emerald-900 dark:text-emerald-100">
           {notice}
         </div>
       )}
@@ -983,14 +985,14 @@ export function AnimationSimView({
         <div className="lg:col-span-4 space-y-4">
           {tab === 'library' ? (
             <>
-              <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-3 space-y-2">
+              <div className="bg-md-surface-container border border-md-outline-variant rounded-xl p-3 space-y-2">
                 <div className="flex items-center justify-between px-1">
-                  <span className="text-xs font-medium text-slate-200">
+                  <span className="text-xs font-medium text-md-on-surface">
                     Gestos compatibles
                   </span>
                   {hiddenCount > 0 && (
                     <span
-                      className="text-[10px] text-slate-500"
+                      className="text-[10px] text-md-on-surface-variant"
                       title="Se ocultan automáticamente los gestos que requieren capas que este personaje no tiene."
                     >
                       {hiddenCount} ocultos
@@ -999,7 +1001,7 @@ export function AnimationSimView({
                 </div>
 
                 {supportedPresets.length === 0 ? (
-                  <p className="text-xs text-slate-400 px-1 py-3">
+                  <p className="text-xs text-md-on-surface-variant px-1 py-3">
                     No hay gestos compatibles con este personaje todavía. Crea uno en la pestaña «Crear».
                   </p>
                 ) : (
@@ -1010,10 +1012,10 @@ export function AnimationSimView({
                         <div
                           key={preset.id}
                           onClick={() => handleSelectPreset(preset)}
-                          className={`p-2.5 rounded-md border cursor-pointer transition-colors ${
+                          className={`p-2.5 rounded-lg border cursor-pointer transition-colors ${
                             active
-                              ? 'bg-blue-600/15 border-blue-500/60 text-white'
-                              : 'bg-[#0F172A]/70 border-slate-800 text-slate-300 hover:bg-slate-800/70'
+                              ? 'bg-md-secondary-container border-md-primary/50 text-md-on-secondary-container'
+                              : 'bg-md-surface-lowest border-md-outline-variant text-md-on-surface hover:bg-md-surface-high'
                           }`}
                         >
                           <div className="flex items-start justify-between gap-2">
@@ -1021,7 +1023,7 @@ export function AnimationSimView({
                               <div className="text-xs font-medium truncate">
                                 {preset.name}
                               </div>
-                              <div className="text-[10px] text-slate-400 mt-0.5">
+                              <div className="text-[10px] text-md-on-surface-variant mt-0.5">
                                 {preset.category} · {getAnimatedGestureDurationSec(preset).toFixed(2)}s
                                 {preset.loopable ? ' · Ciclo' : ''}
                               </div>
@@ -1035,7 +1037,7 @@ export function AnimationSimView({
                                     handleEditExisting(preset);
                                   }}
                                   title="Editar gesto manteniendo su ID"
-                                  className="p-1 text-slate-400 hover:text-amber-300 cursor-pointer"
+                                  className="p-1 text-md-on-surface-variant hover:text-amber-700 dark:hover:text-amber-300 cursor-pointer"
                                 >
                                   <Pencil className="w-3 h-3" />
                                 </button>
@@ -1047,7 +1049,7 @@ export function AnimationSimView({
                                   handleEditCopy(preset);
                                 }}
                                 title="Duplicar y editar en Crear"
-                                className="p-1 text-slate-400 hover:text-blue-300 cursor-pointer"
+                                className="p-1 text-md-on-surface-variant hover:text-md-primary cursor-pointer"
                               >
                                 <Copy className="w-3 h-3" />
                               </button>
@@ -1059,7 +1061,7 @@ export function AnimationSimView({
                                     onDeleteAnimatedGesture(preset.id);
                                   }}
                                   title="Eliminar gesto personalizado"
-                                  className="p-1 text-slate-400 hover:text-rose-300 cursor-pointer"
+                                  className="p-1 text-md-on-surface-variant hover:text-rose-700 dark:hover:text-rose-300 cursor-pointer"
                                 >
                                   <Trash2 className="w-3 h-3" />
                                 </button>
@@ -1067,14 +1069,14 @@ export function AnimationSimView({
                             </div>
                           </div>
                           {active && preset.description && (
-                            <p className="text-[11px] text-slate-300 mt-1.5 leading-snug">
+                            <p className="text-[11px] opacity-90 mt-1.5 leading-snug">
                               {preset.description}
                             </p>
                           )}
                           {active && (
-                            <div className="mt-2 pt-1.5 border-t border-slate-800/80 text-[10px] text-slate-400">
+                            <div className="mt-2 pt-1.5 border-t border-md-outline-variant/60 text-[10px] text-md-on-surface-variant">
                               Canales:{' '}
-                              <span className="text-slate-200">
+                              <span className="text-md-on-secondary-container font-medium">
                                 {preset.channels
                                   .map((c) => ANIMATED_GESTURE_CHANNEL_LABELS[c])
                                   .join(', ')}
@@ -1082,7 +1084,7 @@ export function AnimationSimView({
                               {preset.channels.includes('mouth') && (
                                 <>
                                   {' · '}Boca:{' '}
-                                  <span className="text-slate-200">
+                                  <span className="text-md-on-secondary-container font-medium">
                                     {ANIMATED_GESTURE_MOUTH_MODE_LABELS[preset.mouthMode]}
                                   </span>
                                 </>
@@ -1098,11 +1100,11 @@ export function AnimationSimView({
 
               {/* Collapsible diagnostic rig tests */}
               {canRunDiag && (
-                <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
+                <div className="bg-md-surface-container border border-md-outline-variant rounded-xl overflow-hidden">
                   <button
                     type="button"
                     onClick={() => setShowRigTests((v) => !v)}
-                    className="w-full px-3 py-2.5 flex items-center justify-between text-xs font-medium text-slate-300 hover:bg-slate-800/50 cursor-pointer"
+                    className="w-full px-3 py-2.5 flex items-center justify-between text-xs font-medium text-md-on-surface hover:bg-md-surface-high cursor-pointer"
                   >
                     <span>Pruebas de rig</span>
                     <ChevronDown
@@ -1110,8 +1112,8 @@ export function AnimationSimView({
                     />
                   </button>
                   {showRigTests && (
-                    <div className="px-3 pb-3 space-y-2 border-t border-slate-800 pt-2">
-                      <p className="text-[10px] text-slate-400 leading-snug">
+                    <div className="px-3 pb-3 space-y-2 border-t border-md-outline-variant pt-2">
+                      <p className="text-[10px] text-md-on-surface-variant leading-snug">
                         Pruebas técnicas para revisar el rig (no se añaden a escenas).
                       </p>
                       <button
@@ -1122,10 +1124,10 @@ export function AnimationSimView({
                           setFrameFloat(0);
                           setPlaying(true);
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
                           activeDiag === 'turnaround'
-                            ? 'border-blue-500 bg-blue-600/15 text-white'
-                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high'
                         }`}
                       >
                         Giro 3/4 ↔ Frontal (parpadeo en cruce)
@@ -1138,21 +1140,21 @@ export function AnimationSimView({
                           setFrameFloat(0);
                           setPlaying(true);
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
                           activeDiag === 'inverted34'
-                            ? 'border-blue-500 bg-blue-600/15 text-white'
-                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high'
                         }`}
                       >
                         3/4 Invertido (lunar en mejilla real)
                       </button>
                       {activeDiag === 'inverted34' && (
-                        <label className="flex items-center gap-2 text-[11px] text-slate-300 px-1 cursor-pointer">
+                        <label className="flex items-center gap-2 text-[11px] text-md-on-surface px-1 cursor-pointer">
                           <input
                             type="checkbox"
                             checked={preserveMoleSide}
                             onChange={(e) => setPreserveMoleSide(e.target.checked)}
-                            className="accent-blue-500"
+                            className="accent-md-primary"
                           />
                           Mantener lunar en mejilla izquierda
                         </label>
@@ -1165,10 +1167,10 @@ export function AnimationSimView({
                           setFrameFloat(0);
                           setPlaying(true);
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
                           activeDiag === 'torso_pitch_arc'
-                            ? 'border-blue-500 bg-blue-600/15 text-white'
-                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high'
                         }`}
                       >
                         Arco de inclinación corporal y cuello
@@ -1181,10 +1183,10 @@ export function AnimationSimView({
                           setFrameFloat(0);
                           setPlaying(true);
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
                           activeDiag === 'dual_axis_full'
-                            ? 'border-blue-500 bg-blue-600/15 text-white'
-                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high'
                         }`}
                       >
                         Estrés doble eje (giro + inclinación)
@@ -1197,10 +1199,10 @@ export function AnimationSimView({
                           setFrameFloat(0);
                           setPlaying(true);
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
                           activeDiag === 'turnaround_lean'
-                            ? 'border-blue-500 bg-blue-600/15 text-white'
-                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high'
                         }`}
                       >
                         Giro 3/4 ↔ Frontal con inclinación
@@ -1213,10 +1215,10 @@ export function AnimationSimView({
                           setFrameFloat(0);
                           setPlaying(true);
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
                           activeDiag === 'roll_nod_demo'
-                            ? 'border-cyan-500 bg-cyan-600/15 text-white'
-                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            ? 'border-cyan-600 dark:border-cyan-500 bg-cyan-500/15 text-cyan-900 dark:text-cyan-100 font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high'
                         }`}
                       >
                         Ladeo de duda (Frontal) y asentir (3/4)
@@ -1229,10 +1231,10 @@ export function AnimationSimView({
                           setFrameFloat(0);
                           setPlaying(true);
                         }}
-                        className={`w-full text-left px-2.5 py-2 rounded border text-xs cursor-pointer ${
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
                           activeDiag === 'roll_3axis_stress'
-                            ? 'border-cyan-500 bg-cyan-600/15 text-white'
-                            : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                            ? 'border-cyan-600 dark:border-cyan-500 bg-cyan-500/15 text-cyan-900 dark:text-cyan-100 font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high'
                         }`}
                       >
                         Estrés 3 ejes (giro + incl. + ladeo)
@@ -1267,10 +1269,10 @@ export function AnimationSimView({
 
         {/* Right Stage & Unified Controls */}
         <div className="lg:col-span-8 space-y-4">
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-            <div className="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-medium text-slate-100 truncate">{evaluated.phaseLabel}</span>
-              <span className="font-mono tabular-nums text-[11px] text-slate-400">
+          <div className="bg-md-surface-container border border-md-outline-variant rounded-xl overflow-hidden">
+            <div className="px-4 py-2.5 border-b border-md-outline-variant flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-md-on-surface truncate">{evaluated.phaseLabel}</span>
+              <span className="font-mono tabular-nums text-[11px] text-md-on-surface-variant">
                 {evaluated.phaseTip}
               </span>
             </div>
@@ -1279,21 +1281,21 @@ export function AnimationSimView({
             </div>
           </div>
 
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
+          <div className="bg-md-surface-container border border-md-outline-variant rounded-xl p-4 space-y-3">
             {/* Test bench row: style + base mood + preview view */}
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-slate-800/80">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-md-outline-variant">
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-400">Estilo:</span>
-                <div className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                <span className="text-md-on-surface-variant">Estilo:</span>
+                <div className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                   {(['limitada', 'fluida'] as AnimationStyle[]).map((st) => (
                     <button
                       key={st}
                       type="button"
                       onClick={() => setAnimationStyle(st)}
-                      className={`px-2.5 py-1 text-[11px] rounded cursor-pointer ${
+                      className={`px-2.5 py-1 text-[11px] rounded-md cursor-pointer ${
                         animationStyle === st
-                          ? 'bg-blue-600 text-white'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
                       }`}
                     >
                       {st === 'limitada' ? 'Limitada' : 'Fluida'}
@@ -1301,16 +1303,16 @@ export function AnimationSimView({
                   ))}
                 </div>
                 {animationStyle !== 'fluida' && (
-                  <div className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                  <div className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                     {([1, 2, 3] as const).map((cad) => (
                       <button
                         key={cad}
                         type="button"
                         onClick={() => setLimitedCadence(cad)}
-                        className={`px-2 py-1 text-[11px] font-mono tabular-nums rounded cursor-pointer ${
+                        className={`px-2 py-1 text-[11px] font-mono tabular-nums rounded-md cursor-pointer ${
                           limitedCadence === cad
-                            ? 'bg-slate-700 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
+                            ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                         title={`Cadencia On ${cad}s`}
                       >
@@ -1322,8 +1324,8 @@ export function AnimationSimView({
               </div>
 
               <div className="flex items-center gap-2 text-xs">
-                <span className="text-slate-400">Probar sobre:</span>
-                <div className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                <span className="text-md-on-surface-variant">Probar sobre:</span>
+                <div className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                   {(
                     [
                       ['neutral', 'Neutra'],
@@ -1335,10 +1337,10 @@ export function AnimationSimView({
                       key={m}
                       type="button"
                       onClick={() => setPreviewMood(m)}
-                      className={`px-2 py-1 text-[11px] rounded cursor-pointer ${
+                      className={`px-2 py-1 text-[11px] rounded-md cursor-pointer ${
                         previewMood === m
-                          ? 'bg-slate-700 text-white'
-                          : 'text-slate-400 hover:text-slate-200'
+                          ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
                       }`}
                     >
                       {label}
@@ -1357,7 +1359,7 @@ export function AnimationSimView({
                     if (!playing && frameFloat >= totalFrames - 1) setFrameFloat(0);
                     setPlaying((p) => !p);
                   }}
-                  className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                  className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
                 >
                   {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   {playing ? 'Pausar' : 'Reproducir'}
@@ -1368,7 +1370,7 @@ export function AnimationSimView({
                     setPlaying(false);
                     setFrameFloat((p) => Math.max(0, Math.floor(p) - 1));
                   }}
-                  className="p-1.5 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  className="p-1.5 rounded-lg border border-md-outline-variant text-md-on-surface hover:bg-md-surface-high cursor-pointer"
                   title="Cuadro anterior"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
@@ -1379,7 +1381,7 @@ export function AnimationSimView({
                     setPlaying(false);
                     setFrameFloat((p) => Math.min(totalFrames - 1, Math.floor(p) + 1));
                   }}
-                  className="p-1.5 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  className="p-1.5 rounded-lg border border-md-outline-variant text-md-on-surface hover:bg-md-surface-high cursor-pointer"
                   title="Cuadro siguiente"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
@@ -1390,24 +1392,24 @@ export function AnimationSimView({
                     setPlaying(false);
                     setFrameFloat(0);
                   }}
-                  className="p-1.5 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  className="p-1.5 rounded-lg border border-md-outline-variant text-md-on-surface hover:bg-md-surface-high cursor-pointer"
                   title="Reiniciar"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                 </button>
-                <label className="flex items-center gap-1.5 text-xs text-slate-300 ml-2 cursor-pointer">
+                <label className="flex items-center gap-1.5 text-xs text-md-on-surface ml-2 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={loop}
                     onChange={(e) => setLoop(e.target.checked)}
-                    className="accent-blue-500"
+                    className="accent-md-primary"
                   />
                   Bucle
                 </label>
               </div>
 
-              <div className="font-mono tabular-nums text-xs text-slate-300">
-                Frame <strong className="text-white">{currentFrame}</strong> / {totalFrames} (
+              <div className="font-mono tabular-nums text-xs text-md-on-surface-variant">
+                Frame <strong className="text-md-on-surface">{currentFrame}</strong> / {totalFrames} (
                 {BASE_SCENE_FPS} fps)
               </div>
             </div>
@@ -1427,7 +1429,7 @@ export function AnimationSimView({
 
             {keyframeMarkers.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="text-[11px] text-slate-400 mr-1">Poses clave:</span>
+                <span className="text-[11px] text-md-on-surface-variant mr-1">Poses clave:</span>
                 {keyframeMarkers.map((mk, idx) => (
                   <button
                     key={`${mk.f}_${idx}`}
@@ -1436,10 +1438,10 @@ export function AnimationSimView({
                       setPlaying(false);
                       setFrameFloat(mk.f);
                     }}
-                    className={`px-2 py-0.5 text-[11px] font-mono rounded border cursor-pointer transition-colors ${
+                    className={`px-2 py-0.5 text-[11px] font-mono rounded-md border cursor-pointer transition-colors ${
                       evaluated.kfIndex === idx || Math.abs(currentFrame - mk.f) <= 1
-                        ? 'border-blue-500 bg-blue-600/20 text-blue-200'
-                        : 'border-slate-800 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                        ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high'
                     }`}
                   >
                     f{mk.f} · {mk.lbl}

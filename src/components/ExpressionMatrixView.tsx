@@ -118,17 +118,17 @@ function ThumbTile({
     <button
       type="button"
       onClick={onClick}
-      className="group flex flex-col items-stretch text-left bg-[#141C2B] hover:bg-[#1E293B] border border-slate-800 hover:border-blue-500/60 rounded-lg overflow-hidden transition-colors cursor-pointer"
+      className="group flex flex-col items-stretch text-left bg-md-surface-low hover:bg-md-surface-container border border-md-outline-variant hover:border-md-primary/60 rounded-xl overflow-hidden transition-colors cursor-pointer"
     >
       <div className="stage-checker w-full aspect-[4/3] flex items-center justify-center overflow-hidden p-1.5">
         <canvas ref={cvRef} className="max-w-full max-h-full object-contain" />
       </div>
-      <div className="px-2.5 py-2 border-t border-slate-800/80">
-        <div className="text-xs font-medium text-slate-200 group-hover:text-white truncate">
+      <div className="px-2.5 py-2 border-t border-md-outline-variant">
+        <div className="text-xs font-medium text-md-on-surface group-hover:text-md-primary truncate">
           {label}
         </div>
         {sub && (
-          <div className="text-[11px] text-slate-400 font-mono truncate mt-0.5">{sub}</div>
+          <div className="text-[11px] text-md-on-surface-variant font-mono truncate mt-0.5">{sub}</div>
         )}
       </div>
     </button>
@@ -186,7 +186,7 @@ function CatalogVariantTile({
   };
 
   return (
-    <div className="flex flex-col bg-[#141C2B] border border-slate-800 hover:border-slate-700 rounded-lg overflow-hidden transition-colors">
+    <div className="flex flex-col bg-md-surface-low border border-md-outline-variant hover:border-md-outline rounded-xl overflow-hidden transition-colors">
       <button
         type="button"
         onClick={onClick}
@@ -196,8 +196,8 @@ function CatalogVariantTile({
         <div className="stage-checker w-full aspect-[4/3] flex items-center justify-center overflow-hidden p-1.5">
           <canvas ref={cvRef} className="max-w-full max-h-full object-contain" />
         </div>
-        <div className="px-2.5 pt-2 pb-1 border-t border-slate-800/80">
-          <div className="text-xs font-medium text-slate-100 group-hover:text-blue-300 truncate">
+        <div className="px-2.5 pt-2 pb-1 border-t border-md-outline-variant">
+          <div className="text-xs font-medium text-md-on-surface group-hover:text-md-primary truncate">
             {label}
           </div>
         </div>
@@ -206,9 +206,9 @@ function CatalogVariantTile({
       <div className="px-2.5 pb-2 mt-auto space-y-1.5">
         {!editing ? (
           <>
-            <p className="text-[10px] text-slate-400 leading-snug line-clamp-2" title={savedNote || inferredHint}>
+            <p className="text-[10px] text-md-on-surface-variant leading-snug line-clamp-2" title={savedNote || inferredHint}>
               {savedNote ? (
-                <span className="text-blue-300">Nota: </span>
+                <span className="text-md-primary font-medium">Nota: </span>
               ) : null}
               {savedNote || inferredHint}
             </p>
@@ -219,7 +219,7 @@ function CatalogVariantTile({
                   setDraft(savedNote || '');
                   setEditing(true);
                 }}
-                className="text-[10px] text-slate-300 hover:text-white underline underline-offset-2 cursor-pointer"
+                className="text-[10px] text-md-on-surface-variant hover:text-md-on-surface underline underline-offset-2 cursor-pointer"
               >
                 {savedNote ? 'Editar nota IA' : 'Añadir nota IA'}
               </button>
@@ -236,7 +236,7 @@ function CatalogVariantTile({
                 if (e.key === 'Escape') setEditing(false);
               }}
               placeholder="Ej: usar en ironía o sospecha"
-              className="w-full px-1.5 py-1 text-[11px] bg-[#0F172A] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+              className="w-full px-1.5 py-1 text-[11px] bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
             />
             <div className="flex items-center justify-end gap-1">
               {savedNote && (
@@ -247,7 +247,7 @@ function CatalogVariantTile({
                     setDraft('');
                     setEditing(false);
                   }}
-                  className="px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                  className="px-1.5 py-0.5 text-[10px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                 >
                   Auto
                 </button>
@@ -255,14 +255,14 @@ function CatalogVariantTile({
               <button
                 type="button"
                 onClick={() => setEditing(false)}
-                className="px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                className="px-1.5 py-0.5 text-[10px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={commit}
-                className="px-2 py-0.5 text-[10px] font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                className="px-2 py-0.5 text-[10px] font-medium rounded-md bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
               >
                 Guardar
               </button>
@@ -329,7 +329,7 @@ function LibraryShowcaseCard({
   }, [bundle, profile, item, previewAng, crop]);
 
   return (
-    <div className="flex flex-col bg-[#141C2B] border border-slate-800 hover:border-slate-700 rounded-lg overflow-hidden transition-colors">
+    <div className="flex flex-col bg-md-surface-low border border-md-outline-variant hover:border-md-outline rounded-xl overflow-hidden transition-colors">
       <button
         type="button"
         onClick={onOpenInStudio}
@@ -339,25 +339,25 @@ function LibraryShowcaseCard({
         <div className="stage-checker w-full aspect-[4/3] flex items-center justify-center overflow-hidden p-2">
           <canvas ref={cvRef} className="max-w-full max-h-full object-contain" />
         </div>
-        <div className="px-3 pt-2.5 pb-2 border-t border-slate-800/80 space-y-1">
+        <div className="px-3 pt-2.5 pb-2 border-t border-md-outline-variant space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-100 group-hover:text-blue-300 truncate">
+            <span className="text-sm font-medium text-md-on-surface group-hover:text-md-primary truncate">
               {item.name}
             </span>
           </div>
-          <div className="text-[11px] text-slate-400 truncate">
+          <div className="text-[11px] text-md-on-surface-variant truncate">
             {GESTURE_CATEGORY_LABEL[item.category]} · {item.patch.mouthChart} ·{' '}
             {GESTURE_DYNAMIC_LABELS[item.entryDynamic]}
           </div>
-          <p className="text-[11px] text-slate-400/90 line-clamp-1">{item.description}</p>
+          <p className="text-[11px] text-md-on-surface-variant/90 line-clamp-1">{item.description}</p>
         </div>
       </button>
 
-      <div className="mt-auto px-2 py-1.5 border-t border-slate-800/80 bg-[#0F172A]/60 flex items-center gap-1">
+      <div className="mt-auto px-2 py-1.5 border-t border-md-outline-variant bg-md-surface-lowest/70 flex items-center gap-1">
         <button
           type="button"
           onClick={onOpenInStudio}
-          className="flex-1 py-1 px-2 text-[11px] font-medium rounded bg-blue-600/15 hover:bg-blue-600/25 text-blue-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+          className="flex-1 py-1 px-2 text-[11px] font-medium rounded-md bg-md-secondary-container hover:brightness-110 text-md-on-secondary-container flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
         >
           <SlidersHorizontal className="w-3 h-3" />
           Estudio
@@ -366,7 +366,7 @@ function LibraryShowcaseCard({
           type="button"
           onClick={onDuplicate}
           title="Duplicar como nueva variante"
-          className="py-1 px-2 text-[11px] rounded hover:bg-slate-800 text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          className="py-1 px-2 text-[11px] rounded-md hover:bg-md-surface-high text-md-on-surface-variant hover:text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
         >
           <Copy className="w-3 h-3" />
           Variante
@@ -375,7 +375,7 @@ function LibraryShowcaseCard({
           type="button"
           onClick={onEditMeta}
           title="Editar nombre, categoría o descripción"
-          className="p-1.5 rounded hover:bg-slate-800 text-slate-400 hover:text-slate-100 cursor-pointer"
+          className="p-1.5 rounded-md hover:bg-md-surface-high text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
         >
           <Pencil className="w-3 h-3" />
         </button>
@@ -384,7 +384,7 @@ function LibraryShowcaseCard({
             type="button"
             onClick={onDelete}
             title="Eliminar variante personalizada"
-            className="p-1.5 rounded hover:bg-red-500/15 text-red-300/80 hover:text-red-200 cursor-pointer"
+            className="p-1.5 rounded-md hover:bg-red-500/15 text-red-700 dark:text-red-300 cursor-pointer"
           >
             <Trash2 className="w-3 h-3" />
           </button>
@@ -476,7 +476,7 @@ function BodyPoseCard({
       : 'Todas';
 
   return (
-    <div className="flex flex-col bg-[#141C2B] border border-slate-800 hover:border-slate-700 rounded-lg overflow-hidden transition-colors">
+    <div className="flex flex-col bg-md-surface-low border border-md-outline-variant hover:border-md-outline rounded-xl overflow-hidden transition-colors">
       <button
         type="button"
         onClick={onApplyInStudio}
@@ -486,35 +486,35 @@ function BodyPoseCard({
         <div className="stage-checker w-full aspect-[4/3] flex items-center justify-center overflow-hidden p-2">
           <canvas ref={cvRef} className="max-w-full max-h-full object-contain" />
         </div>
-        <div className="px-3 pt-2.5 pb-2 border-t border-slate-800/80 space-y-1">
+        <div className="px-3 pt-2.5 pb-2 border-t border-md-outline-variant space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-medium text-slate-100 group-hover:text-blue-300 truncate">
+            <span className="text-sm font-medium text-md-on-surface group-hover:text-md-primary truncate">
               {pose.name}
             </span>
             {!pose.isBuiltIn && (
-              <span className="text-[10px] font-mono text-amber-300 shrink-0">Custom</span>
+              <span className="text-[10px] font-mono text-amber-800 dark:text-amber-300 shrink-0">Custom</span>
             )}
           </div>
-          <div className="text-[11px] text-slate-400 truncate">
+          <div className="text-[11px] text-md-on-surface-variant truncate">
             {BODY_POSE_CATEGORY_LABEL[pose.category]} · Vistas: {compatibleViewsText}
           </div>
-          <p className="text-[11px] text-slate-400/90 line-clamp-2">{pose.aiUsageHint}</p>
-          <div className="pt-1 border-t border-slate-800/60 space-y-0.5 text-[10px] font-mono text-slate-400">
+          <p className="text-[11px] text-md-on-surface-variant/90 line-clamp-2">{pose.aiUsageHint}</p>
+          <div className="pt-1 border-t border-md-outline-variant/60 space-y-0.5 text-[10px] font-mono text-md-on-surface-variant">
             <div className="truncate">
-              <span className="text-slate-500">Der:</span> {describeArmRuleShort(ruleR)}
+              <span className="opacity-75">Der:</span> {describeArmRuleShort(ruleR)}
             </div>
             <div className="truncate">
-              <span className="text-slate-500">Izq:</span> {describeArmRuleShort(ruleL)}
+              <span className="opacity-75">Izq:</span> {describeArmRuleShort(ruleL)}
             </div>
           </div>
         </div>
       </button>
 
-      <div className="mt-auto px-2 py-1.5 border-t border-slate-800/80 bg-[#0F172A]/60 flex items-center gap-1">
+      <div className="mt-auto px-2 py-1.5 border-t border-md-outline-variant bg-md-surface-lowest/70 flex items-center gap-1">
         <button
           type="button"
           onClick={onApplyInStudio}
-          className="flex-1 py-1 px-2 text-[11px] font-medium rounded bg-blue-600/15 hover:bg-blue-600/25 text-blue-200 flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+          className="flex-1 py-1 px-2 text-[11px] font-medium rounded-md bg-md-secondary-container hover:brightness-110 text-md-on-secondary-container flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
         >
           <SlidersHorizontal className="w-3 h-3" />
           Probar en Estudio
@@ -524,7 +524,7 @@ function BodyPoseCard({
             type="button"
             onClick={onDelete}
             title="Eliminar pose personalizada"
-            className="p-1.5 rounded hover:bg-red-500/15 text-red-300/80 hover:text-red-200 cursor-pointer"
+            className="p-1.5 rounded-md hover:bg-red-500/15 text-red-700 dark:text-red-300 cursor-pointer"
           >
             <Trash2 className="w-3 h-3" />
           </button>
@@ -816,17 +816,17 @@ export function ExpressionMatrixView({
   return (
     <div className={embeddedTab ? 'space-y-4' : 'max-w-[1320px] mx-auto px-4 lg:px-6 py-6 space-y-5'}>
       {!embeddedTab && (
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-4">
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-md-outline-variant pb-4">
           <div>
-            <h1 className="text-xl font-semibold text-slate-100">
+            <h1 className="text-xl font-semibold text-md-on-surface">
               Ficha de Personaje · {bundle.rigDefinition.name || 'Personaje'}
             </h1>
-            <p className="text-xs text-slate-400 mt-1 tabular-nums">
+            <p className="text-xs text-md-on-surface-variant mt-1 tabular-nums">
               Turnaround Pose 0 · Poses corporales ({bodyPoses.length}) · Expresiones ({expressionLibrary.length}) · Reglas de brazos ({armRuleEntries.length})
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-md-surface-low border border-md-outline-variant rounded-xl">
             {(
               [
                 ['turnaround', `Turnaround (${availableAngles.length})`],
@@ -841,10 +841,10 @@ export function ExpressionMatrixView({
                 key={id}
                 type="button"
                 onClick={() => setTab(id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                   tab === id
-                    ? 'bg-blue-600 text-white'
-                    : 'text-slate-400 hover:text-slate-100'
+                    ? 'bg-md-primary text-md-on-primary'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
                 }`}
               >
                 {lbl}
@@ -875,10 +875,10 @@ export function ExpressionMatrixView({
               <button
                 type="button"
                 onClick={() => setPoseCatFilter('all')}
-                className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                   poseCatFilter === 'all'
-                    ? 'border-blue-500 bg-blue-600/20 text-blue-100 font-medium'
-                    : 'border-slate-800 bg-[#141C2B] text-slate-400 hover:text-slate-100'
+                    ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                    : 'border-md-outline-variant bg-md-surface-low text-md-on-surface-variant hover:text-md-on-surface'
                 }`}
               >
                 Todas ({bodyPoses.length})
@@ -891,10 +891,10 @@ export function ExpressionMatrixView({
                     key={catKey}
                     type="button"
                     onClick={() => setPoseCatFilter(catKey)}
-                    className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                       poseCatFilter === catKey
-                        ? 'border-blue-500 bg-blue-600/20 text-blue-100 font-medium'
-                        : 'border-slate-800 bg-[#141C2B] text-slate-400 hover:text-slate-100'
+                        ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'border-md-outline-variant bg-md-surface-low text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     {BODY_POSE_CATEGORY_LABEL[catKey]} ({count})
@@ -904,16 +904,16 @@ export function ExpressionMatrixView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded-md">
+              <div className="flex items-center gap-1 p-0.5 bg-md-surface-low border border-md-outline-variant rounded-lg">
                 {availableAngles.map((angOpt) => (
                   <button
                     key={angOpt}
                     type="button"
                     onClick={() => setPreviewAng(angOpt)}
-                    className={`px-2 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                    className={`px-2 py-1 text-[11px] rounded-md cursor-pointer whitespace-nowrap ${
                       effectivePreviewAng === angOpt
-                        ? 'bg-slate-800 text-white font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     {HEAD_ANGLE_LABELS[angOpt]}
@@ -921,7 +921,7 @@ export function ExpressionMatrixView({
                 ))}
               </div>
 
-              <div className="flex items-center gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded-md">
+              <div className="flex items-center gap-1 p-0.5 bg-md-surface-low border border-md-outline-variant rounded-lg">
                 {(
                   [
                     ['full', 'Cuerpo'],
@@ -932,10 +932,10 @@ export function ExpressionMatrixView({
                     key={fId}
                     type="button"
                     onClick={() => setTurnaroundFraming(fId)}
-                    className={`px-2 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                    className={`px-2 py-1 text-[11px] rounded-md cursor-pointer whitespace-nowrap ${
                       turnaroundFraming === fId
-                        ? 'bg-slate-800 text-white font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     {fLbl}
@@ -947,7 +947,7 @@ export function ExpressionMatrixView({
                 <button
                   type="button"
                   onClick={() => setShowNewPoseForm((v) => !v)}
-                  className="px-2.5 py-1.5 text-xs font-medium rounded border border-blue-500/40 bg-blue-600/15 hover:bg-blue-600/25 text-blue-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-md-primary/40 bg-md-secondary-container hover:brightness-110 text-md-on-secondary-container flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Capturar Pose Actual
@@ -957,36 +957,36 @@ export function ExpressionMatrixView({
           </div>
 
           {showNewPoseForm && onSaveBodyPose && (
-            <div className="p-4 rounded-lg border border-blue-500/40 bg-[#141C2B] space-y-3">
+            <div className="p-4 rounded-xl border border-md-primary/40 bg-md-surface-low space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-slate-100">
+                <span className="text-xs font-medium text-md-on-surface">
                   Guardar postura corporal actual de Estudio en la Guía del Personaje
                 </span>
                 <button
                   type="button"
                   onClick={() => setShowNewPoseForm(false)}
-                  className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
+                  className="p-1 text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Nombre de pose</span>
+                  <span className="text-[11px] text-md-on-surface-variant">Nombre de pose</span>
                   <input
                     type="text"
                     value={newPoseName}
                     onChange={(e) => setNewPoseName(e.target.value)}
                     placeholder="Ej. Palma Arriba Pensativo"
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Categoría</span>
+                  <span className="text-[11px] text-md-on-surface-variant">Categoría</span>
                   <select
                     value={newPoseCat}
                     onChange={(e) => setNewPoseCat(e.target.value as BodyPoseCategory)}
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {(Object.keys(BODY_POSE_CATEGORY_LABEL) as BodyPoseCategory[]).map((ck) => (
                       <option key={ck} value={ck}>
@@ -996,13 +996,13 @@ export function ExpressionMatrixView({
                   </select>
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Uso dramático (para Escenas e IA)</span>
+                  <span className="text-[11px] text-md-on-surface-variant">Uso dramático (para Escenas e IA)</span>
                   <input
                     type="text"
                     value={newPoseHint}
                     onChange={(e) => setNewPoseHint(e.target.value)}
                     placeholder="Cuándo usar esta pose corporal…"
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                   />
                 </label>
               </div>
@@ -1010,7 +1010,7 @@ export function ExpressionMatrixView({
                 <button
                   type="button"
                   onClick={handleCaptureCurrentBodyPose}
-                  className="px-3.5 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                  className="px-3.5 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
                 >
                   Guardar Pose Corporal
                 </button>
@@ -1048,19 +1048,19 @@ export function ExpressionMatrixView({
             ))}
           </div>
 
-          <div className="p-4 rounded-lg border border-slate-800 bg-[#141C2B] space-y-2.5">
+          <div className="p-4 rounded-xl border border-md-outline-variant bg-md-surface-low space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-                <Layers className="w-3.5 h-3.5 text-blue-400" />
+              <div className="flex items-center gap-2 text-xs font-semibold text-md-on-surface">
+                <Layers className="w-3.5 h-3.5 text-md-primary" />
                 Reglas de Capas de Brazos Configuradas ({armRuleEntries.length})
               </div>
-              <span className="text-[11px] text-slate-400">
+              <span className="text-[11px] text-md-on-surface-variant">
                 Edítalas en Estudio → Brazo Der / Brazo Izq → Reglas de Capas del Brazo
               </span>
             </div>
 
             {armRuleEntries.length === 0 ? (
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-md-on-surface-variant">
                 No hay reglas personalizadas todavía: se aplica el orden automático del rig según vista y pose base. Selecciona Brazo Der o Brazo Izq en Estudio para fijar reglas por Forearm (ej. PalmUp = Forearm &gt; Upper) o por vista.
               </p>
             ) : (
@@ -1068,14 +1068,14 @@ export function ExpressionMatrixView({
                 {armRuleEntries.map((r, i) => (
                   <div
                     key={`${r.scope}-${r.target}-${i}`}
-                    className="px-3 py-2 rounded border border-slate-800 bg-[#0F172A] flex items-center justify-between gap-2 text-[11px]"
+                    className="px-3 py-2 rounded-lg border border-md-outline-variant bg-md-surface-lowest flex items-center justify-between gap-2 text-[11px]"
                   >
                     <div className="min-w-0">
-                      <span className="text-blue-300 font-medium">{r.scope}</span>
-                      <span className="text-slate-500"> · </span>
-                      <span className="font-mono text-slate-200">{r.target}</span>
+                      <span className="text-md-primary font-medium">{r.scope}</span>
+                      <span className="text-md-on-surface-variant"> · </span>
+                      <span className="font-mono text-md-on-surface">{r.target}</span>
                     </div>
-                    <span className="font-mono text-slate-400 truncate">{r.summary}</span>
+                    <span className="font-mono text-md-on-surface-variant truncate">{r.summary}</span>
                   </div>
                 ))}
               </div>
@@ -1088,27 +1088,27 @@ export function ExpressionMatrixView({
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative flex-1 min-w-[220px] max-w-sm">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-md-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 placeholder="Buscar variante (ej. enojo, smirk, duda)…"
-                className="w-full pl-8 pr-3 py-1.5 text-xs bg-[#141C2B] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+                className="w-full pl-8 pr-3 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
               />
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded-md">
+              <div className="flex items-center gap-1 p-0.5 bg-md-surface-low border border-md-outline-variant rounded-lg">
                 {availableAngles.map((angOpt) => (
                   <button
                     key={angOpt}
                     type="button"
                     onClick={() => setPreviewAng(angOpt)}
-                    className={`px-2 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                    className={`px-2 py-1 text-[11px] rounded-md cursor-pointer whitespace-nowrap ${
                       effectivePreviewAng === angOpt
-                        ? 'bg-slate-800 text-white font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     {HEAD_ANGLE_LABELS[angOpt]}
@@ -1116,7 +1116,7 @@ export function ExpressionMatrixView({
                 ))}
               </div>
 
-              <div className="flex items-center gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded-md">
+              <div className="flex items-center gap-1 p-0.5 bg-md-surface-low border border-md-outline-variant rounded-lg">
                 {(
                   [
                     ['face', 'Cara'],
@@ -1127,10 +1127,10 @@ export function ExpressionMatrixView({
                     key={fId}
                     type="button"
                     onClick={() => setPreviewFraming(fId)}
-                    className={`px-2 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                    className={`px-2 py-1 text-[11px] rounded-md cursor-pointer whitespace-nowrap ${
                       previewFraming === fId
-                        ? 'bg-slate-800 text-white font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     {fLbl}
@@ -1141,7 +1141,7 @@ export function ExpressionMatrixView({
               <button
                 type="button"
                 onClick={onResetDefaultLibrary}
-                className="px-2.5 py-1.5 text-[11px] rounded border border-slate-800 bg-[#141C2B] hover:bg-slate-800 text-slate-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                className="px-2.5 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-high text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
                 title="Restaurar expresiones base sin borrar tus variantes personalizadas"
               >
                 <RotateCcw className="w-3 h-3" />
@@ -1154,10 +1154,10 @@ export function ExpressionMatrixView({
             <button
               type="button"
               onClick={() => setCatFilter('all')}
-              className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+              className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                 catFilter === 'all'
-                  ? 'border-blue-500 bg-blue-600/20 text-blue-100 font-medium'
-                  : 'border-slate-800 bg-[#141C2B] text-slate-400 hover:text-slate-100'
+                  ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                  : 'border-md-outline-variant bg-md-surface-low text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               Todas ({expressionLibrary.length})
@@ -1167,10 +1167,10 @@ export function ExpressionMatrixView({
                 key={cat.id}
                 type="button"
                 onClick={() => setCatFilter(cat.id)}
-                className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                   catFilter === cat.id
-                    ? 'border-blue-500 bg-blue-600/20 text-blue-100 font-medium'
-                    : 'border-slate-800 bg-[#141C2B] text-slate-400 hover:text-slate-100'
+                    ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                    : 'border-md-outline-variant bg-md-surface-low text-md-on-surface-variant hover:text-md-on-surface'
                 }`}
               >
                 {cat.label} ({categoryCounts.get(cat.id) ?? 0})
@@ -1179,33 +1179,33 @@ export function ExpressionMatrixView({
           </div>
 
           {editingMeta && (
-            <div className="p-4 rounded-lg border border-blue-500/40 bg-[#141C2B] space-y-3">
+            <div className="p-4 rounded-xl border border-md-primary/40 bg-md-surface-low space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <div className="text-xs font-medium text-slate-100">
+                <div className="text-xs font-medium text-md-on-surface">
                   Editar Variante de Biblioteca: {editingMeta.name}
                 </div>
                 <button
                   type="button"
                   onClick={() => setEditingMeta(null)}
-                  className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
+                  className="p-1 text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
               <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Nombre</span>
+                  <span className="text-[11px] text-md-on-surface-variant">Nombre</span>
                   <input
                     type="text"
                     value={editingMeta.name}
                     onChange={(e) =>
                       setEditingMeta((prev) => (prev ? { ...prev, name: e.target.value } : null))
                     }
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                   />
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Categoría</span>
+                  <span className="text-[11px] text-md-on-surface-variant">Categoría</span>
                   <select
                     value={editingMeta.category}
                     onChange={(e) =>
@@ -1213,7 +1213,7 @@ export function ExpressionMatrixView({
                         prev ? { ...prev, category: e.target.value as GestureCategory } : null
                       )
                     }
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {GESTURE_CATEGORIES.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -1223,7 +1223,7 @@ export function ExpressionMatrixView({
                   </select>
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Mouth Chart</span>
+                  <span className="text-[11px] text-md-on-surface-variant">Mouth Chart</span>
                   <select
                     value={editingMeta.patch.mouthChart}
                     onChange={(e) =>
@@ -1239,7 +1239,7 @@ export function ExpressionMatrixView({
                           : null
                       )
                     }
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {bundle.capabilities.mouthCharts.map((mc) => (
                       <option key={mc} value={mc}>
@@ -1249,7 +1249,7 @@ export function ExpressionMatrixView({
                   </select>
                 </label>
                 <label className="space-y-1">
-                  <span className="text-[11px] text-slate-400">Dinámica de entrada</span>
+                  <span className="text-[11px] text-md-on-surface-variant">Dinámica de entrada</span>
                   <select
                     value={editingMeta.entryDynamic}
                     onChange={(e) =>
@@ -1262,7 +1262,7 @@ export function ExpressionMatrixView({
                           : null
                       )
                     }
-                    className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                    className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {(Object.keys(GESTURE_DYNAMIC_LABELS) as GestureEntryDynamic[]).map((d) => (
                       <option key={d} value={d}>
@@ -1282,7 +1282,7 @@ export function ExpressionMatrixView({
                     )
                   }
                   placeholder="Descripción breve de la expresión…"
-                  className="flex-1 min-w-[240px] px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                  className="flex-1 min-w-[240px] px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
                 />
                 <div className="flex items-center gap-2">
                   <button
@@ -1291,14 +1291,14 @@ export function ExpressionMatrixView({
                       saveMetaEdits();
                       onOpenLibraryItemInStudio(editingMeta);
                     }}
-                    className="px-3 py-1.5 text-xs rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
+                    className="px-3 py-1.5 text-xs rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                   >
                     Guardar y abrir en Estudio
                   </button>
                   <button
                     type="button"
                     onClick={saveMetaEdits}
-                    className="px-3.5 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                    className="px-3.5 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
                   >
                     Guardar cambios
                   </button>
@@ -1308,7 +1308,7 @@ export function ExpressionMatrixView({
           )}
 
           {filteredLibrary.length === 0 ? (
-            <div className="p-8 text-center rounded-lg border border-slate-800 bg-[#141C2B] text-xs text-slate-400">
+            <div className="p-8 text-center rounded-xl border border-md-outline-variant bg-md-surface-low text-xs text-md-on-surface-variant">
               No hay variantes en esta categoría o búsqueda. Abre Estudio para esculpir una nueva expresión y pulsa "Guardar variante".
             </div>
           ) : (
@@ -1344,7 +1344,7 @@ export function ExpressionMatrixView({
         <div className="space-y-6">
           {restOptions.length > 0 && (
             <section className="space-y-3">
-              <h2 className="text-sm font-semibold text-slate-200">
+              <h2 className="text-sm font-semibold text-md-on-surface">
                 Bocas en Reposo ({restOptions.length})
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
@@ -1373,7 +1373,7 @@ export function ExpressionMatrixView({
 
           {caps.mouthCharts.map((set) => (
             <section key={set} className="space-y-3">
-              <h2 className="text-sm font-semibold text-slate-200">
+              <h2 className="text-sm font-semibold text-md-on-surface">
                 Fonemas Lip-Sync · {set}
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-8 gap-3">

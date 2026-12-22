@@ -843,12 +843,12 @@ export function CharacterModelSheet({
       {/* Model Sheet Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <label className="flex items-center gap-2 text-xs text-slate-300">
-            <span className="text-slate-400">Postura:</span>
+          <label className="flex items-center gap-2 text-xs text-md-on-surface">
+            <span className="text-md-on-surface-variant">Postura:</span>
             <select
               value={selectedPose?.id || 'pose_idle_neutral'}
               onChange={(e) => setPoseId(e.target.value)}
-              className="px-2.5 py-1.5 text-xs bg-[#141C2B] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
+              className="px-2.5 py-1.5 text-xs bg-md-surface-container border border-md-outline-variant rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
             >
               {bodyPoses.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -858,7 +858,7 @@ export function CharacterModelSheet({
             </select>
           </label>
 
-          <div className="flex items-center gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded-md">
+          <div className="flex items-center gap-1 p-0.5 bg-md-surface-container border border-md-outline-variant rounded-lg">
             {(
               [
                 ['full', 'Cuerpo completo'],
@@ -869,10 +869,10 @@ export function CharacterModelSheet({
                 key={fId}
                 type="button"
                 onClick={() => setFraming(fId)}
-                className={`px-2.5 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                className={`px-2.5 py-1 text-[11px] rounded-md cursor-pointer whitespace-nowrap ${
                   framing === fId
-                    ? 'bg-slate-700 text-white font-medium'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface'
                 }`}
               >
                 {fLbl}
@@ -884,10 +884,10 @@ export function CharacterModelSheet({
             <button
               type="button"
               onClick={() => setShowGuides((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] rounded-md border cursor-pointer whitespace-nowrap transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] rounded-lg border cursor-pointer whitespace-nowrap transition-colors ${
                 showGuides
-                  ? 'border-sky-500/50 bg-sky-500/15 text-sky-200'
-                  : 'border-slate-800 bg-[#141C2B] text-slate-400 hover:text-slate-200'
+                  ? 'border-sky-600/45 dark:border-sky-500/50 bg-sky-500/15 text-sky-900 dark:text-sky-200'
+                  : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface'
               }`}
             >
               <Ruler className="w-3.5 h-3.5" />
@@ -900,7 +900,7 @@ export function CharacterModelSheet({
           <button
             type="button"
             onClick={handleExportTurnaroundPng}
-            className="px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-3 py-1.5 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             Turnaround PNG
@@ -908,7 +908,7 @@ export function CharacterModelSheet({
           <button
             type="button"
             onClick={handleExportFullModelSheetPng}
-            className="px-3.5 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="px-3.5 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             title="Exporta una ficha de estudio en fondo blanco"
           >
             <Download className="w-3.5 h-3.5" />
@@ -920,15 +920,15 @@ export function CharacterModelSheet({
       {/* 1. Turnaround Pose 0 with Pixel-Accurate Layer-Derived Guides */}
       <section className="space-y-2.5">
         <div className="flex items-baseline justify-between gap-2">
-          <h2 className="text-sm font-semibold text-slate-200">
+          <h2 className="text-sm font-semibold text-md-on-surface">
             Turnaround Pose 0
           </h2>
-          <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+          <span className="text-[11px] text-md-on-surface-variant font-mono tabular-nums">
             {availableAngles.map((a) => HEAD_ANGLE_LABELS[a]).join(' · ')}
           </span>
         </div>
 
-        <div className="rounded-lg border border-slate-800 bg-[#141C2B] p-3">
+        <div className="rounded-xl border border-md-outline-variant bg-md-surface-container p-3">
           <div
             className="grid gap-3"
             style={{
@@ -960,7 +960,7 @@ export function CharacterModelSheet({
                       bodyTurn: 0,
                     })
                   }
-                  className="group flex flex-col items-stretch rounded-md overflow-hidden hover:bg-[#0F172A]/60 transition-colors cursor-pointer text-left"
+                  className="group flex flex-col items-stretch rounded-lg overflow-hidden hover:bg-md-surface-high transition-colors cursor-pointer text-left"
                   title="Abrir esta vista en Estudio"
                 >
                   <div className="aspect-[3/4] w-full flex items-center justify-center p-2">
@@ -974,8 +974,8 @@ export function CharacterModelSheet({
                       showGuideLabels={idx === 0}
                     />
                   </div>
-                  <div className="px-2 py-1.5 text-center border-t border-slate-800/80">
-                    <span className="text-xs font-medium text-slate-200 group-hover:text-blue-300">
+                  <div className="px-2 py-1.5 text-center border-t border-md-outline-variant">
+                    <span className="text-xs font-medium text-md-on-surface group-hover:text-md-primary">
                       {HEAD_ANGLE_LABELS[angOpt]}
                     </span>
                   </div>
@@ -989,27 +989,27 @@ export function CharacterModelSheet({
       {/* 2. Eye Construction Detail + Extracted Character Palette */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Eye Detail Card */}
-        <section className="lg:col-span-6 bg-[#141C2B] border border-slate-800 rounded-lg p-4 flex flex-col gap-3">
+        <section className="lg:col-span-6 bg-md-surface-container border border-md-outline-variant rounded-xl p-4 flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-slate-200">
+              <h2 className="text-sm font-semibold text-md-on-surface">
                 Detalle de ojo
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-md-on-surface-variant">
                 Referencia de dibujo e iris/párpados ({HEAD_ANGLE_LABELS[primaryAng]}).
               </p>
             </div>
             <div className="flex items-center gap-1.5">
-              <div className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+              <div className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
                 {(['Left', 'Right'] as const).map((side) => (
                   <button
                     key={side}
                     type="button"
                     onClick={() => setEyeSide(side)}
-                    className={`px-2 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                    className={`px-2 py-1 text-[11px] rounded-md cursor-pointer whitespace-nowrap ${
                       eyeSide === side
-                        ? 'bg-slate-700 text-white font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                        : 'text-md-on-surface-variant hover:text-md-on-surface'
                     }`}
                   >
                     {side === 'Left' ? 'Izquierdo' : 'Derecho'}
@@ -1019,7 +1019,7 @@ export function CharacterModelSheet({
               <select
                 value={selectedEyeState}
                 onChange={(e) => setSelectedEyeState(e.target.value as EyeState)}
-                className="px-2 py-1 text-[11px] bg-[#0F172A] border border-slate-800 rounded text-slate-100"
+                className="px-2 py-1 text-[11px] bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface"
               >
                 {eyeOptions.map((st) => (
                   <option key={st} value={st}>
@@ -1031,9 +1031,9 @@ export function CharacterModelSheet({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-[1fr_150px] gap-3 flex-1">
-            <div className="relative stage-checker rounded-md border border-slate-800 flex items-center justify-center p-4 min-h-[180px]">
-              <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-sky-400/20" />
-              <div className="pointer-events-none absolute inset-y-0 left-1/2 border-l border-sky-400/20" />
+            <div className="relative stage-checker rounded-lg border border-md-outline-variant flex items-center justify-center p-4 min-h-[180px]">
+              <div className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-sky-500/25 dark:border-sky-400/20" />
+              <div className="pointer-events-none absolute inset-y-0 left-1/2 border-l border-sky-500/25 dark:border-sky-400/20" />
               <MiniCanvas
                 bundle={bundle}
                 profile={profile}
@@ -1053,10 +1053,10 @@ export function CharacterModelSheet({
                   key={st}
                   type="button"
                   onClick={() => setSelectedEyeState(st)}
-                  className={`flex-1 flex items-center gap-2 px-2 py-1.5 rounded-md border text-left cursor-pointer transition-colors min-w-0 ${
+                  className={`flex-1 flex items-center gap-2 px-2 py-1.5 rounded-lg border text-left cursor-pointer transition-colors min-w-0 ${
                     selectedEyeState === st
-                      ? 'border-blue-500 bg-blue-600/15'
-                      : 'border-slate-800 bg-[#0F172A] hover:bg-slate-800/70'
+                      ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
+                      : 'border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface'
                   }`}
                 >
                   <div className="w-10 h-8 shrink-0 flex items-center justify-center overflow-hidden">
@@ -1068,7 +1068,7 @@ export function CharacterModelSheet({
                       maxSize={56}
                     />
                   </div>
-                  <span className="text-[11px] text-slate-200 truncate">{st}</span>
+                  <span className="text-[11px] truncate">{st}</span>
                 </button>
               ))}
             </div>
@@ -1076,13 +1076,13 @@ export function CharacterModelSheet({
         </section>
 
         {/* Extracted Color Palette Card */}
-        <section className="lg:col-span-6 bg-[#141C2B] border border-slate-800 rounded-lg p-4 flex flex-col gap-3">
+        <section className="lg:col-span-6 bg-md-surface-container border border-md-outline-variant rounded-xl p-4 flex flex-col gap-3">
           <div className="flex items-baseline justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-slate-200">
+              <h2 className="text-sm font-semibold text-md-on-surface">
                 Paleta de color
               </h2>
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[11px] text-md-on-surface-variant">
                 Extraída de {HEAD_ANGLE_LABELS[primaryAng]}. Clic en una muestra para copiar HEX.
               </p>
             </div>
@@ -1096,22 +1096,22 @@ export function CharacterModelSheet({
                   key={sw.hex}
                   type="button"
                   onClick={() => handleCopyHex(sw.hex)}
-                  className="group flex flex-col rounded-md border border-slate-800 hover:border-slate-600 bg-[#0F172A] overflow-hidden text-left cursor-pointer transition-colors"
+                  className="group flex flex-col rounded-lg border border-md-outline-variant hover:border-md-outline bg-md-surface-lowest overflow-hidden text-left cursor-pointer transition-colors"
                 >
                   <div
-                    className="h-14 w-full border-b border-black/20"
+                    className="h-14 w-full border-b border-md-outline-variant"
                     style={{ backgroundColor: sw.hex }}
                   />
                   <div className="px-2 py-1.5 space-y-0.5">
-                    <div className="flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-slate-100">
+                    <div className="flex items-center justify-between gap-1 text-[11px] font-mono tabular-nums text-md-on-surface">
                       <span>{sw.hex}</span>
                       {copied ? (
-                        <Check className="w-3 h-3 text-emerald-400 shrink-0" />
+                        <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
                       ) : (
-                        <Copy className="w-3 h-3 text-slate-500 opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
+                        <Copy className="w-3 h-3 text-md-on-surface-variant opacity-0 group-hover:opacity-100 shrink-0 transition-opacity" />
                       )}
                     </div>
-                    <div className="text-[10px] text-slate-400 truncate tabular-nums">
+                    <div className="text-[10px] text-md-on-surface-variant truncate tabular-nums">
                       {sw.label}
                     </div>
                   </div>
@@ -1125,7 +1125,7 @@ export function CharacterModelSheet({
       {/* 3. Basic Expressions Strip */}
       {keyExpressions.length > 0 && (
         <section className="space-y-2.5">
-          <h2 className="text-sm font-semibold text-slate-200">
+          <h2 className="text-sm font-semibold text-md-on-surface">
             Expresiones básicas
           </h2>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -1141,7 +1141,7 @@ export function CharacterModelSheet({
                   key={item.id}
                   type="button"
                   onClick={() => onOpenLibraryItemInStudio(item)}
-                  className="group flex flex-col bg-[#141C2B] border border-slate-800 hover:border-blue-500/60 rounded-lg overflow-hidden text-left cursor-pointer transition-colors"
+                  className="group flex flex-col bg-md-surface-container border border-md-outline-variant hover:border-md-primary/60 rounded-xl overflow-hidden text-left cursor-pointer transition-colors"
                 >
                   <div className="stage-checker aspect-square flex items-center justify-center p-2">
                     <MiniCanvas
@@ -1152,11 +1152,11 @@ export function CharacterModelSheet({
                       maxSize={150}
                     />
                   </div>
-                  <div className="px-2.5 py-2 border-t border-slate-800/80">
-                    <div className="text-xs font-medium text-slate-100 group-hover:text-blue-300 truncate">
+                  <div className="px-2.5 py-2 border-t border-md-outline-variant">
+                    <div className="text-xs font-medium text-md-on-surface group-hover:text-md-primary truncate">
                       {item.name}
                     </div>
-                    <div className="text-[10px] text-slate-400 truncate">{item.category}</div>
+                    <div className="text-[10px] text-md-on-surface-variant truncate">{item.category}</div>
                   </div>
                 </button>
               );
@@ -1169,10 +1169,10 @@ export function CharacterModelSheet({
       {distinctMouths.length > 0 && (
         <section className="space-y-2.5">
           <div className="flex items-baseline justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-200">
+            <h2 className="text-sm font-semibold text-md-on-surface">
               Bocas más distintas entre sí
             </h2>
-            <span className="text-[11px] text-slate-400">
+            <span className="text-[11px] text-md-on-surface-variant">
               Selección automática por mayor contraste visual
             </span>
           </div>
@@ -1182,7 +1182,7 @@ export function CharacterModelSheet({
                 key={m}
                 type="button"
                 onClick={() => onSelectPatch({ ang: primaryAng, mouthMode: 'rest', rest: m })}
-                className="group flex flex-col bg-[#141C2B] border border-slate-800 hover:border-blue-500/60 rounded-lg overflow-hidden text-left cursor-pointer transition-colors"
+                className="group flex flex-col bg-md-surface-container border border-md-outline-variant hover:border-md-primary/60 rounded-xl overflow-hidden text-left cursor-pointer transition-colors"
               >
                 <div className="stage-checker aspect-[4/3] flex items-center justify-center p-1.5">
                   <MiniCanvas
@@ -1193,7 +1193,7 @@ export function CharacterModelSheet({
                     maxSize={150}
                   />
                 </div>
-                <div className="px-2.5 py-1.5 border-t border-slate-800/80 text-xs font-medium text-slate-200 group-hover:text-blue-300 truncate">
+                <div className="px-2.5 py-1.5 border-t border-md-outline-variant text-xs font-medium text-md-on-surface group-hover:text-md-primary truncate">
                   {formatMouthLabel(m)}
                 </div>
               </button>
@@ -1203,15 +1203,15 @@ export function CharacterModelSheet({
       )}
 
       {/* Quiet Studio Footer */}
-      <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-        <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+      <div className="pt-3 border-t border-md-outline-variant flex flex-wrap items-center justify-between gap-3 text-xs text-md-on-surface-variant">
+        <span className="font-mono text-[11px] text-md-on-surface-variant tabular-nums">
           {bundle.canvasWidth}×{bundle.canvasHeight}px · {caps.customSlots.length} custom slots · {armRulesCount} reglas de brazo · ~{headUnits} cabezas
         </span>
         {onOpenMontaje && (
           <button
             type="button"
             onClick={onOpenMontaje}
-            className="text-xs font-medium text-blue-300 hover:text-blue-200 underline underline-offset-2 cursor-pointer whitespace-nowrap"
+            className="text-xs font-medium text-md-primary hover:underline underline-offset-2 cursor-pointer whitespace-nowrap"
           >
             Completar vistas o capas en Montaje →
           </button>

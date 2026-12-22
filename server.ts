@@ -296,13 +296,13 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
             zoomAmount: { type: 'number' },
             stageFrom: {
               type: 'string',
-              enum: ['center', 'left', 'right', 'corner_bl', 'corner_br', 'offscreen_l', 'offscreen_r', 'offscreen_b', 'close_center'],
+              enum: ['center', 'left', 'right', 'corner_bl', 'corner_br', 'offscreen_l', 'offscreen_r', 'offscreen_t', 'offscreen_b', 'close_center'],
             },
             stageTo: {
               type: 'string',
-              enum: ['center', 'left', 'right', 'corner_bl', 'corner_br', 'offscreen_l', 'offscreen_r', 'offscreen_b', 'close_center'],
+              enum: ['center', 'left', 'right', 'corner_bl', 'corner_br', 'offscreen_l', 'offscreen_r', 'offscreen_t', 'offscreen_b', 'close_center'],
             },
-            stageMoveStyle: { type: 'string', enum: ['static', 'slide', 'walk', 'hop'] },
+            stageMoveStyle: { type: 'string', enum: ['static', 'slide', 'walk', 'hop', 'drop', 'pop'] },
             stageMoveDurationSec: { type: 'number' },
             bgParallax: { type: 'number' },
             pipMode: { type: 'string', enum: ['none', 'corner_bl', 'corner_br', 'corner_tl', 'corner_tr'] },
@@ -686,7 +686,7 @@ async function startServer(): Promise<void> {
       '5. Nunca inventes IDs inexistentes en viewBeats ni gestureBeats. Si una vista, gesto, brazo, mano o reacción que falta mejoraría la actuación, añádela al arreglo suggestions con un título claro, motivo en español y timeSec aproximado.',
       '6. En vistas traseras (back34, back0) no uses expresiones que dependan de ojos, cejas o boca visibles.',
       '7. Cubre de forma continua desde 0 hasta durationSec sin huecos ni solapamientos en viewBeats y gestureBeats.',
-      '8. Acompaña el ritmo de la transcripción cuando esté disponible (palabras, pausas, signos de exclamación/pregunta) y agrega acentos útiles (blink, head_bob, squash_pop, impact_bw, cam_shake, jump_pop, cam_zoom_pop y animated_gesture del Taller cuando encaje dramáticamente).',
+      '8. Acompaña el ritmo de la transcripción y los picos reales de audio cuando estén disponibles: si el contexto incluye audioDynamics, sitúa acentos (blink, head_bob, squash_pop, impact_bw, cam_shake, cam_shake_heavy, jump_pop, cam_zoom_pop y animated_gesture del Taller) y golpes de acting sobre audioDynamics.peaks (usando peakSec para impact_spike como golpes/explosiones y timeSec..endSec para loud_burst o palabras con emphasis="loud"), y aprovecha audioDynamics.quietSpans para pausas o salidas/entradas.',
       '9. Lenguaje de cámara: alterna ocasionalmente framing "face" (primer plano), zoomMode ("slow_zoom_in", "punch_in", "slow_zoom_out" con zoomAmount 1.04–1.35) y cámara inquieta estilo documental/reality show (cameraMotion: "static" | "handheld" | "handheld_intense") en momentos clave sin abusar.',
       mode === 'refine'
         ? '10. Estás REFINANDO una escena ya creada por el usuario (currentScene): mejora lo que pide la instrucción conservando los buenos cortes y tiempos existentes.'

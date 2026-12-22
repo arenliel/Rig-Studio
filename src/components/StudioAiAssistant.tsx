@@ -381,30 +381,30 @@ export function StudioAiAssistant({
     <div className="space-y-4">
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-100">
-            <Sparkles className="w-4 h-4 text-blue-400" />
+          <div className="flex items-center gap-1.5 text-sm font-semibold text-md-on-surface">
+            <Sparkles className="w-4 h-4 text-md-primary" />
             <span>IA Estudio</span>
           </div>
-          <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-500/35 text-[10px] font-mono text-blue-300">
+          <span className="px-1.5 py-0.5 rounded-md bg-md-primary-container border border-md-primary/35 text-[10px] font-mono text-md-on-primary-container">
             {HEAD_ANGLE_LABELS[expr.ang]}
           </span>
         </div>
-        <p className="text-[11px] text-slate-400 leading-relaxed">
+        <p className="text-[11px] text-md-on-surface-variant leading-relaxed">
           Audita discrepancias del rig respetando las combinaciones de brazos y reglas fijas de Estudio, o crea nuevas variantes de expresión usando únicamente tus capas reales.
         </p>
       </div>
 
-      <div className="grid grid-cols-2 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+      <div className="grid grid-cols-2 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
         <button
           type="button"
           onClick={() => {
             setSubTab('audit');
             setErrorMsg(null);
           }}
-          className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+          className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
             subTab === 'audit'
-              ? 'bg-blue-600 text-white'
-              : 'text-slate-400 hover:text-slate-200'
+              ? 'bg-md-secondary-container text-md-on-secondary-container'
+              : 'text-md-on-surface-variant hover:text-md-on-surface'
           }`}
         >
           <SearchCheck className="w-3.5 h-3.5" />
@@ -416,10 +416,10 @@ export function StudioAiAssistant({
             setSubTab('create');
             setErrorMsg(null);
           }}
-          className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+          className={`flex items-center justify-center gap-1.5 py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
             subTab === 'create'
-              ? 'bg-blue-600 text-white'
-              : 'text-slate-400 hover:text-slate-200'
+              ? 'bg-md-secondary-container text-md-on-secondary-container'
+              : 'text-md-on-surface-variant hover:text-md-on-surface'
           }`}
         >
           <Wand2 className="w-3.5 h-3.5" />
@@ -428,8 +428,8 @@ export function StudioAiAssistant({
       </div>
 
       {errorMsg && (
-        <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-500/10 text-xs text-red-200 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+        <div className="p-2.5 rounded-lg border border-red-600/35 dark:border-red-500/40 bg-red-500/12 text-xs text-red-800 dark:text-red-200 flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
           <span className="leading-relaxed">{errorMsg}</span>
         </div>
       )}
@@ -437,7 +437,7 @@ export function StudioAiAssistant({
       {subTab === 'audit' ? (
         <div className="space-y-3">
           <label className="block space-y-1">
-            <span className="text-[11px] text-slate-300 block">
+            <span className="text-[11px] text-md-on-surface-variant block">
               Enfoque opcional (ej. revisar manos en cintura o variantes Closed)
             </span>
             <textarea
@@ -445,7 +445,7 @@ export function StudioAiAssistant({
               value={auditFocus}
               onChange={(e) => setAuditFocus(e.target.value)}
               placeholder="Déjalo vacío para una revisión completa de reglas y assets…"
-              className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/80 rounded text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+              className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary resize-none"
             />
           </label>
 
@@ -453,7 +453,7 @@ export function StudioAiAssistant({
             type="button"
             disabled={loading}
             onClick={handleRunAudit}
-            className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white transition-colors cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-60 text-md-on-primary transition-all cursor-pointer"
           >
             {loading ? (
               <>
@@ -469,30 +469,30 @@ export function StudioAiAssistant({
           </button>
 
           {auditResult && (
-            <div className="space-y-3 pt-2 border-t border-slate-800/80">
-              <div className="p-2.5 rounded-lg bg-[#0F172A] border border-slate-800 text-xs text-slate-200 leading-relaxed">
+            <div className="space-y-3 pt-2 border-t border-md-outline-variant">
+              <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant text-xs text-md-on-surface leading-relaxed">
                 {auditResult.summary}
               </div>
 
               {auditResult.warnings.length > 0 && (
                 <div className="space-y-1.5">
-                  <span className="text-[11px] font-semibold text-slate-200 block">
+                  <span className="text-[11px] font-semibold text-md-on-surface block">
                     Observaciones ({auditResult.warnings.length})
                   </span>
                   {auditResult.warnings.map((w, idx) => (
                     <div
                       key={`${w.title}-${idx}`}
-                      className={`p-2 rounded-md border text-[11px] space-y-0.5 ${
+                      className={`p-2 rounded-lg border text-[11px] space-y-0.5 ${
                         w.severity === 'error'
-                          ? 'bg-red-500/10 border-red-500/35 text-red-200'
+                          ? 'bg-red-500/12 border-red-600/35 dark:border-red-500/35 text-red-800 dark:text-red-200'
                           : w.severity === 'warning'
-                            ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
-                            : 'bg-[#0F172A] border-slate-800 text-slate-300'
+                            ? 'bg-amber-500/12 border-amber-600/35 dark:border-amber-500/35 text-amber-800 dark:text-amber-200'
+                            : 'bg-md-surface-lowest border-md-outline-variant text-md-on-surface'
                       }`}
                     >
                       <div className="flex items-center gap-1.5 font-medium">
                         {w.severity === 'info' ? (
-                          <Info className="w-3 h-3 text-blue-400 shrink-0" />
+                          <Info className="w-3 h-3 text-md-primary shrink-0" />
                         ) : (
                           <AlertTriangle className="w-3 h-3 shrink-0" />
                         )}
@@ -506,22 +506,22 @@ export function StudioAiAssistant({
 
               {auditResult.rescuedFindings.length > 0 && (
                 <div className="space-y-1.5">
-                  <span className="text-[11px] font-semibold text-emerald-300 block">
+                  <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 block">
                     Assets rescatables detectados ({auditResult.rescuedFindings.length})
                   </span>
                   {auditResult.rescuedFindings.map((f, idx) => (
                     <div
                       key={`${f.label}-${idx}`}
-                      className="p-2 rounded-md bg-emerald-500/10 border border-emerald-500/30 space-y-0.5"
+                      className="p-2 rounded-lg bg-emerald-500/12 border border-emerald-600/35 dark:border-emerald-500/30 space-y-0.5"
                     >
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-200">
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-800 dark:text-emerald-200">
                         <CheckCircle2 className="w-3 h-3 shrink-0" />
                         <span>{f.label}</span>
                       </div>
-                      <div className="text-[10px] font-mono text-emerald-300/80 truncate">
+                      <div className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300/80 truncate">
                         {f.pathHint}
                       </div>
-                      <p className="text-[10px] text-slate-300 leading-relaxed">{f.suggestion}</p>
+                      <p className="text-[10px] text-md-on-surface-variant leading-relaxed">{f.suggestion}</p>
                     </div>
                   ))}
                 </div>
@@ -531,15 +531,15 @@ export function StudioAiAssistant({
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="text-[10px] text-slate-400 bg-[#0F172A] border border-slate-800 rounded p-2 leading-relaxed">
-            Assets reales: <span className="text-slate-200">{caps.eyeStates.length} ojos</span>,{' '}
-            <span className="text-slate-200">{caps.browStates.length} cejas</span>,{' '}
-            <span className="text-slate-200">{caps.restingMouths.length} bocas reposo</span>,{' '}
-            <span className="text-slate-200">{caps.mouthCharts.length} charts</span>.
+          <div className="text-[10px] text-md-on-surface-variant bg-md-surface-lowest border border-md-outline-variant rounded-lg p-2 leading-relaxed">
+            Assets reales: <span className="text-md-on-surface">{caps.eyeStates.length} ojos</span>,{' '}
+            <span className="text-md-on-surface">{caps.browStates.length} cejas</span>,{' '}
+            <span className="text-md-on-surface">{caps.restingMouths.length} bocas reposo</span>,{' '}
+            <span className="text-md-on-surface">{caps.mouthCharts.length} charts</span>.
           </div>
 
           <label className="block space-y-1">
-            <span className="text-[11px] text-slate-300 block">
+            <span className="text-[11px] text-md-on-surface-variant block">
               ¿Qué variantes de expresión quieres crear?
             </span>
             <textarea
@@ -547,7 +547,7 @@ export function StudioAiAssistant({
               value={exprPrompt}
               onChange={(e) => setExprPrompt(e.target.value)}
               placeholder="Ej: 4 expresiones sarcásticas, cansadas y de sospecha aprovechando los ojos cerrados y asimetría de cejas…"
-              className="w-full px-2.5 py-1.5 text-xs bg-[#0F172A] border border-slate-700/80 rounded text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-500 resize-none"
+              className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary resize-none"
             />
           </label>
 
@@ -555,7 +555,7 @@ export function StudioAiAssistant({
             type="button"
             disabled={loading}
             onClick={handleGenerateExpressions}
-            className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white transition-colors cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-60 text-md-on-primary transition-all cursor-pointer"
           >
             {loading ? (
               <>
@@ -571,14 +571,14 @@ export function StudioAiAssistant({
           </button>
 
           {genResult && (
-            <div className="space-y-2.5 pt-2 border-t border-slate-800/80">
+            <div className="space-y-2.5 pt-2 border-t border-md-outline-variant">
               <div className="flex items-start justify-between gap-2">
-                <p className="text-[11px] text-slate-300 leading-relaxed">{genResult.summary}</p>
+                <p className="text-[11px] text-md-on-surface-variant leading-relaxed">{genResult.summary}</p>
                 {genResult.expressions.length > 1 && (
                   <button
                     type="button"
                     onClick={() => genResult.expressions.forEach(saveExpressionToLibrary)}
-                    className="text-[10px] font-medium text-emerald-300 hover:text-emerald-200 shrink-0 cursor-pointer whitespace-nowrap"
+                    className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300 hover:underline shrink-0 cursor-pointer whitespace-nowrap"
                   >
                     Agregar todas
                   </button>
@@ -592,20 +592,20 @@ export function StudioAiAssistant({
                   return (
                     <div
                       key={`${raw.name}-${idx}`}
-                      className="p-2.5 rounded-lg bg-[#0F172A] border border-slate-800 space-y-2"
+                      className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <div className="text-xs font-semibold text-slate-100 truncate">
+                          <div className="text-xs font-semibold text-md-on-surface truncate">
                             {s.name}
                           </div>
-                          <div className="text-[10px] text-slate-400">{s.category}</div>
+                          <div className="text-[10px] text-md-on-surface-variant">{s.category}</div>
                         </div>
                       </div>
-                      <p className="text-[10px] text-slate-300 leading-relaxed">
+                      <p className="text-[10px] text-md-on-surface-variant leading-relaxed">
                         {s.description}
                       </p>
-                      <div className="text-[10px] font-mono text-slate-400 leading-snug">
+                      <div className="text-[10px] font-mono text-md-on-surface-variant leading-snug">
                         Ojos: {s.eyeR}/{s.eyeL} · Cejas: {s.browR}/{s.browL} · Boca:{' '}
                         {s.mouthChart === 'rest' ? s.rest || 'rest' : s.mouthChart}
                       </div>
@@ -613,7 +613,7 @@ export function StudioAiAssistant({
                         <button
                           type="button"
                           onClick={() => onPreviewExpression(toExpressionPatch(raw))}
-                          className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded bg-slate-800 hover:bg-slate-700 text-[11px] font-medium text-slate-200 cursor-pointer"
+                          className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-md-surface-container hover:bg-md-surface-high border border-md-outline-variant text-[11px] font-medium text-md-on-surface cursor-pointer"
                         >
                           <Eye className="w-3 h-3" />
                           Probar en lienzo
@@ -621,10 +621,10 @@ export function StudioAiAssistant({
                         <button
                           type="button"
                           onClick={() => saveExpressionToLibrary(raw)}
-                          className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                          className={`flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
                             isSaved
-                              ? 'bg-emerald-600/25 border border-emerald-500/40 text-emerald-300'
-                              : 'bg-blue-600/25 hover:bg-blue-600/40 border border-blue-500/40 text-blue-200'
+                              ? 'bg-emerald-500/15 border border-emerald-600/35 dark:border-emerald-500/40 text-emerald-800 dark:text-emerald-300'
+                              : 'bg-md-secondary-container hover:brightness-105 border border-md-primary/40 text-md-on-secondary-container'
                           }`}
                         >
                           {isSaved ? (

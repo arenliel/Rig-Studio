@@ -104,20 +104,20 @@ export function StudioReferenceViewport({
   if (variant === 'pip') {
     return (
       <div
-        className={`absolute top-2.5 right-2.5 z-20 flex flex-col rounded-lg border border-slate-700/90 bg-[#0F172A]/92 backdrop-blur-sm overflow-hidden transition-[transform,opacity] duration-150 ${
+        className={`absolute top-2.5 right-2.5 z-20 flex flex-col rounded-xl border border-md-outline-variant bg-md-surface-low/95 backdrop-blur-sm shadow-lg overflow-hidden transition-[transform,opacity] duration-150 ${
           pipExpanded ? 'w-[208px] h-[252px]' : 'w-[122px] h-[152px]'
         }`}
         aria-label="Vista de referencia sincronizada"
       >
-        <div className="shrink-0 flex items-center justify-between gap-1 px-1.5 py-1 border-b border-slate-800 bg-[#141C2B]/90">
+        <div className="shrink-0 flex items-center justify-between gap-1 px-1.5 py-1 border-b border-md-outline-variant bg-md-surface-container/95">
           <select
             value={angleAvailable ? referenceAng : optionsToShow[0]}
             onChange={(e) => onChangeReferenceAng(e.target.value as HeadAngle)}
             aria-label="Elegir vista de referencia"
-            className="min-w-0 flex-1 bg-transparent text-[10px] font-medium text-slate-200 focus:outline-none cursor-pointer truncate"
+            className="min-w-0 flex-1 bg-transparent text-[10px] font-medium text-md-on-surface focus:outline-none cursor-pointer truncate"
           >
             {optionsToShow.map((ang) => (
-              <option key={ang} value={ang} className="bg-[#0F172A] text-slate-100">
+              <option key={ang} value={ang} className="bg-md-surface-high text-md-on-surface">
                 {HEAD_ANGLE_LABELS[ang]}
               </option>
             ))}
@@ -128,7 +128,7 @@ export function StudioReferenceViewport({
               onClick={onSwapWithActive}
               title="Intercambiar con la vista editable"
               aria-label="Intercambiar vista de referencia con la activa"
-              className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-700/70 cursor-pointer"
+              className="p-1 rounded text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
             >
               <ArrowLeftRight className="w-3 h-3" />
             </button>
@@ -138,7 +138,7 @@ export function StudioReferenceViewport({
                 onClick={onTogglePipExpand}
                 title={pipExpanded ? 'Reducir referencia' : 'Ampliar referencia'}
                 aria-label={pipExpanded ? 'Reducir referencia' : 'Ampliar referencia'}
-                className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-700/70 cursor-pointer"
+                className="p-1 rounded text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
               >
                 {pipExpanded ? (
                   <Minimize2 className="w-3 h-3" />
@@ -152,7 +152,7 @@ export function StudioReferenceViewport({
               onClick={onClose}
               title="Cerrar comparador"
               aria-label="Cerrar comparador"
-              className="p-1 rounded text-slate-400 hover:text-white hover:bg-slate-700/70 cursor-pointer"
+              className="p-1 rounded text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
             >
               <X className="w-3 h-3" />
             </button>
@@ -165,11 +165,11 @@ export function StudioReferenceViewport({
               className="w-full h-full block pointer-events-none"
             />
           ) : (
-            <div className="h-full flex items-center justify-center p-2 text-center text-[10px] text-slate-400">
+            <div className="h-full flex items-center justify-center p-2 text-center text-[10px] text-md-on-surface-variant">
               Vista no disponible
             </div>
           )}
-          <span className="pointer-events-none absolute bottom-1 left-1.5 text-[9px] text-slate-300/90 font-medium">
+          <span className="pointer-events-none absolute bottom-1 left-1.5 text-[9px] text-md-on-surface-variant font-medium">
             Ref
           </span>
         </div>
@@ -179,20 +179,20 @@ export function StudioReferenceViewport({
 
   return (
     <div
-      className="relative flex-1 min-w-0 min-h-0 flex flex-col border-l border-slate-800/90 stage-checker overflow-hidden"
+      className="relative flex-1 min-w-0 min-h-0 flex flex-col border-l border-md-outline-variant stage-checker overflow-hidden"
       aria-label="Panel de referencia sincronizada"
     >
-      <div className="shrink-0 z-10 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-800/90 bg-[#141C2B]/90">
+      <div className="shrink-0 z-10 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-md-outline-variant bg-md-surface-container/95">
         <div className="flex items-center gap-2 min-w-0 text-[11px]">
-          <span className="text-slate-400 whitespace-nowrap shrink-0">Referencia</span>
-          <span aria-hidden="true" className="text-slate-600">
+          <span className="text-md-on-surface-variant whitespace-nowrap shrink-0">Referencia</span>
+          <span aria-hidden="true" className="text-md-outline">
             ·
           </span>
           <select
             value={angleAvailable ? referenceAng : optionsToShow[0]}
             onChange={(e) => onChangeReferenceAng(e.target.value as HeadAngle)}
             aria-label="Elegir vista de referencia"
-            className="px-1.5 py-0.5 text-[11px] font-medium rounded border border-slate-700/80 bg-[#0F172A] text-slate-100 focus:outline-none focus:border-blue-500 cursor-pointer"
+            className="px-1.5 py-0.5 text-[11px] font-medium rounded-md border border-md-outline-variant bg-md-surface-lowest text-md-on-surface focus:outline-none focus:border-md-primary cursor-pointer"
           >
             {optionsToShow.map((ang) => (
               <option key={ang} value={ang}>
@@ -207,7 +207,7 @@ export function StudioReferenceViewport({
             type="button"
             onClick={onSwapWithActive}
             title="Pasar a editar esta vista conservando el giro actual"
-            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-slate-700/80 bg-[#0F172A] hover:bg-slate-800 text-slate-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowLeftRight className="w-3 h-3" />
             Intercambiar
@@ -217,7 +217,7 @@ export function StudioReferenceViewport({
             onClick={onClose}
             title="Cerrar comparador"
             aria-label="Cerrar comparador"
-            className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition-colors cursor-pointer"
+            className="p-1 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -231,18 +231,18 @@ export function StudioReferenceViewport({
             className="w-full h-full block pointer-events-none"
           />
         ) : (
-          <div className="h-full flex flex-col items-center justify-center gap-2 p-6 text-center text-xs text-slate-400">
+          <div className="h-full flex flex-col items-center justify-center gap-2 p-6 text-center text-xs text-md-on-surface-variant">
             <span>Esta vista no está disponible en el personaje actual.</span>
             <button
               type="button"
               onClick={onClose}
-              className="px-2.5 py-1 rounded border border-slate-700 bg-[#0F172A] text-slate-200 hover:bg-slate-800 cursor-pointer"
+              className="px-2.5 py-1 rounded-md border border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high cursor-pointer"
             >
               Cerrar comparador
             </button>
           </div>
         )}
-        <div className="pointer-events-none absolute bottom-2.5 left-3 text-[11px] text-slate-400 font-mono tabular-nums">
+        <div className="pointer-events-none absolute bottom-2.5 left-3 text-[11px] text-md-on-surface-variant font-mono tabular-nums">
           Solo lectura · {HEAD_ANGLE_LABELS[angleAvailable ? referenceAng : optionsToShow[0]]}
         </div>
       </div>

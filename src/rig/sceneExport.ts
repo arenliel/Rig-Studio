@@ -10,6 +10,7 @@ import {
   type GestureAction,
   type SceneProject,
 } from './sceneDirector';
+import type { AudioDynamicsForAi } from './audioLipSyncProbe';
 import {
   buildAiContextPackage,
   buildDynamicAiPromptText,
@@ -96,7 +97,8 @@ export function buildAiSceneRecipeMarkdown(
   gestures: GestureAction[],
   scene?: SceneProject,
   userInstruction?: string,
-  animatedGestures?: AnimatedGesturePreset[]
+  animatedGestures?: AnimatedGesturePreset[],
+  audioDynamics?: AudioDynamicsForAi | null
 ): string {
   const placeholderScene: SceneProject = scene ?? {
     version: '1.0.0',
@@ -123,7 +125,8 @@ export function buildAiSceneRecipeMarkdown(
     bundle,
     gestures,
     Boolean(scene),
-    effectiveAnimated
+    effectiveAnimated,
+    audioDynamics
   );
   return buildDynamicAiPromptText(pkg, userInstruction);
 }

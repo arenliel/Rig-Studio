@@ -9,6 +9,7 @@ import {
   resolveArmEffectiveRule,
   resolveBodyPosesForRig,
 } from './armResolver';
+import type { AudioDynamicsForAi } from './audioLipSyncProbe';
 import { HEAD_ANGLE_LABELS } from './defaultProfiles';
 import {
   buildMorphologyGuidanceForAi,
@@ -95,10 +96,11 @@ export const VALID_STAGE_POSITIONS = [
   'corner_br',
   'offscreen_l',
   'offscreen_r',
+  'offscreen_t',
   'offscreen_b',
   'close_center',
 ] as const;
-export const VALID_STAGE_MOVE_STYLES = ['static', 'slide', 'walk', 'hop'] as const;
+export const VALID_STAGE_MOVE_STYLES = ['static', 'slide', 'walk', 'hop', 'drop', 'pop'] as const;
 export const VALID_PIP_MODES = ['none', 'corner_bl', 'corner_br', 'corner_tl', 'corner_tr'] as const;
 export const VALID_PIP_SHAPES = ['rounded', 'circle'] as const;
 
@@ -369,19 +371,19 @@ export function buildAiDirectionJsonSchema(
               type: 'string',
               enum: [...VALID_STAGE_POSITIONS],
               description:
-                'Optional starting stage position for vlog blocking (e.g. offscreen_l/offscreen_r for entrances, corner_bl/corner_br for peeking from bottom corners).',
+                'Optional starting stage position for vlog/scene blocking (e.g. offscreen_t for sky drops, offscreen_l/r/b for entrances or staying hidden offscreen, corner_bl/br for corner peeks).',
             },
             stageTo: {
               type: 'string',
               enum: [...VALID_STAGE_POSITIONS],
               description:
-                'Optional destination stage position in the frame (center, left, right, corner_bl, corner_br, close_center, or offscreen_* for exits).',
+                'Optional destination stage position in the frame (center, left, right, corner_bl, corner_br, close_center, or offscreen_l/r/t/b to exit or stay hidden outside the frame).',
             },
             stageMoveStyle: {
               type: 'string',
               enum: [...VALID_STAGE_MOVE_STYLES],
               description:
-                'How the character moves from stageFrom to stageTo: static (fixed), slide (smooth glide), walk (travels with automatic upper-body walk cycle), or hop (parabolic jump with squash/stretch).',
+                'How the character moves from stageFrom to stageTo: static (fixed), slide (smooth glide), walk (travels with automatic upper-body walk cycle), hop (parabolic jump with squash/stretch), drop (gravity-accelerated fall with landing squash/rebound, ideal for offscreen_t -> center or falling offscreen_b), or pop (sudden cartoon pop-in appearance or pop-out disappearance).',
             },
             stageMoveDurationSec: {
               type: 'number',
@@ -607,7 +609,14 @@ export interface AiSceneContextPackage {
     target: string;
     rule: string;
   }>;
-  transcript: Array<{ text: string; startSec: number; endSec: number; isAmbientTag?: boolean }>;
+  transcript: Array<{
+    text: string;
+    startSec: number;
+    endSec: number;
+    isAmbientTag?: boolean;
+    emphasis?: 'loud' | 'soft';
+  }>;
+  audioDynamics?: AudioDynamicsForAi;
   currentScene?: {
     viewBeats: ViewBeat[];
     gestureBeats: GestureBeat[];
@@ -621,7 +630,8 @@ export function buildAiContextPackage(
   bundle: RigAssetBundle,
   gestures: GestureAction[],
   includeCurrentScene = true,
-  animatedGestures: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES
+  animatedGestures: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES,
+  audioDynamics?: AudioDynamicsForAi | null
 ): AiSceneContextPackage {
   const caps = bundle.capabilities;
   const availableViews = getAvailableViewsFromCapabilities(caps).map((id) => ({
@@ -796,9 +806,10 @@ export function buildAiContextPackage(
       'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
       'Movimiento expresivo de torso y cabeza (overrides en gestureBeats): aprovecha activamente según el subtexto headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, ideal en dudas, preguntas y énfasis), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia, ideal en sospecha, risa, énfasis, sobresalto o desánimo) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura). Las piernas permanecen firmes y el motor aplica automáticamente la perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
       'Gestos animados y ciclos del Taller: usa activamente accents con kind: "animated_gesture", gesturePresetId EXACTO de animatedGesturesCatalog, repeatCount (1..6) y durationSec acorde a durationSec * repeatCount cuando el contexto dramático o la instrucción lo pidan (asentir, negar, duda, suspiro, sobresalto, risa, caminar, etc.). Si el ciclo tiene mouthMode: "none", el lip-sync seguirá activo sin interrupciones.',
-      'Puesta en escena estilo YouTuber / Vlog (sin deformar el rig): en viewBeats puedes posicionar y desplazar al personaje con stageFrom, stageTo (center, left, right, corner_bl, corner_br para asomarse desde esquinas inferiores, close_center, offscreen_l/r/b para entradas/salidas) y stageMoveStyle (static, slide, walk con ciclo de caminata automático, o hop con salto parabólico). También puedes dar profundidad al fondo con bgParallax (0..1, ej. 0.35 durante cámara inquieta o caminata) y activar modo reacción Picture-in-Picture con pipMode (none, corner_bl, corner_br, corner_tl, corner_tr) y pipShape (rounded o circle) dejando la imagen de fondo completa al centro. Para remates e impactos usa accents: cam_shake (sacudida breve), cam_shake_heavy (sacudida fuerte con flash), jump_pop (salto en el sitio con squash/stretch) y cam_zoom_pop (golpe rápido de zoom).',
+      'Puesta en escena y movimiento libre por el plano (sin deformar el rig): en viewBeats puedes posicionar, ocultar fuera de plano y desplazar al personaje con stageFrom, stageTo (center, left, right, corner_bl, corner_br para asomarse desde esquinas inferiores, close_center, y offscreen_l/offscreen_r/offscreen_t/offscreen_b para salir o quedar oculto fuera del plano) y stageMoveStyle (static, slide, walk con ciclo de caminata automático, hop con salto parabólico, drop para caída con gravedad y rebote —ej. stageFrom: "offscreen_t", stageTo: "center", stageMoveStyle: "drop" para caer del cielo—, o pop para aparecer o desaparecer de repente). IMPORTANTE: cuando la escena requiera que el personaje desaparezca del plano, caiga desde arriba o cruce libremente por la escena, mantén un solo encuadre estable (framing: "full" recomendado, o "bust") en esos viewBeats para que pueda desplazarse libremente sin cortes de encuadre. También puedes dar profundidad al fondo con bgParallax (0..1, ej. 0.35 durante cámara inquieta o caminata) y activar modo reacción Picture-in-Picture con pipMode (none, corner_bl, corner_br, corner_tl, corner_tr) y pipShape (rounded o circle) dejando la imagen de fondo completa al centro. Para remates e impactos (como aterrizar de una caída) usa accents: cam_shake (sacudida breve), cam_shake_heavy (sacudida fuerte con flash), jump_pop (salto en el sitio con squash/stretch) y cam_zoom_pop (golpe rápido de zoom).',
       'Entropía y variación equilibrada de variantes dibujadas: NUNCA repitas mecánicamente el mismo mouthChart en beats seguidos cuando cambia el subtexto. Declara explícitamente overrides.mouthChart y overrides.restMouth en cada beat usando TODAS las variantes reales en rigCapabilities.mouthCharts según morphologyGuidance. Si alguna variante incluye customNote en morphologyGuidance, prioriza esa indicación del artista.',
       'Mirada dinámica, pupilas, ojos cerrados expresivos y lágrimas: dirige la mirada con overrides.gx (-14..14 px) y overrides.gy (-10..10 px), alternando desvíos pensativos/laterales con contacto visual directo a cámara (gx: 0, gy: 0) en remates y líneas clave. Usa overrides.{ pupR, pupL } usando únicamente rigCapabilities.pupilTypes (o "auto"), aprovecha las distintas variantes de rigCapabilities.closedEyeStates según morphologyGuidance.closedEyeBlinkNuances tanto en overrides.{ eyeR, eyeL } como en accents[].blinkEyeState, y activa overrides.tears ("small" | "big" | "none") u overrides.reactions cuando existan en rigCapabilities.',
+      'Sincronía acústica con picos de volumen (audioDynamics y transcript[].emphasis): cuando exista audioDynamics en el paquete, usa audioDynamics.peaks para colocar eventos exactamente sobre los picos reales del audio (incluso si ocurren sin palabras, como golpes, caídas o explosiones). En picos tipo "impact_spike" de intensidad "extreme" o "high", dispara accents en peakSec (cam_shake_heavy para golpes/explosiones fuertes con flash, cam_shake para sacudidas breves, impact_bw, cam_zoom_pop o jump_pop); en "loud_burst" o palabras con emphasis: "loud", acompaña con cadence: 1, gestos enfáticos o handheld_intense; en audioDynamics.quietSpans aprovecha silencios reales para pausas dramáticas, cadence: 3, parpadeos o salidas/entradas de plano.',
       'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
     ],
     morphologyGuidance: buildMorphologyGuidanceForAi(caps, bundle.rigDefinition),
@@ -871,7 +882,15 @@ export function buildAiContextPackage(
       startSec: Number(w.startSec.toFixed(3)),
       endSec: Number(w.endSec.toFixed(3)),
       ...(w.isAmbientTag ? { isAmbientTag: true } : {}),
+      ...(w.emphasis === 1
+        ? { emphasis: 'loud' as const }
+        : w.emphasis === -1
+          ? { emphasis: 'soft' as const }
+          : {}),
     })),
+    ...(audioDynamics && (audioDynamics.peaks.length > 0 || audioDynamics.quietSpans.length > 0)
+      ? { audioDynamics }
+      : {}),
     ...(includeCurrentScene
       ? {
           currentScene: {
