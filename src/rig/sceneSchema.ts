@@ -8,13 +8,18 @@ import {
   resolveBodyPosesForRig,
 } from './armResolver';
 import { HEAD_ANGLE_LABELS } from './defaultProfiles';
-import { buildMorphologyGuidanceForAi } from './morphologySemantics';
+import {
+  buildMorphologyGuidanceForAi,
+  findMatchingEyeVariant,
+  findMatchingVariantToken,
+} from './morphologySemantics';
 import {
   getRigReferenceProportions,
   summarizeTurnCoefficientsForAi,
   type RigReferenceProportions,
 } from './rigSuggestions';
 import {
+  resolveAvailableMouthChart,
   resolveEffectiveAnimatedGestures,
   resolveMatchingRestMouthForChart,
   type CameraMotionMode,
@@ -51,10 +56,12 @@ import type {
   EyeState,
   HeadAngle,
   MouthChartId,
+  PupilChoice,
   ReactionFlag,
   RigAssetBundle,
   RigCapabilities,
   RigDefinition,
+  TearLevel,
 } from '../types/rig';
 
 export const SCENE_SCHEMA_VERSION = '2.0.0';
@@ -261,6 +268,54 @@ export function buildAiDirectionJsonSchema(
     description:
       'Optional rigid lateral torso tilt / Z-rotation around the waist (-1 character left .. 0 neutral .. +1 character right, mirrored with flipX). Legs stay strictly planted on the ground.',
   };
+  overridesProps.gx = {
+    type: 'number',
+    description:
+      'Optional horizontal pupil gaze offset in px (-14 look viewer-left/char-right .. 0 direct eye contact with camera .. +14 look viewer-right/char-left). Set 0 on punchlines or direct camera contact.',
+  };
+  overridesProps.gy = {
+    type: 'number',
+    description:
+      'Optional vertical pupil gaze offset in px (-10 look up/thinking .. 0 straight ahead .. +10 look down).',
+  };
+  const pupilOptions = Array.from(
+    new Set(['auto', 'Pupils', 'Thin-Pupils', 'Thin-Pupils-2', ...(caps.pupilTypes || [])])
+  );
+  if (caps.hasSeparatePupils || (caps.pupilTypes && caps.pupilTypes.length > 0)) {
+    overridesProps.pupR = {
+      type: 'string',
+      enum: pupilOptions,
+      description: 'Optional right pupil shape override (e.g. auto, Pupils, Thin-Pupils, Thin-Pupils-2).',
+    };
+    overridesProps.pupL = {
+      type: 'string',
+      enum: pupilOptions,
+      description: 'Optional left pupil shape override.',
+    };
+  }
+  const tearOptions: TearLevel[] = [
+    'none',
+    ...(caps.hasSmallTears ? (['small'] as const) : []),
+    ...(caps.hasBigTears ? (['big'] as const) : []),
+  ];
+  if (tearOptions.length > 1) {
+    overridesProps.tears = {
+      type: 'string',
+      enum: tearOptions,
+      description: 'Optional tear intensity ("none", "small" for restrained emotion, "big" for crying/drama).',
+    };
+  }
+  if (caps.reactions.length > 0) {
+    const reactionProps: Record<string, unknown> = {};
+    for (const flag of caps.reactions) {
+      reactionProps[flag] = { type: 'boolean' };
+    }
+    overridesProps.reactions = {
+      type: 'object',
+      properties: reactionProps,
+      description: 'Optional anime/comic reaction layers available on this rig (blush, foreheadShadow, sweatDrop, angerVein).',
+    };
+  }
 
   return {
     type: 'object',
@@ -396,6 +451,16 @@ export function buildAiDirectionJsonSchema(
             timeSec: { type: 'number' },
             kind: { type: 'string', enum: VALID_ACCENT_KINDS },
             durationSec: { type: 'number' },
+            ...(caps.closedEyeStates.length > 0
+              ? {
+                  blinkEyeState: {
+                    type: 'string',
+                    enum: caps.closedEyeStates,
+                    description:
+                      'Optional expressive closed-eye variant when kind is "blink" (e.g. Softly-Closed, Tight-Closed, Closed).',
+                  },
+                }
+              : {}),
             gesturePresetId: {
               type: 'string',
               ...(animatedGestureIds.length > 0 ? { enum: animatedGestureIds } : {}),
@@ -469,6 +534,10 @@ export interface AiSceneContextPackage {
     restingMouths: string[];
     mouthCharts: MouthChartId[];
     mouthLetters: string[];
+    pupilTypes: string[];
+    hasSeparatePupils: boolean;
+    hasSmallTears: boolean;
+    hasBigTears: boolean;
     armPosesRight: Array<{
       id: string;
       label: string;
@@ -717,9 +786,11 @@ export function buildAiContextPackage(
       'Inclinación y ladeo lateral (overrides opcionales en gestureBeats): puedes usar headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, espejado con flipX, ideal para duda en Frontal o asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura, espejado con flipX). Las piernas permanecen firmes y el motor aplica automáticamente la perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
       'Gestos animados y ciclos del Taller (caminar, reír, asentir, etc.): cuando la instrucción pida caminar o ejecutar una acción cíclica/animada, usa accents con kind: "animated_gesture", gesturePresetId EXACTO de animatedGesturesCatalog (ej. "caminar_ciclo" para caminar con vaivén de hombros y sube/baja sin pies), repeatCount (1..6) y durationSec acorde a durationSec * repeatCount. Si el ciclo tiene mouthMode: "none", el lip-sync seguirá activo sin interrupciones.',
       'Puesta en escena estilo YouTuber / Vlog (sin deformar el rig): en viewBeats puedes posicionar y desplazar al personaje con stageFrom, stageTo (center, left, right, corner_bl, corner_br para asomarse desde esquinas inferiores, close_center, offscreen_l/r/b para entradas/salidas) y stageMoveStyle (static, slide, walk con ciclo de caminata automático, o hop con salto parabólico). También puedes dar profundidad al fondo con bgParallax (0..1, ej. 0.35 durante cámara inquieta o caminata) y activar modo reacción Picture-in-Picture con pipMode (none, corner_bl, corner_br, corner_tl, corner_tr) y pipShape (rounded o circle) dejando la imagen de fondo completa al centro. Para remates e impactos usa accents: cam_shake (sacudida breve), cam_shake_heavy (sacudida fuerte con flash), jump_pop (salto en el sitio con squash/stretch) y cam_zoom_pop (golpe rápido de zoom).',
+      'Entropía y variación equilibrada de variantes dibujadas: NUNCA repitas mecánicamente el mismo mouthChart (ej. quedar pegado en Smirk) en beats seguidos cuando cambia el subtexto. Declara explícitamente overrides.mouthChart y overrides.restMouth en cada beat usando TODAS las variantes reales en rigCapabilities.mouthCharts según morphologyGuidance (Wide-open para gritos/enojo/sorpresa/énfasis; Downward para asco/conformidad "ok"/aburrimiento/tristeza; teeth para rabia contenida/tensión/incomodidad/esfuerzo; Smirk para ironía/confianza/buen humor; Neutral para calma/pregunta/deadpan). Si alguna variante incluye customNote en morphologyGuidance, prioriza esa indicación del artista.',
+      'Mirada dinámica, pupilas, ojos cerrados expresivos y lágrimas: dirige la mirada con overrides.gx (-14..14 px) y overrides.gy (-10..10 px), alternando desvíos pensativos/laterales con contacto visual directo a cámara (gx: 0, gy: 0) en remates y líneas clave. Usa overrides.{ pupR, pupL } si pupilTypes está disponible, aprovecha los ojos cerrados diferenciados (Softly-Closed, Tight-Closed/Tightly-Closed, Closed) tanto en overrides.{ eyeR, eyeL } como en accents[].blinkEyeState, y activa overrides.tears ("small" | "big" | "none") u overrides.reactions cuando existan en rigCapabilities.',
       'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
     ],
-    morphologyGuidance: buildMorphologyGuidanceForAi(caps),
+    morphologyGuidance: buildMorphologyGuidanceForAi(caps, bundle.rigDefinition),
     rigDimensions,
     standardArmIntents,
     turnCoefficientsSummary,
@@ -733,6 +804,10 @@ export function buildAiContextPackage(
       restingMouths: caps.restingMouths,
       mouthCharts: caps.mouthCharts,
       mouthLetters: caps.mouthLetters,
+      pupilTypes: caps.pupilTypes || [],
+      hasSeparatePupils: Boolean(caps.hasSeparatePupils),
+      hasSmallTears: Boolean(caps.hasSmallTears),
+      hasBigTears: Boolean(caps.hasBigTears),
       armPosesRight: caps.armPosesRight.map(sanitizeArmPose),
       armPosesLeft: caps.armPosesLeft.map(sanitizeArmPose),
       hasSplitArmsRight: caps.hasSplitArmsRight,
@@ -755,15 +830,23 @@ export function buildAiContextPackage(
         views: cs.views,
       })),
     },
-    gestureCatalog: gestures.map((g) => ({
-      id: g.id,
-      name: g.name,
-      category: g.category,
-      defaultMouthChart: g.patch.mouthChart,
-      defaultRestMouth: g.patch.restMouth,
-      entryDynamic: g.entryDynamic,
-      description: g.description,
-    })),
+    gestureCatalog: gestures.map((g) => {
+      const resolvedChart = resolveAvailableMouthChart(g.patch.mouthChart, caps);
+      const resolvedRest = resolveMatchingRestMouthForChart(
+        resolvedChart,
+        caps,
+        g.patch.restMouth
+      );
+      return {
+        id: g.id,
+        name: g.name,
+        category: g.category,
+        defaultMouthChart: resolvedChart,
+        defaultRestMouth: resolvedRest,
+        entryDynamic: g.entryDynamic,
+        description: g.description,
+      };
+    }),
     bodyPosesCatalog: bodyPoses.map((p) => ({
       id: p.id,
       name: p.name,
@@ -873,14 +956,12 @@ export function validateSceneAgainstRig(
   const bodyPoseSet = new Set(
     resolveBodyPosesForRig(bundle.rigDefinition, caps).map((p) => p.id)
   );
-  const mouthSet = new Set<string>(caps.mouthCharts);
-  const restMouthSet = new Set<string>(caps.restingMouths);
-  const eyeSet = new Set<string>(caps.eyeStates);
-  const browSet = new Set<string>(caps.browStates);
   const armRSet = new Set(caps.armPosesRight.map((a) => a.id));
   const armLSet = new Set(caps.armPosesLeft.map((a) => a.id));
   const handRSet = new Set(caps.handsRight);
   const handLSet = new Set(caps.handsLeft);
+  const reactionSet = new Set<string>(caps.reactions);
+  const pupilOptions = ['auto', 'Pupils', 'Thin-Pupils', 'Thin-Pupils-2', ...(caps.pupilTypes || [])];
   const dur =
     typeof expectedDurationSec === 'number' && expectedDurationSec > 0
       ? expectedDurationSec
@@ -1040,7 +1121,7 @@ export function validateSceneAgainstRig(
 
       const ov = gb.overrides;
       if (ov) {
-        if (ov.mouthChart && mouthSet.size > 0 && !mouthSet.has(ov.mouthChart)) {
+        if (ov.mouthChart && caps.mouthCharts.length > 0 && !findMatchingVariantToken(caps.mouthCharts, ov.mouthChart)) {
           warnings.push({
             severity: 'warning',
             code: 'unsupported_mouth_chart',
@@ -1049,7 +1130,7 @@ export function validateSceneAgainstRig(
             suggestion: `Usar "${caps.mouthCharts[0] ?? 'Neutral'}".`,
           });
         }
-        if (ov.restMouth && restMouthSet.size > 0 && !restMouthSet.has(ov.restMouth)) {
+        if (ov.restMouth && caps.restingMouths.length > 0 && !findMatchingVariantToken(caps.restingMouths, ov.restMouth)) {
           warnings.push({
             severity: 'warning',
             code: 'unsupported_rest_mouth',
@@ -1058,7 +1139,7 @@ export function validateSceneAgainstRig(
             suggestion: `Usar "${caps.restingMouths[0] ?? 'Neutral'}".`,
           });
         }
-        if (ov.eyeR && eyeSet.size > 0 && !eyeSet.has(ov.eyeR)) {
+        if (ov.eyeR && caps.eyeStates.length > 0 && !findMatchingEyeVariant(caps.eyeStates, ov.eyeR)) {
           warnings.push({
             severity: 'warning',
             code: 'unsupported_eye_r',
@@ -1067,7 +1148,7 @@ export function validateSceneAgainstRig(
             suggestion: `Usar "${caps.eyeStates[0] ?? 'Open'}".`,
           });
         }
-        if (ov.eyeL && eyeSet.size > 0 && !eyeSet.has(ov.eyeL)) {
+        if (ov.eyeL && caps.eyeStates.length > 0 && !findMatchingEyeVariant(caps.eyeStates, ov.eyeL)) {
           warnings.push({
             severity: 'warning',
             code: 'unsupported_eye_l',
@@ -1076,7 +1157,7 @@ export function validateSceneAgainstRig(
             suggestion: `Usar "${caps.eyeStates[0] ?? 'Open'}".`,
           });
         }
-        if (ov.browR && browSet.size > 0 && !browSet.has(ov.browR)) {
+        if (ov.browR && caps.browStates.length > 0 && !findMatchingVariantToken(caps.browStates, ov.browR)) {
           warnings.push({
             severity: 'warning',
             code: 'unsupported_brow_r',
@@ -1085,7 +1166,7 @@ export function validateSceneAgainstRig(
             suggestion: `Usar "${caps.browStates[0] ?? 'Neutral'}".`,
           });
         }
-        if (ov.browL && browSet.size > 0 && !browSet.has(ov.browL)) {
+        if (ov.browL && caps.browStates.length > 0 && !findMatchingVariantToken(caps.browStates, ov.browL)) {
           warnings.push({
             severity: 'warning',
             code: 'unsupported_brow_l',
@@ -1093,6 +1174,67 @@ export function validateSceneAgainstRig(
             message: `Ceja izquierda "${ov.browL}" no existe en este rig.`,
             suggestion: `Usar "${caps.browStates[0] ?? 'Neutral'}".`,
           });
+        }
+        if (ov.pupR && !findMatchingVariantToken(pupilOptions, ov.pupR)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_pupil_r',
+            path: `${path}.overrides.pupR`,
+            message: `Pupila derecha "${ov.pupR}" no existe en este rig.`,
+            suggestion: 'Usar "auto" o "Pupils".',
+          });
+        }
+        if (ov.pupL && !findMatchingVariantToken(pupilOptions, ov.pupL)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_pupil_l',
+            path: `${path}.overrides.pupL`,
+            message: `Pupila izquierda "${ov.pupL}" no existe en este rig.`,
+            suggestion: 'Usar "auto" o "Pupils".',
+          });
+        }
+        if (ov.gx !== undefined && (typeof ov.gx !== 'number' || !Number.isFinite(ov.gx) || ov.gx < -14 || ov.gx > 14)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'gaze_override_out_of_range',
+            path: `${path}.overrides.gx`,
+            message: `El valor de mirada horizontal gx (${String(ov.gx)}) debe estar entre -14 y 14 px; se ajustará.`,
+            suggestion: 'Usar un número entre -14 y 14.',
+          });
+        }
+        if (ov.gy !== undefined && (typeof ov.gy !== 'number' || !Number.isFinite(ov.gy) || ov.gy < -10 || ov.gy > 10)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'gaze_override_out_of_range',
+            path: `${path}.overrides.gy`,
+            message: `El valor de mirada vertical gy (${String(ov.gy)}) debe estar entre -10 y 10 px; se ajustará.`,
+            suggestion: 'Usar un número entre -10 y 10.',
+          });
+        }
+        if (
+          ov.tears &&
+          ((ov.tears === 'small' && caps.hasSmallTears === false) ||
+            (ov.tears === 'big' && caps.hasBigTears === false))
+        ) {
+          warnings.push({
+            severity: 'warning',
+            code: 'unsupported_tears',
+            path: `${path}.overrides.tears`,
+            message: `El nivel de lágrimas "${ov.tears}" no está disponible en este rig.`,
+            suggestion: 'Usar "none" o el tamaño disponible.',
+          });
+        }
+        if (ov.reactions && typeof ov.reactions === 'object') {
+          for (const rk of Object.keys(ov.reactions)) {
+            if (!reactionSet.has(rk)) {
+              warnings.push({
+                severity: 'warning',
+                code: 'unsupported_reaction',
+                path: `${path}.overrides.reactions.${rk}`,
+                message: `La reacción "${rk}" no existe en este rig.`,
+              });
+            }
+          }
         }
         for (const [k, min, max] of [
           ['browRy', -16, 16],
@@ -1201,6 +1343,19 @@ export function validateSceneAgainstRig(
           message: `Acento fuera de rango (${ac.timeSec}s).`,
         });
       }
+      if (
+        ac.kind === 'blink' &&
+        ac.blinkEyeState &&
+        caps.closedEyeStates.length > 0 &&
+        !findMatchingEyeVariant(caps.closedEyeStates, ac.blinkEyeState)
+      ) {
+        warnings.push({
+          severity: 'warning',
+          code: 'unsupported_blink_eye_state',
+          path: `accents[${i}].blinkEyeState`,
+          message: `El tipo de parpadeo "${ac.blinkEyeState}" no está entre los ojos cerrados del rig (${caps.closedEyeStates.join(', ')}).`,
+        });
+      }
       if (ac.kind === 'animated_gesture') {
         if (!ac.gesturePresetId) {
           warnings.push({
@@ -1261,16 +1416,13 @@ export function normalizeDirectionForRig(
     resolveBodyPosesForRig(bundle.rigDefinition, caps).map((p) => p.id)
   );
   const fallbackGestureId = gestures[0]?.id ?? 'escucha_neutro';
-  const mouthSet = new Set<string>(caps.mouthCharts);
-  const restMouthSet = new Set<string>(caps.restingMouths);
   const armRSet = new Set(caps.armPosesRight.map((a) => a.id));
   const armLSet = new Set(caps.armPosesLeft.map((a) => a.id));
   const handRSet = new Set(caps.handsRight);
   const handLSet = new Set(caps.handsLeft);
+  const reactionSet = new Set<string>(caps.reactions);
+  const pupilOptions = ['auto', 'Pupils', 'Thin-Pupils', 'Thin-Pupils-2', ...(caps.pupilTypes || [])];
   const maxDur = Math.max(0.5, durationSec);
-
-  const eyeSet = new Set<string>(caps.eyeStates);
-  const browSet = new Set<string>(caps.browStates);
   const safeViewBeats: ViewBeat[] = Array.isArray(raw.viewBeats)
     ? raw.viewBeats
         .filter((v) => v && typeof v.startSec === 'number' && typeof v.endSec === 'number')
@@ -1364,11 +1516,21 @@ export function normalizeDirectionForRig(
           const resolvedGestureId = gestureSet.has(g.gestureId) ? g.gestureId : fallbackGestureId;
           const baseGesture = gestures.find((item) => item.id === resolvedGestureId);
           if (ov) {
-            if (ov.mouthChart && mouthSet.size > 0 && !mouthSet.has(ov.mouthChart)) {
-              delete ov.mouthChart;
+            if (ov.mouthChart && caps.mouthCharts.length > 0) {
+              const matchedChart = findMatchingVariantToken(caps.mouthCharts, ov.mouthChart);
+              if (matchedChart) {
+                ov.mouthChart = matchedChart;
+              } else {
+                delete ov.mouthChart;
+              }
             }
-            if (ov.restMouth && restMouthSet.size > 0 && !restMouthSet.has(ov.restMouth)) {
-              delete ov.restMouth;
+            if (ov.restMouth && caps.restingMouths.length > 0) {
+              const matchedRest = findMatchingVariantToken(caps.restingMouths, ov.restMouth);
+              if (matchedRest) {
+                ov.restMouth = matchedRest;
+              } else {
+                delete ov.restMouth;
+              }
             }
             if (
               ov.mouthChart &&
@@ -1394,25 +1556,102 @@ export function normalizeDirectionForRig(
             if (ov.handL && handLSet.size > 0 && !handLSet.has(ov.handL)) {
               delete ov.handL;
             }
-            if (ov.eyeR && eyeSet.size > 0 && !eyeSet.has(ov.eyeR)) {
-              delete ov.eyeR;
+            if (ov.eyeR && caps.eyeStates.length > 0) {
+              const matchedEyeR = findMatchingEyeVariant(caps.eyeStates, ov.eyeR);
+              if (matchedEyeR) {
+                ov.eyeR = matchedEyeR as EyeState;
+              } else {
+                delete ov.eyeR;
+              }
             } else if (ov.eyeR) {
               ov.eyeR = ov.eyeR as EyeState;
             }
-            if (ov.eyeL && eyeSet.size > 0 && !eyeSet.has(ov.eyeL)) {
-              delete ov.eyeL;
+            if (ov.eyeL && caps.eyeStates.length > 0) {
+              const matchedEyeL = findMatchingEyeVariant(caps.eyeStates, ov.eyeL);
+              if (matchedEyeL) {
+                ov.eyeL = matchedEyeL as EyeState;
+              } else {
+                delete ov.eyeL;
+              }
             } else if (ov.eyeL) {
               ov.eyeL = ov.eyeL as EyeState;
             }
-            if (ov.browR && browSet.size > 0 && !browSet.has(ov.browR)) {
-              delete ov.browR;
+            if (ov.browR && caps.browStates.length > 0) {
+              const matchedBrowR = findMatchingVariantToken(caps.browStates, ov.browR);
+              if (matchedBrowR) {
+                ov.browR = matchedBrowR as BrowState;
+              } else {
+                delete ov.browR;
+              }
             } else if (ov.browR) {
               ov.browR = ov.browR as BrowState;
             }
-            if (ov.browL && browSet.size > 0 && !browSet.has(ov.browL)) {
-              delete ov.browL;
+            if (ov.browL && caps.browStates.length > 0) {
+              const matchedBrowL = findMatchingVariantToken(caps.browStates, ov.browL);
+              if (matchedBrowL) {
+                ov.browL = matchedBrowL as BrowState;
+              } else {
+                delete ov.browL;
+              }
             } else if (ov.browL) {
               ov.browL = ov.browL as BrowState;
+            }
+            if (ov.pupR) {
+              const matchedPupR = findMatchingVariantToken(pupilOptions, ov.pupR);
+              if (matchedPupR) {
+                ov.pupR = matchedPupR as PupilChoice;
+              } else {
+                delete ov.pupR;
+              }
+            }
+            if (ov.pupL) {
+              const matchedPupL = findMatchingVariantToken(pupilOptions, ov.pupL);
+              if (matchedPupL) {
+                ov.pupL = matchedPupL as PupilChoice;
+              } else {
+                delete ov.pupL;
+              }
+            }
+            for (const [gKey, min, max] of [
+              ['gx', -14, 14],
+              ['gy', -10, 10],
+            ] as const) {
+              const val = ov[gKey];
+              if (val !== undefined) {
+                if (typeof val === 'number' && Number.isFinite(val)) {
+                  ov[gKey] = Number(Math.max(min, Math.min(max, val)).toFixed(1));
+                } else {
+                  delete ov[gKey];
+                }
+              }
+            }
+            if (ov.tears) {
+              if (
+                ov.tears === 'none' ||
+                (ov.tears === 'small' && caps.hasSmallTears !== false) ||
+                (ov.tears === 'big' && caps.hasBigTears !== false)
+              ) {
+                ov.tears = ov.tears as TearLevel;
+              } else if (ov.tears === 'big' && caps.hasSmallTears) {
+                ov.tears = 'small';
+              } else if (ov.tears === 'small' && caps.hasBigTears) {
+                ov.tears = 'big';
+              } else {
+                delete ov.tears;
+              }
+            }
+            if (ov.reactions && typeof ov.reactions === 'object') {
+              const cleanReactions: Partial<Record<ReactionFlag, boolean>> = {};
+              for (const [rk, rv] of Object.entries(ov.reactions)) {
+                if (reactionSet.has(rk) && typeof rv === 'boolean') {
+                  cleanReactions[rk as ReactionFlag] = rv;
+                }
+              }
+              if (Object.keys(cleanReactions).length > 0) {
+                ov.reactions = cleanReactions;
+              } else {
+                delete ov.reactions;
+              }
             }
             for (const [bKey, min, max] of [
               ['browRy', -16, 16],
@@ -1492,6 +1731,10 @@ export function normalizeDirectionForRig(
             a.kind === 'jump_pop' ||
             a.kind === 'cam_zoom_pop';
           const maxAccentDur = isAnim ? 15 : isDynamic ? 1.8 : 0.6;
+          const matchedBlink =
+            a.kind === 'blink' && a.blinkEyeState
+              ? findMatchingEyeVariant(caps.closedEyeStates, a.blinkEyeState)
+              : undefined;
           return {
             id: typeof a.id === 'string' && a.id ? a.id : `ac_ai_${i}`,
             timeSec: Math.max(0, Math.min(maxDur, Number(a.timeSec.toFixed(3)))),
@@ -1500,6 +1743,7 @@ export function normalizeDirectionForRig(
               0.08,
               Math.min(maxAccentDur, typeof a.durationSec === 'number' ? a.durationSec : 0.16)
             ),
+            ...(matchedBlink ? { blinkEyeState: matchedBlink as EyeState } : {}),
             ...(isAnim && typeof a.gesturePresetId === 'string' && a.gesturePresetId
               ? { gesturePresetId: a.gesturePresetId }
               : {}),

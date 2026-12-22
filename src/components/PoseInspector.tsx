@@ -61,7 +61,6 @@ import {
   TURN_CALIBRATION_GROUP_LABELS,
   validateTurnPose0Invariants,
 } from '../rig/rigSuggestions';
-import { getOutlinerQuickGroupSlots } from '../rig/studioEditHelpers';
 import {
   findGroupForSlot,
   isBodyStudioSlot,
@@ -369,7 +368,6 @@ export function PoseInspector({
 
   const isCustomSlot =
     !(effectiveSlot in HEAD_SLOT_META) && !(effectiveSlot in BODY_SLOT_META);
-  const customDef = customSlots.find((c) => c.id === effectiveSlot);
 
   const readTransformForSlot = (slotId: RigSlotId): LayerKeyTransform => {
     const slotIsCustom = !(slotId in HEAD_SLOT_META) && !(slotId in BODY_SLOT_META);
@@ -427,7 +425,6 @@ export function PoseInspector({
   const [turnCalibAiBusy, setTurnCalibAiBusy] = useState(false);
   const [turnCalibAiNotice, setTurnCalibAiNotice] = useState<string | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
-  const [finePerpOpen, setFinePerpOpen] = useState(false);
   const [cervicalFineOpen, setCervicalFineOpen] = useState(false);
   const [confirmResetProfile, setConfirmResetProfile] = useState(false);
   const [localArmEditTarget, setLocalArmEditTarget] = useState<'upper' | 'forearm'>('upper');
@@ -481,11 +478,6 @@ export function PoseInspector({
 
   const isVerticalAxis = axis === 'pitch' || axis === 'bodyPitch';
   const isHorizontalAxis = axis === 'yaw' || axis === 'body';
-
-  useEffect(() => {
-    const perpVal = isVerticalAxis ? currentTransform.dx : currentTransform.dy;
-    setFinePerpOpen(Math.abs(perpVal) > 0.1);
-  }, [effectiveSlot, axis, extreme, ang]);
 
   useEffect(() => {
     if (axis !== 'bodyPitch' || extreme === 'zero') {
@@ -759,7 +751,10 @@ export function PoseInspector({
           capabilities={capabilities}
           bundle={bundle}
           expr={expr}
-          activeGroupId={undefined}
+          activeGroupId={findGroupForSlot(
+            effectiveSlot,
+            resolveStudioGroups(capabilities, ang)
+          )}
           onApplyGroupDelta={onApplyStudioGroupDelta!}
           onMirrorGroup={onMirrorStudioGroup!}
           onResetGroup={onResetStudioGroup!}

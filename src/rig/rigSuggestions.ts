@@ -1178,12 +1178,6 @@ export function suggestBodyLayerTransform(
     bundle.nodes[`${pfx}/Body/Torso/Base`] ||
     bundle.nodes['Body/Torso/Base'] ||
     bundle.nodes['Shared/Body/Torso/Base'];
-  const neckNode =
-    bundle.nodes[`${pfx}/Neck/Base/Color`] ||
-    bundle.nodes[`${pfx}/Neck/Base/Line`] ||
-    bundle.nodes['Shared/Neck/Base/Color'] ||
-    bundle.nodes['Shared/Neck/Base/Line'] ||
-    bundle.nodes['Aren/Neck/Base/Color'];
 
   const torsoScaleX = isSymmetricView
     ? 0.92

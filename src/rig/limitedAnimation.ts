@@ -456,16 +456,18 @@ export function accumulateHairSecondaryEvents(
 export function evaluateDiscreteBlinkState(
   frameOjos: number,
   startSec: number,
-  durationSec: number
+  durationSec: number,
+  peakEyeState = 'Closed'
 ): string | null {
   const startFrame = Math.floor(startSec * BASE_SCENE_FPS);
   const durFrames = Math.max(3, Math.min(4, Math.round(durationSec * BASE_SCENE_FPS)));
   const rel = frameOjos - startFrame;
   if (rel < 0 || rel >= durFrames) return null;
   if (durFrames === 3) {
-    return rel === 1 ? 'Closed' : 'Upper-Closed';
+    return rel === 1 ? peakEyeState : 'Upper-Closed';
   }
-  return ACTION_TIMING_TABLES.blinkFrames[rel] ?? 'Upper-Closed';
+  const raw = ACTION_TIMING_TABLES.blinkFrames[rel] ?? 'Upper-Closed';
+  return raw === 'Closed' ? peakEyeState : raw;
 }
 
 // ---------------------------------------------------------------------------

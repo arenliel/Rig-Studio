@@ -597,7 +597,11 @@ export function isClosedEyeStateName(stateName: string): boolean {
     n.includes('upper-closed') ||
     n.includes('upperclosed') ||
     n.includes('semi-closed') ||
+    n.includes('semiclosed') ||
     n.includes('half-closed') ||
+    n.includes('halfclosed') ||
+    n.includes('partial-closed') ||
+    n.includes('partially-closed') ||
     n.includes('lower-lifted') ||
     n.includes('entrecerrad')
   ) {
@@ -606,11 +610,17 @@ export function isClosedEyeStateName(stateName: string): boolean {
   return (
     n === 'closed' ||
     n === 'softly-closed' ||
+    n === 'soft-closed' ||
     n === 'tight-closed' ||
+    n === 'tightly-closed' ||
     n === 'blink' ||
     n === 'cerrado' ||
     n === 'cerrados' ||
-    (n.includes('closed') && !n.includes('upper') && !n.includes('semi') && !n.includes('half')) ||
+    (n.includes('closed') &&
+      !n.includes('upper') &&
+      !n.includes('semi') &&
+      !n.includes('half') &&
+      !n.includes('partial')) ||
     n.includes('cerrad')
   );
 }
@@ -618,7 +628,7 @@ export function isClosedEyeStateName(stateName: string): boolean {
 /**
  * Resolves a child layer inside an Eye state folder under both Aren names
  * (Base, Eyelids, Pupils, Thin-Pupils, Thin-Pupils-2) and standardized names
- * (Sclera, Lids, Pupil).
+ * (Sclera, Lids, Pupil), plus custom pupil shapes (e.g. Heart-Pupils).
  */
 export function classifyEyeChildRole(
   leafName: string
@@ -632,7 +642,9 @@ export function classifyEyeChildRole(
     n === 'iris' ||
     n === 'pupila' ||
     n === 'thin-pupils' ||
-    n === 'thin-pupils-2'
+    n === 'thin-pupils-2' ||
+    n.includes('pupil') ||
+    n.includes('pupila')
   ) {
     return 'pupil';
   }
@@ -676,9 +688,14 @@ export function scanMouthFolder(
         });
         continue;
       }
-      // Dynamic custom mouth charts (e.g. Teeth, Wide-Open, Downward):
-      // any subfolder containing mouth frames is kept under its own folder name.
-      const cleanChartName = groupName.trim();
+      // Dynamic custom mouth charts (e.g. Chart-Wide-open -> Wide-open, Chart-Downward -> Downward, Chart-teeth -> teeth):
+      // strip optional Chart-/Mouth- prefix/suffix while keeping the folder's own name casing.
+      const strippedChart = groupName
+        .trim()
+        .replace(/^(?:chart|mouth)[-_\s]+/i, '')
+        .replace(/[-_\s]+(?:chart|mouth)$/i, '')
+        .trim();
+      const cleanChartName = strippedChart || groupName.trim();
       if (cleanChartName) {
         const isSingleLetter = /^[A-Ha-h]$/.test(leaf.trim());
         results.push({

@@ -17,9 +17,7 @@ import {
 import { getEffectiveHeadZOrder } from './renderer';
 import {
   computeTransformedBounds,
-  evaluateBodySlot,
   evaluateBodySlotAxes,
-  evaluateCustomBodySlot,
   evaluateCustomBodySlotAxes,
   evaluateCustomHeadSlotAxes,
   evaluateHeadSlotAxes,

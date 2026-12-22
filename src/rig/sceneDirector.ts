@@ -14,8 +14,12 @@ import {
 import { DEFAULT_EXPRESSION } from './defaultProfiles';
 import type { ParsedTranscript, ParsedWord, TimedPhoneme } from './elevenLabsParser';
 import {
+  findMatchingVariantToken,
+  pickContextualClosedEyeForBlink,
   pickContextualEyeState,
+  pickContextualGazeForBeat,
   pickContextualMouthChart,
+  pickContextualTearsForBeat,
   type DramaticContext,
 } from './morphologySemantics';
 import {
@@ -302,6 +306,8 @@ export interface SceneAccentMarker {
     | 'cam_zoom_pop'
     | 'animated_gesture';
   durationSec: number;
+  /** Optional closed-eye variant when kind === 'blink' (e.g. Softly-Closed, Tight-Closed, Closed). */
+  blinkEyeState?: EyeState;
   /** Used when kind === 'animated_gesture' (references Taller de gestos preset id). */
   gesturePresetId?: string;
   repeatCount?: number;
@@ -2833,9 +2839,33 @@ export function resolveAvailableMouthChart(
   preferred: MouthChartId,
   caps: RigCapabilities | undefined
 ): MouthChartId {
-  if (!caps || caps.mouthCharts.includes(preferred)) return preferred;
-  if (preferred === 'Angry' || preferred === 'Clenched' || preferred === 'Disgust') {
-    return caps.mouthCharts.includes('Smirk') ? 'Smirk' : caps.mouthCharts[0] ?? 'Neutral';
+  if (!caps || caps.mouthCharts.length === 0) return preferred;
+  const matched = findMatchingVariantToken(caps.mouthCharts, preferred);
+  if (matched) return matched;
+  const p = preferred.trim().toLowerCase();
+  if (p === 'angry' || p.includes('fury') || p.includes('rage')) {
+    return pickContextualMouthChart(caps.mouthCharts, 'angry', caps.mouthCharts[0]);
+  }
+  if (p === 'clenched' || p.includes('tense') || p.includes('grit')) {
+    return pickContextualMouthChart(caps.mouthCharts, 'tense', caps.mouthCharts[0]);
+  }
+  if (p === 'disgust') {
+    return pickContextualMouthChart(caps.mouthCharts, 'disgust', caps.mouthCharts[0]);
+  }
+  if (p === 'sad' || p.includes('frown') || p.includes('pout')) {
+    return pickContextualMouthChart(caps.mouthCharts, 'sad', caps.mouthCharts[0]);
+  }
+  if (p === 'happy' || p.includes('smile') || p.includes('joy')) {
+    return pickContextualMouthChart(caps.mouthCharts, 'happy', caps.mouthCharts[0]);
+  }
+  if (p === 'shock' || p.includes('surpris') || p.includes('shout') || p.includes('scream')) {
+    return pickContextualMouthChart(caps.mouthCharts, 'shout', caps.mouthCharts[0]);
+  }
+  if (p === 'smirk') {
+    return pickContextualMouthChart(caps.mouthCharts, 'smirk', caps.mouthCharts[0]);
+  }
+  if (p === 'neutral') {
+    return pickContextualMouthChart(caps.mouthCharts, 'calm', caps.mouthCharts[0]);
   }
   return caps.mouthCharts[0] ?? 'Neutral';
 }
@@ -2943,11 +2973,11 @@ export function resolveMatchingRestMouthForChart(
 
   // 3. Neutral default or fallback
   if (fallbackRest && available.includes(fallbackRest)) {
-    // Avoid keeping clearly happy rest with tense/angry chart, or vice versa
-    const chartIsTense = /angry|clench|disgust|sad|rage|frown/i.test(mouthChart);
+    // Avoid keeping clearly happy rest with tense/angry/downward chart, or vice versa
+    const chartIsTense = /angry|clench|disgust|sad|rage|frown|downward|downturn|teeth/i.test(mouthChart);
     const restIsHappy = /smirk|smile|tongue|paint layer 25/i.test(fallbackRest);
     const chartIsHappy = /smirk|smile|happy|joy/i.test(mouthChart);
-    const restIsAngry = /downturn|pout|nervous/i.test(fallbackRest);
+    const restIsAngry = /downturn|pout|nervous|downward/i.test(fallbackRest);
     if (!(chartIsTense && restIsHappy) && !(chartIsHappy && restIsAngry)) {
       return fallbackRest;
     }
@@ -2964,13 +2994,20 @@ function selectContextualMouthPairForBeat(
   caps: RigCapabilities | undefined,
   context: DramaticContext,
   baseGesture: GestureAction,
-  usedCharts: Set<MouthChartId>
+  usedCharts: Set<MouthChartId>,
+  recentChart?: MouthChartId
 ): { mouthChart: MouthChartId; restMouth: string } | null {
   const availableCharts = caps?.mouthCharts || [];
   if (availableCharts.length === 0) return null;
 
   const baseChart = resolveAvailableMouthChart(baseGesture.patch.mouthChart, caps);
-  const chosenChart = pickContextualMouthChart(availableCharts, context, baseChart, usedCharts);
+  const chosenChart = pickContextualMouthChart(
+    availableCharts,
+    context,
+    baseChart,
+    usedCharts,
+    recentChart
+  );
   if (!chosenChart) return null;
 
   const matchedRest = resolveMatchingRestMouthForChart(
@@ -3015,6 +3052,10 @@ export function autoDirectSceneFromTranscript(
   const viewBeats: ViewBeat[] = [];
   const accents: SceneAccentMarker[] = [];
   const usedCharts = new Set<MouthChartId>();
+  const usedEyes = new Set<EyeState>();
+  const beatContexts: Array<{ startSec: number; endSec: number; context: DramaticContext }> = [];
+  let recentChart: MouthChartId | undefined;
+  let recentEye: EyeState | undefined;
 
   if (segments.length === 0) {
     return {
@@ -3193,11 +3234,28 @@ export function autoDirectSceneFromTranscript(
       capabilities,
       beatContext,
       baseGesture,
-      usedCharts
+      usedCharts,
+      recentChart
     );
+    if (pair) {
+      recentChart = pair.mouthChart;
+    }
     const chosenEye = capabilities?.eyeStates?.length
-      ? pickContextualEyeState(capabilities.eyeStates, beatContext)
+      ? pickContextualEyeState(capabilities.eyeStates, beatContext, usedEyes, recentEye)
       : undefined;
+    if (chosenEye) {
+      usedEyes.add(chosenEye);
+      recentEye = chosenEye;
+    }
+    const gazeDecision = pickContextualGazeForBeat(beatContext, idx, {
+      isPunchline: hasExclamation || beatContext === 'angry' || beatContext === 'shout',
+      isQuestion: hasQuestion,
+    });
+    const tearDecision = pickContextualTearsForBeat(
+      capabilities,
+      beatContext,
+      hasExclamation ? 0.85 : 0.65
+    );
 
     const beatOverrides: Partial<GestureRigPatch> = {};
     if (
@@ -3212,9 +3270,16 @@ export function autoDirectSceneFromTranscript(
       beatOverrides.eyeR = chosenEye;
       beatOverrides.eyeL = chosenEye;
     }
+    if (gazeDecision.gx !== baseGesture.patch.gx || gazeDecision.gy !== baseGesture.patch.gy) {
+      beatOverrides.gx = gazeDecision.gx;
+      beatOverrides.gy = gazeDecision.gy;
+    }
+    if (tearDecision !== 'none' && tearDecision !== baseGesture.patch.tears) {
+      beatOverrides.tears = tearDecision;
+    }
     const hasOverrides = Object.keys(beatOverrides).length > 0;
 
-    // Merge consecutive beats ONLY if gestureId, mouth chart, and eye choice all match
+    // Merge consecutive beats ONLY if gestureId, mouth chart, eye choice, and gaze all match
     const prevGb = gestureBeats[gestureBeats.length - 1];
     const sameMouthOverride =
       (prevGb?.overrides?.mouthChart ?? findGestureObj(prevGb?.gestureId).patch.mouthChart) ===
@@ -3222,28 +3287,37 @@ export function autoDirectSceneFromTranscript(
     const sameEyeOverride =
       (prevGb?.overrides?.eyeR ?? findGestureObj(prevGb?.gestureId).patch.eyeR) ===
       (beatOverrides.eyeR ?? baseGesture.patch.eyeR);
+    const sameGazeOverride =
+      (prevGb?.overrides?.gx ?? findGestureObj(prevGb?.gestureId).patch.gx) ===
+      (beatOverrides.gx ?? baseGesture.patch.gx);
     if (
       prevGb &&
       prevGb.gestureId === gId &&
       sameMouthOverride &&
       sameEyeOverride &&
+      sameGazeOverride &&
       !hasExclamation &&
       !hasQuestion
     ) {
       prevGb.endSec = end;
+      if (beatContexts.length > 0) {
+        beatContexts[beatContexts.length - 1].endSec = end;
+      }
     } else {
       if (prevGb && prevGb.endSec < start) {
         prevGb.endSec = start;
       }
+      const beatStart = prevGb ? prevGb.endSec : 0;
       gestureBeats.push({
         id: `gb_${idx}`,
-        startSec: prevGb ? prevGb.endSec : 0,
+        startSec: beatStart,
         endSec: end,
         gestureId: gId,
         entryDynamic,
         ...(hasOverrides ? { overrides: beatOverrides } : {}),
         note: seg.text.slice(0, 48),
       });
+      beatContexts.push({ startSec: beatStart, endSec: end, context: beatContext });
     }
     cursorSec = end;
 
@@ -3337,29 +3411,43 @@ export function autoDirectSceneFromTranscript(
     ...(currentZoomMode !== 'none' ? { zoomAmount: currentZoomAmount } : {}),
   });
 
-  // Add subtle natural blinks on pauses > 0.28s or every ~3.2s
+  // Add subtle natural blinks on pauses > 0.28s or every ~3.2s (using expressive closed-eye variant)
+  const resolveBlinkVariantAt = (timeSec: number): EyeState | undefined => {
+    if (!capabilities?.closedEyeStates?.length) return undefined;
+    const hit = beatContexts.find((bc) => timeSec >= bc.startSec && timeSec <= bc.endSec);
+    return pickContextualClosedEyeForBlink(
+      capabilities.closedEyeStates,
+      hit?.context ?? 'calm'
+    );
+  };
   let lastBlink = -1;
   for (let i = 0; i < words.length - 1; i++) {
     const curW = words[i];
     const nextW = words[i + 1];
     const gap = nextW.startSec - curW.endSec;
     if (gap >= 0.26 && curW.endSec - lastBlink >= 1.8) {
+      const blinkSec = Number((curW.endSec + 0.04).toFixed(3));
+      const blinkEyeState = resolveBlinkVariantAt(blinkSec);
       accents.push({
         id: `ac_blk_${i}`,
-        timeSec: Number((curW.endSec + 0.04).toFixed(3)),
+        timeSec: blinkSec,
         kind: 'blink',
         durationSec: 0.16,
+        ...(blinkEyeState ? { blinkEyeState } : {}),
       });
       lastBlink = curW.endSec;
     }
   }
   for (let t = 1.6; t < duration - 0.3; t += 3.4) {
     if (!accents.some((a) => a.kind === 'blink' && Math.abs(a.timeSec - t) < 1.3)) {
+      const blinkSec = Number(t.toFixed(3));
+      const blinkEyeState = resolveBlinkVariantAt(blinkSec);
       accents.push({
         id: `ac_blk_t_${t.toFixed(1)}`,
-        timeSec: Number(t.toFixed(3)),
+        timeSec: blinkSec,
         kind: 'blink',
         durationSec: 0.16,
+        ...(blinkEyeState ? { blinkEyeState } : {}),
       });
     }
   }
@@ -3811,6 +3899,8 @@ export function evaluateSceneFrame(
   let browLy = lerp(oldPatch.browLy, curPatch.browLy, gEaseHead);
   let browRr = lerp(oldPatch.browRr, curPatch.browRr, gEaseHead);
   let browLr = lerp(oldPatch.browLr, curPatch.browLr, gEaseHead);
+  let gx = lerp(oldPatch.gx, curPatch.gx, gEaseHead);
+  let gy = lerp(oldPatch.gy, curPatch.gy, gEaseHead);
 
   let headSquashX = 1;
   let headSquashY = 1;
@@ -4211,8 +4301,8 @@ export function evaluateSceneFrame(
   // 5. Scene Accent Markers & Animated Gestures (unified evaluator, pauses auto-blink when gesture owns eyes)
   let eyeR: EyeState = curPatch.eyeR;
   let eyeL: EyeState = curPatch.eyeL;
-  let gx = curPatch.gx;
-  let gy = curPatch.gy;
+  let pupR: PupilChoice = curPatch.pupR;
+  let pupL: PupilChoice = curPatch.pupL;
   let browR: BrowState = curPatch.browR;
   let browL: BrowState = curPatch.browL;
   let impactInvert = false;
@@ -4316,6 +4406,8 @@ export function evaluateSceneFrame(
     }
     if (agRes.exprPatch.eyeR) eyeR = agRes.exprPatch.eyeR;
     if (agRes.exprPatch.eyeL) eyeL = agRes.exprPatch.eyeL;
+    if (agRes.exprPatch.pupR) pupR = agRes.exprPatch.pupR;
+    if (agRes.exprPatch.pupL) pupL = agRes.exprPatch.pupL;
     if (agRes.exprPatch.browR) browR = agRes.exprPatch.browR;
     if (agRes.exprPatch.browL) browL = agRes.exprPatch.browL;
     if (agRes.claimedMouth) {
@@ -4330,12 +4422,32 @@ export function evaluateSceneFrame(
   }
 
   // Pass 5b: classic accent markers (blinks skipped if an animated gesture owns eyes)
+  const inferPeakBlinkEye = (explicitBlinkState?: EyeState): EyeState => {
+    if (explicitBlinkState) return explicitBlinkState;
+    const closedList = capabilities?.closedEyeStates || [];
+    if (closedList.length === 0) return 'Closed';
+    const cue = `${activeGesture.id} ${curPatch.mouthChart} ${activeGestureBeat?.note || ''}`.toLowerCase();
+    let ctx: DramaticContext = 'calm';
+    if (/(grito|enojo|rabia|reclamo|fury|angry|teeth|clench|wide|cringe|tension|asust|shock)/.test(cue)) {
+      ctx = 'tense';
+    } else if (curPatch.tears !== 'none' || /(trist|llor|decep|sad|suave|alivio|pensar|downward)/.test(cue)) {
+      ctx = 'sad';
+    }
+    return pickContextualClosedEyeForBlink(closedList, ctx) || 'Closed';
+  };
+
   for (const ac of scene.accents) {
     if (ac.kind === 'animated_gesture') continue;
     if (ac.kind === 'blink' && scene.enableAutoBlink) {
       if (suppressAutoBlink) continue;
+      const peakBlinkState = inferPeakBlinkEye(ac.blinkEyeState);
       if (isLimited) {
-        const blinkState = evaluateDiscreteBlinkState(channels.frameOjos, ac.timeSec, ac.durationSec);
+        const blinkState = evaluateDiscreteBlinkState(
+          channels.frameOjos,
+          ac.timeSec,
+          ac.durationSec,
+          peakBlinkState
+        );
         if (blinkState) {
           const st: EyeState = resolveEyeForBundle(capabilities, blinkState);
           eyeR = st;
@@ -4347,7 +4459,7 @@ export function evaluateSceneFrame(
           const u = dt / Math.max(0.02, ac.durationSec);
           const st: EyeState = resolveEyeForBundle(
             capabilities,
-            u < 0.3 || u > 0.7 ? 'Upper-Closed' : 'Closed'
+            u < 0.3 || u > 0.7 ? 'Upper-Closed' : peakBlinkState
           );
           eyeR = st;
           eyeL = st;
@@ -4540,10 +4652,10 @@ export function evaluateSceneFrame(
     bodyDy,
     eyeR: resolveEyeForBundle(capabilities, eyeR),
     eyeL: resolveEyeForBundle(capabilities, eyeL),
-    pupR: curPatch.pupR,
-    pupL: curPatch.pupL,
-    gx,
-    gy,
+    pupR,
+    pupL,
+    gx: Number(Math.max(-14, Math.min(14, gx)).toFixed(2)),
+    gy: Number(Math.max(-10, Math.min(10, gy)).toFixed(2)),
     browR: resolveBrowForBundle(capabilities, browR),
     browL: resolveBrowForBundle(capabilities, browL),
     browRy,

@@ -58,8 +58,6 @@ import {
   captureExpressionAsGesture,
   clampEvenDimension,
   DEFAULT_GESTURES,
-  DEFAULT_SCENE_BACKGROUND,
-  DEFAULT_SCENE_OUTPUT,
   directOyeAndreaFuriousScene,
   evaluateSceneFrame,
   GESTURE_CATEGORIES,
@@ -157,8 +155,11 @@ import type {
   HeadAngle,
   MouthChartId,
   MouthLetter,
+  PupilChoice,
+  ReactionFlag,
   RigAssetBundle,
   RigPoseProfile,
+  TearLevel,
 } from '../types/rig';
 
 export interface SceneGestureEditRequest {
@@ -383,6 +384,7 @@ export function SceneDirectorView({
   };
 
   const [inspectorTab, setInspectorTab] = useState<'bloque' | 'escena' | 'ai'>('bloque');
+  const [bloqueSubTab, setBloqueSubTab] = useState<'beat' | 'view' | 'gestures'>('beat');
   const [showLibraryPicker, setShowLibraryPicker] = useState(false);
   const [pickerCategory, setPickerCategory] = useState<'all' | GestureCategory>('all');
 
@@ -399,7 +401,6 @@ export function SceneDirectorView({
   const [timeSec, setTimeSec] = useState(0);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
-  const [bgImageUrl, setBgImageUrl] = useState<string | null>(null);
   const [bgImageEl, setBgImageEl] = useState<HTMLImageElement | null>(null);
   const [bgImageBlob, setBgImageBlob] = useState<Blob | null>(null);
   const bgImageUrlRef = useRef<string | null>(null);
@@ -482,7 +483,6 @@ export function SceneDirectorView({
       URL.revokeObjectURL(prev);
     }
     bgImageUrlRef.current = nextUrl;
-    setBgImageUrl(nextUrl);
   };
 
   const replaceAudioUrl = (nextUrl: string | null) => {
@@ -1171,6 +1171,7 @@ export function SceneDirectorView({
     setScene((prev) => ({ ...prev, viewBeats: next }));
     setSelectedViewBeatId(newId);
     setInspectorTab('bloque');
+    setBloqueSubTab('view');
     setNotice(`Vista dividida en ${formatTimecode(t)}.`);
   };
 
@@ -1183,6 +1184,7 @@ export function SceneDirectorView({
     setScene((prev) => ({ ...prev, viewBeats: res.viewBeats }));
     setSelectedViewBeatId(res.duplicatedId);
     setInspectorTab('bloque');
+    setBloqueSubTab('view');
     setNotice('Bloque de vista duplicado.');
   };
 
@@ -1259,6 +1261,7 @@ export function SceneDirectorView({
     setScene((prev) => ({ ...prev, gestureBeats: res.gestureBeats }));
     setSelectedGestureBeatId(res.duplicatedId);
     setInspectorTab('bloque');
+    setBloqueSubTab('beat');
     setNotice('Bloque de actuación duplicado.');
   };
 
@@ -1562,19 +1565,44 @@ export function SceneDirectorView({
 
   const handleUpdateAccent = (
     id: string,
-    patch: { timeSec?: number; repeatCount?: number }
+    patch: { timeSec?: number; repeatCount?: number; blinkEyeState?: EyeState | null }
   ) => {
     setScene(
-      (prev) => ({
-        ...prev,
-        accents: updateAnimatedGestureAccent(
-          prev.accents,
-          id,
-          patch,
-          prev.durationSec,
-          effectiveAllAnimatedGestures
-        ),
-      }),
+      (prev) => {
+        const target = prev.accents.find((a) => a.id === id);
+        if (!target) return prev;
+        if (target.kind === 'animated_gesture') {
+          return {
+            ...prev,
+            accents: updateAnimatedGestureAccent(
+              prev.accents,
+              id,
+              patch,
+              prev.durationSec,
+              effectiveAllAnimatedGestures
+            ),
+          };
+        }
+        return {
+          ...prev,
+          accents: prev.accents.map((ac) => {
+            if (ac.id !== id) return ac;
+            const nextTime =
+              typeof patch.timeSec === 'number' && Number.isFinite(patch.timeSec)
+                ? Number(Math.max(0, Math.min(prev.durationSec, patch.timeSec)).toFixed(3))
+                : ac.timeSec;
+            const updated = { ...ac, timeSec: nextTime };
+            if ('blinkEyeState' in patch) {
+              if (patch.blinkEyeState) {
+                updated.blinkEyeState = patch.blinkEyeState;
+              } else {
+                delete updated.blinkEyeState;
+              }
+            }
+            return updated;
+          }),
+        };
+      },
       { coalesceKey: `ac:${id}` }
     );
   };
@@ -1604,7 +1632,7 @@ export function SceneDirectorView({
   const handleDuplicateSelected = () => {
     if (selectedAccentId && sceneRef.current.accents.some((a) => a.id === selectedAccentId)) {
       handleDuplicateAccent(selectedAccentId);
-    } else if (inspectorTab === 'view' && activeViewBeat) {
+    } else if (inspectorTab === 'bloque' && bloqueSubTab === 'view' && activeViewBeat) {
       duplicateViewBeat(activeViewBeat.id);
     } else if (activeGestureBeat) {
       duplicateGestureBeat(activeGestureBeat.id);
@@ -1614,7 +1642,7 @@ export function SceneDirectorView({
   };
 
   const handleSplitSelectedAtPlayhead = () => {
-    if (inspectorTab === 'view') {
+    if (inspectorTab === 'bloque' && bloqueSubTab === 'view') {
       splitViewBeatAtPlayhead();
     } else {
       splitGestureBeatAtPlayhead();
@@ -1624,7 +1652,7 @@ export function SceneDirectorView({
   const handleDeleteSelected = () => {
     if (selectedAccentId && sceneRef.current.accents.some((a) => a.id === selectedAccentId)) {
       handleDeleteAccent(selectedAccentId);
-    } else if (inspectorTab === 'view' && activeViewBeat) {
+    } else if (inspectorTab === 'bloque' && bloqueSubTab === 'view' && activeViewBeat) {
       deleteViewBeat(activeViewBeat.id);
     } else if (activeGestureBeat) {
       deleteGestureBeat(activeGestureBeat.id);
@@ -2129,6 +2157,198 @@ export function SceneDirectorView({
     });
   };
 
+  const renderAiDirectorContent = () => (
+    <>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="text-sm font-medium text-slate-100">
+            Director IA (Esquema Estricto + Validador de Rig)
+          </div>
+          <div className="text-xs text-slate-400">
+            Usa únicamente las vistas, brazos y gestos de <span className="text-slate-200">{bundle.sourceName}</span>. Lo que el personaje no tenga se lista aparte como sugerencia.
+          </div>
+        </div>
+        <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded text-xs shrink-0">
+          <button
+            type="button"
+            onClick={() => setAiMode('new')}
+            className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
+              aiMode === 'new' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            Primera versión IA
+          </button>
+          <button
+            type="button"
+            onClick={() => setAiMode('refine')}
+            className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
+              aiMode === 'refine' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
+            }`}
+          >
+            Mejorar mi escena
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col sm:flex-row gap-2">
+        <input
+          type="text"
+          value={aiInstruction}
+          onChange={(e) => setAiInstruction(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !aiLoading) handleRunAiDirector();
+          }}
+          placeholder='Ej.: "termina enojado, casi todo en 3/4 con un corte rápido en la pregunta"'
+          className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#0F172A] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
+        />
+        <button
+          type="button"
+          onClick={handleRunAiDirector}
+          disabled={aiLoading || aiConfigured === false}
+          className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-45 disabled:cursor-not-allowed text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          {aiLoading ? 'Dirigiendo…' : 'Dirigir con IA'}
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopyAiPackage}
+            className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <ClipboardCopy className="w-3.5 h-3.5 text-sky-400" />
+            Copiar paquete para otra IA
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAiError(null);
+              setShowPasteModal(true);
+            }}
+            className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
+          >
+            Pegar y validar JSON IA
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadAiPackage}
+            className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-300 cursor-pointer whitespace-nowrap"
+          >
+            Descargar paquete (.json)
+          </button>
+        </div>
+        {aiConfigured === false && (
+          <span className="text-[11px] text-amber-300">
+            API directa no configurada en este entorno; usa copiar/pegar con tu IA preferida.
+          </span>
+        )}
+      </div>
+
+      {aiError && (
+        <div className="px-3 py-2 rounded border border-red-500/40 bg-red-500/10 text-xs text-red-200">
+          {aiError}
+        </div>
+      )}
+
+      {showPasteModal && (
+        <div className="p-3 rounded-md border border-slate-700 bg-[#0F172A] space-y-2">
+          <div className="flex items-center justify-between text-xs text-slate-200">
+            <span className="font-medium">Pega la respuesta JSON de la IA</span>
+            <button
+              type="button"
+              onClick={() => setShowPasteModal(false)}
+              className="text-slate-400 hover:text-slate-100 cursor-pointer"
+            >
+              Cerrar
+            </button>
+          </div>
+          <textarea
+            value={pasteJsonText}
+            onChange={(e) => setPasteJsonText(e.target.value)}
+            rows={5}
+            placeholder='{"schemaVersion":"2.0.0","summary":"...","viewBeats":[...],"gestureBeats":[...],"accents":[],"suggestions":[]}'
+            className="w-full p-2 text-xs font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-100"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={handleValidatePastedAiJson}
+              className="px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+            >
+              Validar y previsualizar propuesta
+            </button>
+          </div>
+        </div>
+      )}
+
+      {aiProposal && (
+        <div className="p-3 rounded-md border border-blue-500/45 bg-blue-600/10 space-y-2.5">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="text-xs font-medium text-blue-100">
+                {aiProposal.sourceLabel} · {aiProposal.result.viewBeats.length} vistas ·{' '}
+                {aiProposal.result.gestureBeats.length} actuaciones ·{' '}
+                {aiProposal.result.accents.length} acentos
+              </div>
+              <div className="text-xs text-slate-200">{aiProposal.result.summary}</div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleApplyAiProposal}
+                className="px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer whitespace-nowrap"
+              >
+                Aplicar a la escena
+              </button>
+              <button
+                type="button"
+                onClick={() => setAiProposal(null)}
+                className="px-2.5 py-1.5 text-xs rounded border border-slate-600 text-slate-200 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+              >
+                Descartar
+              </button>
+            </div>
+          </div>
+
+          {(aiProposal.report.errors.length > 0 || aiProposal.report.warnings.length > 0) && (
+            <div className="text-[11px] text-amber-200 space-y-0.5 border-t border-blue-500/20 pt-2">
+              <div className="font-medium">
+                Ajustes aplicados por el validador ({aiProposal.report.errors.length} error(es),{' '}
+                {aiProposal.report.warnings.length} advertencia(s)):
+              </div>
+              {[...aiProposal.report.errors, ...aiProposal.report.warnings].slice(0, 6).map((iss, idx) => (
+                <div key={idx}>
+                  <span className="font-mono">{iss.path}</span>: {iss.message}{' '}
+                  {iss.suggestion ? `→ ${iss.suggestion}` : ''}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {aiProposal.result.suggestions.length > 0 && (
+            <div className="text-[11px] text-slate-200 space-y-1 border-t border-blue-500/20 pt-2">
+              <div className="font-medium text-sky-200">
+                Sugerencias de piezas que mejorarían esta escena ({aiProposal.result.suggestions.length})
+              </div>
+              <ul className="space-y-0.5">
+                {aiProposal.result.suggestions.map((sug, idx) => (
+                  <li key={idx}>
+                    <span className="text-slate-100 font-medium">{sug.title}</span>
+                    {typeof sug.timeSec === 'number' ? ` (${sug.timeSec}s)` : ''} —{' '}
+                    <span className="text-slate-300">{sug.reason}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className="max-w-[1440px] mx-auto px-6 py-5 space-y-4">
       {audioUrl && <audio ref={audioRef} src={audioUrl} preload="auto" className="hidden" />}
@@ -2457,194 +2677,7 @@ export function SceneDirectorView({
       {/* AI Director Panel */}
       {showAiPanel && (
         <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <div className="text-sm font-medium text-slate-100">
-                Director IA (Esquema Estricto + Validador de Rig)
-              </div>
-              <div className="text-xs text-slate-400">
-                Usa únicamente las vistas, brazos y gestos de <span className="text-slate-200">{bundle.sourceName}</span>. Lo que el personaje no tenga se lista aparte como sugerencia.
-              </div>
-            </div>
-            <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded text-xs shrink-0">
-              <button
-                type="button"
-                onClick={() => setAiMode('new')}
-                className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
-                  aiMode === 'new' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
-                }`}
-              >
-                Primera versión IA
-              </button>
-              <button
-                type="button"
-                onClick={() => setAiMode('refine')}
-                className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
-                  aiMode === 'refine' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
-                }`}
-              >
-                Mejorar mi escena
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={aiInstruction}
-              onChange={(e) => setAiInstruction(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !aiLoading) handleRunAiDirector();
-              }}
-              placeholder='Ej.: "termina enojado, casi todo en 3/4 con un corte rápido en la pregunta"'
-              className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#0F172A] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
-            />
-            <button
-              type="button"
-              onClick={handleRunAiDirector}
-              disabled={aiLoading || aiConfigured === false}
-              className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-45 disabled:cursor-not-allowed text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {aiLoading ? 'Dirigiendo…' : 'Dirigir con IA'}
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleCopyAiPackage}
-                className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-              >
-                <ClipboardCopy className="w-3.5 h-3.5 text-sky-400" />
-                Copiar paquete para otra IA
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAiError(null);
-                  setShowPasteModal(true);
-                }}
-                className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap"
-              >
-                Pegar y validar JSON IA
-              </button>
-              <button
-                type="button"
-                onClick={handleDownloadAiPackage}
-                className="px-2.5 py-1.5 rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-300 cursor-pointer whitespace-nowrap"
-              >
-                Descargar paquete (.json)
-              </button>
-            </div>
-            {aiConfigured === false && (
-              <span className="text-[11px] text-amber-300">
-                API directa no configurada en este entorno; usa copiar/pegar con tu IA preferida.
-              </span>
-            )}
-          </div>
-
-          {aiError && (
-            <div className="px-3 py-2 rounded border border-red-500/40 bg-red-500/10 text-xs text-red-200">
-              {aiError}
-            </div>
-          )}
-
-          {showPasteModal && (
-            <div className="p-3 rounded-md border border-slate-700 bg-[#0F172A] space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-200">
-                <span className="font-medium">Pega la respuesta JSON de la IA</span>
-                <button
-                  type="button"
-                  onClick={() => setShowPasteModal(false)}
-                  className="text-slate-400 hover:text-slate-100 cursor-pointer"
-                >
-                  Cerrar
-                </button>
-              </div>
-              <textarea
-                value={pasteJsonText}
-                onChange={(e) => setPasteJsonText(e.target.value)}
-                rows={5}
-                placeholder='{"schemaVersion":"2.0.0","summary":"...","viewBeats":[...],"gestureBeats":[...],"accents":[],"suggestions":[]}'
-                className="w-full p-2 text-xs font-mono bg-[#141C2B] border border-slate-700 rounded text-slate-100"
-              />
-              <div className="flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={handleValidatePastedAiJson}
-                  className="px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
-                >
-                  Validar y previsualizar propuesta
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* AI Proposal Review */}
-          {aiProposal && (
-            <div className="p-3 rounded-md border border-blue-500/45 bg-blue-600/10 space-y-2.5">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="space-y-0.5">
-                  <div className="text-xs font-medium text-blue-100">
-                    {aiProposal.sourceLabel} · {aiProposal.result.viewBeats.length} vistas ·{' '}
-                    {aiProposal.result.gestureBeats.length} actuaciones ·{' '}
-                    {aiProposal.result.accents.length} acentos
-                  </div>
-                  <div className="text-xs text-slate-200">{aiProposal.result.summary}</div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleApplyAiProposal}
-                    className="px-3 py-1.5 text-xs font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer whitespace-nowrap"
-                  >
-                    Aplicar a la escena
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAiProposal(null)}
-                    className="px-2.5 py-1.5 text-xs rounded border border-slate-600 text-slate-200 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                  >
-                    Descartar
-                  </button>
-                </div>
-              </div>
-
-              {(aiProposal.report.errors.length > 0 || aiProposal.report.warnings.length > 0) && (
-                <div className="text-[11px] text-amber-200 space-y-0.5 border-t border-blue-500/20 pt-2">
-                  <div className="font-medium">
-                    Ajustes aplicados por el validador ({aiProposal.report.errors.length} error(es),{' '}
-                    {aiProposal.report.warnings.length} advertencia(s)):
-                  </div>
-                  {[...aiProposal.report.errors, ...aiProposal.report.warnings].slice(0, 6).map((iss, idx) => (
-                    <div key={idx}>
-                      <span className="font-mono">{iss.path}</span>: {iss.message}{' '}
-                      {iss.suggestion ? `→ ${iss.suggestion}` : ''}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {aiProposal.result.suggestions.length > 0 && (
-                <div className="text-[11px] text-slate-200 space-y-1 border-t border-blue-500/20 pt-2">
-                  <div className="font-medium text-sky-200">
-                    Sugerencias de piezas que mejorarían esta escena ({aiProposal.result.suggestions.length})
-                  </div>
-                  <ul className="space-y-0.5">
-                    {aiProposal.result.suggestions.map((sug, idx) => (
-                      <li key={idx}>
-                        <span className="text-slate-100 font-medium">{sug.title}</span>
-                        {typeof sug.timeSec === 'number' ? ` (${sug.timeSec}s)` : ''} —{' '}
-                        <span className="text-slate-300">{sug.reason}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          )}
+          {renderAiDirectorContent()}
         </div>
       )}
 
@@ -3014,7 +3047,31 @@ export function SceneDirectorView({
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-4 space-y-4">
-            {inspectorTab === 'gestures' && (
+            {inspectorTab === 'bloque' && (
+              <>
+                <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                  {(
+                    [
+                      ['beat', 'Actuación'],
+                      ['view', 'Vista'],
+                      ['gestures', 'Elenco'],
+                    ] as const
+                  ).map(([subId, subLabel]) => (
+                    <button
+                      key={subId}
+                      type="button"
+                      onClick={() => setBloqueSubTab(subId)}
+                      className={`py-1 px-2 text-[11px] font-medium rounded cursor-pointer whitespace-nowrap transition-colors ${
+                        bloqueSubTab === subId
+                          ? 'bg-slate-700 text-white'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {subLabel}
+                    </button>
+                  ))}
+                </div>
+                {bloqueSubTab === 'gestures' && (
               <>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -3167,9 +3224,9 @@ export function SceneDirectorView({
                   })}
                 </div>
               </>
-            )}
+                )}
 
-            {inspectorTab === 'view' && activeViewBeat && (
+                {bloqueSubTab === 'view' && activeViewBeat && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1">
@@ -3592,9 +3649,11 @@ export function SceneDirectorView({
                   )}
                 </div>
               </div>
+                )}
+              </>
             )}
 
-            {inspectorTab === 'scene' && (
+            {inspectorTab === 'escena' && (
               <div className="space-y-4">
                 {/* Estilo de Animación y Cadencia por Canal */}
                 <div className="space-y-2 pb-3 border-b border-slate-800">
@@ -4121,7 +4180,7 @@ export function SceneDirectorView({
               </div>
             )}
 
-            {inspectorTab === 'beat' && activeGestureBeat && (
+            {inspectorTab === 'bloque' && bloqueSubTab === 'beat' && activeGestureBeat && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1 min-w-0">
@@ -4769,6 +4828,256 @@ export function SceneDirectorView({
                       </div>
                     );
                   })()}
+
+                  {/* Gaze (gx/gy), Camera Contact, Pupils, Tears & Reactions */}
+                  {(() => {
+                    const gxVal =
+                      activeGestureBeat.overrides?.gx ?? activeBaseGesture?.patch.gx ?? 0;
+                    const gyVal =
+                      activeGestureBeat.overrides?.gy ?? activeBaseGesture?.patch.gy ?? 0;
+                    const pupRVal =
+                      activeGestureBeat.overrides?.pupR ??
+                      activeBaseGesture?.patch.pupR ??
+                      'auto';
+                    const pupLVal =
+                      activeGestureBeat.overrides?.pupL ??
+                      activeBaseGesture?.patch.pupL ??
+                      'auto';
+                    const tearsVal: TearLevel =
+                      activeGestureBeat.overrides?.tears ??
+                      activeBaseGesture?.patch.tears ??
+                      'none';
+                    const effectiveReactions =
+                      activeGestureBeat.overrides?.reactions ??
+                      activeBaseGesture?.patch.reactions ??
+                      {};
+
+                    const pupilChoices: Array<[PupilChoice, string]> = (() => {
+                      const base: Array<[PupilChoice, string]> = [['auto', 'Propia del párpado']];
+                      const seen = new Set<string>(['auto']);
+                      const discovered = bundle.capabilities.pupilTypes ?? [];
+                      for (const p of discovered) {
+                        if (!seen.has(p)) {
+                          seen.add(p);
+                          base.push([p, p]);
+                        }
+                      }
+                      if (
+                        discovered.length === 0 ||
+                        bundle.rigDefinition.rigMode === 'aren_legacy'
+                      ) {
+                        for (const [val, lbl] of RIG_CONSTANTS.pupilOptions) {
+                          if (!seen.has(val)) {
+                            seen.add(val);
+                            base.push([val, lbl]);
+                          }
+                        }
+                      }
+                      return base;
+                    })();
+
+                    const REACTION_LABEL_MAP: Record<ReactionFlag, string> = {
+                      blush: 'Rubor (Blush)',
+                      foreheadShadow: 'Sombra Frente',
+                      sweatDrop: 'Gota Sudor',
+                      angerVein: 'Vena Enojo',
+                    };
+
+                    return (
+                      <div className="col-span-2 pt-2 border-t border-slate-800/80 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-medium text-slate-300">
+                            Mirada, Pupilas y Lágrimas
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateGestureBeat(activeGestureBeat.id, {
+                                overrides: {
+                                  ...activeGestureBeat.overrides,
+                                  gx: 0,
+                                  gy: 0,
+                                },
+                              })
+                            }
+                            className={`px-2 py-0.5 text-[10px] rounded border cursor-pointer whitespace-nowrap transition-colors ${
+                              gxVal === 0 && gyVal === 0
+                                ? 'border-blue-500/60 bg-blue-600/20 text-blue-200'
+                                : 'border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200'
+                            }`}
+                          >
+                            Mirar a cámara (0,0)
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <label className="space-y-1">
+                            <div className="flex justify-between text-[11px]">
+                              <span className="text-slate-400">Mirada X</span>
+                              <span className="font-mono tabular-nums text-slate-300">
+                                {gxVal}px
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-14}
+                              max={14}
+                              step={1}
+                              value={gxVal}
+                              onChange={(e) =>
+                                updateGestureBeat(activeGestureBeat.id, {
+                                  overrides: {
+                                    ...activeGestureBeat.overrides,
+                                    gx: parseFloat(e.target.value),
+                                  },
+                                })
+                              }
+                              className="studio-slider"
+                            />
+                          </label>
+
+                          <label className="space-y-1">
+                            <div className="flex justify-between text-[11px]">
+                              <span className="text-slate-400">Mirada Y</span>
+                              <span className="font-mono tabular-nums text-slate-300">
+                                {gyVal}px
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-10}
+                              max={10}
+                              step={1}
+                              value={gyVal}
+                              onChange={(e) =>
+                                updateGestureBeat(activeGestureBeat.id, {
+                                  overrides: {
+                                    ...activeGestureBeat.overrides,
+                                    gy: parseFloat(e.target.value),
+                                  },
+                                })
+                              }
+                              className="studio-slider"
+                            />
+                          </label>
+
+                          <label className="space-y-1">
+                            <span className="text-[11px] text-slate-400">Pupila Der</span>
+                            <select
+                              value={pupRVal}
+                              onChange={(e) =>
+                                updateGestureBeat(activeGestureBeat.id, {
+                                  overrides: {
+                                    ...activeGestureBeat.overrides,
+                                    pupR: e.target.value as PupilChoice,
+                                  },
+                                })
+                              }
+                              className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                            >
+                              {pupilChoices.map(([v, lbl]) => (
+                                <option key={v} value={v}>
+                                  {lbl}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+
+                          <label className="space-y-1">
+                            <span className="text-[11px] text-slate-400">Pupila Izq</span>
+                            <select
+                              value={pupLVal}
+                              onChange={(e) =>
+                                updateGestureBeat(activeGestureBeat.id, {
+                                  overrides: {
+                                    ...activeGestureBeat.overrides,
+                                    pupL: e.target.value as PupilChoice,
+                                  },
+                                })
+                              }
+                              className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                            >
+                              {pupilChoices.map(([v, lbl]) => (
+                                <option key={v} value={v}>
+                                  {lbl}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[11px] text-slate-400">Lágrimas</span>
+                          <div className="grid grid-cols-3 gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md">
+                            {(
+                              [
+                                ['none', 'Sin lágrimas'],
+                                ['small', 'Small-Tears'],
+                                ['big', 'Tears'],
+                              ] as const
+                            ).map(([lvl, lbl]) => (
+                              <button
+                                key={lvl}
+                                type="button"
+                                onClick={() =>
+                                  updateGestureBeat(activeGestureBeat.id, {
+                                    overrides: {
+                                      ...activeGestureBeat.overrides,
+                                      tears: lvl,
+                                    },
+                                  })
+                                }
+                                className={`py-1 text-[11px] rounded cursor-pointer transition-colors ${
+                                  tearsVal === lvl
+                                    ? 'bg-blue-600 text-white'
+                                    : 'text-slate-400 hover:text-slate-200'
+                                }`}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {bundle.capabilities.reactions.length > 0 && (
+                          <div className="space-y-1">
+                            <span className="text-[11px] text-slate-400">
+                              Reacciones Faciales
+                            </span>
+                            <div className="flex flex-wrap gap-1.5">
+                              {bundle.capabilities.reactions.map((flag) => {
+                                const active = Boolean(effectiveReactions[flag]);
+                                return (
+                                  <button
+                                    key={flag}
+                                    type="button"
+                                    onClick={() =>
+                                      updateGestureBeat(activeGestureBeat.id, {
+                                        overrides: {
+                                          ...activeGestureBeat.overrides,
+                                          reactions: {
+                                            ...effectiveReactions,
+                                            [flag]: !active,
+                                          },
+                                        },
+                                      })
+                                    }
+                                    className={`px-2 py-1 text-[11px] rounded border cursor-pointer transition-colors ${
+                                      active
+                                        ? 'border-blue-500 bg-blue-600/20 text-blue-200'
+                                        : 'border-slate-700 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                                    }`}
+                                  >
+                                    {REACTION_LABEL_MAP[flag]}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Phoneme Overrides for Active / Selected Word */}
@@ -4824,6 +5133,10 @@ export function SceneDirectorView({
                   )}
                 </div>
               </div>
+            )}
+
+            {inspectorTab === 'ai' && (
+              <div className="space-y-3">{renderAiDirectorContent()}</div>
             )}
           </div>
         </div>
@@ -4907,6 +5220,13 @@ export function SceneDirectorView({
                 className="px-2 py-1 text-[11px] rounded border border-cyan-500/40 bg-cyan-600/15 hover:bg-cyan-600/25 text-cyan-100 cursor-pointer whitespace-nowrap"
               >
                 + Zoom golpe
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddAccentAtPlayhead('blink')}
+                className="px-2 py-1 text-[11px] rounded border border-sky-500/40 bg-sky-600/15 hover:bg-sky-600/25 text-sky-100 cursor-pointer whitespace-nowrap"
+              >
+                + Parpadeo
               </button>
               {supportedAnimatedGestures.length > 0 && (
                 <select
@@ -5008,7 +5328,8 @@ export function SceneDirectorView({
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedViewBeatId(vb.id);
-                        setInspectorTab('view');
+                        setInspectorTab('bloque');
+                        setBloqueSubTab('view');
                         seekTo(vb.startSec);
                       }}
                       style={{ left: `${leftPct}%`, width: `${Math.max(2, widthPct)}%` }}
@@ -5044,7 +5365,8 @@ export function SceneDirectorView({
                       onClick={(e) => {
                         e.stopPropagation();
                         setSelectedGestureBeatId(gb.id);
-                        setInspectorTab('beat');
+                        setInspectorTab('bloque');
+                        setBloqueSubTab('beat');
                         seekTo(gb.startSec);
                       }}
                       style={{ left: `${leftPct}%`, width: `${Math.max(2, widthPct)}%` }}
@@ -5136,10 +5458,35 @@ export function SceneDirectorView({
                                 : ac.kind === 'head_bob'
                                   ? 'bg-teal-400'
                                   : 'bg-sky-400';
+                  const isSelected = selectedAccentId === ac.id;
+                  const accentTitle =
+                    ac.kind === 'blink'
+                      ? `Parpadeo (${ac.timeSec.toFixed(2)}s · ${ac.blinkEyeState || 'Automático'}) — clic para editar`
+                      : `${ac.kind} (${ac.timeSec.toFixed(2)}s)`;
+                  if (ac.kind === 'blink') {
+                    return (
+                      <button
+                        key={ac.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedAccentId(ac.id);
+                          seekTo(ac.timeSec);
+                        }}
+                        title={accentTitle}
+                        style={{ left: `${leftPct}%` }}
+                        className={`absolute top-0.5 bottom-0.5 w-2 -ml-0.5 rounded-sm cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-sky-300 ring-1 ring-white'
+                            : 'bg-sky-400/90 hover:bg-sky-300'
+                        }`}
+                      />
+                    );
+                  }
                   return (
                     <span
                       key={ac.id}
-                      title={`${ac.kind} (${ac.timeSec.toFixed(2)}s)`}
+                      title={accentTitle}
                       style={{ left: `${leftPct}%` }}
                       className={`absolute top-1 bottom-1 w-1 rounded-full ${color}`}
                     />
@@ -5149,10 +5496,100 @@ export function SceneDirectorView({
               {(() => {
                 const selectedAccent = selectedAccentId
                   ? scene.accents.find(
-                      (a) => a.id === selectedAccentId && a.kind === 'animated_gesture'
+                      (a) =>
+                        a.id === selectedAccentId &&
+                        (a.kind === 'animated_gesture' || a.kind === 'blink')
                     )
                   : undefined;
                 if (!selectedAccent) return null;
+
+                if (selectedAccent.kind === 'blink') {
+                  const closedChoices =
+                    bundle.capabilities.closedEyeStates.length > 0
+                      ? bundle.capabilities.closedEyeStates
+                      : ['Closed', 'Tight-Closed', 'Softly-Closed'];
+                  return (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="mt-1.5 px-2.5 py-1.5 rounded border border-sky-500/40 bg-[#141C2B] flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-medium text-sky-200">Parpadeo expresivo</span>
+                        <span className="font-mono tabular-nums text-[10px] text-slate-400">
+                          {selectedAccent.timeSec.toFixed(2)}s
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex items-center gap-1.5 text-[10px] text-slate-300">
+                          Ojo cerrado
+                          <select
+                            value={selectedAccent.blinkEyeState ?? ''}
+                            onChange={(e) =>
+                              handleUpdateAccent(selectedAccent.id, {
+                                blinkEyeState: e.target.value
+                                  ? (e.target.value as EyeState)
+                                  : null,
+                              })
+                            }
+                            className="px-2 py-0.5 rounded border border-slate-700 bg-[#0F172A] text-slate-100 text-[11px]"
+                          >
+                            <option value="">Automático según beat</option>
+                            {closedChoices.map((cs) => (
+                              <option key={cs} value={cs}>
+                                {cs}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="flex items-center gap-1 text-[10px] text-slate-300">
+                          Inicio (s)
+                          <input
+                            type="number"
+                            min={0}
+                            max={Number(scene.durationSec.toFixed(2))}
+                            step={0.04}
+                            value={selectedAccent.timeSec}
+                            onChange={(e) => {
+                              const val = parseFloat(e.target.value);
+                              if (Number.isFinite(val)) {
+                                handleUpdateAccent(selectedAccent.id, { timeSec: val });
+                                seekTo(Math.max(0, Math.min(scene.durationSec, val)));
+                              }
+                            }}
+                            className="w-16 px-1.5 py-0.5 rounded border border-slate-700 bg-[#0F172A] text-slate-100 font-mono tabular-nums"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateAccent(selectedAccent.id)}
+                          className="px-2 py-0.5 rounded border border-slate-600 bg-[#0F172A] hover:bg-slate-800 text-slate-200 flex items-center gap-1 cursor-pointer"
+                          title="Duplicar marcador (D)"
+                        >
+                          <Copy className="w-3 h-3" />
+                          Duplicar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteAccent(selectedAccent.id)}
+                          className="px-2 py-0.5 rounded border border-rose-500/40 bg-rose-600/15 hover:bg-rose-600/30 text-rose-200 flex items-center gap-1 cursor-pointer"
+                          title="Eliminar parpadeo (Supr)"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          Quitar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedAccentId(null)}
+                          className="p-0.5 text-slate-400 hover:text-slate-100 cursor-pointer"
+                          title="Cerrar editor"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
                 const selectedPreset = effectiveAllAnimatedGestures.find(
                   (p) => p.id === selectedAccent.gesturePresetId
                 );

@@ -156,13 +156,20 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
   const mouthCharts = sanitizeIdList(caps.mouthCharts, 80, ['Neutral']);
   const restingMouths = sanitizeIdList(caps.restingMouths, 120);
   const eyeStates = sanitizeIdList(caps.eyeStates, 120);
+  const closedEyeStates = sanitizeIdList(caps.closedEyeStates, 40);
   const browStates = sanitizeIdList(caps.browStates, 80);
+  const pupilTypes = sanitizeIdList(caps.pupilTypes, 40);
+  const reactions = sanitizeIdList(caps.reactions, 16);
+  const hasSeparatePupils = Boolean(caps.hasSeparatePupils) || pupilTypes.length > 0;
+  const hasSmallTears = Boolean(caps.hasSmallTears);
+  const hasBigTears = Boolean(caps.hasBigTears);
   const armRIds = sanitizeIdList(caps.armPosesRight, 160);
   const armLIds = sanitizeIdList(caps.armPosesLeft, 160);
   const handsRight = sanitizeIdList(caps.handsRight, 80);
   const handsLeft = sanitizeIdList(caps.handsLeft, 80);
   const safeGestureIds = sanitizeIdList(pkg.gestureCatalog, 240, ['escucha_neutro']);
   const bodyPoseIds = sanitizeIdList(pkg.bodyPosesCatalog, 80);
+  const animatedGestureIds = sanitizeIdList(pkg.animatedGesturesCatalog, 120);
 
   const overridesProps: Record<string, unknown> = {
     mouthChart: { type: 'string', enum: mouthCharts },
@@ -180,6 +187,28 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
   overridesProps.browLy = { type: 'number' };
   overridesProps.browRr = { type: 'number' };
   overridesProps.browLr = { type: 'number' };
+  overridesProps.gx = { type: 'number' };
+  overridesProps.gy = { type: 'number' };
+  if (hasSeparatePupils) {
+    const pupilEnum = Array.from(new Set(['auto', 'Pupils', 'Thin-Pupils', 'Thin-Pupils-2', ...pupilTypes]));
+    overridesProps.pupR = { type: 'string', enum: pupilEnum };
+    overridesProps.pupL = { type: 'string', enum: pupilEnum };
+  }
+  const tearEnum = [
+    'none',
+    ...(hasSmallTears ? ['small'] : []),
+    ...(hasBigTears ? ['big'] : []),
+  ];
+  if (tearEnum.length > 1) {
+    overridesProps.tears = { type: 'string', enum: tearEnum };
+  }
+  if (reactions.length > 0) {
+    const reactionProps: Record<string, unknown> = {};
+    for (const r of reactions) {
+      reactionProps[r] = { type: 'boolean' };
+    }
+    overridesProps.reactions = { type: 'object', properties: reactionProps };
+  }
   if (armRIds.length > 0) overridesProps.armR = { type: 'string', enum: armRIds };
   if (armLIds.length > 0) overridesProps.armL = { type: 'string', enum: armLIds };
   if (handsRight.length > 0) overridesProps.handR = { type: 'string', enum: handsRight };
@@ -214,6 +243,34 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
     gestureItemProps.bodyPoseId = { type: 'string', enum: bodyPoseIds };
   }
 
+  const accentItemProps: Record<string, unknown> = {
+    id: { type: 'string' },
+    timeSec: { type: 'number' },
+    kind: {
+      type: 'string',
+      enum: [
+        'blink',
+        'head_bob',
+        'squash_pop',
+        'impact_bw',
+        'cam_shake',
+        'cam_shake_heavy',
+        'jump_pop',
+        'cam_zoom_pop',
+        'animated_gesture',
+      ],
+    },
+    durationSec: { type: 'number' },
+    gesturePresetId: {
+      type: 'string',
+      ...(animatedGestureIds.length > 0 ? { enum: animatedGestureIds } : {}),
+    },
+    repeatCount: { type: 'integer' },
+  };
+  if (closedEyeStates.length > 0) {
+    accentItemProps.blinkEyeState = { type: 'string', enum: closedEyeStates };
+  }
+
   return {
     type: 'object',
     properties: {
@@ -235,6 +292,19 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
             cameraMotion: { type: 'string', enum: ['static', 'handheld', 'handheld_intense'] },
             zoomMode: { type: 'string', enum: ['none', 'slow_zoom_in', 'punch_in', 'slow_zoom_out'] },
             zoomAmount: { type: 'number' },
+            stageFrom: {
+              type: 'string',
+              enum: ['center', 'left', 'right', 'corner_bl', 'corner_br', 'offscreen_l', 'offscreen_r', 'offscreen_b', 'close_center'],
+            },
+            stageTo: {
+              type: 'string',
+              enum: ['center', 'left', 'right', 'corner_bl', 'corner_br', 'offscreen_l', 'offscreen_r', 'offscreen_b', 'close_center'],
+            },
+            stageMoveStyle: { type: 'string', enum: ['static', 'slide', 'walk', 'hop'] },
+            stageMoveDurationSec: { type: 'number' },
+            bgParallax: { type: 'number' },
+            pipMode: { type: 'string', enum: ['none', 'corner_bl', 'corner_br', 'corner_tl', 'corner_tr'] },
+            pipShape: { type: 'string', enum: ['rounded', 'circle'] },
           },
           required: ['id', 'startSec', 'endSec', 'ang', 'flipX', 'framing', 'transition', 'transitionFrames'],
         },
@@ -251,12 +321,7 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
         type: 'array',
         items: {
           type: 'object',
-          properties: {
-            id: { type: 'string' },
-            timeSec: { type: 'number' },
-            kind: { type: 'string', enum: ['blink', 'head_bob', 'squash_pop', 'impact_bw'] },
-            durationSec: { type: 'number' },
-          },
+          properties: accentItemProps,
           required: ['id', 'timeSec', 'kind', 'durationSec'],
         },
       },
@@ -608,7 +673,8 @@ async function startServer(): Promise<void> {
       '1. Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats solo controla actuación reutilizable independiente de la vista.',
       '2. Trabaja ESTRICTAMENTE con los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft) y gestureCatalog. Los brazos ya vienen pre-resueltos como combinaciones finales en armPosesRight/armPosesLeft (IDs ext:*, split:* o custom_arm:*); nunca asumas códigos legacy (B.rest, F.palm, B.point, F.waist) si no están listados.',
       '3. Límites estrictos de la IA sobre brazos (armRigConfig): elige únicamente entre las combinaciones de brazo ya resueltas según la vista actual y armDepthRulesSummary, respetando Over/Under (profundidad Front/Behind con el torso) vs Near/Far (perspectiva de cámara). NUNCA elijas el ángulo del Upper-Arm por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso ni muevas o rotes el antebrazo (Forearm). Usa handR/handL solo cuando exista en handsRight/handsLeft.',
-      '4. Morfología versátil de bocas, ojos y cejas (morphologyGuidance): usa UN SOLO mouthChart y UN SOLO restMouth coherente por beat. No encasilles los nombres neutros en una sola emoción: interpreta su forma física (ej: Wide Open sirve para enojo, grito o sorpresa; Downward sirve para asco, conformidad/"ok", aburrimiento, indiferencia o tristeza; Teeth sirve para rabia contenida, tensión, incomodidad, esfuerzo o ironía; Lower Lifted para sonrisa/malicia/complicidad; Upper Closed para aburrimiento/indiferencia/calma/resignación; Thin Narrowed para shock helado/rabia fría; Tight Closed para grito/esfuerzo/cringe; Softly Closed para alivio/tristeza serena). Usa overrides.{ eyeR, eyeL } con rigCapabilities.eyeStates y overrides.{ browR, browL, browRy, browLy, browRr, browLr } (-16..16 px altura, -28..28° inclinación, incluso asimétricas para duda o énfasis).',
+      '4. Morfología versátil y entropía expresiva equilibrada (morphologyGuidance): SIEMPRE declara overrides.mouthChart y overrides.restMouth explícitamente en tus gestureBeats usando TODAS las variantes reales en rigCapabilities.mouthCharts, evitando repetir en cadena el mismo mouthChart (especialmente NO quedarte pegado en Smirk) cuando cambia el subtexto. No encasilles los nombres morfológicos en una sola emoción: interpreta su forma física (Wide-open para grito/enojo/sorpresa/asco intenso; Downward para asco/conformidad "ok"/aburrimiento/indiferencia/tristeza; teeth para rabia contenida/tensión/incomodidad/esfuerzo/sarcasmo; Smirk para ironía/confianza/buen humor; Neutral para calma/pregunta/deadpan). Si alguna variante en morphologyGuidance trae customNote, prioriza esa nota del artista.',
+      '4b. Mirada dinámica, pupilas, ojos cerrados expresivos y lágrimas: dirige la mirada con overrides.gx (-14..14 px) y overrides.gy (-10..10 px), alternando desvíos pensativos/laterales con contacto visual directo a cámara (gx: 0, gy: 0) en remates y líneas clave. Usa overrides.{ pupR, pupL } si pupilTypes existe; usa overrides.{ eyeR, eyeL } con eyeStates y elige variantes cerradas diferenciadas (Softly-Closed en alivio/tristeza suave, Tight-Closed/Tightly-Closed en esfuerzo/grito/cringe, Closed en neutro) tanto en beats como en accents[].blinkEyeState; y usa overrides.tears ("none" | "small" | "big") u overrides.reactions cuando existan en rigCapabilities.',
       '5. Nunca inventes IDs inexistentes en viewBeats ni gestureBeats. Si una vista, gesto, brazo, mano o reacción que falta mejoraría la actuación, añádela al arreglo suggestions con un título claro, motivo en español y timeSec aproximado.',
       '6. En vistas traseras (back34, back0) no uses expresiones que dependan de ojos, cejas o boca visibles.',
       '7. Cubre de forma continua desde 0 hasta durationSec sin huecos ni solapamientos en viewBeats y gestureBeats.',

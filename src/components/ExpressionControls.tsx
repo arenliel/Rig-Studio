@@ -30,6 +30,12 @@ import {
   type GestureCategory,
   type GestureEntryDynamic,
 } from '../rig/sceneDirector';
+import {
+  describeBrowMorphology,
+  describeEyeMorphology,
+  describeMouthMorphology,
+  getVariantCustomNote,
+} from '../rig/morphologySemantics';
 import type {
   ArmPoseCode,
   BodyPoseCategory,
@@ -43,6 +49,8 @@ import type {
   RigAssetBundle,
   StandardArmIntent,
   TearLevel,
+  VariantAiNotes,
+  VariantNoteCategory,
 } from '../types/rig';
 
 interface ExpressionControlsProps {
@@ -60,6 +68,12 @@ interface ExpressionControlsProps {
     intent: StandardArmIntent | undefined,
     label?: string
   ) => void;
+  variantAiNotes?: VariantAiNotes;
+  onUpdateVariantAiNote?: (
+    category: VariantNoteCategory,
+    variantId: string,
+    note: string
+  ) => void;
   onOpenShowcase: () => void;
   onRandomize: () => void;
   onResetExpression: () => void;
@@ -73,6 +87,106 @@ const REACTION_LABELS: Record<ReactionFlag, string> = {
   angerVein: 'Vena Enojo',
 };
 
+function VariantAiNoteField({
+  category,
+  variantId,
+  inferredHint,
+  savedNote,
+  onSave,
+}: {
+  category: VariantNoteCategory;
+  variantId: string;
+  inferredHint: string;
+  savedNote?: string;
+  onSave?: (category: VariantNoteCategory, variantId: string, note: string) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(savedNote ?? '');
+
+  if (!variantId) return null;
+
+  const openEditor = () => {
+    setDraft(savedNote ?? '');
+    setEditing(true);
+  };
+
+  const commitSave = () => {
+    if (onSave) {
+      onSave(category, variantId, draft);
+    }
+    setEditing(false);
+  };
+
+  return (
+    <div className="px-2.5 py-2 rounded border border-slate-800 bg-[#0F172A] space-y-1.5">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="text-[10px] text-slate-400">
+            Uso IA para <span className="font-mono text-slate-200">{variantId}</span>
+            {savedNote ? ' · Nota personalizada' : ' · Inferencia automática'}
+          </div>
+          <div className="text-[11px] text-slate-300 leading-snug">
+            {savedNote || inferredHint}
+          </div>
+        </div>
+        {onSave && !editing && (
+          <button
+            type="button"
+            onClick={openEditor}
+            className="px-2 py-1 text-[10px] font-medium rounded border border-slate-700 bg-[#141C2B] hover:bg-slate-800 text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            {savedNote ? 'Editar nota' : 'Nota IA'}
+          </button>
+        )}
+      </div>
+      {editing && onSave && (
+        <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+          <input
+            type="text"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') commitSave();
+              if (e.key === 'Escape') setEditing(false);
+            }}
+            placeholder="Ej: Usar para burla contenida o momento incómodo"
+            className="w-full px-2 py-1 text-xs bg-[#141C2B] border border-slate-700 rounded text-slate-100 placeholder:text-slate-500"
+          />
+          <div className="flex items-center justify-end gap-1.5">
+            {savedNote && (
+              <button
+                type="button"
+                onClick={() => {
+                  onSave(category, variantId, '');
+                  setDraft('');
+                  setEditing(false);
+                }}
+                className="px-2 py-1 text-[10px] rounded border border-slate-700 text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                Restaurar auto
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setEditing(false)}
+              className="px-2 py-1 text-[10px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={commitSave}
+              className="px-2.5 py-1 text-[10px] font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+            >
+              Guardar nota
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ExpressionControls({
   bundle,
   expr,
@@ -83,6 +197,8 @@ export function ExpressionControls({
   onSaveToLibrary,
   onSaveBodyPose,
   onUpdateArmIntent,
+  variantAiNotes,
+  onUpdateVariantAiNote,
   onOpenShowcase,
   onRandomize,
   onResetExpression,
@@ -105,6 +221,8 @@ export function ExpressionControls({
   const [bodyPoseSavedMsg, setBodyPoseSavedMsg] = useState<string | null>(null);
   const [selectedBodyPoseId, setSelectedBodyPoseId] = useState<string>('pose_idle_neutral');
   const [browsUnlocked, setBrowsUnlocked] = useState(false);
+  const [noteEyeSide, setNoteEyeSide] = useState<'L' | 'R'>('L');
+  const [noteBrowSide, setNoteBrowSide] = useState<'L' | 'R'>('L');
 
   const activeCategories = useMemo(() => {
     const present = new Set(expressionLibrary.map((g) => g.category));
@@ -1295,6 +1413,54 @@ export function ExpressionControls({
                 />
                 Recortar pupilas dentro de la esclerótica
               </label>
+
+              {(() => {
+                const targetEye =
+                  expr.ang === 'profile'
+                    ? expr.eyeL
+                    : noteEyeSide === 'R'
+                      ? expr.eyeR
+                      : expr.eyeL;
+                const savedEyeNote = getVariantCustomNote(
+                  { ...bundle.rigDefinition, variantAiNotes },
+                  'eyeStates',
+                  targetEye
+                );
+                const eyeDesc = describeEyeMorphology(targetEye);
+                return (
+                  <div className="space-y-1">
+                    {expr.ang !== 'profile' && expr.eyeR !== expr.eyeL && (
+                      <div className="flex items-center justify-end gap-1 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => setNoteEyeSide('R')}
+                          className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                            noteEyeSide === 'R' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Der ({expr.eyeR})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNoteEyeSide('L')}
+                          className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                            noteEyeSide === 'L' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Izq ({expr.eyeL})
+                        </button>
+                      </div>
+                    )}
+                    <VariantAiNoteField
+                      category="eyeStates"
+                      variantId={targetEye}
+                      inferredHint={eyeDesc.hint}
+                      savedNote={savedEyeNote}
+                      onSave={onUpdateVariantAiNote}
+                    />
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1517,6 +1683,54 @@ export function ExpressionControls({
                   </div>
                 );
               })()}
+
+              {(() => {
+                const targetBrow =
+                  expr.ang === 'profile'
+                    ? expr.browL
+                    : noteBrowSide === 'R'
+                      ? expr.browR
+                      : expr.browL;
+                const savedBrowNote = getVariantCustomNote(
+                  { ...bundle.rigDefinition, variantAiNotes },
+                  'browStates',
+                  targetBrow
+                );
+                const browDesc = describeBrowMorphology(targetBrow);
+                return (
+                  <div className="space-y-1">
+                    {expr.ang !== 'profile' && expr.browR !== expr.browL && (
+                      <div className="flex items-center justify-end gap-1 text-[10px]">
+                        <button
+                          type="button"
+                          onClick={() => setNoteBrowSide('R')}
+                          className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                            noteBrowSide === 'R' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Der ({expr.browR})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNoteBrowSide('L')}
+                          className={`px-1.5 py-0.5 rounded cursor-pointer ${
+                            noteBrowSide === 'L' ? 'bg-slate-700 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          Izq ({expr.browL})
+                        </button>
+                      </div>
+                    )}
+                    <VariantAiNoteField
+                      category="browStates"
+                      variantId={targetBrow}
+                      inferredHint={browDesc.hint}
+                      savedNote={savedBrowNote}
+                      onSave={onUpdateVariantAiNote}
+                    />
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1587,6 +1801,27 @@ export function ExpressionControls({
                       ))}
                     </div>
                   ) : null}
+
+                  {(() => {
+                    const isRest = expr.mouthMode === 'rest' && restOptions.length > 0;
+                    const noteCategory: VariantNoteCategory = isRest ? 'restingMouths' : 'mouthCharts';
+                    const targetMouth = isRest ? expr.rest : expr.mouthMode;
+                    const savedMouthNote = getVariantCustomNote(
+                      { ...bundle.rigDefinition, variantAiNotes },
+                      noteCategory,
+                      targetMouth
+                    );
+                    const mouthDesc = describeMouthMorphology(targetMouth);
+                    return (
+                      <VariantAiNoteField
+                        category={noteCategory}
+                        variantId={targetMouth}
+                        inferredHint={mouthDesc.hint}
+                        savedNote={savedMouthNote}
+                        onSave={onUpdateVariantAiNote}
+                      />
+                    );
+                  })()}
                 </>
               ) : (
                 <div className="text-[11px] text-slate-400">

@@ -627,6 +627,10 @@ export interface TurnCalibrationProfile {
   rationale?: string;
 }
 
+export type VariantNoteCategory = 'mouthCharts' | 'restingMouths' | 'eyeStates' | 'browStates';
+
+export type VariantAiNotes = Partial<Record<VariantNoteCategory, Record<string, string>>>;
+
 export interface RigDefinition {
   id: string;
   name: string;
@@ -663,6 +667,8 @@ export interface RigDefinition {
   turnCalibrationProfile?: TurnCalibrationProfile;
   /** Máscara de recorte contra la silueta de headBase (por defecto faceHair: true, mole: false) */
   clipToHeadBase?: Partial<Record<'faceHair' | 'mole', boolean>>;
+  /** Notas descriptivas editables en Estudio para explicar al Director IA cuándo usar cada variante dibujada */
+  variantAiNotes?: VariantAiNotes;
 }
 
 export interface DiscoveredUpperArm {
@@ -692,6 +698,9 @@ export interface RigCapabilities {
   hasEars: boolean;
   hasBrows: boolean;
   hasSeparatePupils?: boolean;
+  pupilTypes?: string[];
+  hasSmallTears?: boolean;
+  hasBigTears?: boolean;
   hasLegsFront?: boolean;
   hasLegsQ3?: boolean;
   hasLegsSide?: boolean;

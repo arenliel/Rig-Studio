@@ -43,6 +43,8 @@ import {
   RIG_CONSTANTS,
 } from './defaultProfiles';
 import { getBodyPitchPerspectiveParams } from './rigSuggestions';
+import { findMatchingVariantToken } from './morphologySemantics';
+import { isClosedEyeStateName } from './nomenclature';
 import {
   evaluateBodyPitchNeckRotation,
   evaluateBodyYawNeckAdjust,
@@ -521,11 +523,27 @@ function resolveAvailableEyeState(
   };
   if (hasState(state)) return state;
   const caps = bundle.capabilities;
+  const normalizedMatch = findMatchingVariantToken(caps.eyeStates, state);
+  if (normalizedMatch && hasState(normalizedMatch)) return normalizedMatch;
+
   const wantsClosed =
+    isClosedEyeStateName(state) ||
     caps.closedEyeStates.includes(state) ||
     CLOSED_EYE_FALLBACK_NAMES.has(state) ||
     (RIG_CONSTANTS.closedEyes as readonly string[]).includes(state);
   if (wantsClosed) {
+    if (/tight(ly)?[-_\s]?clos|squeeze/i.test(state)) {
+      const tight = caps.closedEyeStates.find(
+        (c) => /tight(ly)?[-_\s]?clos|squeeze/i.test(c) && hasState(c)
+      );
+      if (tight) return tight;
+    }
+    if (/soft(ly)?[-_\s]?clos|gentle/i.test(state)) {
+      const soft = caps.closedEyeStates.find(
+        (c) => /soft(ly)?[-_\s]?clos|gentle/i.test(c) && hasState(c)
+      );
+      if (soft) return soft;
+    }
     for (const c of caps.closedEyeStates) {
       if (hasState(c)) return c;
     }
@@ -544,6 +562,10 @@ function resolveAvailableBrowState(
   state: string
 ): string {
   if (bundle.nodes[`${pfx}/Face/Eyebrows/${state}/${side}`]) return state;
+  const normalizedMatch = findMatchingVariantToken(bundle.capabilities.browStates, state);
+  if (normalizedMatch && bundle.nodes[`${pfx}/Face/Eyebrows/${normalizedMatch}/${side}`]) {
+    return normalizedMatch;
+  }
   const preferred = ['Neutral', ...bundle.capabilities.browStates];
   for (const cand of preferred) {
     if (bundle.nodes[`${pfx}/Face/Eyebrows/${cand}/${side}`]) return cand;
@@ -615,6 +637,7 @@ function drawEyeSide(
     return;
   }
   if (
+    isClosedEyeStateName(resolvedState) ||
     bundle.capabilities.closedEyeStates.includes(resolvedState) ||
     (RIG_CONSTANTS.closedEyes as readonly string[]).includes(resolvedState)
   ) {
@@ -624,7 +647,10 @@ function drawEyeSide(
   }
   state = resolvedState;
   const nat = nativePupil(state);
-  const use = pupilChoice === 'auto' ? nat : pupilChoice;
+  const use =
+    pupilChoice === 'auto'
+      ? nat
+      : findMatchingVariantToken(bundle.capabilities.pupilTypes, pupilChoice) || pupilChoice;
   const natPath = `${basePath}/${nat}`;
   const srcState = RIG_CONSTANTS.pupilSrc[use] || 'Open';
   let usePath = `${pfx}/Face/Eyes/${srcState}/${side}/${use}`;
@@ -698,8 +724,10 @@ function drawMouth(
   pfx: string,
   s: ExpressionState
 ): void {
+  const matchedRest =
+    findMatchingVariantToken(bundle.capabilities.restingMouths, s.rest) || s.rest;
   if (s.mouthMode === 'rest') {
-    const restPath = `${pfx}/Face/Resting-Mouth/${s.rest}`;
+    const restPath = `${pfx}/Face/Resting-Mouth/${matchedRest}`;
     if (bundle.nodes[restPath]) {
       drawNode(ctx, bundle, restPath);
       return;
@@ -712,12 +740,20 @@ function drawMouth(
     }
     return;
   }
+  const matchedChart =
+    findMatchingVariantToken(bundle.capabilities.mouthCharts, s.mouthMode) || s.mouthMode;
   const candidates = [
     `${pfx}/Face/Mouth-${s.mouthMode}/${s.letter}`,
     ...(s.letter === 'H' ? [`${pfx}/Face/Mouth-${s.mouthMode}/B`] : []),
+    ...(matchedChart !== s.mouthMode
+      ? [
+          `${pfx}/Face/Mouth-${matchedChart}/${s.letter}`,
+          ...(s.letter === 'H' ? [`${pfx}/Face/Mouth-${matchedChart}/B`] : []),
+        ]
+      : []),
     `${pfx}/Face/Mouth-Neutral/${s.letter}`,
     ...(s.letter === 'H' ? [`${pfx}/Face/Mouth-Neutral/B`] : []),
-    `${pfx}/Face/Resting-Mouth/${s.rest}`,
+    `${pfx}/Face/Resting-Mouth/${matchedRest}`,
   ];
   for (const path of candidates) {
     if (bundle.nodes[path]) {

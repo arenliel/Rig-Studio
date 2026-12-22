@@ -92,11 +92,6 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - u, 3);
 }
 
-function easeInOutCubic(t: number): number {
-  const u = clamp01(t);
-  return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2;
-}
-
 function easeOutBackSubtle(t: number): number {
   const u = clamp01(t);
   const c1 = 1.25;

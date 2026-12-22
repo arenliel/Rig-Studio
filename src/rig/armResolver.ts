@@ -1,3 +1,5 @@
+import { findMatchingVariantToken } from './morphologySemantics';
+import { isClosedEyeStateName, normalizeToken } from './nomenclature';
 import type {
   ArmElbowOrder,
   ArmForearmLinkRule,
@@ -406,15 +408,31 @@ export function resolveEyeForBundle(
   requested: string | undefined
 ): string {
   if (!caps || caps.eyeStates.length === 0) return requested || 'Open';
-  if (requested && caps.eyeStates.includes(requested)) return requested;
+  const matched = findMatchingVariantToken(caps.eyeStates, requested);
+  if (matched) return matched;
+  const normReq = requested ? normalizeToken(requested) : '';
   const closedSet = new Set([
-    'Closed',
-    'Softly-Closed',
-    'Tight-Closed',
-    'Blink',
-    ...caps.closedEyeStates,
+    'closed',
+    'softly-closed',
+    'soft-closed',
+    'tight-closed',
+    'tightly-closed',
+    'blink',
+    ...caps.closedEyeStates.map((s) => normalizeToken(s)),
   ]);
-  if (requested && closedSet.has(requested) && caps.closedEyeStates.length > 0) {
+  if (
+    requested &&
+    (isClosedEyeStateName(requested) || closedSet.has(normReq)) &&
+    caps.closedEyeStates.length > 0
+  ) {
+    if (/tight(ly)?[-_\s]?clos|squeeze/i.test(requested)) {
+      const tight = caps.closedEyeStates.find((s) => /tight(ly)?[-_\s]?clos|squeeze/i.test(s));
+      if (tight) return tight;
+    }
+    if (/soft(ly)?[-_\s]?clos|gentle/i.test(requested)) {
+      const soft = caps.closedEyeStates.find((s) => /soft(ly)?[-_\s]?clos|gentle/i.test(s));
+      if (soft) return soft;
+    }
     return caps.closedEyeStates[0];
   }
   return (
@@ -429,7 +447,8 @@ export function resolveBrowForBundle(
   requested: string | undefined
 ): string {
   if (!caps || caps.browStates.length === 0) return requested || 'Neutral';
-  if (requested && caps.browStates.includes(requested)) return requested;
+  const matched = findMatchingVariantToken(caps.browStates, requested);
+  if (matched) return matched;
   return caps.browStates.includes('Neutral') ? 'Neutral' : caps.browStates[0];
 }
 
@@ -438,7 +457,8 @@ export function resolveRestMouthForBundle(
   requested: string | undefined
 ): string {
   if (!caps || caps.restingMouths.length === 0) return requested || 'Neutral';
-  if (requested && caps.restingMouths.includes(requested)) return requested;
+  const matched = findMatchingVariantToken(caps.restingMouths, requested);
+  if (matched) return matched;
   return caps.restingMouths.includes('Neutral') ? 'Neutral' : caps.restingMouths[0];
 }
 

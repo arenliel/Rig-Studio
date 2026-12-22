@@ -247,6 +247,7 @@ import type {
   StudioInspectorMode,
   StudioPreviewScope,
   TurnCalibrationProfile,
+  VariantNoteCategory,
 } from './types/rig';
 
 interface SceneGestureSession {
@@ -297,14 +298,6 @@ const SEPARATED_SHADOW_MAP: Partial<
   neck: [{ slot: 'neckShadow', label: 'Sombra del Cuello' }],
   torso: [{ slot: 'torsoShadow', label: 'Sombra del Torso' }],
 };
-
-function anglePrefixForHead(ang: HeadAngle): 'Frt' | 'Aren' | 'Prof' | 'Back34' | 'Back0' {
-  if (ang === 'fr') return 'Frt';
-  if (ang === 'profile') return 'Prof';
-  if (ang === 'back34') return 'Back34';
-  if (ang === 'back0') return 'Back0';
-  return 'Aren';
-}
 
 function isTransformEdited(t?: LayerKeyTransform): boolean {
   if (!t) return false;
@@ -3004,6 +2997,35 @@ export default function App() {
         rigDefinition: {
           ...bundle.rigDefinition,
           armPoseIntents: nextIntents,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle);
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleUpdateVariantAiNote = useCallback(
+    (category: VariantNoteCategory, variantId: string, note: string) => {
+      if (!bundle) return;
+      const trimmed = note.trim();
+      const prevNotes = bundle.rigDefinition.variantAiNotes || {};
+      const nextBucket = { ...(prevNotes[category] || {}) };
+      if (!trimmed) {
+        delete nextBucket[variantId];
+      } else {
+        nextBucket[variantId] = trimmed;
+      }
+      const nextNotes = { ...prevNotes };
+      if (Object.keys(nextBucket).length === 0) {
+        delete nextNotes[category];
+      } else {
+        nextNotes[category] = nextBucket;
+      }
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          variantAiNotes: Object.keys(nextNotes).length > 0 ? nextNotes : undefined,
         },
       };
       applyViewOverrideAndRebuild(nextBundle);
@@ -8355,6 +8377,8 @@ export default function App() {
                   onSaveToLibrary={handleUpsertLibraryItem}
                   onSaveBodyPose={handleSaveBodyPose}
                   onUpdateArmIntent={handleUpdateArmIntent}
+                  variantAiNotes={bundle.rigDefinition.variantAiNotes}
+                  onUpdateVariantAiNote={handleUpdateVariantAiNote}
                   onOpenShowcase={() => navigateSection('matrix')}
                   onRandomize={handleRandomizeExpr}
                   onResetExpression={() =>

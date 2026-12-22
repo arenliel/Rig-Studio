@@ -778,6 +778,7 @@ export async function importPsdFile(
         bridgePoses: prevDef.bridgePoses,
         turnCalibrationProfile: prevDef.turnCalibrationProfile,
         clipToHeadBase: prevDef.clipToHeadBase,
+        variantAiNotes: prevDef.variantAiNotes,
       }
     );
   } else {
@@ -794,6 +795,8 @@ export async function importPsdFile(
       bodyPoses: options.previousBundle?.rigDefinition.bodyPoses,
       bridgePoses: options.previousBundle?.rigDefinition.bridgePoses,
       turnCalibrationProfile: options.previousBundle?.rigDefinition.turnCalibrationProfile,
+      clipToHeadBase: options.previousBundle?.rigDefinition.clipToHeadBase,
+      variantAiNotes: options.previousBundle?.rigDefinition.variantAiNotes,
     });
   }
 

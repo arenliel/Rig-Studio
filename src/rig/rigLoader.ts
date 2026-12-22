@@ -140,6 +140,7 @@ export function createDefaultArenRigDefinition(
     ...(overrides?.bridgePoses ? { bridgePoses: overrides.bridgePoses } : {}),
     ...(overrides?.turnCalibrationProfile ? { turnCalibrationProfile: overrides.turnCalibrationProfile } : {}),
     ...(overrides?.clipToHeadBase ? { clipToHeadBase: overrides.clipToHeadBase } : {}),
+    ...(overrides?.variantAiNotes ? { variantAiNotes: overrides.variantAiNotes } : {}),
   };
 }
 
@@ -179,6 +180,7 @@ export function createFlexibleRigDefinition(
     ...(overrides?.bridgePoses ? { bridgePoses: overrides.bridgePoses } : {}),
     ...(overrides?.turnCalibrationProfile ? { turnCalibrationProfile: overrides.turnCalibrationProfile } : {}),
     ...(overrides?.clipToHeadBase ? { clipToHeadBase: overrides.clipToHeadBase } : {}),
+    ...(overrides?.variantAiNotes ? { variantAiNotes: overrides.variantAiNotes } : {}),
   };
 }
 
@@ -824,6 +826,9 @@ export function buildRigBundleFromRaw(
   if (rigDefInput?.clipToHeadBase) {
     rigDefinition.clipToHeadBase = rigDefInput.clipToHeadBase;
   }
+  if (rigDefInput?.variantAiNotes) {
+    rigDefinition.variantAiNotes = rigDefInput.variantAiNotes;
+  }
 
   const centerOffsetX = rigDefinition.viewAnchors.centerOffsetX;
   const nodes: Record<string, RigLayerAsset> = {};
@@ -1212,7 +1217,12 @@ export function buildRigBundleFromRaw(
         const normLeaf = normalizeToken(rawLayers[rawKey].name);
         if (normLeaf === 'small-tear' || normLeaf === 'small-tears') {
           setNodeFromRaw(`${prefix}/Face/Small-Tears/${side}`, rawKey, dx);
-        } else if (normLeaf === 'tear' || normLeaf === 'tears') {
+        } else if (
+          normLeaf === 'tear' ||
+          normLeaf === 'tears' ||
+          normLeaf === 'big-tear' ||
+          normLeaf === 'big-tears'
+        ) {
           setNodeFromRaw(`${prefix}/Face/Tears/${side}`, rawKey, dx);
         }
       }
@@ -1904,9 +1914,33 @@ export function buildRigBundleFromRaw(
     }
   }
 
-  const hasSeparatePupils = Object.keys(nodes).some((nodeKey) =>
-    /\/Face\/Eyes\/[^/]+\/(?:Right|Left)\/(?:Pupils|Thin-Pupils|Thin-Pupils-2)$/.test(nodeKey)
-  );
+  const pupilTypeSet = new Set<string>();
+  for (const nodeKey of nodeKeys) {
+    const m = /\/Face\/Eyes\/[^/]+\/(?:Right|Left)\/([^/]+)$/.exec(nodeKey);
+    if (!m) continue;
+    const leaf = m[1];
+    if (
+      leaf === 'Base' ||
+      leaf === 'Eyelids' ||
+      leaf.endsWith('__Shadow') ||
+      leaf.endsWith('__Line')
+    ) {
+      continue;
+    }
+    pupilTypeSet.add(leaf);
+  }
+  const canonicalPupilOrder = ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2'];
+  const pupilTypes = Array.from(pupilTypeSet).sort((a, b) => {
+    const ia = canonicalPupilOrder.indexOf(a);
+    const ib = canonicalPupilOrder.indexOf(b);
+    if (ia !== -1 && ib !== -1) return ia - ib;
+    if (ia !== -1) return -1;
+    if (ib !== -1) return 1;
+    return a.localeCompare(b);
+  });
+  const hasSeparatePupils = pupilTypes.length > 0;
+  const hasSmallTears = nodeKeys.some((k) => /\/Face\/Small-Tears\/(?:Left|Right)/.test(k));
+  const hasBigTears = nodeKeys.some((k) => /\/Face\/Tears\/(?:Left|Right)/.test(k));
 
   const anyHeadActive = hasQ3 || hasFront || hasProfile || hasBack34 || hasBack0;
   const capabilities: RigCapabilities = {
@@ -1927,6 +1961,9 @@ export function buildRigBundleFromRaw(
     hasEars,
     hasBrows,
     hasSeparatePupils,
+    pupilTypes,
+    hasSmallTears,
+    hasBigTears,
     hasLegsFront,
     hasLegsQ3,
     hasLegsSide,
