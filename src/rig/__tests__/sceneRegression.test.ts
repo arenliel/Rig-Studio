@@ -296,7 +296,7 @@ test('Regresión dinámicas de entrada de gesto: snap_squash, nod_accent, tilt_c
   const bundle = makeRegressionBundle();
 
   for (const style of ['fluida', 'limitada'] as const) {
-    const makeDynScene = (entryDynamic: 'snap_squash' | 'nod_accent' | 'tilt_curious' | 'impact_shake') =>
+    const makeDynScene = (entryDynamic: 'smooth' | 'snap_squash' | 'nod_accent' | 'tilt_curious' | 'impact_shake') =>
       makeScene({
         animationStyle: style,
         gestureBeats: [
@@ -330,8 +330,10 @@ test('Regresión dinámicas de entrada de gesto: snap_squash, nod_accent, tilt_c
     assert.ok(nodEv.expr.pitch > 0.08, `${style} nod pitch`);
     assert.ok((nodEv.expr.headDy ?? 0) > 1.5, `${style} nod headDy`);
 
+    const smoothEv = evaluateSceneFrame(makeDynScene('smooth'), tEval, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition);
     const tiltEv = evaluateSceneFrame(makeDynScene('tilt_curious'), tEval, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition);
-    assert.ok(tiltEv.expr.yaw > 0.05, `${style} tilt yaw`);
+    assert.ok((tiltEv.expr.headRoll ?? 0) > 0.1, `${style} tilt headRoll`);
+    assert.equal(tiltEv.expr.yaw, smoothEv.expr.yaw, `${style} tilt yaw unchanged vs smooth`);
 
     const impEv = evaluateSceneFrame(makeDynScene('impact_shake'), tEval, DEFAULT_GESTURES, bundle.capabilities, bundle.rigDefinition);
     assert.ok((impEv.expr.headSquashX ?? 1) > 1.02, `${style} impact headSquashX`);

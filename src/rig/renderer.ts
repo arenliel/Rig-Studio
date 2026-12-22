@@ -718,6 +718,29 @@ function drawBrow(
   ctx.restore();
 }
 
+function drawMouthNodeWithScale(
+  ctx: CanvasRenderingContext2D,
+  bundle: RigAssetBundle,
+  path: string,
+  mouthScale?: number
+): void {
+  const node = bundle.nodes[path];
+  if (!node) return;
+  const scale = typeof mouthScale === 'number' && Number.isFinite(mouthScale) ? mouthScale : 1;
+  if (Math.abs(scale - 1) <= 1e-4) {
+    drawNode(ctx, bundle, path);
+    return;
+  }
+  const cx = node.x + node.w * 0.5;
+  const cy = node.y + node.h * 0.5;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(scale, scale);
+  ctx.translate(-cx, -cy);
+  drawNode(ctx, bundle, path);
+  ctx.restore();
+}
+
 function drawMouth(
   ctx: CanvasRenderingContext2D,
   bundle: RigAssetBundle,
@@ -757,7 +780,7 @@ function drawMouth(
   ];
   for (const path of candidates) {
     if (bundle.nodes[path]) {
-      drawNode(ctx, bundle, path);
+      drawMouthNodeWithScale(ctx, bundle, path, s.mouthScale);
       return;
     }
   }
@@ -2604,7 +2627,12 @@ function drawRigScene(
         applyPivotTransform(ctx, faceBounds, tFaceGroup);
       }
       if (isProfile && bundle.nodes['Prof/Face/Mouth']) {
-        drawNode(ctx, bundle, 'Prof/Face/Mouth');
+        drawMouthNodeWithScale(
+          ctx,
+          bundle,
+          'Prof/Face/Mouth',
+          s.mouthMode === 'rest' ? 1 : s.mouthScale
+        );
       } else {
         drawMouth(ctx, bundle, pfx, s);
       }
@@ -3359,6 +3387,26 @@ export function paintRigThumbnail(
   }
   drawRigScene(ctx, bundle, s, profile, {});
   ctx.restore();
+}
+
+/**
+ * Returns the exact transformed world-space bounds of every rendered character slot
+ * for a given expression/angle so overlays and Model Sheet proportion guides track
+ * real separated PSD layers instead of static camera crop estimates.
+ */
+export function measureRigRenderedSlots(
+  bundle: RigAssetBundle,
+  s: ExpressionState,
+  profile: RigPoseProfile
+): Partial<Record<RigSlotId, RenderedSlotInfo>> {
+  const cv = document.createElement('canvas');
+  cv.width = 4;
+  cv.height = 4;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return {};
+  const recordSlots: Partial<Record<RigSlotId, RenderedSlotInfo>> = {};
+  drawRigScene(ctx, bundle, s, profile, { recordSlots });
+  return recordSlots;
 }
 
 /**

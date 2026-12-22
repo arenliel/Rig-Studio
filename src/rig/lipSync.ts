@@ -264,6 +264,12 @@ export function buildLipSyncFrameState(params: {
   enableBlink: boolean;
   enableBob: boolean;
   capabilities?: RigCapabilities;
+  eyeOverride?: [EyeState, EyeState];
+  browOverride?: [BrowState, BrowState];
+  browYOverride?: number;
+  mouthScaleOverride?: number;
+  mouthLetterOverride?: string;
+  forceRestMouth?: boolean;
 }): {
   expr: ExpressionState;
   activeSegIndex: number;
@@ -286,6 +292,12 @@ export function buildLipSyncFrameState(params: {
     enableBlink,
     enableBob,
     capabilities,
+    eyeOverride,
+    browOverride,
+    browYOverride,
+    mouthScaleOverride,
+    mouthLetterOverride,
+    forceRestMouth,
   } = params;
 
   const resolvedRest = capabilities
@@ -296,17 +308,23 @@ export function buildLipSyncFrameState(params: {
       ? capabilities.mouthCharts[0]
       : set;
 
+  const targetEyeR = eyeOverride?.[0] ?? mood.eye[0];
+  const targetEyeL = eyeOverride?.[1] ?? mood.eye[1];
+  const targetBrowR = browOverride?.[0] ?? mood.brow[0];
+  const targetBrowL = browOverride?.[1] ?? mood.brow[1];
+  const targetBrowY = browYOverride ?? mood.browY;
+
   const expr: ExpressionState = {
     ...DEFAULT_EXPRESSION,
     ang,
     armR: resolveArmPoseForIntent(capabilities, 'Right', ang === 'fr' ? 'rest' : 'point', undefined, ang),
     armL: resolveArmPoseForIntent(capabilities, 'Left', ang === 'fr' ? 'rest' : 'palm', undefined, ang),
-    eyeR: capabilities ? resolveEyeForBundle(capabilities, mood.eye[0]) : mood.eye[0],
-    eyeL: capabilities ? resolveEyeForBundle(capabilities, mood.eye[1]) : mood.eye[1],
-    browR: capabilities ? resolveBrowForBundle(capabilities, mood.brow[0]) : mood.brow[0],
-    browL: capabilities ? resolveBrowForBundle(capabilities, mood.brow[1]) : mood.brow[1],
-    browRy: mood.browY,
-    browLy: mood.browY,
+    eyeR: capabilities ? resolveEyeForBundle(capabilities, targetEyeR) : targetEyeR,
+    eyeL: capabilities ? resolveEyeForBundle(capabilities, targetEyeL) : targetEyeL,
+    browR: capabilities ? resolveBrowForBundle(capabilities, targetBrowR) : targetBrowR,
+    browL: capabilities ? resolveBrowForBundle(capabilities, targetBrowL) : targetBrowL,
+    browRy: targetBrowY,
+    browLy: targetBrowY,
     rest: resolvedRest,
   };
 
@@ -320,14 +338,30 @@ export function buildLipSyncFrameState(params: {
     }
   }
 
-  const phoneme = seg ? seg.v : 'X';
+  let phoneme = seg ? seg.v : 'X';
   let mouthLetter = 'X';
-  if (phoneme === 'X') {
+  if (forceRestMouth) {
+    phoneme = 'X';
+    expr.mouthMode = 'rest';
+  } else if (mouthLetterOverride) {
+    phoneme = mouthLetterOverride;
+    if (mouthLetterOverride === 'X') {
+      expr.mouthMode = 'rest';
+    } else {
+      mouthLetter = mouthLetterOverride;
+      expr.mouthMode = resolvedSet;
+      expr.letter = mouthLetter;
+    }
+  } else if (phoneme === 'X') {
     expr.mouthMode = 'rest';
   } else {
     mouthLetter = remap[phoneme] || phoneme;
     expr.mouthMode = resolvedSet;
     expr.letter = mouthLetter;
+  }
+
+  if (mouthScaleOverride && mouthScaleOverride !== 1 && expr.mouthMode !== 'rest') {
+    expr.mouthScale = mouthScaleOverride;
   }
 
   if (enableBlink) {

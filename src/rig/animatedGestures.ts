@@ -13,11 +13,13 @@ import type {
   EyeState,
   HeadAngle,
   MouthChartId,
+  ReactionFlag,
   RigAssetBundle,
   RigCapabilities,
   RigDefinition,
   RigLayerAsset,
   StandardArmIntent,
+  TearLevel,
 } from '../types/rig';
 import {
   detectArmPoseIntent,
@@ -28,6 +30,7 @@ import {
   resolveEyeForBundle,
   resolveRestMouthForBundle,
 } from './armResolver';
+import { findMatchingEyeVariant, findMatchingVariantToken } from './morphologySemantics';
 import {
   BASE_SCENE_FPS,
   buildArmAngleLadderSummary,
@@ -1580,6 +1583,28 @@ export function evaluateAnimatedGestureFrame(
       if (kf.eyeL) exprPatch.eyeL = resolveEyeForBundle(capabilities, kf.eyeL) as EyeState;
       if (kf.pupR) exprPatch.pupR = kf.pupR;
       if (kf.pupL) exprPatch.pupL = kf.pupL;
+      if (kf.tears) {
+        if (
+          kf.tears === 'none' ||
+          (kf.tears === 'small' && capabilities?.hasSmallTears !== false) ||
+          (kf.tears === 'big' && capabilities?.hasBigTears !== false)
+        ) {
+          exprPatch.tears = kf.tears;
+        }
+      }
+    }
+
+    if (hasEffects && kf.reactions && typeof kf.reactions === 'object') {
+      const allowedReactions = new Set<string>(capabilities?.reactions || []);
+      const filtered: Partial<Record<ReactionFlag, boolean>> = {};
+      for (const [rk, rv] of Object.entries(kf.reactions)) {
+        if (typeof rv === 'boolean' && (allowedReactions.size === 0 || allowedReactions.has(rk))) {
+          filtered[rk as ReactionFlag] = rv;
+        }
+      }
+      if (Object.keys(filtered).length > 0) {
+        exprPatch.reactions = filtered;
+      }
     }
 
     if (hasBrows) {
@@ -1722,6 +1747,9 @@ export function applyAnimatedGestureToExpression(
   return {
     ...base,
     ...res.exprPatch,
+    ...(res.exprPatch.reactions
+      ? { reactions: { ...(base.reactions || {}), ...res.exprPatch.reactions } }
+      : {}),
     yaw: clamp(base.yaw + res.deltas.headYaw, -1, 1),
     pitch: clamp(base.pitch + res.deltas.headPitch, -1, 1),
     headRoll: clamp((base.headRoll ?? 0) + res.deltas.headRoll, -1, 1),
@@ -2102,22 +2130,59 @@ export function validateAndNormalizeAnimatedGesture(
 
       const gx = optNum('gxDelta', -12, 12);
       const gy = optNum('gyDelta', -12, 12);
-      const validPupChoices = new Set(['auto', 'Pupils', 'Thin-Pupils-2', 'Thin-Pupils']);
+      const dynamicPupils = Array.from(
+        new Set(['auto', ...(caps.pupilTypes || []), 'Pupils', 'Thin-Pupils-2', 'Thin-Pupils'])
+      );
       if (pupilsOk) {
         if (gx !== undefined && Math.abs(gx) > 0.1) usesPupils = true;
         if (gy !== undefined && Math.abs(gy) > 0.1) usesPupils = true;
         assignIfDef('gxDelta', gx);
         assignIfDef('gyDelta', gy);
-        if (typeof k.pupR === 'string' && validPupChoices.has(k.pupR)) {
-          out.pupR = k.pupR;
-          if (k.pupR !== 'auto') usesPupils = true;
+        if (typeof k.pupR === 'string') {
+          const matchedPupR = findMatchingVariantToken(dynamicPupils, k.pupR);
+          if (matchedPupR) {
+            out.pupR = matchedPupR;
+            if (matchedPupR !== 'auto') usesPupils = true;
+          }
         }
-        if (typeof k.pupL === 'string' && validPupChoices.has(k.pupL)) {
-          out.pupL = k.pupL;
-          if (k.pupL !== 'auto') usesPupils = true;
+        if (typeof k.pupL === 'string') {
+          const matchedPupL = findMatchingVariantToken(dynamicPupils, k.pupL);
+          if (matchedPupL) {
+            out.pupL = matchedPupL;
+            if (matchedPupL !== 'auto') usesPupils = true;
+          }
         }
       } else if ((gx !== undefined && Math.abs(gx) > 0.1) || (gy !== undefined && Math.abs(gy) > 0.1)) {
         notices.push('Se omitió el movimiento de pupila porque este personaje no tiene pupilas separadas.');
+      }
+
+      if (typeof k.tears === 'string') {
+        if (
+          k.tears === 'none' ||
+          (k.tears === 'small' && caps.hasSmallTears !== false) ||
+          (k.tears === 'big' && caps.hasBigTears !== false)
+        ) {
+          out.tears = k.tears as TearLevel;
+        } else if (k.tears === 'big' && caps.hasSmallTears) {
+          out.tears = 'small';
+          notices.push('Lágrimas "big" sustituidas por "small" según las capas del rig.');
+        } else if (k.tears === 'small' && caps.hasBigTears) {
+          out.tears = 'big';
+          notices.push('Lágrimas "small" sustituidas por "big" según las capas del rig.');
+        }
+      }
+
+      if (k.reactions && typeof k.reactions === 'object' && !Array.isArray(k.reactions)) {
+        const reactionSet = new Set<string>(caps.reactions || []);
+        const cleanReactions: Partial<Record<ReactionFlag, boolean>> = {};
+        for (const [rk, rv] of Object.entries(k.reactions as Record<string, unknown>)) {
+          if (reactionSet.has(rk) && typeof rv === 'boolean') {
+            cleanReactions[rk as ReactionFlag] = rv;
+          }
+        }
+        if (Object.keys(cleanReactions).length > 0) {
+          out.reactions = cleanReactions;
+        }
       }
 
       assignIfDef('headSquashX', optNum('headSquashX', 0.82, 1.18));
@@ -2128,14 +2193,18 @@ export function validateAndNormalizeAnimatedGesture(
       assignIfDef('camShake', optNum('camShake', 0, 12));
 
       if (typeof k.eyeR === 'string' && k.eyeR.trim() && caps.eyeStates.length) {
-        const res = resolveEyeForBundle(caps, k.eyeR.trim());
-        if (!matchesToken(k.eyeR, caps.eyeStates)) {
+        const res =
+          findMatchingEyeVariant(caps.eyeStates, k.eyeR.trim()) ??
+          resolveEyeForBundle(caps, k.eyeR.trim());
+        if (!findMatchingEyeVariant(caps.eyeStates, k.eyeR.trim())) {
           notices.push(`Ojo "${k.eyeR}" sustituido por "${res}".`);
         }
         out.eyeR = res as EyeState;
       }
       if (typeof k.eyeL === 'string' && k.eyeL.trim() && caps.eyeStates.length) {
-        const res = resolveEyeForBundle(caps, k.eyeL.trim());
+        const res =
+          findMatchingEyeVariant(caps.eyeStates, k.eyeL.trim()) ??
+          resolveEyeForBundle(caps, k.eyeL.trim());
         out.eyeL = res as EyeState;
       }
       if (typeof k.browR === 'string' && k.browR.trim() && caps.browStates.length) {

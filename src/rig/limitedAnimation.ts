@@ -11,9 +11,14 @@ import type {
   RigDefinition,
 } from '../types/rig';
 import { getAvailableAnglesFromCapabilities } from './armResolver';
-import type { TimedPhoneme } from './elevenLabsParser';
+import type { PhonemeRole, TimedPhoneme } from './elevenLabsParser';
+import {
+  getVisemePriority,
+  isCriticalViseme,
+  LIP_SYNC_CONFIG,
+} from './lipSyncConfig';
 
-export const BASE_SCENE_FPS = 24;
+export const BASE_SCENE_FPS = LIP_SYNC_CONFIG.fps;
 
 export const VALID_ANIMATION_STYLES: AnimationStyle[] = [
   'fluida',
@@ -472,84 +477,447 @@ export function evaluateDiscreteBlinkState(
 
 // ---------------------------------------------------------------------------
 // Phoneme normalization (ONLY applied when evaluating in 'limitada' style)
+// Steps 2, 3, 4 & 5: priority reducer, mixed cadence, lead offset, speech rate
 // ---------------------------------------------------------------------------
 
-function phonemeSimilarityScore(a: string, b: string): number {
-  if (a === b) return 3;
-  const open = new Set(['C', 'D', 'G', 'H']);
-  const closed = new Set(['A', 'B', 'X']);
-  const rounded = new Set(['E', 'F']);
-  if (open.has(a) && open.has(b)) return 2;
-  if (closed.has(a) && closed.has(b)) return 2;
-  if (rounded.has(a) && rounded.has(b)) return 2;
-  return 0;
+function effectiveVisemeCode(p: TimedPhoneme): string {
+  return p.customOverride ?? p.v;
 }
 
-const limitedPhonemeCache = new WeakMap<TimedPhoneme[], Map<number, TimedPhoneme[]>>();
+function inferPhonemeRole(p: TimedPhoneme): PhonemeRole {
+  if (p.role) return p.role;
+  const code = effectiveVisemeCode(p);
+  if (isCriticalViseme(code)) return 'critical';
+  if (code === 'C' || code === 'D' || code === 'E' || code === 'F') return 'vowel';
+  if (code === 'H') return 'consonant';
+  if (code === 'B') {
+    const clean = (p.txt || '').toLowerCase();
+    if (/[aeiouáéíóúü]/.test(clean)) return 'vowel';
+    return 'consonant';
+  }
+  return 'consonant';
+}
+
+function isProtectedPhoneme(p: TimedPhoneme): boolean {
+  if (p.customOverride) return true;
+  const code = effectiveVisemeCode(p);
+  if (isCriticalViseme(code)) return true;
+  return inferPhonemeRole(p) === 'vowel';
+}
 
 /**
- * Pure non-mutating normalizer for 'limitada' mode:
- * Ensures every phoneme lasts at least `minFrames / 24` sec (default 2 frames on 2s),
- * merging ultra-short phonemes into their most similar neighbor.
+ * Counts effective viseme transitions per second inside a rolling window centered at `centerSec`.
+ */
+export function computeLocalSpeechRate(
+  phonemes: TimedPhoneme[],
+  centerSec: number,
+  windowSec: number = LIP_SYNC_CONFIG.rateWindowSec
+): number {
+  if (phonemes.length <= 1 || windowSec <= 0) return 0;
+  const half = windowSec * 0.5;
+  const from = centerSec - half;
+  const to = centerSec + half;
+  let changes = 0;
+  let prevCode: string | null = null;
+  for (let i = 0; i < phonemes.length; i++) {
+    const p = phonemes[i];
+    if (p.endSec < from) continue;
+    if (p.startSec > to) break;
+    const code = effectiveVisemeCode(p);
+    if (prevCode !== null && code !== prevCode) {
+      changes++;
+    }
+    prevCode = code;
+  }
+  return changes / windowSec;
+}
+
+function mergeContiguousIdentical(list: TimedPhoneme[]): TimedPhoneme[] {
+  const out: TimedPhoneme[] = list.map((p) => ({ ...p }));
+  for (let k = out.length - 2; k >= 0; k--) {
+    const a = out[k];
+    const b = out[k + 1];
+    const aCode = effectiveVisemeCode(a);
+    const bCode = effectiveVisemeCode(b);
+    if (aCode === bCode && b.startSec - a.endSec < 0.025) {
+      a.endSec = Math.max(a.endSec, b.endSec);
+      if (a.role !== 'critical' && b.role === 'critical') a.role = 'critical';
+      else if (a.role === 'consonant' && b.role === 'vowel') a.role = 'vowel';
+      out.splice(k + 1, 1);
+    }
+  }
+  return out;
+}
+
+/**
+ * Ensures every critical closure (A, G) lasts at least `minCriticalDurSec` by borrowing
+ * time from adjacent non-critical neighbors without shrinking any other closure below its minimum.
+ */
+function guaranteeCriticalClosureDuration(
+  list: TimedPhoneme[],
+  minCriticalDurSec: number
+): TimedPhoneme[] {
+  const out = list.map((p) => ({ ...p }));
+  for (let i = 0; i < out.length; i++) {
+    const cur = out[i];
+    if (!isCriticalViseme(effectiveVisemeCode(cur))) continue;
+    const dur = cur.endSec - cur.startSec;
+    if (dur >= minCriticalDurSec - 1e-4) continue;
+
+    let deficit = minCriticalDurSec - dur;
+    const next = i + 1 < out.length ? out[i + 1] : null;
+    const prev = i > 0 ? out[i - 1] : null;
+
+    // First borrow from trailing neighbor if contiguous & non-critical (or has spare duration)
+    if (next && next.startSec - cur.endSec < 0.03) {
+      const nextIsCrit = isCriticalViseme(effectiveVisemeCode(next));
+      const nextReserve = nextIsCrit ? minCriticalDurSec : 0.02;
+      const spare = Math.max(0, next.endSec - next.startSec - nextReserve);
+      const take = Math.min(deficit, spare);
+      if (take > 0) {
+        cur.endSec += take;
+        next.startSec += take;
+        deficit -= take;
+      }
+    }
+
+    // Then borrow from leading neighbor if still short
+    if (deficit > 1e-4 && prev && cur.startSec - prev.endSec < 0.03) {
+      const prevIsCrit = isCriticalViseme(effectiveVisemeCode(prev));
+      const prevReserve = prevIsCrit ? minCriticalDurSec : 0.02;
+      const spare = Math.max(0, prev.endSec - prev.startSec - prevReserve);
+      const take = Math.min(deficit, spare);
+      if (take > 0) {
+        cur.startSec -= take;
+        prev.endSec -= take;
+        deficit -= take;
+      }
+    }
+
+    // If still short (e.g. standalone word edge), extend forward slightly within safe bounds
+    if (deficit > 1e-4) {
+      const nextBound = next ? next.startSec : cur.endSec + deficit;
+      const extend = Math.min(deficit, Math.max(0, nextBound - cur.endSec));
+      if (extend > 0) {
+        cur.endSec += extend;
+        deficit -= extend;
+      }
+    }
+    if (deficit > 1e-4) {
+      const prevBound = prev ? prev.endSec : Math.max(0, cur.startSec - deficit);
+      const extendBack = Math.min(deficit, Math.max(0, cur.startSec - prevBound));
+      if (extendBack > 0) {
+        cur.startSec -= extendBack;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Aligns reduced phonemes onto the mixed limited cadence timeline:
+ * - Non-critical shapes snap to the `boca` cadence grid with minimum `minNormalFrames` (2f).
+ * - Critical closures (A, G) may start on any REAL 24fps frame with minimum `minCriticalFrames` (2f),
+ *   so no bilabial/labiodental closure is ever skipped between two cadence samples.
+ */
+export function alignLimitedPhonemesToMixedCadence(
+  phonemes: TimedPhoneme[],
+  cadence: number,
+  phase = 0,
+  minNormalFrames: number = LIP_SYNC_CONFIG.minNormalFrames,
+  minCriticalFrames: number = LIP_SYNC_CONFIG.minCriticalFrames
+): TimedPhoneme[] {
+  if (phonemes.length === 0) return [];
+  const c = Math.max(1, Math.round(cadence));
+  const effMinNormal = Math.max(minNormalFrames, c);
+  const effMinCritical = Math.max(2, Math.round(minCriticalFrames));
+  const minNormalSec = effMinNormal / BASE_SCENE_FPS;
+  const minCritSec = effMinCritical / BASE_SCENE_FPS;
+
+  // Step A: Build frame-aligned intervals honoring mixed cadence
+  const aligned: TimedPhoneme[] = phonemes.map((p) => ({ ...p }));
+  for (let i = 0; i < aligned.length; i++) {
+    const cur = aligned[i];
+    const crit = isCriticalViseme(effectiveVisemeCode(cur));
+    if (crit) {
+      // Critical closure starts on its real 24fps frame and holds >= minCriticalFrames
+      const startF = Math.max(0, Math.floor(cur.startSec * BASE_SCENE_FPS + 1e-6));
+      const rawEndF = Math.ceil(cur.endSec * BASE_SCENE_FPS - 1e-6);
+      const endF = Math.max(startF + effMinCritical, rawEndF);
+      cur.startSec = Number((startF / BASE_SCENE_FPS).toFixed(4));
+      cur.endSec = Number((endF / BASE_SCENE_FPS).toFixed(4));
+    } else {
+      // Normal shape snaps start to cadence grid and holds >= effMinNormal frames
+      const rawStartF = Math.max(0, Math.floor(cur.startSec * BASE_SCENE_FPS + 1e-6));
+      const rawEndF = Math.ceil(cur.endSec * BASE_SCENE_FPS - 1e-6);
+      const qStartF = Math.max(0, quantizeFrame(rawStartF, c, phase));
+      const qEndF = Math.max(qStartF + effMinNormal, quantizeFrame(rawEndF + c - 1, c, phase));
+      cur.startSec = Number((qStartF / BASE_SCENE_FPS).toFixed(4));
+      cur.endSec = Number((qEndF / BASE_SCENE_FPS).toFixed(4));
+    }
+  }
+
+  // Step B: Resolve overlaps so critical closures win over non-critical neighbors
+  for (let i = 0; i < aligned.length - 1; i++) {
+    const a = aligned[i];
+    const b = aligned[i + 1];
+    if (a.endSec <= b.startSec + 1e-6) continue;
+
+    const aCrit = isCriticalViseme(effectiveVisemeCode(a));
+    const bCrit = isCriticalViseme(effectiveVisemeCode(b));
+    if (aCrit && !bCrit) {
+      // Keep closure `a` intact; push `b` start forward
+      b.startSec = a.endSec;
+    } else if (!aCrit && bCrit) {
+      // Keep closure `b` intact; trim `a` end back
+      a.endSec = b.startSec;
+    } else if (aCrit && bCrit) {
+      // Two closures touching: keep both at least minCritSec where possible, split remainder
+      const mid = (a.endSec + b.startSec) * 0.5;
+      const aMinEnd = a.startSec + minCritSec;
+      const bMaxStart = b.endSec - minCritSec;
+      const split = Math.max(aMinEnd, Math.min(bMaxStart, mid));
+      const snappedSplit = Math.round(split * BASE_SCENE_FPS) / BASE_SCENE_FPS;
+      a.endSec = Math.max(a.startSec + 1 / BASE_SCENE_FPS, snappedSplit);
+      b.startSec = a.endSec;
+    } else {
+      // Both normal: clamp shared boundary to `b`'s cadence start
+      a.endSec = b.startSec;
+    }
+  }
+
+  // Step C: Drop non-critical slivers strictly shorter than minNormalSec (never drop criticals!)
+  const cleaned: TimedPhoneme[] = [];
+  for (let i = 0; i < aligned.length; i++) {
+    const cur = aligned[i];
+    const dur = cur.endSec - cur.startSec;
+    const crit = isCriticalViseme(effectiveVisemeCode(cur));
+    if (!crit && dur < minNormalSec - 1e-4) {
+      const prev = cleaned[cleaned.length - 1] ?? null;
+      const next = i + 1 < aligned.length ? aligned[i + 1] : null;
+      if (prev && !isCriticalViseme(effectiveVisemeCode(prev)) && cur.startSec - prev.endSec < 0.02) {
+        prev.endSec = Math.max(prev.endSec, cur.endSec);
+      } else if (next && !isCriticalViseme(effectiveVisemeCode(next)) && next.startSec - cur.endSec < 0.02) {
+        next.startSec = Math.min(next.startSec, cur.startSec);
+      }
+      continue;
+    }
+    if (dur <= 1e-4) continue;
+    cleaned.push(cur);
+  }
+
+  return mergeContiguousIdentical(cleaned).map((p) => ({
+    ...p,
+    startSec: Number(p.startSec.toFixed(4)),
+    endSec: Number(p.endSec.toFixed(4)),
+  }));
+}
+
+/**
+ * Computes the mouth evaluation timestamp.
+ * In `limitada` style, advances by `leadFrames` (default 1 frame from LIP_SYNC_CONFIG)
+ * so mouth shapes anticipate the audio slightly. Setting `leadFrames = 0` matches legacy timing.
+ */
+export function computeMouthEvaluationTimeSec(
+  rawTimeSec: number,
+  isLimited: boolean,
+  leadFrames: number = LIP_SYNC_CONFIG.limitedLeadFrames
+): number {
+  const clamped = Math.max(0, rawTimeSec);
+  if (!isLimited || leadFrames === 0) return clamped;
+  return Math.max(0, clamped + leadFrames / BASE_SCENE_FPS);
+}
+
+const limitedPhonemeCache = new WeakMap<TimedPhoneme[], Map<string, TimedPhoneme[]>>();
+
+export interface LimitedPhonemeOptions {
+  minFrames?: number;
+  cadence?: number;
+  phase?: number;
+  /** When true (default when `cadence` is passed), snaps to mixed cadence timeline. */
+  applyMixedCadence?: boolean;
+}
+
+/**
+ * Pure non-mutating normalizer for 'limitada' mode (Steps 2, 3 & 5):
+ * - Reduces by visual importance instead of neighbor similarity.
+ * - Always preserves critical closures (A, G), vowels, and customOverrides.
+ * - Adapts reduction to local rolling speech rate (~0.5 s window):
+ *   fast speech drops weak consonants aggressively; slow speech allows longer holds.
+ * - Optionally aligns intervals to mixed cadence (normal shapes on boca grid >=2f,
+ *   critical closures starting on real 24fps frames >=2f).
  */
 export function normalizePhonemesForLimited(
   phonemes: TimedPhoneme[],
-  minFrames = 2
+  minFrames: number = LIP_SYNC_CONFIG.minNormalFrames,
+  options?: LimitedPhonemeOptions
 ): TimedPhoneme[] {
-  if (phonemes.length <= 1 || minFrames <= 1) return phonemes;
-  let byMin = limitedPhonemeCache.get(phonemes);
-  if (byMin?.has(minFrames)) return byMin.get(minFrames)!;
+  if (phonemes.length === 0) return phonemes;
+  const cadence = options?.cadence;
+  const phase = options?.phase ?? 0;
+  const applyMixed = options?.applyMixedCadence ?? typeof cadence === 'number';
+  const cacheKey = `${minFrames}|${cadence ?? 'none'}|${phase}|${applyMixed ? 1 : 0}`;
 
-  const minDurSec = minFrames / BASE_SCENE_FPS;
-  const out: TimedPhoneme[] = phonemes.map((p) => ({ ...p }));
+  let byKey = limitedPhonemeCache.get(phonemes);
+  if (byKey?.has(cacheKey)) return byKey.get(cacheKey)!;
 
-  // Pass 1: merge phonemes strictly shorter than minDurSec into best adjacent neighbor
+  const baseMinNormalSec = Math.max(1, minFrames) / BASE_SCENE_FPS;
+  const slowMinNormalSec =
+    Math.max(minFrames, LIP_SYNC_CONFIG.slowSpeechMinNormalFrames) / BASE_SCENE_FPS;
+  const minCriticalSec = Math.max(2, LIP_SYNC_CONFIG.minCriticalFrames) / BASE_SCENE_FPS;
+
+  // Measure rolling speech rate on raw input sequence
+  const localRates = phonemes.map((p) =>
+    computeLocalSpeechRate(phonemes, (p.startSec + p.endSec) * 0.5, LIP_SYNC_CONFIG.rateWindowSec)
+  );
+
+  // Build working copy with attached rate metadata (never mutating input)
+  let work: Array<{ p: TimedPhoneme; rate: number }> = phonemes.map((p, idx) => ({
+    p: { ...p },
+    rate: localRates[idx] ?? 0,
+  }));
+
+  // Pass 1: In fast speech windows, reduce all weak consonants (not vowels, not A/G, not override)
+  //         In normal/slow windows, reduce weak consonants shorter than their local target hold.
   let i = 0;
-  while (i < out.length && out.length > 1) {
-    const cur = out[i];
+  while (i < work.length && work.length > 1) {
+    const { p: cur, rate } = work[i];
+    const code = effectiveVisemeCode(cur);
+    const crit = isCriticalViseme(code);
+    const role = inferPhonemeRole(cur);
     const dur = cur.endSec - cur.startSec;
-    if (dur >= minDurSec - 1e-4) {
+
+    if (crit || cur.customOverride) {
       i++;
       continue;
     }
-    const prev = i > 0 ? out[i - 1] : null;
-    const next = i < out.length - 1 ? out[i + 1] : null;
+
+    const isFast = rate >= LIP_SYNC_CONFIG.fastRateChangesPerSec;
+    const isSlow = rate <= LIP_SYNC_CONFIG.slowRateChangesPerSec;
+    const targetMinSec = isSlow ? slowMinNormalSec : baseMinNormalSec;
+
+    const shouldDropWeakConsonant =
+      role === 'consonant' && (isFast || dur < targetMinSec - 1e-4);
+
+    if (!shouldDropWeakConsonant) {
+      i++;
+      continue;
+    }
+
+    const prev = i > 0 ? work[i - 1].p : null;
+    const next = i < work.length - 1 ? work[i + 1].p : null;
     if (!prev && !next) break;
 
-    const prevScore = prev ? phonemeSimilarityScore(cur.v, prev.v) : -1;
-    const nextScore = next ? phonemeSimilarityScore(cur.v, next.v) : -1;
-    const mergeIntoPrev =
-      prev !== null && (next === null || prevScore >= nextScore);
+    const nextIsVowel = next ? inferPhonemeRole(next) === 'vowel' : false;
+    const prevIsVowel = prev ? inferPhonemeRole(prev) === 'vowel' : false;
 
-    if (mergeIntoPrev && prev) {
-      prev.endSec = Math.max(prev.endSec, cur.endSec);
-      out.splice(i, 1);
-      // Stay at i to re-check neighbor shifted into position
+    let absorbIntoNext = false;
+    if (next && prev) {
+      if (nextIsVowel && !prevIsVowel) {
+        absorbIntoNext = true; // weak consonant takes following vowel shape
+      } else if (!nextIsVowel && prevIsVowel) {
+        absorbIntoNext = false;
+      } else if (nextIsVowel && prevIsVowel) {
+        absorbIntoNext = true; // prefer anticipating the vowel that follows
+      } else {
+        const prevPrio = getVisemePriority(effectiveVisemeCode(prev));
+        const nextPrio = getVisemePriority(effectiveVisemeCode(next));
+        absorbIntoNext = nextPrio > prevPrio;
+      }
     } else if (next) {
+      absorbIntoNext = true;
+    }
+
+    if (absorbIntoNext && next) {
       next.startSec = Math.min(next.startSec, cur.startSec);
-      out.splice(i, 1);
+      work.splice(i, 1);
+    } else if (prev) {
+      prev.endSec = Math.max(prev.endSec, cur.endSec);
+      work.splice(i, 1);
     } else {
       i++;
     }
   }
 
-  // Pass 2: merge consecutive identical visemes created by pass 1
-  for (let k = out.length - 2; k >= 0; k--) {
-    const a = out[k];
-    const b = out[k + 1];
-    const aCode = a.customOverride ?? a.v;
-    const bCode = b.customOverride ?? b.v;
-    if (aCode === bCode && Math.abs(b.startSec - a.endSec) < 0.02) {
-      a.endSec = Math.max(a.endSec, b.endSec);
-      out.splice(k + 1, 1);
+  // Pass 2: Absorb ultra-short non-critical, non-override shape trapped between two equal codes
+  let j = 1;
+  while (j < work.length - 1) {
+    const prev = work[j - 1].p;
+    const cur = work[j].p;
+    const next = work[j + 1].p;
+    const prevCode = effectiveVisemeCode(prev);
+    const curCode = effectiveVisemeCode(cur);
+    const nextCode = effectiveVisemeCode(next);
+    const dur = cur.endSec - cur.startSec;
+
+    if (
+      !isCriticalViseme(curCode) &&
+      !cur.customOverride &&
+      !(isCriticalViseme(prevCode) && inferPhonemeRole(cur) === 'vowel') &&
+      prevCode === nextCode &&
+      dur < LIP_SYNC_CONFIG.shortBetweenEqualMaxSec &&
+      cur.startSec - prev.endSec < 0.03 &&
+      next.startSec - cur.endSec < 0.03
+    ) {
+      prev.endSec = Math.max(prev.endSec, next.endSec);
+      work.splice(j, 2);
+      continue;
+    }
+    j++;
+  }
+
+  // Pass 3: Merge any non-critical vowel shorter than local min ONLY into higher-or-equal priority
+  //         neighbor (never drop a critical closure; never drop vowels in fast speech if avoidable)
+  let m = 0;
+  while (m < work.length && work.length > 1) {
+    const { p: cur, rate } = work[m];
+    const dur = cur.endSec - cur.startSec;
+    const isSlow = rate <= LIP_SYNC_CONFIG.slowRateChangesPerSec;
+    const targetMinSec = isSlow ? slowMinNormalSec : baseMinNormalSec;
+
+    if (isProtectedPhoneme(cur) || dur >= targetMinSec - 1e-4) {
+      m++;
+      continue;
+    }
+
+    const prev = m > 0 ? work[m - 1].p : null;
+    const next = m < work.length - 1 ? work[m + 1].p : null;
+    if (!prev && !next) break;
+    const prevPrio = prev ? getVisemePriority(effectiveVisemeCode(prev)) : -1;
+    const nextPrio = next ? getVisemePriority(effectiveVisemeCode(next)) : -1;
+    if (next && nextPrio >= prevPrio) {
+      next.startSec = Math.min(next.startSec, cur.startSec);
+      work.splice(m, 1);
+    } else if (prev) {
+      prev.endSec = Math.max(prev.endSec, cur.endSec);
+      work.splice(m, 1);
+    } else {
+      m++;
     }
   }
 
-  if (!byMin) {
-    byMin = new Map();
-    limitedPhonemeCache.set(phonemes, byMin);
+  // Pass 4: Merge contiguous identical visemes
+  let out = mergeContiguousIdentical(work.map((w) => w.p));
+
+  // Pass 5: Guarantee every critical closure (A, G) survives with >= minCriticalFrames
+  out = guaranteeCriticalClosureDuration(out, minCriticalSec);
+
+  // Pass 6 (Step 3): Mixed cadence alignment when cadence config is provided
+  if (applyMixed && typeof cadence === 'number') {
+    out = alignLimitedPhonemesToMixedCadence(
+      out,
+      cadence,
+      phase,
+      minFrames,
+      LIP_SYNC_CONFIG.minCriticalFrames
+    );
   }
-  byMin.set(minFrames, out);
+
+  if (!byKey) {
+    byKey = new Map();
+    limitedPhonemeCache.set(phonemes, byKey);
+  }
+  byKey.set(cacheKey, out);
   return out;
 }
 

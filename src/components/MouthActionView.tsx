@@ -1,4 +1,15 @@
-import { Pause, Play, RotateCcw } from 'lucide-react';
+import {
+  Link2,
+  Pause,
+  Play,
+  RotateCcw,
+  Unlink2,
+  Upload,
+  Volume2,
+  VolumeX,
+  Wand2,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   getAvailableAnglesFromCapabilities,
@@ -7,7 +18,19 @@ import {
   resolveEyeForBundle,
   resolveRestMouthForBundle,
 } from '../rig/armResolver';
-import { DEFAULT_EXPRESSION, formatMouthLabel, HEAD_ANGLE_LABELS, RIG_CONSTANTS } from '../rig/defaultProfiles';
+import { applyMouthEmphasis } from '../rig/audioEmphasis';
+import {
+  analyzeAudioRmsEnvelope,
+  mapEnergyToMouthLetter,
+  synthesizeDemoSpeechWav,
+  type AnalyzedAudioEnvelope,
+} from '../rig/audioLipSyncProbe';
+import {
+  DEFAULT_EXPRESSION,
+  formatMouthLabel,
+  HEAD_ANGLE_LABELS,
+  RIG_CONSTANTS,
+} from '../rig/defaultProfiles';
 import {
   buildLipSyncFrameState,
   computeLipSyncTracks,
@@ -15,16 +38,34 @@ import {
   tokenizePhrase,
 } from '../rig/lipSync';
 import { getCameraViewsForBundle, paintRigThumbnail } from '../rig/renderer';
-import type { HeadAngle, MouthChartId, RigAssetBundle, RigPoseProfile } from '../types/rig';
+import type {
+  AnimationStyle,
+  BrowState,
+  EyeState,
+  HeadAngle,
+  MouthChartId,
+  RigAssetBundle,
+  RigPoseProfile,
+} from '../types/rig';
 
 interface MouthActionViewProps {
   bundle: RigAssetBundle;
   profile: RigPoseProfile;
   ang: HeadAngle;
   onChangeAngle: (ang: HeadAngle) => void;
+  embedded?: boolean;
 }
 
+type AudioDriverMode = 'phrase_plus_audio' | 'audio_only';
+
 const FPS = 24;
+
+interface LoadedAudioState {
+  name: string;
+  url: string;
+  isDemo: boolean;
+  envelope: AnalyzedAudioEnvelope;
+}
 
 interface ChartTileProps {
   bundle: RigAssetBundle;
@@ -34,8 +75,11 @@ interface ChartTileProps {
   mappedLetter: string;
   set: MouthChartId;
   rest: string;
-  moodEye: [typeof DEFAULT_EXPRESSION.eyeR, typeof DEFAULT_EXPRESSION.eyeL];
-  moodBrow: [typeof DEFAULT_EXPRESSION.browR, typeof DEFAULT_EXPRESSION.browL];
+  eyeR: EyeState;
+  eyeL: EyeState;
+  browR: BrowState;
+  browL: BrowState;
+  browY: number;
   active: boolean;
 }
 
@@ -47,8 +91,11 @@ function ChartTile({
   mappedLetter,
   set,
   rest,
-  moodEye,
-  moodBrow,
+  eyeR,
+  eyeL,
+  browR,
+  browL,
+  browY,
   active,
 }: ChartTileProps) {
   const cvRef = useRef<HTMLCanvasElement | null>(null);
@@ -79,10 +126,12 @@ function ChartTile({
         mouthMode: letter === 'X' ? 'rest' : set,
         letter: mappedLetter === 'X' ? 'A' : mappedLetter,
         rest: resolveRestMouthForBundle(caps, rest),
-        eyeR: resolveEyeForBundle(caps, moodEye[0]),
-        eyeL: resolveEyeForBundle(caps, moodEye[1]),
-        browR: resolveBrowForBundle(caps, moodBrow[0]),
-        browL: resolveBrowForBundle(caps, moodBrow[1]),
+        eyeR: resolveEyeForBundle(caps, eyeR),
+        eyeL: resolveEyeForBundle(caps, eyeL),
+        browR: resolveBrowForBundle(caps, browR),
+        browL: resolveBrowForBundle(caps, browL),
+        browRy: browY,
+        browLy: browY,
         armR: resolveArmPoseForIntent(caps, 'Right', ang === 'fr' ? 'rest' : 'point', undefined, ang),
         armL: resolveArmPoseForIntent(caps, 'Left', ang === 'fr' ? 'rest' : 'palm', undefined, ang),
       },
@@ -90,7 +139,7 @@ function ChartTile({
       cropBox,
       130
     );
-  }, [bundle, profile, ang, letter, mappedLetter, set, rest, moodEye, moodBrow, cropBox]);
+  }, [bundle, profile, ang, letter, mappedLetter, set, rest, eyeR, eyeL, browR, browL, browY, cropBox]);
 
   return (
     <div
@@ -104,7 +153,7 @@ function ChartTile({
         <canvas ref={cvRef} className="max-w-full max-h-full object-contain" />
       </div>
       <div className="px-2 py-1 border-t border-slate-800/80 text-[11px]">
-        <div className="font-mono font-medium text-slate-200">
+        <div className="font-mono font-medium text-slate-200 tabular-nums">
           {letter}
           {letter !== 'X' && mappedLetter !== letter ? ` → ${mappedLetter}` : ''}
         </div>
@@ -121,28 +170,63 @@ export function MouthActionView({
   profile,
   ang,
   onChangeAngle,
+  embedded = false,
 }: MouthActionViewProps) {
   const caps = bundle.capabilities;
-  const restOptions =
-    caps.restingMouths.length > 0
-      ? caps.restingMouths
-      : bundle.rigDefinition.rigMode === 'aren_legacy'
-        ? [...RIG_CONSTANTS.restingMouths]
-        : ['Neutral'];
-  const letterOptions =
-    caps.mouthLetters.length > 0
-      ? caps.mouthLetters
-      : [...RIG_CONSTANTS.letters];
+  const restOptions = useMemo(
+    () =>
+      caps.restingMouths.length > 0
+        ? caps.restingMouths
+        : bundle.rigDefinition.rigMode === 'aren_legacy'
+          ? [...RIG_CONSTANTS.restingMouths]
+          : ['Neutral'],
+    [caps.restingMouths, bundle.rigDefinition.rigMode]
+  );
+  const eyeOptions = useMemo<EyeState[]>(
+    () =>
+      caps.eyeStates.length > 0
+        ? caps.eyeStates
+        : bundle.rigDefinition.rigMode === 'aren_legacy'
+          ? ([...RIG_CONSTANTS.eyes] as EyeState[])
+          : (['Open'] as EyeState[]),
+    [caps.eyeStates, bundle.rigDefinition.rigMode]
+  );
+  const browOptions = useMemo<BrowState[]>(
+    () =>
+      caps.browStates.length > 0
+        ? caps.browStates
+        : bundle.rigDefinition.rigMode === 'aren_legacy'
+          ? ([...RIG_CONSTANTS.brows] as BrowState[])
+          : (['Neutral'] as BrowState[]),
+    [caps.browStates, bundle.rigDefinition.rigMode]
+  );
+  const letterOptions = useMemo(
+    () =>
+      caps.mouthLetters.length > 0
+        ? caps.mouthLetters
+        : [...RIG_CONSTANTS.letters],
+    [caps.mouthLetters]
+  );
 
   const [phraseInput, setPhraseInput] = useState(
-    'Hola, ¿qué tal? Soy Aren y hoy les voy a contar algo muy importante.'
+    'Hola, ¿qué tal? Hoy vamos a probar cómo responde la boca al hablar.'
   );
   const [appliedPhrase, setAppliedPhrase] = useState(
-    'Hola, ¿qué tal? Soy Aren y hoy les voy a contar algo muy importante.'
+    'Hola, ¿qué tal? Hoy vamos a probar cómo responde la boca al hablar.'
   );
-  const [moodId, setMoodId] = useState('neutro');
+  const [activePresetId, setActivePresetId] = useState<string>('neutro');
   const [mouthSet, setMouthSet] = useState<MouthChartId>(caps.mouthCharts[0] || 'Neutral');
   const [restMouth, setRestMouth] = useState(restOptions[0] || 'Neutral');
+
+  // Independent eye & brow state (decoupled from mouth chart / mood preset)
+  const [eyeR, setEyeR] = useState<EyeState>(() => resolveEyeForBundle(caps, 'Open'));
+  const [eyeL, setEyeL] = useState<EyeState>(() => resolveEyeForBundle(caps, 'Open'));
+  const [eyesLinked, setEyesLinked] = useState(true);
+  const [browR, setBrowR] = useState<BrowState>(() => resolveBrowForBundle(caps, 'Neutral'));
+  const [browL, setBrowL] = useState<BrowState>(() => resolveBrowForBundle(caps, 'Neutral'));
+  const [browsLinked, setBrowsLinked] = useState(true);
+  const [browY, setBrowY] = useState(0);
+
   const [remap, setRemap] = useState<Record<string, string>>({
     A: 'A',
     B: 'B',
@@ -153,18 +237,42 @@ export function MouthActionView({
     G: 'G',
     H: 'H',
   });
+
+  // Animation style: fluida vs limitada (1s/2s/3s)
+  const [animationStyle, setAnimationStyle] = useState<AnimationStyle>('limitada');
+  const [limitedCadence, setLimitedCadence] = useState<1 | 2 | 3>(2);
   const [speed, setSpeed] = useState<0.5 | 1 | 1.5>(1);
-  const [hold, setHold] = useState<1 | 2 | 3>(2);
   const [enableBlink, setEnableBlink] = useState(true);
   const [enableBob, setEnableBob] = useState(true);
   const [loop, setLoop] = useState(true);
+  const [muted, setMuted] = useState(false);
+
+  // Real audio / demo audio state
+  const [loadedAudio, setLoadedAudio] = useState<LoadedAudioState | null>(null);
+  const [audioDriverMode, setAudioDriverMode] = useState<AudioDriverMode>('phrase_plus_audio');
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [audioBusy, setAudioBusy] = useState(false);
+  const [showRemap, setShowRemap] = useState(false);
 
   const [playing, setPlaying] = useState(false);
   const [timeSec, setTimeSec] = useState(0);
 
   const faceCvRef = useRef<HTMLCanvasElement | null>(null);
   const bustCvRef = useRef<HTMLCanvasElement | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const lastRafRef = useRef<number>(0);
+
+  // Clean up object URLs on unmount or replacement
+  const loadedAudioUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    loadedAudioUrlRef.current = loadedAudio?.url ?? null;
+  }, [loadedAudio?.url]);
+  useEffect(() => {
+    return () => {
+      if (loadedAudioUrlRef.current) URL.revokeObjectURL(loadedAudioUrlRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (caps.mouthCharts.length > 0 && !caps.mouthCharts.includes(mouthSet)) {
@@ -173,17 +281,48 @@ export function MouthActionView({
     if (restOptions.length > 0 && !restOptions.includes(restMouth)) {
       setRestMouth(restOptions[0]);
     }
-  }, [caps.mouthCharts, restOptions, mouthSet, restMouth]);
+    if (eyeOptions.length > 0 && !eyeOptions.includes(eyeR)) {
+      setEyeR(eyeOptions[0]);
+    }
+    if (eyeOptions.length > 0 && !eyeOptions.includes(eyeL)) {
+      setEyeL(eyeOptions[0]);
+    }
+    if (browOptions.length > 0 && !browOptions.includes(browR)) {
+      setBrowR(browOptions[0]);
+    }
+    if (browOptions.length > 0 && !browOptions.includes(browL)) {
+      setBrowL(browOptions[0]);
+    }
+  }, [caps.mouthCharts, restOptions, eyeOptions, browOptions, mouthSet, restMouth, eyeR, eyeL, browR, browL]);
 
-  const mood = useMemo(
-    () => LIP_SYNC_MOODS.find((m) => m.id === moodId) || LIP_SYNC_MOODS[0],
-    [moodId]
+  const activePreset = useMemo(
+    () => LIP_SYNC_MOODS.find((m) => m.id === activePresetId) || LIP_SYNC_MOODS[0],
+    [activePresetId]
   );
 
-  const { segs, total } = useMemo(() => tokenizePhrase(appliedPhrase), [appliedPhrase]);
+  const rawPhrase = useMemo(() => tokenizePhrase(appliedPhrase), [appliedPhrase]);
+
+  // If audio is loaded in phrase_plus_audio mode, stretch phrase timing to match audio length
+  const { segs, total } = useMemo(() => {
+    if (!loadedAudio) return rawPhrase;
+    if (audioDriverMode === 'audio_only') {
+      return { segs: [], total: Math.max(0.2, loadedAudio.envelope.durationSec) };
+    }
+    const targetDur = Math.max(0.2, loadedAudio.envelope.durationSec);
+    const scale = rawPhrase.total > 0.05 ? targetDur / rawPhrase.total : 1;
+    return {
+      segs: rawPhrase.segs.map((sg) => ({
+        ...sg,
+        start: sg.start * scale,
+        dur: sg.dur * scale,
+      })),
+      total: targetDur,
+    };
+  }, [rawPhrase, loadedAudio, audioDriverMode]);
+
   const { blinks, bobs } = useMemo(
-    () => computeLipSyncTracks(segs, total),
-    [segs, total]
+    () => computeLipSyncTracks(segs.length > 0 ? segs : rawPhrase.segs, total),
+    [segs, rawPhrase.segs, total]
   );
 
   const availableAngles = useMemo(() => {
@@ -198,15 +337,108 @@ export function MouthActionView({
     }
   }, [availableAngles, ang, onChangeAngle]);
 
-  const handleSelectMood = (id: string) => {
+  const handleApplyPreset = (id: string) => {
     const m = LIP_SYNC_MOODS.find((x) => x.id === id) || LIP_SYNC_MOODS[0];
-    setMoodId(m.id);
+    setActivePresetId(m.id);
     setMouthSet(caps.mouthCharts.includes(m.set) ? m.set : caps.mouthCharts[0] || m.set);
     setRestMouth(resolveRestMouthForBundle(caps, m.rest));
+    setEyeR(resolveEyeForBundle(caps, m.eye[0]));
+    setEyeL(resolveEyeForBundle(caps, m.eye[1]));
+    setEyesLinked(m.eye[0] === m.eye[1]);
+    setBrowR(resolveBrowForBundle(caps, m.brow[0]));
+    setBrowL(resolveBrowForBundle(caps, m.brow[1]));
+    setBrowsLinked(m.brow[0] === m.brow[1]);
+    setBrowY(m.browY);
     setRemap({ ...m.remap });
   };
 
-  // Playback loop
+  const replaceAudioState = (next: LoadedAudioState | null) => {
+    setPlaying(false);
+    setTimeSec(0);
+    setLoadedAudio((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url);
+      return next;
+    });
+  };
+
+  const handleLoadDemoAudio = () => {
+    setAudioError(null);
+    const clip = synthesizeDemoSpeechWav();
+    const envelope = analyzeAudioRmsEnvelope(clip.pcm, clip.sampleRate, FPS, 96);
+    setPhraseInput(clip.suggestedPhrase);
+    setAppliedPhrase(clip.suggestedPhrase);
+    setAudioDriverMode('phrase_plus_audio');
+    replaceAudioState({
+      name: clip.name,
+      url: clip.url,
+      isDemo: true,
+      envelope,
+    });
+    // Start playing immediately so the user hears and sees the volume response right away
+    window.setTimeout(() => setPlaying(true), 60);
+  };
+
+  const handleImportAudioFile = async (file: File | undefined) => {
+    if (!file) return;
+    setAudioError(null);
+    setAudioBusy(true);
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      try {
+        const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+        // Mix down to mono Float32Array
+        const len = decoded.length;
+        const chCount = decoded.numberOfChannels;
+        const mono = new Float32Array(len);
+        for (let c = 0; c < chCount; c++) {
+          const chData = decoded.getChannelData(c);
+          for (let i = 0; i < len; i++) mono[i] += chData[i] / chCount;
+        }
+        const envelope = analyzeAudioRmsEnvelope(mono, decoded.sampleRate, FPS, 96);
+        const url = URL.createObjectURL(file);
+        replaceAudioState({
+          name: file.name,
+          url,
+          isDemo: false,
+          envelope,
+        });
+      } finally {
+        await ctx.close().catch(() => {});
+      }
+    } catch {
+      setAudioError('No se pudo leer este archivo de audio. Prueba con .mp3, .wav o .ogg.');
+    } finally {
+      setAudioBusy(false);
+    }
+  };
+
+  // Sync HTMLAudioElement with play/pause/speed/mute
+  useEffect(() => {
+    const el = audioElRef.current;
+    if (!el || !loadedAudio) return;
+    el.muted = muted;
+    el.playbackRate = speed;
+  }, [loadedAudio, muted, speed]);
+
+  useEffect(() => {
+    const el = audioElRef.current;
+    if (!el || !loadedAudio) return;
+    if (playing) {
+      if (Math.abs(el.currentTime - timeSec) > 0.12) {
+        el.currentTime = Math.max(0, Math.min(loadedAudio.envelope.durationSec, timeSec));
+      }
+      el.play().catch(() => {});
+    } else {
+      el.pause();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing, loadedAudio]);
+
+  // Playback loop (uses audio element clock when active, RAF clock otherwise)
   useEffect(() => {
     if (!playing) return;
     lastRafRef.current = performance.now();
@@ -215,46 +447,160 @@ export function MouthActionView({
     const tick = (now: number) => {
       const dt = Math.min(0.1, (now - lastRafRef.current) / 1000);
       lastRafRef.current = now;
-      setTimeSec((prev) => {
-        const next = prev + dt * speed;
-        if (next >= total) {
-          if (loop) return 0;
-          setPlaying(false);
-          return total;
+      const el = audioElRef.current;
+
+      if (loadedAudio && el && !el.paused) {
+        const cur = el.currentTime;
+        if (el.ended || cur >= total) {
+          if (loop) {
+            el.currentTime = 0;
+            el.play().catch(() => {});
+            setTimeSec(0);
+          } else {
+            setPlaying(false);
+            setTimeSec(total);
+          }
+        } else {
+          setTimeSec(cur);
         }
-        return next;
-      });
+      } else {
+        setTimeSec((prev) => {
+          const next = prev + dt * speed;
+          if (next >= total) {
+            if (loop) {
+              if (el && loadedAudio) {
+                el.currentTime = 0;
+                el.play().catch(() => {});
+              }
+              return 0;
+            }
+            setPlaying(false);
+            return total;
+          }
+          return next;
+        });
+      }
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [playing, speed, total, loop]);
+  }, [playing, speed, total, loop, loadedAudio]);
 
+  const effectiveHold = animationStyle === 'fluida' ? 1 : limitedCadence;
   const frameIdx = Math.floor(timeSec * FPS);
-  const quantizedFrame = Math.floor(frameIdx / hold) * hold;
-  const tq = quantizedFrame / FPS;
+  const quantizedFrame = Math.floor(frameIdx / effectiveHold) * effectiveHold;
+  const tq = animationStyle === 'fluida' ? timeSec : quantizedFrame / FPS;
 
-  const frameInfo = useMemo(
-    () =>
-      buildLipSyncFrameState({
-        tq,
-        fps: FPS,
-        hold,
-        ang,
-        mood,
-        set: mouthSet,
-        rest: restMouth,
-        remap,
-        segs,
-        blinks,
-        bobs,
-        enableBlink,
-        enableBob,
-        capabilities: bundle.capabilities,
-      }),
-    [tq, hold, ang, mood, mouthSet, restMouth, remap, segs, blinks, bobs, enableBlink, enableBob, bundle.capabilities]
-  );
+  // Read live audio energy & emphasis at the current quantized frame
+  const audioFrameData = useMemo(() => {
+    if (!loadedAudio) {
+      return { norm: 0, emphasis: 0 as -1 | 0 | 1, rms: 0 };
+    }
+    const env = loadedAudio.envelope;
+    const idx = Math.max(0, Math.min(env.frameNorm.length - 1, quantizedFrame));
+    return {
+      norm: env.frameNorm[idx] ?? 0,
+      emphasis: env.frameEmphasis[idx] ?? 0,
+      rms: env.frameRms[idx] ?? 0,
+    };
+  }, [loadedAudio, quantizedFrame]);
+
+  const frameInfo = useMemo(() => {
+    let mouthLetterOverride: string | undefined;
+    let mouthScaleOverride: number | undefined;
+    let forceRestMouth = false;
+
+    if (loadedAudio) {
+      if (audioDriverMode === 'audio_only') {
+        const energyLetter = mapEnergyToMouthLetter(audioFrameData.norm, letterOptions);
+        if (energyLetter === 'X') {
+          forceRestMouth = true;
+        } else {
+          mouthLetterOverride = energyLetter;
+          const emph = applyMouthEmphasis(
+            energyLetter,
+            audioFrameData.emphasis,
+            false,
+            true
+          );
+          mouthScaleOverride = emph.mouthScale;
+        }
+      } else {
+        // phrase_plus_audio: modulate phrase phoneme with real RMS emphasis
+        let segV = 'X';
+        for (let i = 0; i < segs.length; i++) {
+          if (tq >= segs[i].start && tq < segs[i].start + segs[i].dur) {
+            segV = segs[i].v;
+            break;
+          }
+        }
+        if (segV !== 'X' && audioFrameData.norm < 0.05) {
+          // Real silence pauses close the mouth even if stretched phrase still spans it
+          forceRestMouth = true;
+        } else if (segV !== 'X') {
+          const mapped = remap[segV] || segV;
+          const emph = applyMouthEmphasis(mapped, audioFrameData.emphasis, false, true);
+          mouthLetterOverride = emph.letter;
+          mouthScaleOverride = emph.mouthScale;
+        }
+      }
+    }
+
+    const base = buildLipSyncFrameState({
+      tq,
+      fps: FPS,
+      hold: effectiveHold,
+      ang,
+      mood: activePreset,
+      set: mouthSet,
+      rest: restMouth,
+      remap,
+      segs,
+      blinks,
+      bobs,
+      enableBlink,
+      enableBob,
+      capabilities: bundle.capabilities,
+      eyeOverride: [eyeR, eyeL],
+      browOverride: [browR, browL],
+      browYOverride: browY,
+      mouthLetterOverride,
+      mouthScaleOverride,
+      forceRestMouth,
+    });
+
+    // Subtle extra head accent on loud audio peaks when bob is enabled
+    if (loadedAudio && enableBob && audioFrameData.emphasis === 1 && audioFrameData.norm > 0.65) {
+      base.expr.headDy = (base.expr.headDy || 0) - 3.5 * audioFrameData.norm;
+      base.expr.hairDy = (base.expr.hairDy || 0) - 4.5 * audioFrameData.norm;
+    }
+
+    return base;
+  }, [
+    tq,
+    effectiveHold,
+    ang,
+    activePreset,
+    mouthSet,
+    restMouth,
+    remap,
+    segs,
+    blinks,
+    bobs,
+    enableBlink,
+    enableBob,
+    bundle.capabilities,
+    eyeR,
+    eyeL,
+    browR,
+    browL,
+    browY,
+    loadedAudio,
+    audioDriverMode,
+    audioFrameData,
+    letterOptions,
+  ]);
 
   // Render Cara + Busto canvases
   useEffect(() => {
@@ -265,24 +611,10 @@ export function MouthActionView({
         : views.face;
 
     if (faceCvRef.current) {
-      paintRigThumbnail(
-        faceCvRef.current,
-        bundle,
-        frameInfo.expr,
-        profile,
-        faceBox,
-        360
-      );
+      paintRigThumbnail(faceCvRef.current, bundle, frameInfo.expr, profile, faceBox, 360);
     }
     if (bustCvRef.current) {
-      paintRigThumbnail(
-        bustCvRef.current,
-        bundle,
-        frameInfo.expr,
-        profile,
-        views.bust,
-        320
-      );
+      paintRigThumbnail(bustCvRef.current, bundle, frameInfo.expr, profile, views.bust, 320);
     }
   }, [bundle, profile, ang, frameInfo.expr]);
 
@@ -299,41 +631,117 @@ export function MouthActionView({
     return groups;
   }, [segs]);
 
-  return (
-    <div className="max-w-[1320px] mx-auto px-6 py-6 space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-100">
-            Mouth Chart en Acción (Lip-Sync 2D)
-          </h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Simulación fonética en español sobre tus mouth charts (Neutral / Smirk), con parpadeo aleatorio, acento de cabeza y retraso de pelo en animación limitada.
-          </p>
-        </div>
+  const seekTo = (nextTime: number) => {
+    const clamped = Math.max(0, Math.min(total, nextTime));
+    setTimeSec(clamped);
+    if (audioElRef.current && loadedAudio) {
+      audioElRef.current.currentTime = clamped;
+    }
+  };
 
-        <div className="flex items-center gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
-          {availableAngles.map((angOpt) => (
-            <button
-              key={angOpt}
-              type="button"
-              onClick={() => onChangeAngle(angOpt)}
-              className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer ${
-                ang === angOpt ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              {HEAD_ANGLE_LABELS[angOpt]}
-            </button>
-          ))}
+  const emphasisLabel = !loadedAudio
+    ? null
+    : audioFrameData.norm < 0.06
+      ? 'Silencio'
+      : audioFrameData.emphasis === 1
+        ? 'Fuerte (+)'
+        : audioFrameData.emphasis === -1
+          ? 'Suave (−)'
+          : 'Normal';
+
+  return (
+    <div className={embedded ? 'space-y-4' : 'max-w-[1380px] mx-auto px-4 lg:px-6 py-6 space-y-5'}>
+      {loadedAudio && (
+        <audio
+          ref={audioElRef}
+          src={loadedAudio.url}
+          preload="auto"
+          className="hidden"
+        />
+      )}
+
+      {/* Header row: Animation style + Angle */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+        {embedded ? (
+          <p className="text-xs text-slate-400">
+            Mezcla libremente ojos, cejas y juego de bocas · prueba en animación fluida o limitada con frase o audio real.
+          </p>
+        ) : (
+          <div>
+            <h1 className="text-xl font-semibold text-slate-100">Probar hablando</h1>
+            <p className="text-xs text-slate-400 mt-1">
+              Simulación fonética en español y respuesta por volumen real de audio.
+            </p>
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Fluida / Limitada */}
+          <div className="flex items-center gap-0.5 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+            {(['limitada', 'fluida'] as AnimationStyle[]).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setAnimationStyle(st)}
+                className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer whitespace-nowrap ${
+                  animationStyle === st
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {st === 'limitada' ? 'Limitada' : 'Fluida'}
+              </button>
+            ))}
+          </div>
+
+          {animationStyle === 'limitada' && (
+            <div className="flex items-center gap-0.5 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+              {([1, 2, 3] as const).map((h) => (
+                <button
+                  key={h}
+                  type="button"
+                  onClick={() => setLimitedCadence(h)}
+                  className={`px-2 py-1 text-xs font-mono tabular-nums rounded cursor-pointer whitespace-nowrap ${
+                    limitedCadence === h
+                      ? 'bg-slate-700 text-white'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                  title={`Cadencia On ${h}s`}
+                >
+                  {h}s
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Angle selector */}
+          <div className="flex items-center gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+            {availableAngles.map((angOpt) => (
+              <button
+                key={angOpt}
+                type="button"
+                onClick={() => onChangeAngle(angOpt)}
+                className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer whitespace-nowrap ${
+                  ang === angOpt ? 'bg-slate-700 text-white' : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {HEAD_ANGLE_LABELS[angOpt]}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Dual Canvases + Scrubber + Phoneme Timeline */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left: Dual Canvases + Playback + Waveform/Phonemes + Mouth Strip */}
         <div className="lg:col-span-7 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-              <div className="px-3 py-2 border-b border-slate-800 text-xs text-slate-400">
-                Encuadre Cara (Lip-Sync)
+              <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
+                <span>Cara (Lip-Sync)</span>
+                <span className="font-mono tabular-nums text-[11px] text-slate-300">
+                  {animationStyle === 'fluida' ? 'Fluida · 24fps' : `Limitada · En ${limitedCadence}s`}
+                </span>
               </div>
               <div className="stage-checker aspect-square flex items-center justify-center p-2">
                 <canvas ref={faceCvRef} className="max-w-full max-h-full object-contain" />
@@ -341,8 +749,15 @@ export function MouthActionView({
             </div>
 
             <div className="bg-[#141C2B] border border-slate-800 rounded-lg overflow-hidden">
-              <div className="px-3 py-2 border-b border-slate-800 text-xs text-slate-400">
-                Encuadre Busto (Acento y Pelo)
+              <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between text-xs text-slate-400">
+                <span>Busto (Acento y Pelo)</span>
+                {frameInfo.expr.mouthScale && frameInfo.expr.mouthScale !== 1 ? (
+                  <span className="font-mono tabular-nums text-[11px] text-blue-300">
+                    Escala boca {(frameInfo.expr.mouthScale * 100).toFixed(0)}%
+                  </span>
+                ) : (
+                  <span className="font-mono tabular-nums text-[11px] text-slate-500">100%</span>
+                )}
               </div>
               <div className="stage-checker aspect-square flex items-center justify-center p-2">
                 <canvas ref={bustCvRef} className="max-w-full max-h-full object-contain" />
@@ -350,17 +765,17 @@ export function MouthActionView({
             </div>
           </div>
 
-          {/* Playback Controls */}
+          {/* Playback + Waveform / Timeline */}
           <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    if (!playing && timeSec >= total) setTimeSec(0);
+                    if (!playing && timeSec >= total) seekTo(0);
                     setPlaying((p) => !p);
                   }}
-                  className="flex items-center gap-1.5 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                  className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white cursor-pointer whitespace-nowrap"
                 >
                   {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                   {playing ? 'Pausar' : 'Reproducir'}
@@ -369,19 +784,32 @@ export function MouthActionView({
                   type="button"
                   onClick={() => {
                     setPlaying(false);
-                    setTimeSec(0);
+                    seekTo(0);
                   }}
-                  className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  title="Al inicio"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Al inicio
                 </button>
+                {loadedAudio && (
+                  <button
+                    type="button"
+                    onClick={() => setMuted((m) => !m)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 text-xs rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
+                    title={muted ? 'Activar sonido' : 'Silenciar audio'}
+                  >
+                    {muted ? <VolumeX className="w-3.5 h-3.5 text-slate-400" /> : <Volume2 className="w-3.5 h-3.5 text-blue-300" />}
+                  </button>
+                )}
               </div>
 
-              <div className="flex items-center gap-4 text-xs text-slate-400 font-mono tabular-nums">
-                <span>
-                  Letras: <strong className="text-slate-100">{frameInfo.segText}</strong>
-                </span>
+              <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 font-mono tabular-nums">
+                {loadedAudio && (
+                  <span>
+                    Vol: <strong className="text-slate-100">{Math.round(audioFrameData.norm * 100)}%</strong>
+                    {emphasisLabel ? ` · ${emphasisLabel}` : ''}
+                  </span>
+                )}
                 <span>
                   Fonema: <strong className="text-blue-300">{frameInfo.phoneme}</strong>
                 </span>
@@ -389,63 +817,120 @@ export function MouthActionView({
                   Boca: <strong className="text-amber-300">{frameInfo.mouthLetter}</strong>
                 </span>
                 <span>
-                  Cuadro: <strong className="text-slate-100">{frameIdx}</strong>
+                  f<strong className="text-slate-100">{frameIdx}</strong>
                 </span>
               </div>
             </div>
 
-            <input
-              type="range"
-              min={0}
-              max={total}
-              step={1 / FPS}
-              value={timeSec}
-              onChange={(e) => {
-                setPlaying(false);
-                setTimeSec(parseFloat(e.target.value));
-              }}
-              className="studio-slider"
-            />
-
-            {/* Clickable Word-by-Word Phoneme Strip */}
-            <div className="flex flex-wrap gap-2 pt-1 max-h-32 overflow-y-auto studio-scroll">
-              {wordsGrouped.map((wg) => (
+            {/* Interactive Waveform when audio is loaded */}
+            {loadedAudio ? (
+              <div className="space-y-1.5">
                 <div
-                  key={wg.word}
-                  className="inline-flex items-center gap-0.5 bg-[#0F172A] border border-slate-800 rounded px-1.5 py-1"
+                  className="relative h-14 bg-[#0F172A] border border-slate-800 rounded-md px-1 flex items-center gap-[2px] cursor-pointer overflow-hidden"
+                  onClick={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const u = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                    seekTo(u * total);
+                  }}
+                  title="Clic para saltar a cualquier punto del audio"
                 >
-                  {wg.items.map(({ seg, idx }) => {
-                    const active = idx === frameInfo.activeSegIndex;
+                  {loadedAudio.envelope.waveformBars.map((bar, idx) => {
+                    const barTime = (idx / loadedAudio.envelope.waveformBars.length) * total;
+                    const barFrame = Math.min(
+                      loadedAudio.envelope.frameEmphasis.length - 1,
+                      Math.floor(barTime * FPS)
+                    );
+                    const emph = loadedAudio.envelope.frameEmphasis[barFrame] ?? 0;
+                    const passed = barTime <= timeSec;
+                    const colorClass = !passed
+                      ? 'bg-slate-700/80'
+                      : emph === 1
+                        ? 'bg-amber-400'
+                        : emph === -1
+                          ? 'bg-sky-400/75'
+                          : 'bg-blue-500';
                     return (
-                      <button
+                      <div
                         key={idx}
-                        type="button"
-                        onClick={() => {
-                          setPlaying(false);
-                          setTimeSec(seg.start + 0.01);
-                        }}
-                        className={`px-1 py-0.5 rounded text-[11px] font-mono transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        {seg.txt}
-                        <span className="text-[9px] opacity-70 ml-0.5">
-                          {seg.pause ? '·' : seg.v}
-                        </span>
-                      </button>
+                        className={`flex-1 rounded-sm transition-colors ${colorClass}`}
+                        style={{ height: `${Math.max(8, Math.round(bar * 92))}%` }}
+                      />
                     );
                   })}
+                  <div
+                    className="absolute top-0 bottom-0 w-px bg-white pointer-events-none"
+                    style={{ left: `${Math.min(100, (timeSec / Math.max(0.01, total)) * 100)}%` }}
+                  />
                 </div>
-              ))}
-            </div>
+                <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
+                  <span>{timeSec.toFixed(2)}s</span>
+                  <span>
+                    Azul: normal · Ámbar: fuerte (+) · Celeste: suave (−)
+                  </span>
+                  <span>{total.toFixed(2)}s</span>
+                </div>
+              </div>
+            ) : (
+              <input
+                type="range"
+                min={0}
+                max={total}
+                step={1 / FPS}
+                value={timeSec}
+                onChange={(e) => {
+                  setPlaying(false);
+                  seekTo(parseFloat(e.target.value));
+                }}
+                className="studio-slider"
+              />
+            )}
+
+            {/* Clickable Word-by-Word Phoneme Strip */}
+            {wordsGrouped.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pt-1 max-h-28 overflow-y-auto studio-scroll">
+                {wordsGrouped.map((wg) => (
+                  <div
+                    key={wg.word}
+                    className="inline-flex items-center gap-0.5 bg-[#0F172A] border border-slate-800 rounded px-1.5 py-0.5"
+                  >
+                    {wg.items.map(({ seg, idx }) => {
+                      const active = idx === frameInfo.activeSegIndex;
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => {
+                            setPlaying(false);
+                            seekTo(seg.start + 0.01);
+                          }}
+                          className={`px-1 py-0.5 rounded text-[11px] font-mono transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-blue-600 text-white'
+                              : 'text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {seg.txt}
+                          <span className="text-[9px] opacity-70 ml-0.5">
+                            {seg.pause ? '·' : seg.v}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Live Mouth Chart Strip */}
           <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
-            <div className="text-xs font-medium text-slate-200">
-              Mouth Chart de este ánimo ({mouthSet})
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-200">
+                Mouth Chart activo ({mouthSet})
+              </span>
+              <span className="text-[11px] text-slate-400">
+                Con los ojos y cejas actuales
+              </span>
             </div>
             <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-9 gap-2">
               {(['X', ...letterOptions] as const).map((l) => (
@@ -458,8 +943,11 @@ export function MouthActionView({
                   mappedLetter={l === 'X' ? 'X' : remap[l] || l}
                   set={mouthSet}
                   rest={restMouth}
-                  moodEye={mood.eye}
-                  moodBrow={mood.brow}
+                  eyeR={eyeR}
+                  eyeL={eyeL}
+                  browR={browR}
+                  browL={browL}
+                  browY={browY}
                   active={frameInfo.phoneme === l}
                 />
               ))}
@@ -467,49 +955,168 @@ export function MouthActionView({
           </div>
         </div>
 
-        {/* Right: Phrase, Mood, Phoneme Remap, Cadence */}
+        {/* Right: Audio, Phrase, Independent Face Controls, Cadence */}
         <div className="lg:col-span-5 space-y-4">
+          {/* Audio Import & Built-in Volume Demo */}
           <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
-            <div className="text-xs font-medium text-slate-200">Frase de diálogo</div>
-            <textarea
-              rows={3}
-              value={phraseInput}
-              onChange={(e) => setPhraseInput(e.target.value)}
-              className="w-full px-3 py-2 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500 resize-none"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                setAppliedPhrase(phraseInput);
-                setTimeSec(0);
-              }}
-              className="px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
-            >
-              Aplicar frase
-            </button>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-200">Audio para probar volúmenes</span>
+              {loadedAudio && (
+                <button
+                  type="button"
+                  onClick={() => replaceAudioState(null)}
+                  className="inline-flex items-center gap-1 text-[11px] text-slate-400 hover:text-rose-300 cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                  Quitar audio
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              <input
+                ref={audioFileInputRef}
+                type="file"
+                accept="audio/*,.mp3,.wav,.ogg,.m4a,.webm"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  e.currentTarget.value = '';
+                  void handleImportAudioFile(file);
+                }}
+              />
+              <button
+                type="button"
+                disabled={audioBusy}
+                onClick={() => audioFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-100 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5 text-sky-400" />
+                {audioBusy ? 'Analizando…' : 'Importar audio'}
+              </button>
+              <button
+                type="button"
+                onClick={handleLoadDemoAudio}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/40 text-blue-200 cursor-pointer whitespace-nowrap"
+              >
+                <Wand2 className="w-3.5 h-3.5" />
+                Audio de prueba (volúmenes)
+              </button>
+            </div>
+
+            {audioError && (
+              <p className="text-[11px] text-rose-300">{audioError}</p>
+            )}
+
+            {loadedAudio ? (
+              <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                <div className="text-[11px] text-slate-300 flex items-center justify-between gap-2">
+                  <span className="truncate font-medium">{loadedAudio.name}</span>
+                  <span className="font-mono tabular-nums text-slate-400 shrink-0">
+                    {loadedAudio.envelope.durationSec.toFixed(1)}s · {loadedAudio.envelope.hasDynamicRange ? 'Rango dinámico' : 'Nivel uniforme'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                  <button
+                    type="button"
+                    onClick={() => setAudioDriverMode('phrase_plus_audio')}
+                    className={`py-1.5 px-2 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                      audioDriverMode === 'phrase_plus_audio'
+                        ? 'bg-blue-600 text-white font-medium'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Frase + volumen real
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAudioDriverMode('audio_only')}
+                    className={`py-1.5 px-2 text-[11px] rounded cursor-pointer whitespace-nowrap ${
+                      audioDriverMode === 'audio_only'
+                        ? 'bg-blue-600 text-white font-medium'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    Solo volumen real
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-400 leading-snug">
+                Importa un <span className="font-mono text-slate-300">.mp3 / .wav / .ogg</span> o carga el audio de prueba (suave → normal → fuerte) para ver cómo el volumen abre la boca y acentúa la cabeza.
+              </p>
+            )}
           </div>
 
-          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
-            <div className="text-xs font-medium text-slate-200">Estado de ánimo y Mouth Chart</div>
-            <div className="flex flex-wrap gap-1.5">
-              {LIP_SYNC_MOODS.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => handleSelectMood(m.id)}
-                  className={`px-2.5 py-1 text-xs rounded border cursor-pointer transition-colors ${
-                    moodId === m.id
-                      ? 'border-blue-500 bg-blue-600 text-white'
-                      : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
-                  }`}
-                >
-                  {m.name}
-                </button>
-              ))}
+          {/* Phrase Input (hidden only when audio_only is active) */}
+          {(!loadedAudio || audioDriverMode === 'phrase_plus_audio') && (
+            <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-2.5">
+              <div className="text-xs font-medium text-slate-200">Frase de diálogo</div>
+              <textarea
+                rows={2}
+                value={phraseInput}
+                onChange={(e) => setPhraseInput(e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100 focus:outline-none focus:border-blue-500 resize-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setAppliedPhrase(phraseInput);
+                  seekTo(0);
+                }}
+                className="px-3 py-1.5 text-xs font-medium rounded border border-slate-700 bg-[#0F172A] hover:bg-slate-800 text-slate-200 cursor-pointer"
+              >
+                Aplicar frase
+              </button>
             </div>
-            <p className="text-[11px] text-slate-400">{mood.hint}</p>
+          )}
 
-            <div className="grid grid-cols-2 gap-3 pt-1">
+          {/* Independent Face & Mouth Mixer */}
+          <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3.5">
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-slate-200">Atajos rápidos de expresión</div>
+              <div className="flex flex-wrap gap-1.5">
+                {LIP_SYNC_MOODS.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => handleApplyPreset(m.id)}
+                    className={`px-2.5 py-1 text-xs rounded border cursor-pointer transition-colors ${
+                      activePresetId === m.id
+                        ? 'border-blue-500 bg-blue-600/25 text-blue-100'
+                        : 'border-slate-700/70 bg-[#0F172A] text-slate-300 hover:bg-slate-800'
+                    }`}
+                  >
+                    {m.name}
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Son solo puntos de partida: debajo puedes combinar ojos, cejas y juego de bocas por separado.
+              </p>
+            </div>
+
+            {/* Mouth Chart + Rest Mouth */}
+            <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-800">
+              <label className="space-y-1">
+                <span className="text-[11px] text-slate-400">Juego de bocas</span>
+                <div className="flex flex-wrap gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                  {caps.mouthCharts.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      onClick={() => setMouthSet(s)}
+                      className={`px-2 py-1 text-xs rounded cursor-pointer whitespace-nowrap ${
+                        mouthSet === s ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              </label>
+
               <label className="space-y-1">
                 <span className="text-[11px] text-slate-400">Boca de reposo (X)</span>
                 <select
@@ -524,90 +1131,195 @@ export function MouthActionView({
                   ))}
                 </select>
               </label>
+            </div>
 
-              <div className="space-y-1">
-                <span className="text-[11px] text-slate-400">Juego de bocas</span>
-                <div className="flex flex-wrap gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
-                  {bundle.capabilities.mouthCharts.map((s) => (
-                    <button
-                      key={s}
-                      type="button"
-                      onClick={() => setMouthSet(s)}
-                      className={`px-2.5 py-1 text-xs rounded cursor-pointer whitespace-nowrap ${
-                        mouthSet === s ? 'bg-blue-600 text-white' : 'text-slate-400'
-                      }`}
-                    >
-                      {s}
-                    </button>
+            {/* Independent Eyes */}
+            <div className="space-y-1.5 pt-2 border-t border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-slate-300 font-medium">Ojos (independientes)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEyesLinked((v) => {
+                      const next = !v;
+                      if (next) setEyeL(eyeR);
+                      return next;
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  {eyesLinked ? <Link2 className="w-3 h-3" /> : <Unlink2 className="w-3 h-3" />}
+                  {eyesLinked ? 'Enlazados' : 'Asimétricos'}
+                </button>
+              </div>
+              {eyesLinked ? (
+                <select
+                  value={eyeR}
+                  onChange={(e) => {
+                    const val = e.target.value as EyeState;
+                    setEyeR(val);
+                    setEyeL(val);
+                  }}
+                  className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                >
+                  {eyeOptions.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
                   ))}
+                </select>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={eyeR}
+                    onChange={(e) => setEyeR(e.target.value as EyeState)}
+                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    aria-label="Ojo derecho"
+                  >
+                    {eyeOptions.map((opt) => (
+                      <option key={opt} value={opt}>Der: {opt}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={eyeL}
+                    onChange={(e) => setEyeL(e.target.value as EyeState)}
+                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    aria-label="Ojo izquierdo"
+                  >
+                    {eyeOptions.map((opt) => (
+                      <option key={opt} value={opt}>Izq: {opt}</option>
+                    ))}
+                  </select>
                 </div>
+              )}
+            </div>
+
+            {/* Independent Brows */}
+            <div className="space-y-1.5 pt-2 border-t border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-slate-300 font-medium">Cejas (independientes)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBrowsLinked((v) => {
+                      const next = !v;
+                      if (next) setBrowL(browR);
+                      return next;
+                    });
+                  }}
+                  className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  {browsLinked ? <Link2 className="w-3 h-3" /> : <Unlink2 className="w-3 h-3" />}
+                  {browsLinked ? 'Enlazadas' : 'Asimétricas'}
+                </button>
+              </div>
+              {browsLinked ? (
+                <select
+                  value={browR}
+                  onChange={(e) => {
+                    const val = e.target.value as BrowState;
+                    setBrowR(val);
+                    setBrowL(val);
+                  }}
+                  className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                >
+                  {browOptions.map((opt) => (
+                    <option key={opt} value={opt}>{opt}</option>
+                  ))}
+                </select>
+              ) : (
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={browR}
+                    onChange={(e) => setBrowR(e.target.value as BrowState)}
+                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    aria-label="Ceja derecha"
+                  >
+                    {browOptions.map((opt) => (
+                      <option key={opt} value={opt}>Der: {opt}</option>
+                    ))}
+                  </select>
+                  <select
+                    value={browL}
+                    onChange={(e) => setBrowL(e.target.value as BrowState)}
+                    className="w-full px-2 py-1.5 text-xs bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                    aria-label="Ceja izquierda"
+                  >
+                    {browOptions.map((opt) => (
+                      <option key={opt} value={opt}>Izq: {opt}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="flex items-center gap-3 pt-1">
+                <span className="text-[11px] text-slate-400 whitespace-nowrap">Altura cejas</span>
+                <input
+                  type="range"
+                  min={-14}
+                  max={14}
+                  step={1}
+                  value={browY}
+                  onChange={(e) => setBrowY(parseInt(e.target.value, 10))}
+                  className="studio-slider flex-1"
+                />
+                <span className="text-[11px] font-mono tabular-nums text-slate-300 w-9 text-right">
+                  {browY > 0 ? `+${browY}` : browY}
+                </span>
               </div>
             </div>
 
-            <div className="space-y-1.5 pt-2 border-t border-slate-800">
-              <div className="text-[11px] text-slate-400">Equivalencia por fonema (A–H)</div>
-              <div className="grid grid-cols-4 gap-2">
-                {letterOptions.map((l) => (
-                  <label key={l} className="space-y-0.5">
-                    <span className="block text-[10px] text-slate-400 font-mono">
-                      {l} ({(RIG_CONSTANTS.sounds[l] || l).split(' ')[0]})
-                    </span>
-                    <select
-                      value={remap[l] || l}
-                      onChange={(e) =>
-                        setRemap((prev) => ({ ...prev, [l]: e.target.value }))
-                      }
-                      className="w-full px-1.5 py-1 text-xs font-mono bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
-                    >
-                      {letterOptions.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                ))}
-              </div>
+            {/* Collapsible Phoneme Remap */}
+            <div className="pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowRemap((v) => !v)}
+                className="text-[11px] text-slate-300 hover:text-white underline underline-offset-2 cursor-pointer"
+              >
+                {showRemap ? 'Ocultar equivalencia de fonemas (A–H)' : 'Ajustar equivalencia de fonemas (A–H)'}
+              </button>
+              {showRemap && (
+                <div className="grid grid-cols-4 gap-2 pt-2">
+                  {letterOptions.map((l) => (
+                    <label key={l} className="space-y-0.5">
+                      <span className="block text-[10px] text-slate-400 font-mono">
+                        {l} ({(RIG_CONSTANTS.sounds[l] || l).split(' ')[0]})
+                      </span>
+                      <select
+                        value={remap[l] || l}
+                        onChange={(e) =>
+                          setRemap((prev) => ({ ...prev, [l]: e.target.value }))
+                        }
+                        className="w-full px-1.5 py-1 text-xs font-mono bg-[#0F172A] border border-slate-700/70 rounded text-slate-100"
+                      >
+                        {letterOptions.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
+          {/* Speed & Playback Toggles */}
           <div className="bg-[#141C2B] border border-slate-800 rounded-lg p-4 space-y-3">
-            <div className="text-xs font-medium text-slate-200">Ritmo y Animación Limitada</div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <span className="text-[11px] text-slate-400">Velocidad</span>
-                <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
-                  {([0.5, 1, 1.5] as const).map((sp) => (
-                    <button
-                      key={sp}
-                      type="button"
-                      onClick={() => setSpeed(sp)}
-                      className={`py-1 text-xs font-mono rounded cursor-pointer ${
-                        speed === sp ? 'bg-blue-600 text-white' : 'text-slate-400'
-                      }`}
-                    >
-                      {sp}×
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <span className="text-[11px] text-slate-400">Exposición (24fps)</span>
-                <div className="grid grid-cols-3 gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
-                  {([1, 2, 3] as const).map((h) => (
-                    <button
-                      key={h}
-                      type="button"
-                      onClick={() => setHold(h)}
-                      className={`py-1 text-xs rounded cursor-pointer ${
-                        hold === h ? 'bg-blue-600 text-white' : 'text-slate-400'
-                      }`}
-                    >
-                      En {h}s
-                    </button>
-                  ))}
-                </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-xs font-medium text-slate-200">Velocidad</span>
+              <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded">
+                {([0.5, 1, 1.5] as const).map((sp) => (
+                  <button
+                    key={sp}
+                    type="button"
+                    onClick={() => setSpeed(sp)}
+                    className={`px-2.5 py-1 text-xs font-mono tabular-nums rounded cursor-pointer ${
+                      speed === sp ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {sp}×
+                  </button>
+                ))}
               </div>
             </div>
 
@@ -617,27 +1329,27 @@ export function MouthActionView({
                   type="checkbox"
                   checked={enableBlink}
                   onChange={(e) => setEnableBlink(e.target.checked)}
-                  className="rounded border-slate-700 bg-[#0F172A] text-blue-500"
+                  className="accent-blue-500"
                 />
-                Parpadeo natural (Upper-Closed → Closed → Upper-Closed)
+                Parpadeo natural automático
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={enableBob}
                   onChange={(e) => setEnableBob(e.target.checked)}
-                  className="rounded border-slate-700 bg-[#0F172A] text-blue-500"
+                  className="accent-blue-500"
                 />
-                Golpe de cabeza al inicio de palabras + retraso de cabello
+                Acento de cabeza y retraso de cabello
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={loop}
                   onChange={(e) => setLoop(e.target.checked)}
-                  className="rounded border-slate-700 bg-[#0F172A] text-blue-500"
+                  className="accent-blue-500"
                 />
-                Repetir diálogo en bucle
+                Repetir en bucle
               </label>
             </div>
           </div>

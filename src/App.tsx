@@ -1,10 +1,9 @@
 import {
-  ArrowDown,
-  ArrowUp,
   BookmarkPlus,
   Check,
   ChevronDown,
   ChevronRight,
+  Columns2,
   Crosshair,
   Download,
   Eye,
@@ -17,6 +16,8 @@ import {
   Maximize2,
   Menu,
   Minimize2,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   Plus,
@@ -38,10 +39,13 @@ import {
   AddArmCombinationModal,
   type AddArmCombinationContext,
 } from './components/AddArmCombinationModal';
+import { LayerLegendStrip } from './components/LayerLegendStrip';
 import { LayerPickerModal } from './components/LayerPickerModal';
 import { PoseInspector } from './components/PoseInspector';
 import { ProjectImportModal } from './components/ProjectImportModal';
 import { StudioAiAssistant } from './components/StudioAiAssistant';
+import { StudioMobileProbeDock } from './components/StudioMobileProbeDock';
+import { StudioReferenceViewport } from './components/StudioReferenceViewport';
 import { ZStackOutliner } from './components/ZStackOutliner';
 import type {
   ExternalSceneLoadSignal,
@@ -49,14 +53,10 @@ import type {
   SceneGestureEditRequest,
 } from './components/SceneDirectorView';
 
-const AnimationSimView = lazy(() =>
-  import('./components/AnimationSimView').then((m) => ({ default: m.AnimationSimView }))
-);
-const ExpressionMatrixView = lazy(() =>
-  import('./components/ExpressionMatrixView').then((m) => ({ default: m.ExpressionMatrixView }))
-);
-const MouthActionView = lazy(() =>
-  import('./components/MouthActionView').then((m) => ({ default: m.MouthActionView }))
+const PerformanceSheetView = lazy(() =>
+  import('./components/PerformanceSheetView').then((m) => ({
+    default: m.PerformanceSheetView,
+  }))
 );
 const PoseExportView = lazy(() =>
   import('./components/PoseExportView').then((m) => ({ default: m.PoseExportView }))
@@ -207,7 +207,6 @@ import {
 } from './rig/studioGroups';
 import {
   isSlotHiddenInPreview,
-  makeCustomEntryId,
   reorderZStackVisual,
   resolveGlobalZStackOrder,
   type ZStackEntryInfo,
@@ -258,7 +257,7 @@ interface SceneGestureSession {
   isMasterOverride: boolean;
 }
 
-type TopSection = 'studio' | 'matrix' | 'mouth' | 'sims' | 'scene' | 'psd' | 'export';
+type TopSection = 'studio' | 'workshop' | 'scene' | 'psd' | 'export';
 type InspectorTab = 'poses' | 'expressions' | 'bodyPhysics' | 'ai';
 
 const CORE_FACE_SUB_SLOTS: HeadSlotId[] = [
@@ -432,6 +431,10 @@ function clampSelectedSlotForBundle(prevSlot: RigSlotId, nextBundle: RigAssetBun
 
 export default function App() {
   const [section, setSection] = useState<TopSection>('psd');
+  const [workshopAreaReq, setWorkshopAreaReq] = useState<{
+    area: 'workshop' | 'sheet';
+    seq: number;
+  }>({ area: 'workshop', seq: 0 });
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('poses');
 
   const [bundle, setBundle] = useState<RigAssetBundle | null>(null);
@@ -492,6 +495,7 @@ export default function App() {
   const [expandedArms, setExpandedArms] = useState<Record<string, boolean>>({});
   const [expandedUpperAngles, setExpandedUpperAngles] = useState<Record<string, boolean>>({});
   const [outlinerMode, setOutlinerMode] = useState<'groups' | 'zstack'>('groups');
+  const [desktopOutlinerOpen, setDesktopOutlinerOpen] = useState(false);
   const [hiddenSlots, setHiddenSlots] = useState<Set<string>>(() => new Set());
   const [armEditTarget, setArmEditTarget] = useState<'upper' | 'forearm'>('upper');
   const [pickingElbowPivot, setPickingElbowPivot] = useState(false);
@@ -499,12 +503,19 @@ export default function App() {
   const [addArmComboContext, setAddArmComboContext] =
     useState<AddArmCombinationContext | null>(null);
 
-  // Stage visual aids
+  // Stage visual aids & synchronized view comparator
   const [onionSkinZero, setOnionSkinZero] = useState(true);
   const [showGizmo, setShowGizmo] = useState(true);
   const [hideHair, setHideHair] = useState(false);
   const [autoBlink, setAutoBlink] = useState(false);
   const [blinkClosed, setBlinkClosed] = useState(false);
+  const [stageAidsOpen, setStageAidsOpen] = useState(false);
+  const stageAidsRef = useRef<HTMLDivElement | null>(null);
+  const [compareEnabled, setCompareEnabled] = useState(false);
+  const [referenceAng, setReferenceAng] = useState<HeadAngle>('fr');
+  const [pipExpanded, setPipExpanded] = useState(false);
+  const [probeAdvancedOpen, setProbeAdvancedOpen] = useState(false);
+  const [mobileProbeExpanded, setMobileProbeExpanded] = useState(false);
   const [turntablePlaying, setTurntablePlaying] = useState(false);
   const [turntableMode, setTurntableMode] = useState<TurntableProbeMode>('active_axis');
   const [syncBothArms, setSyncBothArms] = useState(false);
@@ -516,7 +527,7 @@ export default function App() {
 
   // Mobile / portrait touch workspace state (< lg)
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [mobilePanel, setMobilePanel] = useState<'canvas' | 'layers' | 'inspector' | 'probe'>('canvas');
+  const [mobilePanel, setMobilePanel] = useState<'canvas' | 'layers' | 'inspector'>('canvas');
   const [mobileSheetExpanded, setMobileSheetExpanded] = useState(false);
   const touchGestureRef = useRef<{
     mode: 'none' | 'drag_layer' | 'pinch_pan';
@@ -583,53 +594,24 @@ export default function App() {
     [selectedSlots, frontBackPairs]
   );
 
-  const activeSelectionSlots = selectedSlots.length > 0 ? selectedSlots : [selectedSlot];
-  const isFaceContext =
-    Boolean(sceneGestureSession) ||
-    activeSelectionSlots.some(
-      (s) =>
-        s === 'faceGroup' ||
-        s === 'nose' ||
-        s === 'farEye' ||
-        s === 'nearEye' ||
-        s === 'farBrow' ||
-        s === 'nearBrow' ||
-        s === 'mole' ||
-        s === 'faceHair' ||
-        s === 'blush' ||
-        s === 'foreheadShadow' ||
-        s === 'sweatDrop' ||
-        s === 'angerVein'
-    );
-  const isBodyGroupContext =
-    Boolean(sceneGestureSession) ||
-    activeSelectionSlots.some(
-      (s) =>
-        s === 'torso' ||
-        s === 'torsoShadow' ||
-        s === 'legs' ||
-        s === 'armRight' ||
-        s === 'armLeft' ||
-        s === 'neck' ||
-        s === 'neckShadow' ||
-        s === 'neckBody' ||
-        s === 'shirtBack' ||
-        s === 'frontHair' ||
-        s === 'backHair' ||
-        s === 'middleLock' ||
-        s === 'sideHairRight' ||
-        s === 'sideHairLeft' ||
-        s === 'cloak'
-    );
-
+  // Auto-open left Outliner when switching into Piece mode, Orden Z, or scene gesture edit
   useEffect(() => {
-    if (section !== 'studio' || sceneGestureSession) return;
-    if (inspectorTab === 'expressions' && !isFaceContext) {
-      setInspectorTab('poses');
-    } else if (inspectorTab === 'bodyPhysics' && !isBodyGroupContext) {
-      setInspectorTab('poses');
+    if (inspectorMode === 'piece' || outlinerMode === 'zstack' || sceneGestureSession) {
+      setDesktopOutlinerOpen(true);
     }
-  }, [section, sceneGestureSession, inspectorTab, isFaceContext, isBodyGroupContext]);
+  }, [inspectorMode, outlinerMode, sceneGestureSession]);
+
+  // Close stage aids popover on outside click
+  useEffect(() => {
+    if (!stageAidsOpen) return;
+    const onDown = (evt: MouseEvent) => {
+      if (stageAidsRef.current && !stageAidsRef.current.contains(evt.target as Node)) {
+        setStageAidsOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [stageAidsOpen]);
 
   // Empty-start boot: restore saved custom character from IndexedDB if present, otherwise start in PSD Importer
   useEffect(() => {
@@ -1383,11 +1365,40 @@ export default function App() {
     return isolate ? { bodyTurn: val, bodyPitch: 0 } : { bodyTurn: val };
   };
 
+  const getCurrentAxisMagnitude = (axis: PoseAxis): number => {
+    if (axis === 'yaw') return expr.yaw;
+    if (axis === 'pitch') return expr.pitch;
+    if (axis === 'bodyPitch') return expr.bodyPitch ?? 0;
+    return expr.bodyTurn;
+  };
+
+  const getCurrentUnifiedMagnitude = (axis: StudioAxis, scope: StudioPreviewScope): number => {
+    if (axis === 'yaw') {
+      if (scope === 'head') return expr.yaw;
+      if (scope === 'body') return expr.bodyTurn;
+      return Math.abs(expr.yaw) >= Math.abs(expr.bodyTurn) ? expr.yaw : expr.bodyTurn;
+    }
+    const bp = expr.bodyPitch ?? 0;
+    if (scope === 'head') return expr.pitch;
+    if (scope === 'body') return bp;
+    return Math.abs(expr.pitch) >= Math.abs(bp) ? expr.pitch : bp;
+  };
+
+  const resolveExtremeFallback = (ext: KeyExtreme) =>
+    ext === 'plus1' ? 1 : ext === 'minus1' ? -1 : 0;
+
   const handleAxisChange = (nextAxis: PoseAxis) => {
     setTurntablePlaying(false);
     setEditAxis(nextAxis);
     setAutoRigNotice(null);
-    const val = editExtreme === 'plus1' ? 1 : editExtreme === 'minus1' ? -1 : 0;
+    const curNextVal = getCurrentAxisMagnitude(nextAxis);
+    const curPrevVal = getCurrentAxisMagnitude(editAxis);
+    const val =
+      Math.abs(curNextVal) > 0.01
+        ? curNextVal
+        : Math.abs(curPrevVal) > 0.01
+          ? curPrevVal
+          : resolveExtremeFallback(editExtreme);
     updateExpr(buildAxisPreviewPatch(nextAxis, val, isolateAxisPreview));
 
     const customDef = customSlotMap.get(selectedSlot);
@@ -1429,7 +1440,14 @@ export default function App() {
         : 'body'
       : nextStudioAxis;
     setEditAxis(mappedEditAxis);
-    const val = editExtreme === 'plus1' ? 1 : editExtreme === 'minus1' ? -1 : 0;
+    const nextAxisVal = getCurrentUnifiedMagnitude(nextStudioAxis, previewScope);
+    const prevAxisVal = getCurrentUnifiedMagnitude(studioAxis, previewScope);
+    const val =
+      Math.abs(nextAxisVal) > 0.01
+        ? nextAxisVal
+        : Math.abs(prevAxisVal) > 0.01
+          ? prevAxisVal
+          : resolveExtremeFallback(editExtreme);
     updateExpr(buildUnifiedAxisPreviewPatch(nextStudioAxis, val, previewScope, isolateAxisPreview));
   };
 
@@ -1444,7 +1462,8 @@ export default function App() {
   const handlePreviewScopeChange = (nextScope: StudioPreviewScope) => {
     setTurntablePlaying(false);
     setPreviewScope(nextScope);
-    const val = editExtreme === 'plus1' ? 1 : editExtreme === 'minus1' ? -1 : 0;
+    const curVal = getCurrentUnifiedMagnitude(studioAxis, previewScope);
+    const val = Math.abs(curVal) > 0.01 ? curVal : resolveExtremeFallback(editExtreme);
     updateExpr(buildUnifiedAxisPreviewPatch(studioAxis, val, nextScope, isolateAxisPreview));
   };
 
@@ -2603,47 +2622,6 @@ export default function App() {
     );
   };
 
-  const handleNudgeLayerZ = (slot: RigSlotId, delta: number) => {
-    if (!bundle) return;
-    commitProfileChange((prev) => {
-      const targetEntryId = customSlotMap.has(slot) ? makeCustomEntryId(slot) : slot;
-      const curOrder = resolveGlobalZStackOrder(bundle, prev, expr.ang).map((e) => e.id);
-      const idx = curOrder.indexOf(targetEntryId);
-      if (idx !== -1) {
-        const nextIdx = Math.max(0, Math.min(curOrder.length - 1, idx + delta));
-        if (nextIdx === idx) return prev;
-        const nextOrder = [...curOrder];
-        const [moved] = nextOrder.splice(idx, 1);
-        nextOrder.splice(nextIdx, 0, moved);
-        return {
-          ...prev,
-          updatedAt: new Date().toISOString(),
-          zStackOrder: {
-            ...prev.zStackOrder,
-            [expr.ang]: nextOrder,
-          },
-        };
-      }
-      // Fallback for multi-pass arm rows when nudged from Grupos mode
-      const curAngMap = prev.zOverrides?.[expr.ang] || {};
-      const curVal = curAngMap[slot] ?? 0;
-      const nextOverrides = {
-        ...prev.zOverrides,
-        [expr.ang]: {
-          ...curAngMap,
-          [slot]: curVal + delta,
-        },
-      };
-      const nextStack = { ...(prev.zStackOrder || {}) };
-      delete nextStack[expr.ang];
-      return {
-        ...prev,
-        updatedAt: new Date().toISOString(),
-        zOverrides: nextOverrides,
-        zStackOrder: nextStack,
-      };
-    });
-  };
 
   const handleReorderZStack = (
     draggedId: string,
@@ -2719,6 +2697,50 @@ export default function App() {
     if (caps.hasBack0) list.push('back0');
     return list.length > 0 ? list : ['fr'];
   }, [bundle]);
+
+  const handleSwitchViewAngle = useCallback(
+    (angOption: HeadAngle) => {
+      if (!bundle) return;
+      setExpr((prev) => clampExpressionForBundle({ ...prev, ang: angOption }, bundle));
+      setReferenceAng((curRef) => {
+        if (curRef !== angOption && availableAngles.includes(curRef)) return curRef;
+        return availableAngles.find((a) => a !== angOption) || angOption;
+      });
+    },
+    [bundle, availableAngles]
+  );
+
+  const handleToggleCompareView = useCallback(() => {
+    setCompareEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setReferenceAng((curRef) => {
+          if (curRef !== expr.ang && availableAngles.includes(curRef)) return curRef;
+          return availableAngles.find((a) => a !== expr.ang) || expr.ang;
+        });
+      }
+      return next;
+    });
+  }, [expr.ang, availableAngles]);
+
+  const handleSwapReferenceView = useCallback(() => {
+    if (!bundle) return;
+    const prevActive = expr.ang;
+    const targetActive = availableAngles.includes(referenceAng)
+      ? referenceAng
+      : availableAngles.find((a) => a !== prevActive) || prevActive;
+    if (targetActive === prevActive) return;
+    setExpr((prev) => clampExpressionForBundle({ ...prev, ang: targetActive }, bundle));
+    setReferenceAng(prevActive);
+  }, [bundle, expr.ang, referenceAng, availableAngles]);
+
+  const clampExprForReferenceAngle = useCallback(
+    (baseExpr: ExpressionState, targetAng: HeadAngle) => {
+      if (!bundle) return baseExpr;
+      return clampExpressionForBundle({ ...baseExpr, ang: targetAng, flipX: false }, bundle);
+    },
+    [bundle]
+  );
 
   const effectiveHeadStackTopFirst = useMemo(() => {
     if (!bundle) return [];
@@ -3756,7 +3778,7 @@ export default function App() {
   const activeCharacterLabel =
     characterList.find((c) => c.id === activeCharacterId)?.name ||
     bundle?.rigDefinition.name ||
-    'Sin personaje (Importar PSD)';
+    'Sin personaje (Montaje)';
 
   const hasExistingProjectData = Boolean(
     bundle ||
@@ -3895,12 +3917,10 @@ export default function App() {
         <nav className="hidden lg:flex items-center gap-5 text-xs font-medium">
           {(
             [
+              ['psd', 'Montaje'],
               ['studio', 'Estudio'],
-              ['matrix', 'Guía de Personaje'],
-              ['mouth', 'Boca en Acción'],
-              ['sims', 'Taller de gestos'],
+              ['workshop', 'Actuación y Ficha'],
               ['scene', 'Escenas'],
-              ['psd', 'Importar PSD'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -3962,12 +3982,10 @@ export default function App() {
             <div className="divide-y divide-slate-800/80">
               {(
                 [
+                  ['psd', 'Montaje'],
                   ['studio', 'Estudio'],
-                  ['matrix', 'Guía de Personaje'],
-                  ['mouth', 'Boca en Acción'],
-                  ['sims', 'Taller de gestos'],
+                  ['workshop', 'Actuación y Ficha'],
                   ['scene', 'Escenas'],
-                  ['psd', 'Importar PSD'],
                 ] as const
               ).map(([id, label]) => (
                 <button
@@ -4083,7 +4101,7 @@ export default function App() {
           <Suspense
             fallback={
               <div className="p-8 text-center text-xs text-slate-400">
-                Cargando Importador .PSD…
+                Cargando Montaje…
               </div>
             }
           >
@@ -4152,7 +4170,7 @@ export default function App() {
                   </h2>
                   <p className="text-xs text-slate-400 leading-relaxed">
                     El estudio comienza vacío para trabajar con el esquema de capas estandarizado.
-                    Importa un archivo .PSD para activar el Estudio, Guía de Personaje y Escenas.
+                    Importa un archivo .PSD para activar el Estudio, Actuación y Ficha y Escenas.
                   </p>
                 </div>
                 <button
@@ -4161,20 +4179,30 @@ export default function App() {
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-xs font-medium text-white cursor-pointer"
                 >
                   <FileUp className="w-4 h-4" />
-                  Ir a Importar PSD y Guía Oficial
+                  Ir a Montaje y Guía Oficial
                 </button>
               </>
             )}
           </div>
         </div>
-      ) : section === 'scene' ? null : section === 'matrix' ? (
+      ) : section === 'scene' ? null : section === 'workshop' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
-          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Guía de Personaje…</div>}>
-            <ExpressionMatrixView
+          <Suspense
+            fallback={
+              <div className="p-8 text-center text-xs text-slate-400">
+                Cargando Actuación y Ficha…
+              </div>
+            }
+          >
+            <PerformanceSheetView
+              key={`perf-${workshopAreaReq.seq}`}
               bundle={bundle}
               profile={profile}
               currentExpr={expr}
               expressionLibrary={expressionLibrary}
+              animatedGestures={animatedGestures}
+              initialArea={workshopAreaReq.area}
+              onChangeAngle={(ang) => updateExpr({ ang })}
               onSelectPatch={(patch) => {
                 updateExpr(patch);
                 setSection('studio');
@@ -4192,30 +4220,10 @@ export default function App() {
               onResetDefaultLibrary={handleResetDefaultLibrary}
               onSaveBodyPose={handleSaveBodyPose}
               onDeleteBodyPose={handleDeleteBodyPose}
-            />
-          </Suspense>
-        </main>
-      ) : section === 'mouth' ? (
-        <main className="flex-1 overflow-y-auto studio-scroll">
-          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Bocas…</div>}>
-            <MouthActionView
-              bundle={bundle}
-              profile={profile}
-              ang={expr.ang}
-              onChangeAngle={(ang) => updateExpr({ ang })}
-            />
-          </Suspense>
-        </main>
-      ) : section === 'sims' ? (
-        <main className="flex-1 overflow-y-auto studio-scroll">
-          <Suspense fallback={<div className="p-8 text-center text-xs text-slate-400">Cargando Taller de gestos…</div>}>
-            <AnimationSimView
-              bundle={bundle}
-              profile={profile}
-              baseExpr={expr}
-              animatedGestures={animatedGestures}
               onUpsertAnimatedGesture={handleUpsertAnimatedGesture}
               onDeleteAnimatedGesture={handleDeleteAnimatedGesture}
+              onUpdateVariantAiNote={handleUpdateVariantAiNote}
+              onOpenMontaje={() => navigateSection('psd')}
             />
           </Suspense>
         </main>
@@ -4236,13 +4244,15 @@ export default function App() {
       ) : (
         /* 3-Column Rig Studio Workspace (stacks cleanly into live-split sheets on < lg) */
         <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
-          {/* Left Outliner */}
+          {/* Left Outliner (collapsed by default in Grupos; auto-opens in Pieza / Orden Z) */}
           <aside
             className={`${
               mobilePanel === 'layers'
                 ? 'flex flex-1 min-h-0 w-full order-2 rounded-t-2xl border-t border-slate-700/80'
                 : 'hidden'
-            } lg:flex lg:order-1 lg:w-[272px] lg:rounded-none lg:border-t-0 lg:border-r lg:border-slate-800/90 shrink-0 bg-[#141C2B] flex-col min-h-0`}
+            } ${
+              desktopOutlinerOpen ? 'lg:flex' : 'lg:hidden'
+            } lg:order-1 lg:w-[272px] lg:rounded-none lg:border-t-0 lg:border-r lg:border-slate-800/90 shrink-0 bg-[#141C2B] flex-col min-h-0`}
           >
             <div className="lg:hidden shrink-0 px-3 py-2 border-b border-slate-800/90 flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-slate-100">Capas del Rig</span>
@@ -4447,45 +4457,25 @@ export default function App() {
               </div>
             ) : (
               <>
-                <div className="p-3 border-b border-slate-800/80 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs text-slate-400">
-                    <span>Vista del Personaje</span>
-                    <span className="font-mono tabular-nums text-[11px] text-slate-500 truncate max-w-[110px]">
-                      {bundle.rigDefinition.rigMode === 'flexible_standard'
-                        ? 'Flexible'
-                        : bundle.isPsd
-                          ? 'PSD'
-                          : 'Aren Base'}
+                <div className="px-3 pt-2.5 pb-2 border-b border-slate-800/80 space-y-2 shrink-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-slate-300 truncate">
+                      Capas <span className="text-slate-600">·</span>{' '}
+                      <span className="text-slate-400 font-normal">
+                        {HEAD_ANGLE_LABELS[expr.ang]}
+                      </span>
                     </span>
+                    <button
+                      type="button"
+                      onClick={() => setDesktopOutlinerOpen(false)}
+                      title="Plegar panel de capas"
+                      aria-label="Plegar panel de capas"
+                      className="hidden lg:inline-flex p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800 cursor-pointer shrink-0"
+                    >
+                      <PanelLeftClose className="w-3.5 h-3.5" />
+                    </button>
                   </div>
-                  <div
-                    className={`grid gap-1 p-1 bg-[#0F172A] border border-slate-800 rounded-md ${
-                      availableAngles.length <= 2 ? 'grid-cols-2' : 'grid-cols-3'
-                    }`}
-                  >
-                    {availableAngles.map((angOption) => (
-                      <button
-                        key={angOption}
-                        type="button"
-                        onClick={() =>
-                          setExpr((prev) => {
-                            const next = applyNeutralPoseForView(prev, bundle, angOption);
-                            return { ...next, yaw: 0, tsh: null };
-                          })
-                        }
-                        className={`py-1.5 px-1 text-[11px] font-medium rounded transition-colors cursor-pointer truncate ${
-                          expr.ang === angOption
-                            ? 'bg-blue-600 text-white'
-                            : 'text-slate-400 hover:text-slate-100'
-                        }`}
-                      >
-                        {HEAD_ANGLE_LABELS[angOption]}
-                      </button>
-                    ))}
-                  </div>
-                </div>
 
-                <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-3">
                   <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md">
                     <button
                       type="button"
@@ -4496,7 +4486,7 @@ export default function App() {
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      Grupos
+                      Anatomía
                     </button>
                     <button
                       type="button"
@@ -4511,6 +4501,33 @@ export default function App() {
                     </button>
                   </div>
 
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <LayerLegendStrip variant="studio" />
+                    <div className="flex items-center gap-2 shrink-0">
+                      {hiddenSlots.size > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleShowAllLayers}
+                          className="text-cyan-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap font-medium"
+                        >
+                          Mostrar ({hiddenSlots.size})
+                        </button>
+                      )}
+                      {hasZOverridesForAng && (
+                        <button
+                          type="button"
+                          onClick={handleResetZOverrides}
+                          className="text-amber-400 hover:text-amber-300 cursor-pointer whitespace-nowrap font-medium"
+                          title="Restaurar orden anatómico automático"
+                        >
+                          Restaurar Z
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-3">
                   {outlinerMode === 'zstack' ? (
                     <ZStackOutliner
                       entriesTopFirst={globalZStackTopFirst}
@@ -4519,6 +4536,7 @@ export default function App() {
                       showSelection={showOutlinerSelection}
                       hiddenSlots={hiddenSlots}
                       hasCustomOrder={hasZOverridesForAng}
+                      showHeaderActions={false}
                       onSelectEntry={(slotId, isAdditive, armPass) => {
                         handleSelectSlot(slotId, {
                           ctrlKey: isAdditive,
@@ -4538,30 +4556,10 @@ export default function App() {
                   <div className="space-y-4">
                   <div className="space-y-1">
                     <div className="px-2 flex items-center justify-between text-[11px] font-medium text-slate-400">
-                      <span>Jerarquía · Grupos</span>
-                      <div className="flex items-center gap-2">
-                        {hiddenSlots.size > 0 && (
-                          <button
-                            type="button"
-                            onClick={handleShowAllLayers}
-                            className="text-[10px] text-cyan-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap"
-                          >
-                            Mostrar todo ({hiddenSlots.size})
-                          </button>
-                        )}
-                        {hasZOverridesForAng ? (
-                          <button
-                            type="button"
-                            onClick={handleResetZOverrides}
-                            className="text-[10px] text-amber-400 hover:text-amber-300 cursor-pointer whitespace-nowrap"
-                            title="Restaurar orden anatómico automático"
-                          >
-                            Restaurar Z
-                          </button>
-                        ) : (
-                          <span className="text-[10px] text-slate-500 whitespace-nowrap">Auto</span>
-                        )}
-                      </div>
+                      <span>Grupos anatómicos</span>
+                      <span className="text-[10px] text-slate-500">
+                        Z en Orden Z
+                      </span>
                     </div>
                     <div
                       className="px-1 pt-1 flex flex-wrap items-center gap-1"
@@ -4801,24 +4799,6 @@ export default function App() {
                             ) : (
                               <Eye className="w-3 h-3" />
                             )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleNudgeLayerZ(slot, 1)}
-                            title="Subir capa en Z (más al frente)"
-                            aria-label={`Subir Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
-                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleNudgeLayerZ(slot, -1)}
-                            title="Bajar capa en Z (más atrás)"
-                            aria-label={`Bajar Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
-                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                          >
-                            <ArrowDown className="w-3 h-3" />
                           </button>
                         </div>
                       </div>
@@ -5071,26 +5051,6 @@ export default function App() {
                               </span>
                             </button>
                           </div>
-                          <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleNudgeLayerZ('frontHair', 1)}
-                              title="Subir Frontal en Z"
-                              aria-label="Subir Z de Cabello Frontal"
-                              className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                            >
-                              <ArrowUp className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleNudgeLayerZ('frontHair', -1)}
-                              title="Bajar Frontal en Z"
-                              aria-label="Bajar Z de Cabello Frontal"
-                              className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                            >
-                              <ArrowDown className="w-3 h-3" />
-                            </button>
-                          </div>
                         </div>
 
                         {isHairOpen &&
@@ -5165,24 +5125,6 @@ export default function App() {
                                     )}
                                   </span>
                                 </button>
-                                <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleNudgeLayerZ(subSlot, 1)}
-                                    title={`Subir ${subLabel} en Z`}
-                                    className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                  >
-                                    <ArrowUp className="w-2.5 h-2.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleNudgeLayerZ(subSlot, -1)}
-                                    title={`Bajar ${subLabel} en Z`}
-                                    className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                  >
-                                    <ArrowDown className="w-2.5 h-2.5" />
-                                  </button>
-                                </div>
                               </div>
                             );
                           })}
@@ -5353,26 +5295,6 @@ export default function App() {
                                 </span>
                               )}
                             </span>
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleNudgeLayerZ(slot, 1)}
-                            title="Subir capa en Z (más al frente)"
-                            aria-label={`Subir Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
-                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleNudgeLayerZ(slot, -1)}
-                            title="Bajar capa en Z (más atrás)"
-                            aria-label={`Bajar Z de ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`}
-                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                          >
-                            <ArrowDown className="w-3 h-3" />
                           </button>
                         </div>
                       </div>
@@ -5672,26 +5594,6 @@ export default function App() {
                                   </span>
                                 </button>
                               </div>
-                              <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleNudgeLayerZ('neck', 1)}
-                                  title="Subir Cuello en Z (más al frente)"
-                                  aria-label="Subir Z de Cuello"
-                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                >
-                                  <ArrowUp className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleNudgeLayerZ('neck', -1)}
-                                  title="Bajar Cuello en Z (más atrás)"
-                                  aria-label="Bajar Z de Cuello"
-                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                >
-                                  <ArrowDown className="w-3 h-3" />
-                                </button>
-                              </div>
                             </div>
                           ) : null}
 
@@ -5826,24 +5728,6 @@ export default function App() {
                                   </span>
                                 </button>
                               </div>
-                              <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleNudgeLayerZ(primaryCollarSlot, 1)}
-                                  title="Subir Cuello de Camisa en Z"
-                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                >
-                                  <ArrowUp className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleNudgeLayerZ(primaryCollarSlot, -1)}
-                                  title="Bajar Cuello de Camisa en Z"
-                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                >
-                                  <ArrowDown className="w-3 h-3" />
-                                </button>
-                              </div>
                             </div>
 
                             {isCollarOpen &&
@@ -5916,24 +5800,6 @@ export default function App() {
                                         )}
                                       </span>
                                     </button>
-                                    <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleNudgeLayerZ(cSlot, 1)}
-                                        title={`Subir ${subLabel} en Z`}
-                                        className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                      >
-                                        <ArrowUp className="w-2.5 h-2.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleNudgeLayerZ(cSlot, -1)}
-                                        title={`Bajar ${subLabel} en Z`}
-                                        className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                      >
-                                        <ArrowDown className="w-2.5 h-2.5" />
-                                      </button>
-                                    </div>
                                   </div>
                                 );
                               })}
@@ -6232,24 +6098,6 @@ export default function App() {
                             ) : (
                               <Eye className="w-3 h-3" />
                             )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleNudgeLayerZ(slot, 1)}
-                            title="Subir capa en Z (más al frente)"
-                            aria-label={`Subir Z de ${armLabel}`}
-                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                          >
-                            <ArrowUp className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleNudgeLayerZ(slot, -1)}
-                            title="Bajar capa en Z (más atrás)"
-                            aria-label={`Bajar Z de ${armLabel}`}
-                            className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                          >
-                            <ArrowDown className="w-3 h-3" />
                           </button>
                         </div>
                       </div>
@@ -6694,24 +6542,6 @@ export default function App() {
                                 )}
                               </span>
                             </button>
-                            <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleNudgeLayerZ(slot, 1)}
-                                title="Subir capa en Z (más al frente)"
-                                className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                              >
-                                <ArrowUp className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleNudgeLayerZ(slot, -1)}
-                                title="Bajar capa en Z (más atrás)"
-                                className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                              >
-                                <ArrowDown className="w-3 h-3" />
-                              </button>
-                            </div>
                           </div>
                         );
                       })}
@@ -6946,24 +6776,6 @@ export default function App() {
                                   </span>
                                 </button>
                               </div>
-                              <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleNudgeLayerZ(cs.id, 1)}
-                                  title="Subir Frente en Z"
-                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                >
-                                  <ArrowUp className="w-3 h-3" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleNudgeLayerZ(cs.id, -1)}
-                                  title="Bajar Frente en Z"
-                                  className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                >
-                                  <ArrowDown className="w-3 h-3" />
-                                </button>
-                              </div>
                             </div>
                             {isPairOpen &&
                               [
@@ -7050,24 +6862,6 @@ export default function App() {
                                         )}
                                       </span>
                                     </button>
-                                    <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleNudgeLayerZ(def.id, 1)}
-                                        title={`Subir ${roleLbl} en Z`}
-                                        className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                      >
-                                        <ArrowUp className="w-2.5 h-2.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleNudgeLayerZ(def.id, -1)}
-                                        title={`Bajar ${roleLbl} en Z`}
-                                        className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                                      >
-                                        <ArrowDown className="w-2.5 h-2.5" />
-                                      </button>
-                                    </div>
                                   </div>
                                 );
                               })}
@@ -7153,24 +6947,6 @@ export default function App() {
                               )}
                             </span>
                           </button>
-                          <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleNudgeLayerZ(cs.id, 1)}
-                              title="Subir capa en Z (más al frente)"
-                              className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                            >
-                              <ArrowUp className="w-3 h-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleNudgeLayerZ(cs.id, -1)}
-                              title="Bajar capa en Z (más atrás)"
-                              className="p-0.5 rounded hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
-                            >
-                              <ArrowDown className="w-3 h-3" />
-                            </button>
-                          </div>
                         </div>
                       );
                     })}
@@ -7235,90 +7011,221 @@ export default function App() {
               </div>
             )}
 
-            {/* Workspace Stage Toolbar (horizontal swipeable single row on mobile) */}
-            <div className="px-2.5 lg:px-4 py-1.5 lg:py-2 border-b border-slate-800/90 bg-[#141C2B]/70 flex items-center justify-between gap-2 lg:gap-3 overflow-x-auto no-scrollbar flex-nowrap lg:flex-wrap shrink-0">
-              {/* Camera Encuadre */}
-              <div className="flex items-center gap-1 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md shrink-0">
-                {(Object.keys(cameraViews) as CameraViewId[]).map((vId) => (
-                  <button
-                    key={vId}
-                    type="button"
-                    onClick={() => {
-                      updateExpr({ view: vId });
-                      setZoom(1);
-                      setPan({ x: 0, y: 0 });
-                    }}
-                    className={`px-2.5 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap ${
-                      expr.view === vId
-                        ? 'bg-slate-800 text-white font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
+            {/* Unified Workspace Stage Toolbar (Capas · Vista · Encuadre · Comparar · Ayudas · Zoom) */}
+            <div className="px-2.5 lg:px-4 py-1.5 lg:py-2 border-b border-slate-800/90 bg-[#141C2B]/80 flex items-center justify-between gap-2 lg:gap-3 flex-nowrap shrink-0">
+              <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar">
+                {/* Desktop Outliner Toggle */}
+                <button
+                  type="button"
+                  onClick={() => setDesktopOutlinerOpen((v) => !v)}
+                  title={desktopOutlinerOpen ? 'Plegar capas' : 'Mostrar capas'}
+                  aria-label={desktopOutlinerOpen ? 'Plegar capas' : 'Mostrar capas'}
+                  className={`hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    desktopOutlinerOpen
+                      ? 'border-blue-500/45 bg-blue-500/15 text-blue-200'
+                      : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {desktopOutlinerOpen ? (
+                    <PanelLeftClose className="w-3.5 h-3.5" />
+                  ) : (
+                    <PanelLeftOpen className="w-3.5 h-3.5" />
+                  )}
+                  Capas
+                </button>
+
+                {/* View Selector (moved next to framing; preserves live turn angles) */}
+                {!sceneGestureSession && (
+                  <div
+                    className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md shrink-0"
+                    role="group"
+                    aria-label="Vista del personaje"
                   >
-                    {cameraViews[vId].label}
-                  </button>
-                ))}
+                    {availableAngles.map((angOption) => (
+                      <button
+                        key={angOption}
+                        type="button"
+                        onClick={() => handleSwitchViewAngle(angOption)}
+                        className={`px-2 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          expr.ang === angOption
+                            ? 'bg-blue-600 text-white font-medium'
+                            : 'text-slate-400 hover:text-slate-100'
+                        }`}
+                      >
+                        {HEAD_ANGLE_LABELS[angOption]}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Camera Framing */}
+                <div
+                  className="flex items-center gap-0.5 p-0.5 bg-[#0F172A] border border-slate-800 rounded-md shrink-0"
+                  role="group"
+                  aria-label="Encuadre de cámara"
+                >
+                  {(Object.keys(cameraViews) as CameraViewId[]).map((vId) => (
+                    <button
+                      key={vId}
+                      type="button"
+                      onClick={() => {
+                        updateExpr({ view: vId });
+                        setZoom(1);
+                        setPan({ x: 0, y: 0 });
+                      }}
+                      className={`px-2 py-1 text-xs rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        expr.view === vId
+                          ? 'bg-slate-800 text-white font-medium'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {cameraViews[vId].label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              {/* Overlays & Zoom */}
-              <div className="flex items-center gap-1.5 shrink-0 lg:flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setOnionSkinZero((v) => !v)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                    onionSkinZero
-                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                      : 'border-slate-700/70 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                  Cebolla 0
-                </button>
+              {/* Right Toolbar Cluster: Compare · Aids Popover · Undo/Redo · Zoom */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {availableAngles.length >= 2 && (
+                  <button
+                    type="button"
+                    onClick={handleToggleCompareView}
+                    title="Ver otra vista sincronizada al mismo giro"
+                    aria-pressed={compareEnabled}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      compareEnabled
+                        ? 'border-blue-500/55 bg-blue-600/20 text-blue-200'
+                        : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Columns2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Comparar</span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={() => setShowGizmo((v) => !v)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                    showGizmo
-                      ? 'border-blue-500/50 bg-blue-500/15 text-blue-300'
-                      : 'border-slate-700/70 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Crosshair className="w-3.5 h-3.5" />
-                  Pivote
-                </button>
+                {/* Ayudas Popover */}
+                <div ref={stageAidsRef} className="relative shrink-0">
+                  {(() => {
+                    const activeBlink =
+                      autoBlink && expr.ang !== 'back34' && expr.ang !== 'back0';
+                    const activeCount =
+                      (onionSkinZero ? 1 : 0) +
+                      (showGizmo ? 1 : 0) +
+                      (hideHair ? 1 : 0) +
+                      (activeBlink ? 1 : 0);
+                    return (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setStageAidsOpen((v) => !v)}
+                          aria-expanded={stageAidsOpen}
+                          aria-haspopup="menu"
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            stageAidsOpen
+                              ? 'border-slate-600 bg-slate-800 text-white'
+                              : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          <span>Ayudas</span>
+                          {activeCount > 0 && (
+                            <span className="font-mono tabular-nums text-[10px] text-slate-400">
+                              · {activeCount}
+                            </span>
+                          )}
+                          <ChevronDown className="w-3 h-3 text-slate-400" />
+                        </button>
+                        {stageAidsOpen && (
+                          <div
+                            role="menu"
+                            className="absolute right-0 mt-1.5 w-48 p-1.5 rounded-lg border border-slate-700/90 bg-[#141C2B] z-40 space-y-1"
+                          >
+                            <button
+                              type="button"
+                              role="menuitemcheckbox"
+                              aria-checked={onionSkinZero}
+                              onClick={() => setOnionSkinZero((v) => !v)}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded transition-colors cursor-pointer ${
+                                onionSkinZero
+                                  ? 'bg-amber-500/15 text-amber-200'
+                                  : 'text-slate-300 hover:bg-slate-800'
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                <Layers className="w-3.5 h-3.5" />
+                                Cebolla 0
+                              </span>
+                              <span className="text-[10px] font-mono">
+                                {onionSkinZero ? 'ON' : 'OFF'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitemcheckbox"
+                              aria-checked={showGizmo}
+                              onClick={() => setShowGizmo((v) => !v)}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded transition-colors cursor-pointer ${
+                                showGizmo
+                                  ? 'bg-blue-500/15 text-blue-200'
+                                  : 'text-slate-300 hover:bg-slate-800'
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                <Crosshair className="w-3.5 h-3.5" />
+                                Pivote
+                              </span>
+                              <span className="text-[10px] font-mono">
+                                {showGizmo ? 'ON' : 'OFF'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitemcheckbox"
+                              aria-checked={hideHair}
+                              onClick={() => setHideHair((v) => !v)}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded transition-colors cursor-pointer ${
+                                hideHair
+                                  ? 'bg-blue-500/15 text-blue-200'
+                                  : 'text-slate-300 hover:bg-slate-800'
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                {hideHair ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                                Sin pelo
+                              </span>
+                              <span className="text-[10px] font-mono">
+                                {hideHair ? 'ON' : 'OFF'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitemcheckbox"
+                              aria-checked={activeBlink}
+                              disabled={expr.ang === 'back34' || expr.ang === 'back0'}
+                              onClick={() => setAutoBlink((v) => !v)}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${
+                                activeBlink
+                                  ? 'bg-blue-500/15 text-blue-200'
+                                  : 'text-slate-300 hover:bg-slate-800'
+                              }`}
+                            >
+                              <span>Parpadeo</span>
+                              <span className="text-[10px] font-mono">
+                                {activeBlink ? 'ON' : 'OFF'}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => setHideHair((v) => !v)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap ${
-                    hideHair
-                      ? 'border-blue-500/50 bg-blue-500/15 text-blue-300'
-                      : 'border-slate-700/70 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {hideHair ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  Sin pelo
-                </button>
-
-                <button
-                  type="button"
-                  disabled={expr.ang === 'back34' || expr.ang === 'back0'}
-                  onClick={() => setAutoBlink((v) => !v)}
-                  title={
-                    expr.ang === 'back34' || expr.ang === 'back0'
-                      ? 'Parpadeo no disponible en vistas de espalda'
-                      : 'Parpadeo automático natural'
-                  }
-                  className={`px-2.5 py-1 text-xs rounded border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:pointer-events-none ${
-                    autoBlink && expr.ang !== 'back34' && expr.ang !== 'back0'
-                      ? 'border-blue-500/50 bg-blue-500/15 text-blue-300'
-                      : 'border-slate-700/70 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  Parpadeo
-                </button>
-
-                <div className="flex items-center gap-0.5 pl-1 ml-1 border-l border-slate-800">
+                <div className="hidden sm:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-slate-800">
                   <button
                     type="button"
                     disabled={historyPast.length === 0}
@@ -7341,7 +7248,7 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="flex items-center gap-1 pl-1 ml-1 border-l border-slate-800">
+                <div className="hidden md:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-slate-800">
                   <button
                     type="button"
                     onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
@@ -7350,7 +7257,7 @@ export default function App() {
                   >
                     <ZoomOut className="w-3.5 h-3.5" />
                   </button>
-                  <span className="text-[11px] font-mono tabular-nums text-slate-300 w-10 text-center">
+                  <span className="text-[11px] font-mono tabular-nums text-slate-300 w-9 text-center">
                     {Math.round(zoom * 100)}%
                   </span>
                   <button
@@ -7369,817 +7276,680 @@ export default function App() {
                         setPan({ x: 0, y: 0 });
                       }}
                       title="Restablecer cámara"
+                      aria-label="Restablecer cámara"
                       className="p-1 text-slate-400 hover:text-slate-100 cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                     </button>
                   )}
                 </div>
-
               </div>
             </div>
 
-            {/* Canvas Stage */}
-            <div className="relative flex-1 min-h-0 stage-checker overflow-hidden">
-              <canvas
-                ref={stageCanvasRef}
-                onMouseDown={handleCanvasMouseDown}
-                onMouseMove={handleCanvasMouseMove}
-                onMouseUp={handleCanvasMouseUp}
-                onMouseLeave={handleCanvasMouseUp}
-                onTouchStart={handleCanvasTouchStart}
-                onTouchMove={handleCanvasTouchMove}
-                onTouchEnd={handleCanvasTouchEnd}
-                onTouchCancel={handleCanvasTouchEnd}
-                onWheel={handleCanvasWheel}
-                className={`w-full h-full block cursor-crosshair touch-none ${
-                  pickingElbowPivot ? 'ring-2 ring-inset ring-cyan-400/70' : ''
-                }`}
-              />
+            {/* Canvas Stage (side-by-side reference on lg+ · PiP on tablet/mobile · floating probe dock on mobile) */}
+            <div className="relative flex-1 min-h-0 flex overflow-hidden">
+              {/* Primary Editable Canvas */}
+              <div className="relative flex-1 min-w-0 min-h-0 stage-checker overflow-hidden">
+                <canvas
+                  ref={stageCanvasRef}
+                  onMouseDown={handleCanvasMouseDown}
+                  onMouseMove={handleCanvasMouseMove}
+                  onMouseUp={handleCanvasMouseUp}
+                  onMouseLeave={handleCanvasMouseUp}
+                  onTouchStart={handleCanvasTouchStart}
+                  onTouchMove={handleCanvasTouchMove}
+                  onTouchEnd={handleCanvasTouchEnd}
+                  onTouchCancel={handleCanvasTouchEnd}
+                  onWheel={handleCanvasWheel}
+                  className={`w-full h-full block cursor-crosshair touch-none ${
+                    pickingElbowPivot ? 'ring-2 ring-inset ring-cyan-400/70' : ''
+                  }`}
+                />
 
-              {/* Quiet Unboxed Active Layer Readout */}
-              {!sceneGestureSession ? (
-                <div className="pointer-events-none absolute top-3 left-4 flex flex-wrap items-center gap-2 text-[11px] text-slate-300 bg-[#0F172A]/80 backdrop-blur-sm px-2.5 py-1 rounded border border-slate-800/80">
-                  <span className="font-medium text-slate-100">{activeSlotInfo.label}</span>
-                  <span aria-hidden="true" className="text-slate-600">
-                    ·
-                  </span>
-                  <span className="font-mono tabular-nums text-slate-300">
-                    Pivote: {activeSlotInfo.pivot9}
-                  </span>
-                  <span aria-hidden="true" className="text-slate-600">
-                    ·
-                  </span>
-                  <span className="font-mono tabular-nums text-blue-300">
-                    ΔX {activeSlotInfo.dx >= 0 ? `+${activeSlotInfo.dx.toFixed(1)}` : activeSlotInfo.dx.toFixed(1)}px
-                  </span>
-                  <span aria-hidden="true" className="text-slate-600">
-                    ·
-                  </span>
-                  <span className="font-mono tabular-nums text-blue-300">
-                    W {(activeSlotInfo.scaleX * 100).toFixed(1)}%
-                  </span>
-                  <span aria-hidden="true" className="text-slate-600">
-                    ·
-                  </span>
-                  <span className="font-mono tabular-nums text-slate-300">
-                    {activeSlotInfo.rotation.toFixed(1)}°
-                  </span>
-                </div>
-              ) : (
-                <div className="pointer-events-none absolute top-3 left-4 flex flex-wrap items-center gap-2 text-[11px] text-slate-200 bg-[#0F172A]/85 backdrop-blur-sm px-2.5 py-1 rounded border border-blue-500/40">
-                  <span className="font-medium text-blue-200">
-                    {sceneGestureSession.gesture.name || 'Actuación'}
-                  </span>
-                  <span aria-hidden="true" className="text-slate-600">
-                    ·
-                  </span>
-                  <span className="text-slate-300">
-                    Previsualizando {HEAD_ANGLE_LABELS[expr.ang]}
-                    {expr.flipX ? ' Inv.' : ''}
-                  </span>
-                </div>
-              )}
+                {/* Quiet contextual readout: hide noisy slot telemetry in Grupos mode */}
+                {sceneGestureSession ? (
+                  <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-200 bg-[#0F172A]/85 backdrop-blur-sm px-2.5 py-1 rounded border border-blue-500/40">
+                    <span className="font-medium text-blue-200">
+                      {sceneGestureSession.gesture.name || 'Actuación'}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span className="text-slate-300">
+                      Previsualizando {HEAD_ANGLE_LABELS[expr.ang]}
+                      {expr.flipX ? ' Inv.' : ''}
+                    </span>
+                  </div>
+                ) : inspectorMode === 'piece' ? (
+                  <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-slate-300 bg-[#0F172A]/80 backdrop-blur-sm px-2.5 py-1 rounded border border-slate-800/80">
+                    <span className="font-medium text-slate-100">{activeSlotInfo.label}</span>
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-300">
+                      Pivote: {activeSlotInfo.pivot9}
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span className="font-mono tabular-nums text-blue-300">
+                      ΔX{' '}
+                      {activeSlotInfo.dx >= 0
+                        ? `+${activeSlotInfo.dx.toFixed(1)}`
+                        : activeSlotInfo.dx.toFixed(1)}
+                      px
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span className="font-mono tabular-nums text-blue-300">
+                      W {(activeSlotInfo.scaleX * 100).toFixed(1)}%
+                    </span>
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-300">
+                      {activeSlotInfo.rotation.toFixed(1)}°
+                    </span>
+                  </div>
+                ) : compareEnabled ? (
+                  <div className="pointer-events-none absolute top-2.5 left-3 text-[11px] text-slate-300">
+                    Editando <span aria-hidden="true">·</span>{' '}
+                    <span className="font-medium text-slate-100">
+                      {HEAD_ANGLE_LABELS[expr.ang]}
+                    </span>
+                  </div>
+                ) : null}
 
-              <div className="pointer-events-none absolute bottom-2 right-2.5 lg:bottom-2.5 lg:right-3 text-[10px] lg:text-[11px] text-slate-400/90 lg:text-slate-500">
-                <span className="lg:hidden">
-                  {pickingElbowPivot
-                    ? 'Toca el codo · 2 dedos para zoom'
-                    : 'Toca capa · 2 dedos zoom/mover'}
-                </span>
-                <span className="hidden lg:inline">
+                {/* Subtle desktop canvas hint */}
+                <div className="hidden lg:block pointer-events-none absolute bottom-2.5 right-3 text-[11px] text-slate-500">
                   {sceneGestureSession
-                    ? 'Rueda para zoom · Shift + Arrastrar para encuadrar · Ajusta expresión y lenguaje corporal a la derecha'
+                    ? 'Rueda zoom · Shift+Arrastrar encuadre'
                     : pickingElbowPivot
-                      ? 'Haz clic o arrastra sobre la articulación del codo · Shift + Arrastrar para mover vista'
-                      : 'Clic para seleccionar · Arrastrar capa para mover ΔX/ΔY · Rueda para zoom · Shift+Arrastrar para encuadrar'}
-                </span>
-              </div>
-            </div>
-
-            {/* Bottom Key-Pose Scrubbing & Turntable Bar (on mobile shown via 'Probar' tab) */}
-            <div className="hidden lg:block px-4 py-3 border-t border-slate-800/90 bg-[#141C2B] space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-3 text-xs text-slate-300">
-                  <span className="font-medium">
-                    {sceneGestureSession
-                      ? 'Lenguaje Corporal de la Actuación (Inclinación y Giro del Gesto)'
-                      : 'Probador de Interpolación (−1 ↔ 0 ↔ +1)'}
-                  </span>
-                  <span className="text-slate-500 hidden sm:inline">·</span>
-                  <span className="text-[11px] text-slate-400 hidden sm:inline">
-                    {HEAD_ANGLE_LABELS[expr.ang]}
-                  </span>
+                      ? 'Clic sobre la articulación del codo · Shift+Arrastrar vista'
+                      : 'Clic selecciona · Arrastra ΔX/ΔY · Rueda zoom · Shift+Arrastrar'}
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTurntablePlaying(false);
-                      updateExpr({
-                        yaw: 0,
-                        pitch: 0,
-                        bodyTurn: 0,
-                        bodyPitch: 0,
-                        headRoll: 0,
-                        bodyRoll: 0,
-                      });
-                    }}
-                    className="px-2.5 py-1 text-[11px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer"
-                  >
-                    Todo a 0
-                  </button>
-                  {!sceneGestureSession && (
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        value={turntableMode}
-                        onChange={(e) => setTurntableMode(e.target.value as TurntableProbeMode)}
-                        title="Alcance contextual de la animación continua de giro"
-                        className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] text-slate-200 cursor-pointer"
-                      >
-                        <option value="active_axis">
-                          {inspectorMode === 'groups'
-                            ? `Contexto actual (${studioAxis === 'yaw' ? 'Yaw' : 'Pitch'} · ${previewScope === 'both' ? 'Ambos' : previewScope === 'head' ? 'Cabeza' : 'Cuerpo'})`
-                            : `Eje de pieza (${editAxis === 'yaw' ? 'Yaw Cabeza' : editAxis === 'pitch' ? 'Pitch Cabeza' : editAxis === 'body' ? 'Giro Cuerpo' : 'Pitch Cuerpo'})`}
-                        </option>
-                        <option value="full_rig">
-                          Todo el rig ({previewScope === 'head' ? 'Solo Cabeza' : previewScope === 'body' ? 'Solo Cuerpo' : 'Yaw + Pitch'})
-                        </option>
-                        <option value="orbit_3d">Órbita 3D</option>
-                        <option value="bow_combo">Inclinación + Giro</option>
-                        <option value="roll_nod_combo">Ladeo + Asentir</option>
-                        <option value="body_pitch_stress">Estrés doble eje</option>
-                        <option value="full_3axis_stress">Estrés 3 ejes</option>
-                      </select>
-                      <button
-                        type="button"
-                        onClick={handleToggleTurntable}
-                        className={`flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                          turntablePlaying
-                            ? 'bg-amber-600 text-white'
-                            : 'bg-blue-600 hover:bg-blue-500 text-white'
-                        }`}
-                      >
-                        {turntablePlaying ? (
-                          <>
-                            <Pause className="w-3.5 h-3.5" />
-                            Pausar Giro
-                          </>
-                        ) : (
-                          <>
-                            <Play className="w-3.5 h-3.5" />
-                            Probar Giro Continuo
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
-                {/* Yaw Scrubber */}
-                <div
-                  className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
-                    turntableActiveAxes.includes('yaw')
-                      ? 'bg-blue-500/10 ring-1 ring-blue-500/35'
-                      : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span
-                      className={
-                        turntableActiveAxes.includes('yaw')
-                          ? 'text-blue-200 font-medium'
-                          : 'text-slate-300'
-                      }
-                    >
-                      Yaw Horizontal
-                    </span>
-                    <div className="flex items-center gap-1 font-mono tabular-nums text-[11px]">
-                      {!sceneGestureSession && (
-                        <button
-                          type="button"
-                          onClick={() => snapToKeyExtreme('yaw', 'minus1')}
-                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white cursor-pointer"
-                        >
-                          −1
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (sceneGestureSession) {
-                            setTurntablePlaying(false);
-                            updateExpr({ yaw: 0 });
-                          } else {
-                            snapToKeyExtreme('yaw', 'zero');
-                          }
-                        }}
-                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                      >
-                        0
-                      </button>
-                      {!sceneGestureSession && (
-                        <button
-                          type="button"
-                          onClick={() => snapToKeyExtreme('yaw', 'plus1')}
-                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white cursor-pointer"
-                        >
-                          +1
-                        </button>
-                      )}
-                      <span className="w-11 text-right text-blue-300">
-                        {expr.yaw >= 0 ? `+${expr.yaw.toFixed(2)}` : expr.yaw.toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    min={-1}
-                    max={1}
-                    step={0.02}
-                    value={expr.yaw}
-                    onChange={(e) => {
-                      setTurntablePlaying(false);
-                      updateExpr({ yaw: parseFloat(e.target.value) });
-                    }}
-                    className="studio-slider"
-                  />
-                </div>
-
-                {/* Pitch Scrubber */}
-                <div
-                  className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
-                    turntableActiveAxes.includes('pitch')
-                      ? 'bg-blue-500/10 ring-1 ring-blue-500/35'
-                      : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span
-                      className={
-                        turntableActiveAxes.includes('pitch')
-                          ? 'text-blue-200 font-medium'
-                          : 'text-slate-300'
-                      }
-                    >
-                      Pitch Vertical
-                    </span>
-                    <div className="flex items-center gap-1 font-mono tabular-nums text-[11px]">
-                      {!sceneGestureSession && (
-                        <button
-                          type="button"
-                          onClick={() => snapToKeyExtreme('pitch', 'minus1')}
-                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white cursor-pointer"
-                        >
-                          −1
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (sceneGestureSession) {
-                            setTurntablePlaying(false);
-                            updateExpr({ pitch: 0 });
-                          } else {
-                            snapToKeyExtreme('pitch', 'zero');
-                          }
-                        }}
-                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                      >
-                        0
-                      </button>
-                      {!sceneGestureSession && (
-                        <button
-                          type="button"
-                          onClick={() => snapToKeyExtreme('pitch', 'plus1')}
-                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white cursor-pointer"
-                        >
-                          +1
-                        </button>
-                      )}
-                      <span className="w-11 text-right text-blue-300">
-                        {expr.pitch >= 0 ? `+${expr.pitch.toFixed(2)}` : expr.pitch.toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    min={-1}
-                    max={1}
-                    step={0.02}
-                    value={expr.pitch}
-                    onChange={(e) => {
-                      setTurntablePlaying(false);
-                      updateExpr({ pitch: parseFloat(e.target.value) });
-                    }}
-                    className="studio-slider"
-                  />
-                </div>
-
-                {/* Body Turn Scrubber */}
-                <div
-                  className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
-                    turntableActiveAxes.includes('body')
-                      ? 'bg-blue-500/10 ring-1 ring-blue-500/35'
-                      : ''
-                  }`}
-                >
-                  <div className="flex items-center justify-between text-xs">
-                    <span
-                      className={
-                        turntableActiveAxes.includes('body')
-                          ? 'text-blue-200 font-medium'
-                          : 'text-slate-300'
-                      }
-                    >
-                      Giro Corporal
-                    </span>
-                    <div className="flex items-center gap-1 font-mono tabular-nums text-[11px]">
-                      {!sceneGestureSession && (
-                        <button
-                          type="button"
-                          onClick={() => snapToKeyExtreme('body', 'minus1')}
-                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white cursor-pointer"
-                        >
-                          −1
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (sceneGestureSession) {
-                            setTurntablePlaying(false);
-                            updateExpr({ bodyTurn: 0 });
-                          } else {
-                            snapToKeyExtreme('body', 'zero');
-                          }
-                        }}
-                        className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                      >
-                        0
-                      </button>
-                      {!sceneGestureSession && (
-                        <button
-                          type="button"
-                          onClick={() => snapToKeyExtreme('body', 'plus1')}
-                          className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white cursor-pointer"
-                        >
-                          +1
-                        </button>
-                      )}
-                      <span className="w-11 text-right text-blue-300">
-                        {expr.bodyTurn >= 0
-                          ? `+${expr.bodyTurn.toFixed(2)}`
-                          : expr.bodyTurn.toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-                  <input
-                    type="range"
-                    min={-1}
-                    max={1}
-                    step={0.02}
-                    value={expr.bodyTurn}
-                    onChange={(e) => {
-                      setTurntablePlaying(false);
-                      updateExpr({ bodyTurn: parseFloat(e.target.value) });
-                    }}
-                    className="studio-slider"
-                  />
-                </div>
-
-                {/* Body Pitch Scrubber */}
-                {(() => {
-                  const bpRaw = expr.bodyPitch ?? 0;
-                  const bpEff = resolveEffectiveBodyPitch(expr);
-                  return (
-                    <div
-                      className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
-                        turntableActiveAxes.includes('bodyPitch')
-                          ? 'bg-emerald-500/10 ring-1 ring-emerald-500/35'
-                          : ''
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-xs gap-1">
-                        <span
-                          className={
-                            turntableActiveAxes.includes('bodyPitch')
-                              ? 'text-emerald-200 font-medium truncate'
-                              : 'text-slate-300 truncate'
-                          }
-                          title="Inclinación vertical del torso (−1 atrás · +1 adelante)"
-                        >
-                          Inclinación Cuerpo
-                        </span>
-                        <div className="flex items-center gap-1 font-mono tabular-nums text-[11px] shrink-0">
-                          {!sceneGestureSession && (
-                            <button
-                              type="button"
-                              onClick={() => snapToKeyExtreme('bodyPitch', 'minus1')}
-                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white cursor-pointer"
-                            >
-                              −1
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (sceneGestureSession) {
-                                setTurntablePlaying(false);
-                                updateExpr({ bodyPitch: 0 });
-                              } else {
-                                snapToKeyExtreme('bodyPitch', 'zero');
-                              }
-                            }}
-                            className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                          >
-                            0
-                          </button>
-                          {!sceneGestureSession && (
-                            <button
-                              type="button"
-                              onClick={() => snapToKeyExtreme('bodyPitch', 'plus1')}
-                              className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-emerald-600 text-slate-300 hover:text-white cursor-pointer"
-                            >
-                              +1
-                            </button>
-                          )}
-                          <span
-                            className="w-11 text-right text-emerald-300"
-                            title={
-                              expr.bodyPitchFollowHead
-                                ? `Manual ${bpRaw.toFixed(2)} + seguimiento de cabeza = ${bpEff.toFixed(2)}`
-                                : undefined
-                            }
-                          >
-                            {bpEff >= 0 ? `+${bpEff.toFixed(2)}` : bpEff.toFixed(2)}
-                          </span>
-                        </div>
-                      </div>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.02}
-                        value={bpRaw}
-                        onChange={(e) => {
-                          setTurntablePlaying(false);
-                          updateExpr({ bodyPitch: parseFloat(e.target.value) });
-                        }}
-                        className="studio-slider"
-                      />
-                      <label className="flex items-center gap-1.5 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer select-none pt-0.5">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(expr.bodyPitchFollowHead)}
-                          onChange={(e) =>
-                            updateExpr({ bodyPitchFollowHead: e.target.checked })
-                          }
-                          className="accent-emerald-500 cursor-pointer w-3 h-3"
-                        />
-                        <span>Seguir cabeza</span>
-                        {expr.bodyPitchFollowHead && Math.abs(expr.pitch) > 0.01 && (
-                          <span className="ml-auto font-mono text-[9px] text-emerald-400/90 tabular-nums">
-                            {bpRaw.toFixed(2)}→{bpEff.toFixed(2)}
-                          </span>
-                        )}
-                      </label>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* Clean secondary strip for rigid Z lateral tilt (headRoll & bodyRoll — zero layer calibration needed) */}
-              {(() => {
-                const headRollVal = expr.headRoll ?? 0;
-                const bodyRollVal = expr.bodyRoll ?? 0;
-                const headMaxDeg = expr.ang === 'profile' ? 20 : 22;
-                const bodyMaxDeg = expr.ang === 'profile' ? 11 : 14;
-                const headDeg = Math.round(headRollVal * headMaxDeg);
-                const bodyDeg = Math.round(bodyRollVal * bodyMaxDeg);
-                const rollActive =
-                  turntablePlaying &&
-                  (turntablePlan.includeHeadRoll || turntablePlan.includeBodyRoll);
-                return (
-                  <div
-                    className={`flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800/70 transition-colors ${
-                      rollActive ? 'rounded-md bg-violet-500/8 px-2 pb-1 -mx-2' : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400 shrink-0">
-                      <span className="font-medium text-violet-200">Ladeo lateral (⟳)</span>
-                      <span className="hidden lg:inline text-[10px] text-slate-500">
-                        · rotación libre con piernas y pivotes fijos
-                      </span>
-                    </div>
-
-                    <div className="flex-1 min-w-[160px] flex items-center gap-2">
-                      <span className="text-[11px] text-slate-300 shrink-0">Cabeza</span>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.02}
-                        value={headRollVal}
-                        onChange={(e) => {
-                          setTurntablePlaying(false);
-                          updateExpr({ headRoll: parseFloat(e.target.value) });
-                        }}
-                        className="studio-slider flex-1"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTurntablePlaying(false);
-                          updateExpr({ headRoll: 0 });
-                        }}
-                        className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                        title="Centrar ladeo de cabeza"
-                      >
-                        0
-                      </button>
-                      <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-300">
-                        {headDeg > 0 ? `+${headDeg}°` : `${headDeg}°`}
-                      </span>
-                    </div>
-
-                    <div className="flex-1 min-w-[160px] flex items-center gap-2">
-                      <span className="text-[11px] text-slate-300 shrink-0">Torso</span>
-                      <input
-                        type="range"
-                        min={-1}
-                        max={1}
-                        step={0.02}
-                        value={bodyRollVal}
-                        onChange={(e) => {
-                          setTurntablePlaying(false);
-                          updateExpr({ bodyRoll: parseFloat(e.target.value) });
-                        }}
-                        className="studio-slider flex-1"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTurntablePlaying(false);
-                          updateExpr({ bodyRoll: 0 });
-                        }}
-                        className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
-                        title="Centrar ladeo de torso"
-                      >
-                        0
-                      </button>
-                      <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-300">
-                        {bodyDeg > 0 ? `+${bodyDeg}°` : `${bodyDeg}°`}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-          </main>
-
-          {/* Mobile Probe Sheet (< lg, active when bottom tab === 'probe') */}
-          {mobilePanel === 'probe' && (
-            <section className="lg:hidden order-2 flex-1 min-h-0 flex flex-col bg-[#141C2B] border-t border-slate-700/80 rounded-t-2xl overflow-hidden">
-              <div className="shrink-0 px-3 py-2 border-b border-slate-800/90 flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-100">Probar Interpolación</span>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTurntablePlaying(false);
-                      updateExpr({
-                        yaw: 0,
-                        pitch: 0,
-                        bodyTurn: 0,
-                        bodyPitch: 0,
-                        headRoll: 0,
-                        bodyRoll: 0,
-                      });
-                    }}
-                    className="px-2.5 py-1.5 text-[11px] rounded-lg border border-slate-700 text-slate-200 bg-[#0F172A] cursor-pointer"
-                  >
-                    Todo a 0
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setMobileSheetExpanded((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-slate-700/80 bg-[#0F172A] text-slate-200 cursor-pointer"
-                  >
-                    {mobileSheetExpanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-              </div>
-              <div className="flex-1 overflow-y-auto studio-scroll p-3.5 space-y-4">
-                {!sceneGestureSession && (
-                  <div className="flex items-center gap-2">
-                    <select
-                      value={turntableMode}
-                      onChange={(e) => setTurntableMode(e.target.value as TurntableProbeMode)}
-                      className="flex-1 min-h-[42px] px-2.5 text-xs rounded-lg border border-slate-700 bg-[#0F172A] text-slate-200"
-                    >
-                      <option value="active_axis">
-                        {inspectorMode === 'groups'
-                          ? `Contexto actual (${studioAxis === 'yaw' ? 'Yaw' : 'Pitch'} · ${previewScope === 'both' ? 'Ambos' : previewScope === 'head' ? 'Cabeza' : 'Cuerpo'})`
-                          : `Eje de pieza (${editAxis === 'yaw' ? 'Yaw Cabeza' : editAxis === 'pitch' ? 'Pitch Cabeza' : editAxis === 'body' ? 'Giro Cuerpo' : 'Pitch Cuerpo'})`}
-                      </option>
-                      <option value="full_rig">
-                        Todo el rig ({previewScope === 'head' ? 'Solo Cabeza' : previewScope === 'body' ? 'Solo Cuerpo' : 'Yaw + Pitch'})
-                      </option>
-                      <option value="orbit_3d">Órbita 3D</option>
-                      <option value="bow_combo">Inclinación + Giro</option>
-                      <option value="roll_nod_combo">Ladeo + Asentir</option>
-                      <option value="body_pitch_stress">Estrés doble eje</option>
-                      <option value="full_3axis_stress">Estrés 3 ejes</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={handleToggleTurntable}
-                      className={`min-h-[42px] px-3.5 inline-flex items-center gap-1.5 text-xs font-medium rounded-lg whitespace-nowrap cursor-pointer ${
-                        turntablePlaying ? 'bg-amber-600 text-white' : 'bg-blue-600 text-white'
-                      }`}
-                    >
-                      {turntablePlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-                      {turntablePlaying ? 'Pausar' : 'Probar'}
-                    </button>
+                {/* Tablet/Mobile PiP synchronized reference */}
+                {compareEnabled && availableAngles.length >= 2 && (
+                  <div className="lg:hidden">
+                    <StudioReferenceViewport
+                      bundle={bundle}
+                      profile={profile}
+                      expr={effectiveExpr}
+                      availableAngles={availableAngles}
+                      referenceAng={referenceAng}
+                      onChangeReferenceAng={setReferenceAng}
+                      onSwapWithActive={handleSwapReferenceView}
+                      onClose={() => setCompareEnabled(false)}
+                      zoom={zoom}
+                      pan={pan}
+                      hideHair={hideHair}
+                      hiddenSlots={hiddenSlots}
+                      clampForAngle={clampExprForReferenceAngle}
+                      variant="pip"
+                      pipExpanded={pipExpanded}
+                      onTogglePipExpand={() => setPipExpanded((v) => !v)}
+                    />
                   </div>
                 )}
 
-                {!sceneGestureSession && (() => {
-                  const displayAxis = turntablePlaying ? liveTurntableState.targetAxis : studioAxis;
-                  const displayExtreme = turntablePlaying ? liveTurntableState.extreme : editExtreme;
-                  return (
-                    <div className="space-y-1.5 p-2 rounded-lg bg-[#0F172A]/80 border border-slate-800/90">
-                      <div className="grid grid-cols-2 gap-1">
-                        {(['yaw', 'pitch'] as const).map((axId) => (
-                          <button
-                            key={axId}
-                            type="button"
-                            onClick={() => handleStudioAxisChange(axId)}
-                            className={`min-h-[38px] px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                              displayAxis === axId
-                                ? 'bg-blue-600 text-white'
-                                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                            }`}
-                          >
-                            {axId === 'yaw' ? 'Yaw (Horiz.)' : 'Pitch (Vert.)'}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-3 gap-1">
-                        {(
-                          [
-                            ['minus1', 'Pose −1', 'bg-amber-600/90 text-white'],
-                            ['zero', 'Pose 0', 'bg-emerald-600/90 text-white'],
-                            ['plus1', 'Pose +1', 'bg-blue-600 text-white'],
-                          ] as const
-                        ).map(([extId, lbl, activeCls]) => (
-                          <button
-                            key={extId}
-                            type="button"
-                            onClick={() => handleStudioExtremeChange(extId)}
-                            className={`min-h-[38px] px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
-                              displayExtreme === extId
-                                ? activeCls
-                                : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
-                            }`}
-                          >
-                            {lbl}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })()}
+                {/* Mobile floating mini turn-probe dock over the canvas */}
+                {mobilePanel === 'canvas' &&
+                  (() => {
+                    const activeAxisKey: PoseAxis =
+                      inspectorMode === 'groups'
+                        ? previewScope === 'body'
+                          ? studioAxis === 'pitch'
+                            ? 'bodyPitch'
+                            : 'body'
+                          : studioAxis === 'pitch'
+                            ? 'pitch'
+                            : 'yaw'
+                        : editAxis;
+                    const activeAxisLabel =
+                      inspectorMode === 'groups'
+                        ? `${studioAxis === 'pitch' ? 'Pitch' : 'Yaw'} · ${
+                            previewScope === 'both'
+                              ? 'Ambos'
+                              : previewScope === 'head'
+                                ? 'Cabeza'
+                                : 'Cuerpo'
+                          }`
+                        : editAxis === 'yaw'
+                          ? 'Yaw cabeza'
+                          : editAxis === 'pitch'
+                            ? 'Pitch cabeza'
+                            : editAxis === 'body'
+                              ? 'Giro cuerpo'
+                              : 'Inclinación';
+                    const activeAxisValue =
+                      inspectorMode === 'groups'
+                        ? getCurrentUnifiedMagnitude(studioAxis, previewScope)
+                        : getCurrentAxisMagnitude(editAxis);
+                    return (
+                      <StudioMobileProbeDock
+                        expr={expr}
+                        expanded={mobileProbeExpanded}
+                        onToggleExpand={() => setMobileProbeExpanded((v) => !v)}
+                        sceneGestureActive={Boolean(sceneGestureSession)}
+                        inspectorMode={inspectorMode}
+                        studioAxis={studioAxis}
+                        editAxis={editAxis}
+                        previewScope={previewScope}
+                        turntablePlaying={turntablePlaying}
+                        turntableMode={turntableMode}
+                        turntableActiveAxes={turntableActiveAxes}
+                        onTurntableModeChange={setTurntableMode}
+                        onToggleTurntable={handleToggleTurntable}
+                        onZeroAll={() => {
+                          setTurntablePlaying(false);
+                          updateExpr({
+                            yaw: 0,
+                            pitch: 0,
+                            bodyTurn: 0,
+                            bodyPitch: 0,
+                            headRoll: 0,
+                            bodyRoll: 0,
+                          });
+                        }}
+                        onSnapExtreme={(ax, ext) => {
+                          if (sceneGestureSession) {
+                            setTurntablePlaying(false);
+                            const patch =
+                              ax === 'yaw'
+                                ? { yaw: 0 }
+                                : ax === 'pitch'
+                                  ? { pitch: 0 }
+                                  : ax === 'bodyPitch'
+                                    ? { bodyPitch: 0 }
+                                    : { bodyTurn: 0 };
+                            updateExpr(patch);
+                          } else {
+                            snapToKeyExtreme(ax, ext);
+                          }
+                        }}
+                        onUpdateExpr={updateExpr}
+                        onStopTurntable={() => setTurntablePlaying(false)}
+                        activeAxisValue={activeAxisValue}
+                        activeAxisLabel={activeAxisLabel}
+                        activeAxisKey={activeAxisKey}
+                        onSetActiveAxisValue={(v) => {
+                          if (inspectorMode === 'groups' && !sceneGestureSession) {
+                            updateExpr(
+                              buildUnifiedAxisPreviewPatch(
+                                studioAxis,
+                                v,
+                                previewScope,
+                                false
+                              )
+                            );
+                          } else {
+                            updateExpr(buildAxisPreviewPatch(activeAxisKey, v, false));
+                          }
+                        }}
+                        onSnapActiveExtreme={(ext) => {
+                          if (inspectorMode === 'groups') {
+                            handleStudioExtremeChange(ext);
+                          } else {
+                            snapToKeyExtreme(activeAxisKey, ext);
+                          }
+                        }}
+                      />
+                    );
+                  })()}
+              </div>
 
-                {(
-                  [
-                    { label: 'Yaw Horizontal', axis: 'yaw' as const, val: expr.yaw, set: (v: number) => updateExpr({ yaw: v }) },
-                    { label: 'Pitch Vertical', axis: 'pitch' as const, val: expr.pitch, set: (v: number) => updateExpr({ pitch: v }) },
-                    { label: 'Giro Corporal', axis: 'body' as const, val: expr.bodyTurn, set: (v: number) => updateExpr({ bodyTurn: v }) },
-                    { label: 'Inclinación Corporal', axis: 'bodyPitch' as const, val: expr.bodyPitch ?? 0, set: (v: number) => updateExpr({ bodyPitch: v }) },
-                  ]
-                ).map((item) => {
-                  const isActiveAxis = turntableActiveAxes.includes(item.axis);
-                  return (
-                  <div
-                    key={item.axis}
-                    className={`space-y-1.5 rounded-lg p-2 -mx-2 transition-colors ${
-                      isActiveAxis
-                        ? item.axis === 'bodyPitch'
-                          ? 'bg-emerald-500/10 ring-1 ring-emerald-500/35'
-                          : 'bg-blue-500/10 ring-1 ring-blue-500/35'
-                        : ''
-                    }`}
-                  >
-                    <div className="flex items-center justify-between text-xs">
-                      <span
-                        className={`font-medium ${
-                          isActiveAxis
-                            ? item.axis === 'bodyPitch'
-                              ? 'text-emerald-200'
-                              : 'text-blue-200'
-                            : 'text-slate-200'
+              {/* Desktop Side-by-Side Synchronized Reference Viewport */}
+              {compareEnabled && availableAngles.length >= 2 && (
+                <div className="hidden lg:flex flex-1 min-w-0 min-h-0">
+                  <StudioReferenceViewport
+                    bundle={bundle}
+                    profile={profile}
+                    expr={effectiveExpr}
+                    availableAngles={availableAngles}
+                    referenceAng={referenceAng}
+                    onChangeReferenceAng={setReferenceAng}
+                    onSwapWithActive={handleSwapReferenceView}
+                    onClose={() => setCompareEnabled(false)}
+                    zoom={zoom}
+                    pan={pan}
+                    hideHair={hideHair}
+                    hiddenSlots={hiddenSlots}
+                    clampForAngle={clampExprForReferenceAngle}
+                    variant="side"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Slim Bottom Key-Pose Scrubbing Bar (expandable 'Prueba avanzada') */}
+            {(() => {
+              const activeAxisKey: PoseAxis =
+                inspectorMode === 'groups'
+                  ? previewScope === 'body'
+                    ? studioAxis === 'pitch'
+                      ? 'bodyPitch'
+                      : 'body'
+                    : studioAxis === 'pitch'
+                      ? 'pitch'
+                      : 'yaw'
+                  : editAxis;
+              const activeAxisLabel =
+                inspectorMode === 'groups'
+                  ? `${studioAxis === 'pitch' ? 'Pitch' : 'Yaw'} · ${
+                      previewScope === 'both'
+                        ? 'Ambos'
+                        : previewScope === 'head'
+                          ? 'Cabeza'
+                          : 'Cuerpo'
+                    }`
+                  : editAxis === 'yaw'
+                    ? 'Yaw cabeza'
+                    : editAxis === 'pitch'
+                      ? 'Pitch cabeza'
+                      : editAxis === 'body'
+                        ? 'Giro cuerpo'
+                        : 'Inclinación';
+              const activeAxisValue =
+                inspectorMode === 'groups'
+                  ? getCurrentUnifiedMagnitude(studioAxis, previewScope)
+                  : getCurrentAxisMagnitude(editAxis);
+              const fmtAxis = (v: number) => (v >= 0 ? `+${v.toFixed(2)}` : v.toFixed(2));
+              const bpRaw = expr.bodyPitch ?? 0;
+              const bpEff = resolveEffectiveBodyPitch(expr);
+              const headRollVal = expr.headRoll ?? 0;
+              const bodyRollVal = expr.bodyRoll ?? 0;
+              const headDeg = Math.round(headRollVal * (expr.ang === 'profile' ? 20 : 22));
+              const bodyDeg = Math.round(bodyRollVal * (expr.ang === 'profile' ? 11 : 14));
+
+              return (
+                <div className="hidden lg:block px-4 py-2.5 border-t border-slate-800/90 bg-[#141C2B] space-y-2.5 shrink-0">
+                  {/* Compact Single-Row Primary Bar */}
+                  <div className="flex items-center gap-3">
+                    <div className="flex items-center gap-2 shrink-0 text-xs">
+                      <span className="font-medium text-slate-200 whitespace-nowrap">
+                        {sceneGestureSession ? 'Gesto ·' : activeAxisLabel}
+                      </span>
+                      <span className="font-mono tabular-nums text-[11px] text-blue-300 w-11 text-right">
+                        {fmtAxis(activeAxisValue)}
+                      </span>
+                    </div>
+
+                    <input
+                      type="range"
+                      min={-1}
+                      max={1}
+                      step={0.02}
+                      value={activeAxisValue}
+                      aria-label={`Deslizador de ${activeAxisLabel}`}
+                      onChange={(e) => {
+                        setTurntablePlaying(false);
+                        const v = parseFloat(e.target.value);
+                        if (inspectorMode === 'groups' && !sceneGestureSession) {
+                          updateExpr(
+                            buildUnifiedAxisPreviewPatch(studioAxis, v, previewScope, false)
+                          );
+                        } else {
+                          updateExpr(buildAxisPreviewPatch(activeAxisKey, v, false));
+                        }
+                      }}
+                      className="studio-slider flex-1 min-w-[120px]"
+                    />
+
+                    <div className="flex items-center gap-1 font-mono tabular-nums text-[11px] shrink-0">
+                      {!sceneGestureSession && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            inspectorMode === 'groups'
+                              ? handleStudioExtremeChange('minus1')
+                              : snapToKeyExtreme(activeAxisKey, 'minus1')
+                          }
+                          className="px-2 py-1 rounded bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          −1
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (sceneGestureSession) {
+                            setTurntablePlaying(false);
+                            updateExpr({ [activeAxisKey === 'body' ? 'bodyTurn' : activeAxisKey]: 0 });
+                          } else if (inspectorMode === 'groups') {
+                            handleStudioExtremeChange('zero');
+                          } else {
+                            snapToKeyExtreme(activeAxisKey, 'zero');
+                          }
+                        }}
+                        className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                      >
+                        0
+                      </button>
+                      {!sceneGestureSession && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            inspectorMode === 'groups'
+                              ? handleStudioExtremeChange('plus1')
+                              : snapToKeyExtreme(activeAxisKey, 'plus1')
+                          }
+                          className="px-2 py-1 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          +1
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pl-2 border-l border-slate-800 shrink-0">
+                      {!sceneGestureSession && (
+                        <button
+                          type="button"
+                          onClick={handleToggleTurntable}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
+                            turntablePlaying
+                              ? 'bg-amber-600 text-white'
+                              : 'bg-blue-600 hover:bg-blue-500 text-white'
+                          }`}
+                        >
+                          {turntablePlaying ? (
+                            <>
+                              <Pause className="w-3.5 h-3.5" />
+                              Pausar
+                            </>
+                          ) : (
+                            <>
+                              <Play className="w-3.5 h-3.5" />
+                              Probar giro
+                            </>
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTurntablePlaying(false);
+                          updateExpr({
+                            yaw: 0,
+                            pitch: 0,
+                            bodyTurn: 0,
+                            bodyPitch: 0,
+                            headRoll: 0,
+                            bodyRoll: 0,
+                          });
+                        }}
+                        className="px-2.5 py-1 text-[11px] rounded border border-slate-700 text-slate-300 hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                      >
+                        Todo a 0
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProbeAdvancedOpen((v) => !v)}
+                        aria-expanded={probeAdvancedOpen}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded border transition-colors cursor-pointer whitespace-nowrap ${
+                          probeAdvancedOpen
+                            ? 'border-slate-600 bg-slate-800 text-white'
+                            : 'border-slate-700/80 bg-[#0F172A] text-slate-300 hover:text-white'
                         }`}
                       >
-                        {item.label}
-                      </span>
-                      <div className="flex items-center gap-1.5 font-mono tabular-nums">
-                        {!sceneGestureSession && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => snapToKeyExtreme(item.axis, 'minus1')}
-                              className="min-h-[32px] min-w-[34px] rounded bg-slate-800 text-slate-200 cursor-pointer"
+                        Avanzada
+                        <ChevronDown
+                          className={`w-3 h-3 transition-transform duration-150 ${
+                            probeAdvancedOpen ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Expandable Advanced Drawer (all 4 axes + turntable mode + lateral roll) */}
+                  {probeAdvancedOpen && (
+                    <div className="pt-2.5 border-t border-slate-800/80 space-y-2.5">
+                      {!sceneGestureSession && (
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-slate-400">
+                            Todos los ejes <span aria-hidden="true">·</span>{' '}
+                            {HEAD_ANGLE_LABELS[expr.ang]}
+                          </span>
+                          <select
+                            value={turntableMode}
+                            onChange={(e) =>
+                              setTurntableMode(e.target.value as TurntableProbeMode)
+                            }
+                            title="Alcance contextual de la animación continua de giro"
+                            className="px-2 py-1 text-[11px] rounded border border-slate-700 bg-[#0F172A] text-slate-200 cursor-pointer"
+                          >
+                            <option value="active_axis">
+                              {inspectorMode === 'groups'
+                                ? `Contexto actual (${studioAxis === 'yaw' ? 'Yaw' : 'Pitch'} · ${
+                                    previewScope === 'both'
+                                      ? 'Ambos'
+                                      : previewScope === 'head'
+                                        ? 'Cabeza'
+                                        : 'Cuerpo'
+                                  })`
+                                : `Eje de pieza (${
+                                    editAxis === 'yaw'
+                                      ? 'Yaw Cabeza'
+                                      : editAxis === 'pitch'
+                                        ? 'Pitch Cabeza'
+                                        : editAxis === 'body'
+                                          ? 'Giro Cuerpo'
+                                          : 'Pitch Cuerpo'
+                                  })`}
+                            </option>
+                            <option value="full_rig">
+                              Todo el rig (
+                              {previewScope === 'head'
+                                ? 'Solo Cabeza'
+                                : previewScope === 'body'
+                                  ? 'Solo Cuerpo'
+                                  : 'Yaw + Pitch'}
+                              )
+                            </option>
+                            <option value="orbit_3d">Órbita 3D</option>
+                            <option value="bow_combo">Inclinación + Giro</option>
+                            <option value="roll_nod_combo">Ladeo + Asentir</option>
+                            <option value="body_pitch_stress">Estrés doble eje</option>
+                            <option value="full_3axis_stress">Estrés 3 ejes</option>
+                          </select>
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                        {(
+                          [
+                            {
+                              axis: 'yaw' as const,
+                              label: 'Yaw Horizontal',
+                              val: expr.yaw,
+                              set: (v: number) => updateExpr({ yaw: v }),
+                            },
+                            {
+                              axis: 'pitch' as const,
+                              label: 'Pitch Vertical',
+                              val: expr.pitch,
+                              set: (v: number) => updateExpr({ pitch: v }),
+                            },
+                            {
+                              axis: 'body' as const,
+                              label: 'Giro Corporal',
+                              val: expr.bodyTurn,
+                              set: (v: number) => updateExpr({ bodyTurn: v }),
+                            },
+                            {
+                              axis: 'bodyPitch' as const,
+                              label: 'Inclinación Cuerpo',
+                              val: bpRaw,
+                              set: (v: number) => updateExpr({ bodyPitch: v }),
+                            },
+                          ]
+                        ).map((item) => {
+                          const isBp = item.axis === 'bodyPitch';
+                          const isActive = turntableActiveAxes.includes(item.axis);
+                          return (
+                            <div
+                              key={item.axis}
+                              className={`space-y-1 rounded-md px-2 py-1 -mx-2 -my-1 transition-colors ${
+                                isActive
+                                  ? isBp
+                                    ? 'bg-emerald-500/10 ring-1 ring-emerald-500/35'
+                                    : 'bg-blue-500/10 ring-1 ring-blue-500/35'
+                                  : ''
+                              }`}
                             >
-                              −1
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => snapToKeyExtreme(item.axis, 'zero')}
-                              className="min-h-[32px] min-w-[34px] rounded bg-slate-800 text-slate-200 cursor-pointer"
-                            >
-                              0
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => snapToKeyExtreme(item.axis, 'plus1')}
-                              className="min-h-[32px] min-w-[34px] rounded bg-slate-800 text-slate-200 cursor-pointer"
-                            >
-                              +1
-                            </button>
-                          </>
-                        )}
-                        <span className="w-11 text-right text-blue-300">
-                          {item.val >= 0 ? `+${item.val.toFixed(2)}` : item.val.toFixed(2)}
+                              <div className="flex items-center justify-between text-xs gap-1">
+                                <span
+                                  className={`truncate ${
+                                    isActive
+                                      ? isBp
+                                        ? 'text-emerald-200 font-medium'
+                                        : 'text-blue-200 font-medium'
+                                      : 'text-slate-300'
+                                  }`}
+                                >
+                                  {item.label}
+                                </span>
+                                <div className="flex items-center gap-1 font-mono tabular-nums text-[11px] shrink-0">
+                                  {!sceneGestureSession && (
+                                    <button
+                                      type="button"
+                                      onClick={() => snapToKeyExtreme(item.axis, 'minus1')}
+                                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-amber-600/80 text-slate-300 hover:text-white cursor-pointer"
+                                    >
+                                      −1
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (sceneGestureSession) {
+                                        setTurntablePlaying(false);
+                                        item.set(0);
+                                      } else {
+                                        snapToKeyExtreme(item.axis, 'zero');
+                                      }
+                                    }}
+                                    className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                                  >
+                                    0
+                                  </button>
+                                  {!sceneGestureSession && (
+                                    <button
+                                      type="button"
+                                      onClick={() => snapToKeyExtreme(item.axis, 'plus1')}
+                                      className="px-1.5 py-0.5 rounded bg-slate-800 hover:bg-blue-600 text-slate-300 hover:text-white cursor-pointer"
+                                    >
+                                      +1
+                                    </button>
+                                  )}
+                                  <span
+                                    className={`w-11 text-right ${
+                                      isBp ? 'text-emerald-300' : 'text-blue-300'
+                                    }`}
+                                  >
+                                    {fmtAxis(isBp ? bpEff : item.val)}
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                min={-1}
+                                max={1}
+                                step={0.02}
+                                value={item.val}
+                                onChange={(e) => {
+                                  setTurntablePlaying(false);
+                                  item.set(parseFloat(e.target.value));
+                                }}
+                                className="studio-slider"
+                              />
+                              {isBp && (
+                                <label className="flex items-center gap-1.5 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer select-none pt-0.5">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(expr.bodyPitchFollowHead)}
+                                    onChange={(e) =>
+                                      updateExpr({ bodyPitchFollowHead: e.target.checked })
+                                    }
+                                    className="accent-emerald-500 cursor-pointer w-3 h-3"
+                                  />
+                                  <span>Seguir cabeza</span>
+                                </label>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800/70">
+                        <span className="text-[11px] font-medium text-violet-200 shrink-0">
+                          Ladeo lateral
                         </span>
+                        <div className="flex-1 min-w-[160px] flex items-center gap-2">
+                          <span className="text-[11px] text-slate-300 shrink-0">Cabeza</span>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1}
+                            step={0.02}
+                            value={headRollVal}
+                            onChange={(e) => {
+                              setTurntablePlaying(false);
+                              updateExpr({ headRoll: parseFloat(e.target.value) });
+                            }}
+                            className="studio-slider flex-1"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTurntablePlaying(false);
+                              updateExpr({ headRoll: 0 });
+                            }}
+                            className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                          >
+                            0
+                          </button>
+                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-300">
+                            {headDeg > 0 ? `+${headDeg}°` : `${headDeg}°`}
+                          </span>
+                        </div>
+                        <div className="flex-1 min-w-[160px] flex items-center gap-2">
+                          <span className="text-[11px] text-slate-300 shrink-0">Torso</span>
+                          <input
+                            type="range"
+                            min={-1}
+                            max={1}
+                            step={0.02}
+                            value={bodyRollVal}
+                            onChange={(e) => {
+                              setTurntablePlaying(false);
+                              updateExpr({ bodyRoll: parseFloat(e.target.value) });
+                            }}
+                            className="studio-slider flex-1"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTurntablePlaying(false);
+                              updateExpr({ bodyRoll: 0 });
+                            }}
+                            className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                          >
+                            0
+                          </button>
+                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-300">
+                            {bodyDeg > 0 ? `+${bodyDeg}°` : `${bodyDeg}°`}
+                          </span>
+                        </div>
                       </div>
                     </div>
-                    <input
-                      type="range"
-                      min={-1}
-                      max={1}
-                      step={0.02}
-                      value={item.val}
-                      onChange={(e) => {
-                        setTurntablePlaying(false);
-                        item.set(parseFloat(e.target.value));
-                      }}
-                      className="studio-slider"
-                    />
-                  </div>
-                  );
-                })}
-
-                <div className="pt-3 border-t border-slate-800/80 space-y-3">
-                  <div className="text-[11px] font-medium text-violet-200">Ladeo lateral (⟳)</div>
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-slate-300">Cabeza</span>
-                      <span className="font-mono tabular-nums text-violet-300">
-                        {Math.round((expr.headRoll ?? 0) * (expr.ang === 'profile' ? 20 : 22))}°
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-1}
-                      max={1}
-                      step={0.02}
-                      value={expr.headRoll ?? 0}
-                      onChange={(e) => {
-                        setTurntablePlaying(false);
-                        updateExpr({ headRoll: parseFloat(e.target.value) });
-                      }}
-                      className="studio-slider"
-                    />
-                  </div>
-                  <div className="space-y-1.5">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-slate-300">Torso</span>
-                      <span className="font-mono tabular-nums text-violet-300">
-                        {Math.round((expr.bodyRoll ?? 0) * (expr.ang === 'profile' ? 11 : 14))}°
-                      </span>
-                    </div>
-                    <input
-                      type="range"
-                      min={-1}
-                      max={1}
-                      step={0.02}
-                      value={expr.bodyRoll ?? 0}
-                      onChange={(e) => {
-                        setTurntablePlaying(false);
-                        updateExpr({ bodyRoll: parseFloat(e.target.value) });
-                      }}
-                      className="studio-slider"
-                    />
-                  </div>
+                  )}
                 </div>
-              </div>
-            </section>
-          )}
+              );
+            })()}
+          </main>
 
           {/* Right Inspector */}
           <aside
@@ -8233,10 +8003,8 @@ export default function App() {
                   ]
                 : [
                     ['poses', 'Poses Clave'],
-                    ...(isFaceContext ? ([['expressions', 'Expresiones']] as Array<[InspectorTab, string]>) : []),
-                    ...(isBodyGroupContext
-                      ? ([['bodyPhysics', 'Posturas y Física']] as Array<[InspectorTab, string]>)
-                      : []),
+                    ['expressions', 'Expresiones'],
+                    ['bodyPhysics', 'Posturas'],
                     ['ai', 'IA Estudio'],
                   ];
               const gridColsClass =
@@ -8379,7 +8147,10 @@ export default function App() {
                   onUpdateArmIntent={handleUpdateArmIntent}
                   variantAiNotes={bundle.rigDefinition.variantAiNotes}
                   onUpdateVariantAiNote={handleUpdateVariantAiNote}
-                  onOpenShowcase={() => navigateSection('matrix')}
+                  onOpenShowcase={() => {
+                    setWorkshopAreaReq((prev) => ({ area: 'sheet', seq: prev.seq + 1 }));
+                    navigateSection('workshop');
+                  }}
                   onRandomize={handleRandomizeExpr}
                   onResetExpression={() =>
                     setExpr((prev) => {
@@ -8411,13 +8182,12 @@ export default function App() {
             aria-label="Navegación del Estudio"
             className="lg:hidden order-4 shrink-0 bg-[#141C2B]/95 backdrop-blur-md border-t border-slate-800/90 pb-safe z-30"
           >
-            <div className="grid grid-cols-4 h-14">
+            <div className="grid grid-cols-3 h-14">
               {(
                 [
                   { id: 'canvas' as const, label: 'Lienzo', Icon: Maximize2 },
                   { id: 'layers' as const, label: 'Capas', Icon: Layers },
                   { id: 'inspector' as const, label: 'Ajustes', Icon: SlidersHorizontal },
-                  { id: 'probe' as const, label: 'Probar', Icon: Play },
                 ] as const
               ).map(({ id, label, Icon }) => {
                 const active = mobilePanel === id;

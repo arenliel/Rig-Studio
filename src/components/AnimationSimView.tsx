@@ -51,6 +51,7 @@ interface AnimationSimViewProps {
   animatedGestures?: AnimatedGesturePreset[];
   onUpsertAnimatedGesture?: (preset: AnimatedGesturePreset) => void;
   onDeleteAnimatedGesture?: (id: string) => void;
+  embedded?: boolean;
 }
 
 type DiagnosticId =
@@ -577,6 +578,7 @@ export function AnimationSimView({
   animatedGestures,
   onUpsertAnimatedGesture,
   onDeleteAnimatedGesture,
+  embedded = false,
 }: AnimationSimViewProps) {
   const [tab, setTab] = useState<'library' | 'create'>('library');
   const [showRigTests, setShowRigTests] = useState(false);
@@ -907,22 +909,28 @@ export function AnimationSimView({
   const hiddenCount = Math.max(0, allPresets.length - supportedPresets.length);
 
   return (
-    <div className="max-w-[1380px] mx-auto px-6 py-5 space-y-5">
+    <div className={embedded ? 'space-y-4' : 'max-w-[1380px] mx-auto px-4 lg:px-6 py-5 space-y-5'}>
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-100">Taller de gestos</h1>
-          <p className="text-xs text-slate-400 mt-1">
-            Acciones animadas reutilizables en Escenas (con filtro estricto según lo que tiene tu personaje).
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
+        {embedded ? (
+          <p className="text-xs text-slate-400">
+            Acciones animadas reutilizables en Escenas · filtro automático según las capas del personaje.
           </p>
-        </div>
+        ) : (
+          <div>
+            <h1 className="text-xl font-semibold text-slate-100">Taller de gestos</h1>
+            <p className="text-xs text-slate-400 mt-1">
+              Acciones animadas reutilizables en Escenas (con filtro estricto según lo que tiene tu personaje).
+            </p>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-0.5 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
             <button
               type="button"
               onClick={() => setTab('library')}
-              className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
                 tab === 'library'
                   ? 'bg-blue-600 text-white'
                   : 'text-slate-400 hover:text-slate-100'
@@ -937,7 +945,7 @@ export function AnimationSimView({
                 setTab('create');
                 setFrameFloat(0);
               }}
-              className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors whitespace-nowrap ${
                 tab === 'create'
                   ? 'bg-blue-600 text-white'
                   : 'text-slate-400 hover:text-slate-100'
@@ -953,7 +961,7 @@ export function AnimationSimView({
                 key={vId}
                 type="button"
                 onClick={() => setView(vId)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors ${
+                className={`px-2.5 py-1.5 text-xs font-medium rounded cursor-pointer transition-colors whitespace-nowrap ${
                   view === vId ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-100'
                 }`}
               >

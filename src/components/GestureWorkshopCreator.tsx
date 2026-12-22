@@ -24,6 +24,7 @@ import {
 } from '../rig/animatedGestures';
 import { HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
 import { getAvailableAnglesFromCapabilities } from '../rig/armResolver';
+import { buildMorphologyGuidanceForAi } from '../rig/morphologySemantics';
 import type {
   AnimatedGestureCategory,
   AnimatedGestureChannel,
@@ -34,9 +35,18 @@ import type {
   AnimatedGestureTransition,
   ExpressionState,
   HeadAngle,
+  ReactionFlag,
   RigAssetBundle,
   StandardArmIntent,
+  TearLevel,
 } from '../types/rig';
+
+const WORKSHOP_REACTION_LABELS: Record<ReactionFlag, string> = {
+  blush: 'Rubor',
+  foreheadShadow: 'Sombra frente',
+  sweatDrop: 'Gota de sudor',
+  angerVein: 'Vena enojo',
+};
 
 interface GestureWorkshopCreatorProps {
   bundle: RigAssetBundle;
@@ -261,17 +271,27 @@ export function GestureWorkshopCreator({
     setAiError(null);
     setAiNotices([]);
     try {
+      const morphologyGuidance = buildMorphologyGuidanceForAi(caps, bundle.rigDefinition);
       const rigSnapshot = {
         rigName: bundle.rigDefinition.name,
         availableViews: availableAngles,
         hasSeparatePupils: pupilsOk,
+        pupilTypes: caps.pupilTypes || [],
         hasBrows,
         hasArms,
+        hasSmallTears: Boolean(caps.hasSmallTears),
+        hasBigTears: Boolean(caps.hasBigTears),
+        reactions: caps.reactions || [],
         eyeStates: caps.eyeStates,
+        closedEyeStates: caps.closedEyeStates || [],
         browStates: caps.browStates,
         mouthCharts: caps.mouthCharts,
         restingMouths: caps.restingMouths,
         armIntents: ['rest', 'palm', 'point', 'waist'],
+        morphologyGuidance,
+        ...(bundle.rigDefinition.variantAiNotes
+          ? { variantAiNotes: bundle.rigDefinition.variantAiNotes }
+          : {}),
       };
       const res = await fetch('/api/studio/suggest-gesture', {
         method: 'POST',
@@ -966,9 +986,14 @@ export function GestureWorkshopCreator({
                               >
                                 <option value="">(Base)</option>
                                 <option value="auto">Automática</option>
-                                <option value="Pupils">Normal</option>
-                                <option value="Thin-Pupils">Estrecha</option>
-                                <option value="Thin-Pupils-2">Muy estrecha</option>
+                                {(caps.pupilTypes && caps.pupilTypes.length > 0
+                                  ? caps.pupilTypes
+                                  : ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2']
+                                ).map((pt) => (
+                                  <option key={pt} value={pt}>
+                                    {pt}
+                                  </option>
+                                ))}
                               </select>
                             </label>
                             <label className="space-y-0.5">
@@ -982,13 +1007,37 @@ export function GestureWorkshopCreator({
                               >
                                 <option value="">(Base)</option>
                                 <option value="auto">Automática</option>
-                                <option value="Pupils">Normal</option>
-                                <option value="Thin-Pupils">Estrecha</option>
-                                <option value="Thin-Pupils-2">Muy estrecha</option>
+                                {(caps.pupilTypes && caps.pupilTypes.length > 0
+                                  ? caps.pupilTypes
+                                  : ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2']
+                                ).map((pt) => (
+                                  <option key={pt} value={pt}>
+                                    {pt}
+                                  </option>
+                                ))}
                               </select>
                             </label>
                           </div>
                         </div>
+                      )}
+                      {(caps.hasSmallTears || caps.hasBigTears) && (
+                        <label className="block space-y-0.5">
+                          <span className="text-[10px] text-slate-400">Lágrimas</span>
+                          <select
+                            value={kf.tears ?? ''}
+                            onChange={(e) =>
+                              updateKeyframe(idx, {
+                                tears: (e.target.value || undefined) as TearLevel | undefined,
+                              })
+                            }
+                            className="w-full px-1 py-0.5 text-[10px] bg-[#0F172A] border border-slate-700 rounded text-slate-100"
+                          >
+                            <option value="">(Base)</option>
+                            <option value="none">Sin lágrimas</option>
+                            {caps.hasSmallTears && <option value="small">Pequeñas</option>}
+                            {caps.hasBigTears && <option value="big">Grandes</option>}
+                          </select>
+                        </label>
                       )}
                     </div>
                   )}
@@ -1218,7 +1267,7 @@ export function GestureWorkshopCreator({
                           />
                         </label>
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-3">
                         <label className="flex items-center gap-1 cursor-pointer shrink-0">
                           <input
                             type="checkbox"
@@ -1228,7 +1277,25 @@ export function GestureWorkshopCreator({
                           />
                           Impacto B/N
                         </label>
-                        <label className="flex-1 text-[10px] text-slate-400">
+                        {(caps.reactions || []).map((flag) => (
+                          <label key={flag} className="flex items-center gap-1 cursor-pointer shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(kf.reactions?.[flag])}
+                              onChange={(e) =>
+                                updateKeyframe(idx, {
+                                  reactions: {
+                                    ...(kf.reactions || {}),
+                                    [flag]: e.target.checked,
+                                  },
+                                })
+                              }
+                              className="accent-blue-500"
+                            />
+                            {WORKSHOP_REACTION_LABELS[flag]}
+                          </label>
+                        ))}
+                        <label className="flex-1 min-w-[120px] text-[10px] text-slate-400">
                           Sacudida cámara {(kf.camShake ?? 0).toFixed(1)}px
                           <input
                             type="range"

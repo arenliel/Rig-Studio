@@ -1,4 +1,7 @@
 import type { MouthLetter } from '../types/rig';
+import { LIP_SYNC_CONFIG } from './lipSyncConfig';
+
+export type PhonemeRole = 'vowel' | 'critical' | 'consonant';
 
 export interface TimedPhoneme {
   id: string;
@@ -8,6 +11,8 @@ export interface TimedPhoneme {
   startSec: number;
   endSec: number;
   customOverride?: MouthLetter | 'X';
+  /** Optional phonetic role used by the priority reducer in limited animation. */
+  role?: PhonemeRole;
 }
 
 export interface ParsedWord {
@@ -22,6 +27,8 @@ export interface ParsedWord {
   punctuation: string;
   speakerId?: string;
   phonemes: TimedPhoneme[];
+  /** Optional audio-driven emphasis computed once on audio load (-1 soft, 0 normal, +1 loud). */
+  emphasis?: -1 | 0 | 1;
 }
 
 export interface TranscriptSegment {
@@ -68,41 +75,219 @@ function isAmbientAnnotation(raw: string): boolean {
   );
 }
 
-/**
- * Converts a single Spanish word into an ordered sequence of viseme tokens with relative weights.
- */
-export function spanishWordToPhonemeUnits(
-  rawWord: string
-): Array<{ v: MouthLetter; txt: string; weight: number }> {
-  if (!rawWord.trim() || isAmbientAnnotation(rawWord)) return [];
+export interface PhonemeUnitWithRange {
+  v: MouthLetter;
+  txt: string;
+  weight: number;
+  startIdx: number;
+  endIdx: number;
+  role: PhonemeRole;
+  isStressedVowel?: boolean;
+  syllableIndex?: number;
+}
 
-  // Track stressed vowels before normalizing accents
-  const stressedPositions = new Set<number>();
+const STRONG_VOWELS = new Set(['a', 'e', 'o']);
+const WEAK_VOWELS = new Set(['i', 'u', 'y']);
+const INSEPARABLE_ONSETS = new Set([
+  'br', 'bl', 'cr', 'cl', 'dr', 'fr', 'fl', 'gr', 'gl', 'pr', 'pl', 'tr', 'tl',
+  'ch', 'll', 'rr', 'qu', 'gu',
+]);
+
+function normalizeCharKeepLen(rawWord: string): {
+  lowerRaw: string;
+  normalized: string;
+  stressedPositions: Set<number>;
+} {
   const lowerRaw = rawWord.toLowerCase();
+  const stressedPositions = new Set<number>();
+  const normChars: string[] = [];
+
+  // Map 1-to-1 by index so character alignment timestamps stay exact
   for (let i = 0; i < lowerRaw.length; i++) {
-    if ('áéíóú'.includes(lowerRaw[i])) {
+    const ch = lowerRaw[i];
+    if ('áéíóú'.includes(ch)) {
       stressedPositions.add(i);
+    }
+    if (ch === 'ñ') {
+      normChars.push('#');
+    } else if (ch === 'ü') {
+      normChars.push('u');
+    } else {
+      const stripped = ch.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      normChars.push(stripped.charAt(0) || ch);
     }
   }
 
-  const normalized = lowerRaw
-    .replace(/ñ/g, '#')
-    .replace(/ü/g, 'u')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '');
+  return {
+    lowerRaw,
+    normalized: normChars.join(''),
+    stressedPositions,
+  };
+}
 
-  const units: Array<{ v: MouthLetter; txt: string; weight: number }> = [];
+function isVowelCharNorm(c: string): boolean {
+  return VOWEL_CHARS.has(c);
+}
+
+/**
+ * Splits a normalized lowercase Spanish word (letters only, '#' for ñ) into approximate
+ * syllable spans `[start, end)` in character index space and detects the tonic syllable.
+ */
+function findSpanishSyllablesAndStress(
+  normalized: string,
+  stressedPositions: Set<number>
+): { syllableByChar: Map<number, number>; stressedSyllableIdx: number; syllableCount: number } {
+  const letterIndices: number[] = [];
+  for (let i = 0; i < normalized.length; i++) {
+    if (/[a-z#]/.test(normalized[i])) letterIndices.push(i);
+  }
+  const syllableByChar = new Map<number, number>();
+  if (letterIndices.length === 0) {
+    return { syllableByChar, stressedSyllableIdx: 0, syllableCount: 0 };
+  }
+
+  // Group vowel nuclei indices (indices into letterIndices array)
+  const nuclei: Array<{ start: number; end: number }> = [];
+  let k = 0;
+  while (k < letterIndices.length) {
+    const ch = normalized[letterIndices[k]];
+    const isYAsVowel =
+      ch === 'y' &&
+      (k === letterIndices.length - 1 || !isVowelCharNorm(normalized[letterIndices[k + 1]]));
+    if (isVowelCharNorm(ch) || isYAsVowel) {
+      const start = k;
+      let end = k;
+      while (end + 1 < letterIndices.length) {
+        const curC = normalized[letterIndices[end]];
+        const nxtC = normalized[letterIndices[end + 1]];
+        const curStressedWeak =
+          WEAK_VOWELS.has(curC) && stressedPositions.has(letterIndices[end]);
+        const nxtStressedWeak =
+          WEAK_VOWELS.has(nxtC) && stressedPositions.has(letterIndices[end + 1]);
+        const bothStrong = STRONG_VOWELS.has(curC) && STRONG_VOWELS.has(nxtC);
+        if (isVowelCharNorm(nxtC) && !bothStrong && !curStressedWeak && !nxtStressedWeak) {
+          end++;
+        } else {
+          break;
+        }
+      }
+      nuclei.push({ start, end });
+      k = end + 1;
+    } else {
+      k++;
+    }
+  }
+
+  if (nuclei.length === 0) {
+    for (const idx of letterIndices) syllableByChar.set(idx, 0);
+    return { syllableByChar, stressedSyllableIdx: 0, syllableCount: 1 };
+  }
+
+  // Compute syllable split boundaries inside letterIndices array
+  const boundaries: number[] = [0];
+  for (let s = 0; s < nuclei.length - 1; s++) {
+    const gapStart = nuclei[s].end + 1;
+    const gapEnd = nuclei[s + 1].start; // exclusive
+    const gapLen = gapEnd - gapStart;
+    let split = gapStart;
+    if (gapLen <= 0) {
+      split = gapEnd; // hiatus
+    } else if (gapLen === 1) {
+      split = gapStart; // V-CV
+    } else if (gapLen === 2) {
+      const pair =
+        normalized[letterIndices[gapStart]] + normalized[letterIndices[gapStart + 1]];
+      split = INSEPARABLE_ONSETS.has(pair) ? gapStart : gapStart + 1;
+    } else {
+      const lastPair =
+        normalized[letterIndices[gapEnd - 2]] + normalized[letterIndices[gapEnd - 1]];
+      split = INSEPARABLE_ONSETS.has(lastPair) ? gapEnd - 2 : gapEnd - 1;
+    }
+    boundaries.push(split);
+  }
+  boundaries.push(letterIndices.length);
+
+  let stressedSyllableIdx = -1;
+  for (let s = 0; s < nuclei.length; s++) {
+    const from = boundaries[s];
+    const to = boundaries[s + 1];
+    for (let pos = from; pos < to; pos++) {
+      const origIdx = letterIndices[pos];
+      syllableByChar.set(origIdx, s);
+      if (stressedPositions.has(origIdx)) {
+        stressedSyllableIdx = s;
+      }
+    }
+  }
+
+  if (stressedSyllableIdx < 0) {
+    const lastChar = normalized[letterIndices[letterIndices.length - 1]];
+    if (nuclei.length === 1) {
+      stressedSyllableIdx = 0;
+    } else if (isVowelCharNorm(lastChar) || lastChar === 'n' || lastChar === 's') {
+      stressedSyllableIdx = nuclei.length - 2; // llana
+    } else {
+      stressedSyllableIdx = nuclei.length - 1; // aguda
+    }
+  }
+
+  return {
+    syllableByChar,
+    stressedSyllableIdx,
+    syllableCount: nuclei.length,
+  };
+}
+
+/**
+ * Converts a single Spanish word into an ordered sequence of viseme units carrying
+ * exact 1-based character index spans `[startIdx, endIdx]` inside `rawWord`,
+ * phonetic role (`vowel` | `critical` | `consonant`), and syllable stress metadata.
+ */
+export function spanishWordToPhonemeUnitsWithRanges(
+  rawWord: string
+): PhonemeUnitWithRange[] {
+  if (!rawWord.trim() || isAmbientAnnotation(rawWord)) return [];
+
+  const { normalized, stressedPositions } = normalizeCharKeepLen(rawWord);
+  const { syllableByChar, stressedSyllableIdx } = findSpanishSyllablesAndStress(
+    normalized,
+    stressedPositions
+  );
+
+  const units: PhonemeUnitWithRange[] = [];
   let i = 0;
 
-  const pushUnit = (v: MouthLetter, txt: string, weight: number) => {
+  const pushUnit = (
+    v: MouthLetter,
+    txt: string,
+    weight: number,
+    startIdx: number,
+    endIdx: number,
+    role: PhonemeRole,
+    isStressedVowel = false
+  ) => {
+    const sylIdx = syllableByChar.get(startIdx) ?? 0;
     const prev = units[units.length - 1];
-    // Merge identical consecutive mouth shapes except distinct bilabial beats or long vowels
+    // Merge identical consecutive mouth shapes except distinct bilabial beats (A)
     if (prev && prev.v === v && v !== 'A') {
       prev.txt += txt;
-      prev.weight = Math.min(2.4, prev.weight + weight * 0.65);
+      prev.endIdx = Math.max(prev.endIdx, endIdx);
+      prev.weight = Math.min(2.8, prev.weight + weight * 0.65);
+      if (role === 'critical') prev.role = 'critical';
+      else if (role === 'vowel' && prev.role !== 'critical') prev.role = 'vowel';
+      prev.isStressedVowel = Boolean(prev.isStressedVowel || isStressedVowel);
       return;
     }
-    units.push({ v, txt, weight });
+    units.push({
+      v,
+      txt,
+      weight,
+      startIdx,
+      endIdx,
+      role,
+      isStressedVowel,
+      syllableIndex: sylIdx,
+    });
   };
 
   while (i < normalized.length) {
@@ -115,38 +300,42 @@ export function spanishWordToPhonemeUnits(
       continue;
     }
 
+    const sylIdx = syllableByChar.get(i) ?? 0;
+    const inStressedSyl = sylIdx === stressedSyllableIdx;
+    const sylMult = inStressedSyl ? LIP_SYNC_CONFIG.scribeStressedSyllableBoost : 1.0;
+
     // Silent h unless part of ch
     if (c === 'h' && n !== 'h') {
       i++;
       continue;
     }
     if (c === 'c' && n === 'h') {
-      pushUnit('B', 'ch', 1.0);
+      pushUnit('B', 'ch', LIP_SYNC_CONFIG.scribeOnsetConsonantWeight * sylMult, i, i + 1, 'consonant');
       i += 2;
       continue;
     }
     if (c === 'l' && n === 'l') {
-      pushUnit('B', 'll', 1.0);
+      pushUnit('B', 'll', LIP_SYNC_CONFIG.scribeOnsetConsonantWeight * sylMult, i, i + 1, 'consonant');
       i += 2;
       continue;
     }
     if (c === 'r' && n === 'r') {
-      pushUnit('B', 'rr', 1.1);
+      pushUnit('B', 'rr', LIP_SYNC_CONFIG.scribeOnsetConsonantWeight * sylMult * 1.1, i, i + 1, 'consonant');
       i += 2;
       continue;
     }
     if (c === 'q' && n === 'u') {
-      pushUnit('B', 'qu', 0.9);
+      pushUnit('B', 'qu', LIP_SYNC_CONFIG.scribeOnsetConsonantWeight * sylMult, i, i + 1, 'consonant');
       i += 2;
       continue;
     }
     if (c === 'g' && n === 'u' && (n2 === 'e' || n2 === 'i')) {
-      pushUnit('B', 'gu', 0.9);
+      pushUnit('B', 'gu', LIP_SYNC_CONFIG.scribeOnsetConsonantWeight * sylMult, i, i + 1, 'consonant');
       i += 2;
       continue;
     }
     if (c === '#') {
-      pushUnit('B', 'ñ', 1.0);
+      pushUnit('B', 'ñ', LIP_SYNC_CONFIG.scribeOnsetConsonantWeight * sylMult, i, i, 'consonant');
       i++;
       continue;
     }
@@ -154,15 +343,30 @@ export function spanishWordToPhonemeUnits(
     const mapped = PHONEME_MAP[c];
     if (mapped) {
       const isVowel = VOWEL_CHARS.has(c);
-      const isStressed = stressedPositions.has(i);
-      const weight = isVowel ? (isStressed ? 1.85 : 1.45) : mapped === 'A' ? 1.15 : 0.95;
-      pushUnit(mapped, c, weight);
+      const isCritical = mapped === 'A' || mapped === 'G';
+      const hasAccent = stressedPositions.has(i);
+      const isStressedVowel = isVowel && (hasAccent || inStressedSyl);
+      const role: PhonemeRole = isVowel ? 'vowel' : isCritical ? 'critical' : 'consonant';
+      const baseWeight = isVowel
+        ? isStressedVowel
+          ? LIP_SYNC_CONFIG.scribeStressedVowelWeight
+          : LIP_SYNC_CONFIG.scribeUnstressedVowelWeight
+        : mapped === 'A'
+          ? LIP_SYNC_CONFIG.scribeBilabialConsonantWeight
+          : mapped === 'G'
+            ? 0.92
+            : LIP_SYNC_CONFIG.scribeCodaConsonantWeight;
+      pushUnit(mapped, c, baseWeight * (isVowel && hasAccent ? 1.15 : sylMult), i, i, role, isStressedVowel);
       i++;
       continue;
     }
 
     if (CONS_B.includes(c)) {
-      pushUnit('B', c, 0.95);
+      const nextIsLetter = i + 1 < normalized.length && /[a-z#]/.test(n);
+      const consBase = nextIsLetter
+        ? LIP_SYNC_CONFIG.scribeOnsetConsonantWeight
+        : LIP_SYNC_CONFIG.scribeCodaConsonantWeight;
+      pushUnit('B', c, consBase * sylMult, i, i, 'consonant');
       i++;
       continue;
     }
@@ -173,9 +377,22 @@ export function spanishWordToPhonemeUnits(
   return units;
 }
 
+/**
+ * Converts a single Spanish word into an ordered sequence of viseme tokens with relative weights.
+ */
+export function spanishWordToPhonemeUnits(
+  rawWord: string
+): Array<{ v: MouthLetter; txt: string; weight: number }> {
+  return spanishWordToPhonemeUnitsWithRanges(rawWord).map(({ v, txt, weight }) => ({
+    v,
+    txt,
+    weight,
+  }));
+}
+
 function distributeUnitsInSpan(
   wordIndex: number,
-  units: Array<{ v: MouthLetter; txt: string; weight: number }>,
+  units: PhonemeUnitWithRange[],
   startSec: number,
   endSec: number
 ): TimedPhoneme[] {
@@ -185,9 +402,9 @@ function distributeUnitsInSpan(
   const totalWeight = units.reduce((acc, u) => acc + u.weight, 0) || 1;
   const rawDurs = units.map((u) => (u.weight / totalWeight) * dur);
 
-  // Enforce readable bilabial A hold (~55ms) if word is long enough
+  // Enforce readable bilabial A hold if word is long enough
   if (dur >= 0.14 && units.length > 1) {
-    const minBilabial = 0.055;
+    const minBilabial = LIP_SYNC_CONFIG.scribeMinBilabialSec;
     for (let i = 0; i < units.length; i++) {
       if (units[i].v === 'A' && rawDurs[i] < minBilabial) {
         rawDurs[i] = minBilabial;
@@ -211,10 +428,37 @@ function distributeUnitsInSpan(
       txt: units[i].txt,
       startSec: Number(cur.toFixed(4)),
       endSec: Number(next.toFixed(4)),
+      role: units[i].role,
     });
     cur = next;
   }
   return out;
+}
+
+function buildPhonemesFromCharAlignment(
+  wordIndex: number,
+  units: PhonemeUnitWithRange[],
+  charStarts: number[],
+  charEnds: number[]
+): TimedPhoneme[] {
+  if (units.length === 0) return [];
+  const lastIdx = Math.max(0, charStarts.length - 1);
+  return units.map((u, i) => {
+    const sIdx = Math.max(0, Math.min(lastIdx, u.startIdx));
+    const eIdx = Math.max(sIdx, Math.min(lastIdx, u.endIdx));
+    const startSec = charStarts[sIdx] ?? 0;
+    const rawEnd = charEnds[eIdx] ?? startSec;
+    const endSec = Math.max(startSec, rawEnd);
+    return {
+      id: `ph_${wordIndex}_${i}`,
+      wordIndex,
+      v: u.v,
+      txt: u.txt,
+      startSec: Number(startSec.toFixed(4)),
+      endSec: Number(endSec.toFixed(4)),
+      role: u.role,
+    };
+  });
 }
 
 interface RawScribeWord {
@@ -271,7 +515,7 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
         const punctuation = punctMatch ? punctMatch.join('') : '';
 
         const wIndex = words.length;
-        const units = ambient ? [] : spanishWordToPhonemeUnits(txt);
+        const units = ambient ? [] : spanishWordToPhonemeUnitsWithRanges(txt);
         const wordPhonemes = distributeUnitsInSpan(wIndex, units, wStart, wEnd);
         phonemes.push(...wordPhonemes);
 
@@ -341,8 +585,8 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
       const punctuation = punctMatch ? punctMatch.join('') : '';
 
       const wIndex = words.length;
-      const units = ambient ? [] : spanishWordToPhonemeUnits(txt);
-      const wordPhonemes = distributeUnitsInSpan(wIndex, units, wStart, wEnd);
+      const units = ambient ? [] : spanishWordToPhonemeUnitsWithRanges(txt);
+      const wordPhonemes = buildPhonemesFromCharAlignment(wIndex, units, bufStarts, bufEnds);
       phonemes.push(...wordPhonemes);
 
       words.push({
@@ -405,12 +649,13 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
 export async function decodeAudioWaveform(
   arrayBuffer: ArrayBuffer,
   barsCount = 180
-): Promise<{ durationSec: number; bars: number[] }> {
+): Promise<{ durationSec: number; bars: number[]; pcm: Float32Array; sampleRate: number }> {
   const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new AudioCtx();
   try {
     const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
     const channel = decoded.getChannelData(0);
+    const pcm = new Float32Array(channel);
     const step = Math.max(1, Math.floor(channel.length / barsCount));
     const bars: number[] = [];
     let maxVal = 0.001;
@@ -428,6 +673,8 @@ export async function decodeAudioWaveform(
     return {
       durationSec: decoded.duration,
       bars: bars.map((v) => Math.min(1, v / maxVal)),
+      pcm,
+      sampleRate: decoded.sampleRate,
     };
   } finally {
     await ctx.close().catch(() => {});

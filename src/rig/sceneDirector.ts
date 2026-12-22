@@ -3,6 +3,7 @@ import {
   clampForearmRotation,
   getAvailableAnglesFromCapabilities,
   inferBodyPoseIdFromLegacyArms,
+  pickContextualBodyArmPair,
   resolveArmEffectiveRule,
   resolveArmPoseForIntentWithFallback,
   resolveArmPoseId,
@@ -10,8 +11,10 @@ import {
   resolveBrowForBundle,
   resolveEyeForBundle,
   resolveRestMouthForBundle,
+  type ArmSemanticTag,
 } from './armResolver';
 import { DEFAULT_EXPRESSION } from './defaultProfiles';
+import { applyMouthEmphasis } from './audioEmphasis';
 import type { ParsedTranscript, ParsedWord, TimedPhoneme } from './elevenLabsParser';
 import {
   findMatchingVariantToken,
@@ -27,6 +30,7 @@ import {
   BASE_SCENE_FPS,
   computeArmSmearOverride,
   computeChannelTimes,
+  computeMouthEvaluationTimeSec,
   evaluateDiscreteBlinkState,
   evaluateSteppedBreathing,
   findIntermediateArmPose,
@@ -37,6 +41,7 @@ import {
   resolveViewTransitionTiming,
   type HairSecondaryEventInput,
 } from './limitedAnimation';
+import { LIP_SYNC_CONFIG } from './lipSyncConfig';
 import {
   DEFAULT_ANIMATED_GESTURES,
   evaluateAnimatedGestureFrame,
@@ -2842,32 +2847,37 @@ export function resolveAvailableMouthChart(
   if (!caps || caps.mouthCharts.length === 0) return preferred;
   const matched = findMatchingVariantToken(caps.mouthCharts, preferred);
   if (matched) return matched;
+  const neutralChart =
+    caps.mouthCharts.find((c) => c === 'Neutral') ||
+    caps.mouthCharts.find((c) => /(neutral|neutr[ao]|normal|default|calm|base)/i.test(c)) ||
+    caps.mouthCharts[0] ||
+    'Neutral';
   const p = preferred.trim().toLowerCase();
   if (p === 'angry' || p.includes('fury') || p.includes('rage')) {
-    return pickContextualMouthChart(caps.mouthCharts, 'angry', caps.mouthCharts[0]);
+    return pickContextualMouthChart(caps.mouthCharts, 'angry', neutralChart);
   }
   if (p === 'clenched' || p.includes('tense') || p.includes('grit')) {
-    return pickContextualMouthChart(caps.mouthCharts, 'tense', caps.mouthCharts[0]);
+    return pickContextualMouthChart(caps.mouthCharts, 'tense', neutralChart);
   }
   if (p === 'disgust') {
-    return pickContextualMouthChart(caps.mouthCharts, 'disgust', caps.mouthCharts[0]);
+    return pickContextualMouthChart(caps.mouthCharts, 'disgust', neutralChart);
   }
   if (p === 'sad' || p.includes('frown') || p.includes('pout')) {
-    return pickContextualMouthChart(caps.mouthCharts, 'sad', caps.mouthCharts[0]);
+    return pickContextualMouthChart(caps.mouthCharts, 'sad', neutralChart);
   }
   if (p === 'happy' || p.includes('smile') || p.includes('joy')) {
-    return pickContextualMouthChart(caps.mouthCharts, 'happy', caps.mouthCharts[0]);
+    return pickContextualMouthChart(caps.mouthCharts, 'happy', neutralChart);
   }
   if (p === 'shock' || p.includes('surpris') || p.includes('shout') || p.includes('scream')) {
-    return pickContextualMouthChart(caps.mouthCharts, 'shout', caps.mouthCharts[0]);
+    return pickContextualMouthChart(caps.mouthCharts, 'shout', neutralChart);
   }
   if (p === 'smirk') {
-    return pickContextualMouthChart(caps.mouthCharts, 'smirk', caps.mouthCharts[0]);
+    return pickContextualMouthChart(caps.mouthCharts, 'smirk', neutralChart);
   }
   if (p === 'neutral') {
-    return pickContextualMouthChart(caps.mouthCharts, 'calm', caps.mouthCharts[0]);
+    return pickContextualMouthChart(caps.mouthCharts, 'calm', neutralChart);
   }
-  return caps.mouthCharts[0] ?? 'Neutral';
+  return neutralChart;
 }
 
 const CHART_REST_PREFERENCES: Array<{ rx: RegExp; candidates: string[] }> = [
@@ -2985,6 +2995,9 @@ export function resolveMatchingRestMouthForChart(
 
   return (
     findCaseInsensitive('Neutral') ||
+    available.find((r) =>
+      /(neutral|neutr[ao]|normal|rest|reposo|closed[-_\s]?mouth|cerrad)/i.test(r)
+    ) ||
     findCaseInsensitive('Closed-Lower-Lip') ||
     available[0]
   );
@@ -3028,10 +3041,99 @@ function selectContextualMouthPairForBeat(
  * into View Beats (separate track) + View-Agnostic Gesture Beats + Accent Markers.
  * Keeps ONE cohesive mouthChart + matching restMouth per beat aligned with context.
  */
+function pickContextualBodyMotion(
+  context: DramaticContext,
+  beatIndex: number
+): { headRoll: number; bodyRoll: number; bodyPitch: number } {
+  const dir = beatIndex % 2 === 0 ? 1 : -1;
+  switch (context) {
+    case 'curious':
+      return { headRoll: 0.34 * dir, bodyRoll: 0.08 * dir, bodyPitch: 0.14 };
+    case 'skeptical':
+      return { headRoll: -0.26 * dir, bodyRoll: -0.1 * dir, bodyPitch: -0.12 };
+    case 'ironic':
+    case 'smirk':
+      return { headRoll: 0.22 * dir, bodyRoll: 0.12 * dir, bodyPitch: -0.06 };
+    case 'playful':
+    case 'happy':
+      return { headRoll: 0.18 * dir, bodyRoll: 0.14 * dir, bodyPitch: 0.08 };
+    case 'shout':
+    case 'angry':
+      return { headRoll: -0.12 * dir, bodyRoll: 0, bodyPitch: 0.26 };
+    case 'cold_angry':
+    case 'tense':
+      return { headRoll: 0.14 * dir, bodyRoll: 0, bodyPitch: 0.16 };
+    case 'shock':
+    case 'surprise':
+      return { headRoll: 0, bodyRoll: -0.08 * dir, bodyPitch: -0.28 };
+    case 'disgust':
+    case 'cringe':
+      return { headRoll: -0.2 * dir, bodyRoll: -0.12 * dir, bodyPitch: -0.2 };
+    case 'sad':
+    case 'ok_resigned':
+      return { headRoll: 0.22 * dir, bodyRoll: -0.08 * dir, bodyPitch: 0.2 };
+    case 'bored':
+    case 'indifferent':
+      return { headRoll: -0.16 * dir, bodyRoll: -0.1 * dir, bodyPitch: -0.1 };
+    case 'relieved':
+      return { headRoll: 0.16 * dir, bodyRoll: 0.06 * dir, bodyPitch: -0.12 };
+    case 'effort':
+      return { headRoll: -0.14 * dir, bodyRoll: 0, bodyPitch: 0.28 };
+    default:
+      return { headRoll: 0.08 * dir, bodyRoll: 0, bodyPitch: 0 };
+  }
+}
+
+function pickContextualAnimatedGesturePresetId(
+  context: DramaticContext,
+  beatIndex: number,
+  isOpening: boolean,
+  hasQuestion: boolean,
+  candidates: AnimatedGesturePreset[],
+  capabilities: RigCapabilities | undefined
+): AnimatedGesturePreset | undefined {
+  const usable = candidates.filter(
+    (p) =>
+      p.mouthMode !== 'override' &&
+      isAnimatedGestureSupportedByRig(p, capabilities)
+  );
+  if (usable.length === 0) return undefined;
+  const byId = (id: string) => usable.find((p) => p.id === id);
+
+  let order: string[] = [];
+  if (isOpening && context === 'happy') {
+    order = ['inclinacion_saludo', 'asentir_34', 'asentir'];
+  } else if (context === 'curious') {
+    order = beatIndex % 2 === 0 ? ['duda_ladeo', 'curiosidad_acercarse'] : ['curiosidad_acercarse', 'duda_ladeo'];
+  } else if (context === 'skeptical' || context === 'ironic') {
+    order = ['duda_ladeo', 'giro_ojos'];
+  } else if (context === 'shock') {
+    order = ['sobresalto_atras', 'impacto_pop'];
+  } else if (context === 'surprise') {
+    order = ['sobresalto_atras', 'curiosidad_acercarse'];
+  } else if (context === 'sad' || context === 'ok_resigned' || context === 'bored') {
+    order = ['suspiro_desanimo', 'asentir'];
+  } else if (context === 'disgust' || context === 'cold_angry') {
+    order = ['negar', 'duda_ladeo'];
+  } else if (context === 'happy' || context === 'playful') {
+    order = ['balanceo_alegre', 'asentir_34'];
+  } else if (hasQuestion) {
+    order = ['duda_ladeo', 'asentir_34'];
+  } else if (context === 'calm' && beatIndex % 3 === 1) {
+    order = ['asentir_34', 'asentir'];
+  }
+  for (const id of order) {
+    const hit = byId(id);
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 export function autoDirectSceneFromTranscript(
   transcript: ParsedTranscript,
   capabilities: RigCapabilities | undefined,
-  gestures: GestureAction[]
+  gestures: GestureAction[],
+  animatedGestures: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES
 ): {
   viewBeats: ViewBeat[];
   gestureBeats: GestureBeat[];
@@ -3056,6 +3158,8 @@ export function autoDirectSceneFromTranscript(
   const beatContexts: Array<{ startSec: number; endSec: number; context: DramaticContext }> = [];
   let recentChart: MouthChartId | undefined;
   let recentEye: EyeState | undefined;
+  let lastAnimatedGestureEnd = -2;
+  let lastAnimatedGestureId: string | undefined;
 
   if (segments.length === 0) {
     return {
@@ -3109,6 +3213,10 @@ export function autoDirectSceneFromTranscript(
   let currentZoomAmount = 1.14;
   let viewStart = 0;
   let lastCloseUpIdx = -3;
+  // Track arm continuity (stickiness) so arms hold calmly across same-energy phrases
+  let currentArmEnergy: 'low' | 'mid' | 'high' | null = null;
+  let lastArmChangeSec = -10;
+  let currentArmPair: { armR?: string; armL?: string } = {};
 
   for (let idx = 0; idx < segments.length; idx++) {
     const seg = segments[idx];
@@ -3256,6 +3364,7 @@ export function autoDirectSceneFromTranscript(
       beatContext,
       hasExclamation ? 0.85 : 0.65
     );
+    const bodyMotion = pickContextualBodyMotion(beatContext, idx);
 
     const beatOverrides: Partial<GestureRigPatch> = {};
     if (
@@ -3277,7 +3386,93 @@ export function autoDirectSceneFromTranscript(
     if (tearDecision !== 'none' && tearDecision !== baseGesture.patch.tears) {
       beatOverrides.tears = tearDecision;
     }
+    if (Math.abs(bodyMotion.headRoll) > 0.01) {
+      beatOverrides.headRoll = Number(bodyMotion.headRoll.toFixed(2));
+    }
+    if (Math.abs(bodyMotion.bodyRoll) > 0.01) {
+      beatOverrides.bodyRoll = Number(bodyMotion.bodyRoll.toFixed(2));
+    }
+    if (Math.abs(bodyMotion.bodyPitch) > 0.01) {
+      beatOverrides.bodyPitch = Number(bodyMotion.bodyPitch.toFixed(2));
+    }
+
+    // Real-PSD ES/EN semantic arm selection with body-pose stickiness & anti-twinning
+    const wantsFrontForArms = hasQuestion || hasExclamation || beatContext === 'shout' || beatContext === 'shock' || beatContext === 'surprise' || beatContext === 'cold_angry';
+    const armEnergy: 'low' | 'mid' | 'high' =
+      beatContext === 'shout' || beatContext === 'shock' || beatContext === 'surprise' || beatContext === 'angry'
+        ? 'high'
+        : beatContext === 'calm' || beatContext === 'bored' || beatContext === 'sad' || beatContext === 'ok_resigned'
+          ? 'low'
+          : 'mid';
+    const shouldShiftArms =
+      !currentArmPair.armR && !currentArmPair.armL
+        ? true
+        : armEnergy !== currentArmEnergy ||
+          start - lastArmChangeSec >= 2.8 ||
+          beatContext === 'shout' ||
+          beatContext === 'shock';
+
+    if (shouldShiftArms && capabilities && (capabilities.armPosesRight.length > 0 || capabilities.armPosesLeft.length > 0)) {
+      const preferredArmTags: ArmSemanticTag[] =
+        idx === 0 && beatContext === 'happy'
+          ? ['wave', 'palm', 'rest']
+          : beatContext === 'angry' || beatContext === 'shout'
+            ? ['point', 'palm', 'waist', 'rest']
+            : beatContext === 'cold_angry' || beatContext === 'disgust'
+              ? ['crossed', 'waist', 'behind', 'rest']
+              : beatContext === 'shock' || beatContext === 'surprise'
+                ? ['palm', 'wave', 'point', 'rest']
+                : beatContext === 'curious' || beatContext === 'skeptical'
+                  ? ['think', 'palm', 'waist', 'rest']
+                  : beatContext === 'ironic' || beatContext === 'ok_resigned'
+                    ? ['shrug', 'palm', 'pocket', 'rest']
+                    : beatContext === 'tense'
+                      ? ['crossed', 'think', 'waist', 'rest']
+                      : beatContext === 'sad' || beatContext === 'bored'
+                        ? ['behind', 'pocket', 'rest']
+                        : beatContext === 'happy'
+                          ? ['palm', 'wave', 'rest']
+                          : ['rest', 'pocket', 'behind'];
+      currentArmPair = pickContextualBodyArmPair({
+        caps: capabilities,
+        view: wantsFrontForArms ? 'fr' : 'q3',
+        preferredTags: preferredArmTags,
+        prevArmR: currentArmPair.armR,
+        prevArmL: currentArmPair.armL,
+        preferAsymmetry: true,
+      });
+      currentArmEnergy = armEnergy;
+      lastArmChangeSec = start;
+    }
+    if (currentArmPair.armR) beatOverrides.armR = currentArmPair.armR;
+    if (currentArmPair.armL) beatOverrides.armL = currentArmPair.armL;
+
     const hasOverrides = Object.keys(beatOverrides).length > 0;
+
+    // Trigger non-overlapping Workshop animated gestures on meaningful beats
+    if (start >= lastAnimatedGestureEnd + 1.4 && end - start >= 0.7) {
+      const chosenAg = pickContextualAnimatedGesturePresetId(
+        beatContext,
+        idx,
+        idx === 0,
+        hasQuestion,
+        animatedGestures,
+        capabilities
+      );
+      if (chosenAg && chosenAg.id !== lastAnimatedGestureId) {
+        const agDur = Math.min(Math.max(0.4, end - start), getAnimatedGestureDurationSec(chosenAg));
+        accents.push({
+          id: `ac_ag_${idx}`,
+          timeSec: Number(start.toFixed(3)),
+          kind: 'animated_gesture',
+          gesturePresetId: chosenAg.id,
+          repeatCount: 1,
+          durationSec: Number(Math.max(0.32, agDur).toFixed(3)),
+        });
+        lastAnimatedGestureEnd = start + agDur;
+        lastAnimatedGestureId = chosenAg.id;
+      }
+    }
 
     // Merge consecutive beats ONLY if gestureId, mouth chart, eye choice, and gaze all match
     const prevGb = gestureBeats[gestureBeats.length - 1];
@@ -3811,7 +4006,7 @@ export function evaluateSceneFrame(
   const t = isLimited ? channels.tCabeza : clampedRaw;
   const tBody = isLimited ? channels.tCuerpo : clampedRaw;
   const tHair = isLimited ? channels.tCabello : clampedRaw;
-  const tMouth = isLimited ? channels.tBoca : clampedRaw;
+  const tMouth = computeMouthEvaluationTimeSec(clampedRaw, isLimited);
   const tEyes = isLimited ? channels.tOjos : clampedRaw;
   const tCam = isLimited ? channels.tCamara : clampedRaw;
   const tOptic = channels.tContinuous;
@@ -3828,10 +4023,9 @@ export function evaluateSceneFrame(
     beat?: GestureBeat | null
   ): GestureRigPatch => {
     const activeView = activeViewBeat?.ang ?? 'q3';
-    const effectiveBodyPoseId =
-      beat?.bodyPoseId ||
-      g.bodyPoseId ||
-      (g.isBuiltIn ? inferBodyPoseIdFromLegacyArms(g.patch.armR, g.patch.armL) : undefined);
+    // Decouple built-in facial gestures from phantom legacy bodyPoseId fallbacks:
+    // only apply a BodyPosePreset when explicitly referenced on the beat or gesture.
+    const effectiveBodyPoseId = beat?.bodyPoseId || g.bodyPoseId;
     const bp = effectiveBodyPoseId
       ? bodyPoses.find((p) => p.id === effectiveBodyPoseId)
       : undefined;
@@ -3944,9 +4138,9 @@ export function evaluateSceneFrame(
       transitionNote = 'Asentimiento';
     } else if (gDynamic === 'tilt_curious') {
       const k = easeOutCubic(clamp01(gElapsedHead / gEntryDur));
-      yaw += 0.18 * k;
-      if (isLimited) pushHairEvent(gElapsedHair, -0.22, 0);
-      else hairX -= 0.18 * k;
+      headRoll += 0.28 * k;
+      if (isLimited) pushHairEvent(gElapsedHair, -0.18, 2);
+      else hairX -= 0.14 * k;
       transitionNote = 'Inclinación curiosa';
     } else if (gDynamic === 'impact_shake') {
       const k = Math.max(0, 1 - gElapsedHead / 0.22);
@@ -4281,15 +4475,33 @@ export function evaluateSceneFrame(
   const words = scene.transcript?.words ?? [];
   const rawPhonemes = scene.transcript?.phonemes ?? [];
   const phonemes = isLimited
-    ? normalizePhonemesForLimited(rawPhonemes, Math.max(2, cadenceTable.boca.cadence))
+    ? normalizePhonemesForLimited(
+        rawPhonemes,
+        Math.max(LIP_SYNC_CONFIG.minNormalFrames, cadenceTable.boca.cadence),
+        {
+          cadence: cadenceTable.boca.cadence,
+          phase: cadenceTable.boca.phase,
+          applyMixedCadence: true,
+        }
+      )
     : rawPhonemes;
   const activeWord = words.find((w) => tMouth >= w.startSec && tMouth < w.endSec) ?? null;
   const activePhoneme = phonemes.find((p) => tMouth >= p.startSec && tMouth < p.endSec) ?? null;
 
   const mouthChart = resolveAvailableMouthChart(curPatch.mouthChart, capabilities);
-  const chosenLetter = activePhoneme
+  const rawChosenLetter = activePhoneme
     ? activePhoneme.customOverride ?? activePhoneme.v
     : 'X';
+  const emphasisWord =
+    (activePhoneme && words[activePhoneme.wordIndex]) || activeWord;
+  const emphasisApplied = applyMouthEmphasis(
+    rawChosenLetter,
+    emphasisWord?.emphasis,
+    Boolean(activePhoneme?.customOverride),
+    rawChosenLetter !== 'X'
+  );
+  const chosenLetter = emphasisApplied.letter;
+  const effectiveMouthScale = emphasisApplied.mouthScale;
   const mouthOverrideChangedChart =
     Boolean(activeGestureBeat?.overrides?.mouthChart) &&
     !activeGestureBeat?.overrides?.restMouth &&
@@ -4305,6 +4517,8 @@ export function evaluateSceneFrame(
   let pupL: PupilChoice = curPatch.pupL;
   let browR: BrowState = curPatch.browR;
   let browL: BrowState = curPatch.browL;
+  let effectiveTears: TearLevel = curPatch.tears;
+  let effectiveReactions: Partial<Record<ReactionFlag, boolean>> | undefined = curPatch.reactions;
   let impactInvert = false;
   let suppressAutoBlink = false;
   let effectiveMouthMode: 'rest' | MouthChartId = chosenLetter === 'X' ? 'rest' : mouthChart;
@@ -4408,6 +4622,10 @@ export function evaluateSceneFrame(
     if (agRes.exprPatch.eyeL) eyeL = agRes.exprPatch.eyeL;
     if (agRes.exprPatch.pupR) pupR = agRes.exprPatch.pupR;
     if (agRes.exprPatch.pupL) pupL = agRes.exprPatch.pupL;
+    if (agRes.exprPatch.tears) effectiveTears = agRes.exprPatch.tears;
+    if (agRes.exprPatch.reactions) {
+      effectiveReactions = { ...(effectiveReactions || {}), ...agRes.exprPatch.reactions };
+    }
     if (agRes.exprPatch.browR) browR = agRes.exprPatch.browR;
     if (agRes.exprPatch.browL) browL = agRes.exprPatch.browL;
     if (agRes.claimedMouth) {
@@ -4564,8 +4782,32 @@ export function evaluateSceneFrame(
   const allowedFrameViews = getAvailableAnglesFromCapabilities(capabilities);
   const safeAng: HeadAngle = allowedFrameViews.includes(ang) ? ang : allowedFrameViews[0];
 
-  let resolvedArmR = animArmR ?? resolveAvailableArm(curPatch.armR, capabilities, 'Right', safeAng);
-  let resolvedArmL = animArmL ?? resolveAvailableArm(curPatch.armL, capabilities, 'Left', safeAng);
+  // Organic animation overlap in 'fluida': head/eyes/brows lead a beat transition and arms land ~2.5 frames later.
+  const ARM_OVERLAP_SEC = 2.5 / BASE_SCENE_FPS;
+  const holdPrevArmsForOverlap =
+    !isLimited &&
+    !animArmR &&
+    !animArmL &&
+    Boolean(prevGestureBeat && activeGestureBeat && prevGestureBeat.id !== activeGestureBeat.id) &&
+    activeGestureBeat!.startSec > 0 &&
+    gElapsedBody < ARM_OVERLAP_SEC;
+
+  let resolvedArmR =
+    animArmR ??
+    resolveAvailableArm(
+      holdPrevArmsForOverlap ? oldPatch.armR : curPatch.armR,
+      capabilities,
+      'Right',
+      safeAng
+    );
+  let resolvedArmL =
+    animArmL ??
+    resolveAvailableArm(
+      holdPrevArmsForOverlap ? oldPatch.armL : curPatch.armL,
+      capabilities,
+      'Left',
+      safeAng
+    );
   let armOverrideR: ArmMotionOverride | undefined = animArmOverrideR;
   let armOverrideL: ArmMotionOverride | undefined = animArmOverrideL;
 
@@ -4665,7 +4907,10 @@ export function evaluateSceneFrame(
     mouthMode: effectiveMouthMode,
     rest: resolveRestMouthForBundle(capabilities, effectiveRestName),
     letter: chosenLetter === 'X' ? 'A' : chosenLetter,
-    tears: curPatch.tears,
+    ...(effectiveMouthMode !== 'rest' && Math.abs(effectiveMouthScale - 1) > 1e-4
+      ? { mouthScale: effectiveMouthScale }
+      : {}),
+    tears: effectiveTears,
     armR: resolvedArmR,
     armL: resolvedArmL,
     armOverrideR,
@@ -4680,7 +4925,7 @@ export function evaluateSceneFrame(
       curPatch.forearmRotL !== undefined
         ? clampForearmRotation(curPatch.forearmRotL, safeRuleL)
         : undefined,
-    reactions: curPatch.reactions,
+    reactions: effectiveReactions,
     headSquashX,
     headSquashY,
     bodySquashX,

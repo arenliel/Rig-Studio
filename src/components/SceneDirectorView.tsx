@@ -40,6 +40,19 @@ import {
 } from '../rig/armResolver';
 import { formatMouthLabel, HEAD_ANGLE_LABELS, RIG_CONSTANTS } from '../rig/defaultProfiles';
 import {
+  buildDirectionCommandCatalog,
+  DIRECTION_COMMAND_CATEGORY_LABELS,
+  extractActiveMention,
+  filterDirectionCommands,
+  resolveExplicitDirectives,
+  type DirectionCommandCategory,
+  type DirectionCommandItem,
+} from '../rig/directionCommands';
+import {
+  applyWordEmphasisToTranscript,
+  clearWordEmphasisFromTranscript,
+} from '../rig/audioEmphasis';
+import {
   buildSpeechEnvelopeBars,
   decodeAudioWaveform,
   parseElevenLabsJson,
@@ -407,6 +420,7 @@ export function SceneDirectorView({
   const audioUrlRef = useRef<string | null>(null);
   const bgUploadSeqRef = useRef<number>(0);
   const audioUploadSeqRef = useRef<number>(0);
+  const decodedAudioRef = useRef<{ pcm: Float32Array; sampleRate: number } | null>(null);
   const lastAppliedExternalSeqRef = useRef<number>(0);
   const [dragMode, setDragMode] = useState<'off' | 'char' | 'bg'>('off');
   const [mp4Caps, setMp4Caps] = useState<Mp4Capabilities | null>(null);
@@ -416,6 +430,12 @@ export function SceneDirectorView({
   const [aiInstruction, setAiInstruction] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const aiInputRef = useRef<HTMLInputElement | null>(null);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState('');
+  const [mentionRange, setMentionRange] = useState<{ start: number; end: number } | null>(null);
+  const [mentionCategory, setMentionCategory] = useState<'all' | DirectionCommandCategory>('all');
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [showPasteModal, setShowPasteModal] = useState(false);
   const [pasteJsonText, setPasteJsonText] = useState('');
   const [aiProposal, setAiProposal] = useState<{
@@ -654,14 +674,29 @@ export function SceneDirectorView({
       aBlob
         .arrayBuffer()
         .then((buf) => decodeAudioWaveform(buf, 180))
-        .then(({ bars }) => {
-          if (!cancelled && audioSeq === audioUploadSeqRef.current) setWaveformBars(bars);
+        .then(({ bars, pcm, sampleRate }) => {
+          if (cancelled || audioSeq !== audioUploadSeqRef.current) return;
+          decodedAudioRef.current = { pcm, sampleRate };
+          setWaveformBars(bars);
+          // Preserve emphasis already saved in .rigproj.zip; only compute if missing.
+          setScene((prev) => {
+            if (!prev.transcript) return prev;
+            const hasSavedEmphasis = prev.transcript.words.some(
+              (w) => w.emphasis !== undefined
+            );
+            if (hasSavedEmphasis) return prev;
+            return {
+              ...prev,
+              transcript: applyWordEmphasisToTranscript(prev.transcript, pcm, sampleRate),
+            };
+          });
         })
         .catch(() => {
           // keep fallback waveform bars
         });
     } else {
       if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
+      decodedAudioRef.current = null;
       replaceAudioUrl(null);
       setAudioBlob(null);
       setWaveformBars(new Array(180).fill(0.08));
@@ -860,7 +895,14 @@ export function SceneDirectorView({
       ? Math.max(keepAudioDuration, parsed.durationSec)
       : parsed.durationSec;
     const isOyeAndrea = sourceName === 'Oye-Andrea_e1949f48.json';
-    const normalizedTranscript = { ...parsed, durationSec: finalDur };
+    const baseTranscript = { ...parsed, durationSec: finalDur };
+    const normalizedTranscript = decodedAudioRef.current
+      ? applyWordEmphasisToTranscript(
+          baseTranscript,
+          decodedAudioRef.current.pcm,
+          decodedAudioRef.current.sampleRate
+        )
+      : baseTranscript;
     const directed = isOyeAndrea
       ? directOyeAndreaFuriousScene(
           normalizedTranscript,
@@ -870,7 +912,8 @@ export function SceneDirectorView({
       : autoDirectSceneFromTranscript(
           normalizedTranscript,
           bundle.capabilities,
-          effectiveGestures
+          effectiveGestures,
+          effectiveAllAnimatedGestures
         );
     setScene((prev) => ({
       ...prev,
@@ -904,8 +947,9 @@ export function SceneDirectorView({
     const reqSeq = ++audioUploadSeqRef.current;
     try {
       const buf = await file.arrayBuffer();
-      const { durationSec, bars } = await decodeAudioWaveform(buf, 180);
+      const { durationSec, bars, pcm, sampleRate } = await decodeAudioWaveform(buf, 180);
       if (reqSeq !== audioUploadSeqRef.current) return;
+      decodedAudioRef.current = { pcm, sampleRate };
       const url = URL.createObjectURL(file);
       replaceAudioUrl(url);
       setAudioBlob(file);
@@ -918,10 +962,14 @@ export function SceneDirectorView({
         const updatedGestures = prev.gestureBeats.map((g, i) =>
           i === prev.gestureBeats.length - 1 ? { ...g, endSec: nextDur } : g
         );
+        const nextTranscript = prev.transcript
+          ? applyWordEmphasisToTranscript(prev.transcript, pcm, sampleRate)
+          : prev.transcript;
         return {
           ...prev,
           audioName: file.name,
           durationSec: nextDur,
+          transcript: nextTranscript,
           viewBeats: updatedViews,
           gestureBeats: updatedGestures,
         };
@@ -1069,7 +1117,8 @@ export function SceneDirectorView({
       : autoDirectSceneFromTranscript(
           scene.transcript,
           bundle.capabilities,
-          effectiveGestures
+          effectiveGestures,
+          effectiveAllAnimatedGestures
         );
     setScene((prev) => ({
       ...prev,
@@ -1439,11 +1488,18 @@ export function SceneDirectorView({
 
   const handleClearAudio = () => {
     audioUploadSeqRef.current += 1;
+    decodedAudioRef.current = null;
     if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
     replaceAudioUrl(null);
     setAudioBlob(null);
     setPlaying(false);
-    setScene((prev) => ({ ...prev, audioName: null }));
+    setScene((prev) => ({
+      ...prev,
+      audioName: null,
+      transcript: prev.transcript
+        ? clearWordEmphasisFromTranscript(prev.transcript)
+        : prev.transcript,
+    }));
     if (scene.transcript) {
       setWaveformBars(buildSpeechEnvelopeBars(scene.transcript.words, scene.durationSec, 180));
     } else {
@@ -1812,6 +1868,84 @@ export function SceneDirectorView({
     downloadBlob(blob, 'PAQUETE_DIRECCION_IA.md');
   };
 
+  const directionCommandCatalog = useMemo(
+    () =>
+      buildDirectionCommandCatalog(
+        bundle,
+        effectiveGestures,
+        effectiveAllAnimatedGestures
+      ),
+    [bundle, effectiveGestures, effectiveAllAnimatedGestures]
+  );
+
+  const filteredDirectionCommands = useMemo(
+    () => filterDirectionCommands(directionCommandCatalog, mentionQuery, mentionCategory),
+    [directionCommandCatalog, mentionQuery, mentionCategory]
+  );
+
+  const activeExplicitDirectives = useMemo(
+    () => resolveExplicitDirectives(aiInstruction, directionCommandCatalog),
+    [aiInstruction, directionCommandCatalog]
+  );
+
+  const handleAiInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = e.target.value;
+    const cursor = e.target.selectionStart ?? val.length;
+    setAiInstruction(val);
+    const active = extractActiveMention(val, cursor);
+    if (active) {
+      setMentionOpen(true);
+      setMentionQuery(active.query);
+      setMentionRange({ start: active.start, end: active.end });
+      setMentionIndex(0);
+    } else {
+      setMentionOpen(false);
+      setMentionRange(null);
+    }
+  };
+
+  const handleInsertDirectionCommand = (item: DirectionCommandItem) => {
+    const input = aiInputRef.current;
+    let nextText: string;
+    let nextCursor: number;
+    if (mentionRange) {
+      const before = aiInstruction.slice(0, mentionRange.start);
+      const after = aiInstruction.slice(mentionRange.end);
+      const needsSpace = after.length === 0 || !/^\s/.test(after);
+      const insert = `${item.token}${needsSpace ? ' ' : ''}`;
+      nextText = `${before}${insert}${after}`;
+      nextCursor = before.length + insert.length;
+    } else {
+      const sep = aiInstruction.length > 0 && !/\s$/.test(aiInstruction) ? ' ' : '';
+      nextText = `${aiInstruction}${sep}${item.token} `;
+      nextCursor = nextText.length;
+    }
+    setAiInstruction(nextText);
+    setMentionOpen(false);
+    setMentionQuery('');
+    setMentionRange(null);
+    setMentionIndex(0);
+    requestAnimationFrame(() => {
+      if (input) {
+        input.focus();
+        input.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const handleToggleCommandPicker = () => {
+    if (mentionOpen) {
+      setMentionOpen(false);
+      return;
+    }
+    setMentionQuery('');
+    setMentionRange(null);
+    setMentionCategory('all');
+    setMentionIndex(0);
+    setMentionOpen(true);
+    aiInputRef.current?.focus();
+  };
+
   const handleCopyAiPackage = async () => {
     const pkg = buildAiContextPackage(
       scene,
@@ -1820,7 +1954,11 @@ export function SceneDirectorView({
       aiMode === 'refine',
       effectiveAllAnimatedGestures
     );
-    const text = buildDynamicAiPromptText(pkg, aiInstruction);
+    const directivesBlock =
+      activeExplicitDirectives.length > 0
+        ? `\n\n## Directivas explícitas (@comandos)\n\`\`\`json\n${JSON.stringify(activeExplicitDirectives, null, 2)}\n\`\`\``
+        : '';
+    const text = `${buildDynamicAiPromptText(pkg, aiInstruction)}${directivesBlock}`;
     try {
       await navigator.clipboard.writeText(text);
       setNotice('Paquete de contexto + esquema real copiado al portapapeles para pegar en otra IA.');
@@ -1853,6 +1991,9 @@ export function SceneDirectorView({
           instruction,
           contextPackage: pkg,
           mode: aiMode,
+          ...(activeExplicitDirectives.length > 0
+            ? { explicitDirectives: activeExplicitDirectives }
+            : {}),
         }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -2190,26 +2331,152 @@ export function SceneDirectorView({
         </div>
       </div>
 
-      <div className="flex flex-col sm:flex-row gap-2">
-        <input
-          type="text"
-          value={aiInstruction}
-          onChange={(e) => setAiInstruction(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !aiLoading) handleRunAiDirector();
-          }}
-          placeholder='Ej.: "termina enojado, casi todo en 3/4 con un corte rápido en la pregunta"'
-          className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#0F172A] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500"
-        />
-        <button
-          type="button"
-          onClick={handleRunAiDirector}
-          disabled={aiLoading || aiConfigured === false}
-          className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-45 disabled:cursor-not-allowed text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Sparkles className="w-3.5 h-3.5" />
-          {aiLoading ? 'Dirigiendo…' : 'Dirigir con IA'}
-        </button>
+      <div className="relative space-y-1.5">
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            ref={aiInputRef}
+            type="text"
+            value={aiInstruction}
+            onChange={handleAiInputChange}
+            onKeyDown={(e) => {
+              if (mentionOpen) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setMentionIndex((i) =>
+                    filteredDirectionCommands.length > 0
+                      ? (i + 1) % filteredDirectionCommands.length
+                      : 0
+                  );
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setMentionIndex((i) =>
+                    filteredDirectionCommands.length > 0
+                      ? (i - 1 + filteredDirectionCommands.length) % filteredDirectionCommands.length
+                      : 0
+                  );
+                  return;
+                }
+                if ((e.key === 'Enter' || e.key === 'Tab') && filteredDirectionCommands[mentionIndex]) {
+                  e.preventDefault();
+                  handleInsertDirectionCommand(filteredDirectionCommands[mentionIndex]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setMentionOpen(false);
+                  return;
+                }
+              }
+              if (e.key === 'Enter' && !aiLoading) handleRunAiDirector();
+            }}
+            placeholder='Ej.: "@inclinacion-adelante en la pregunta y usa @asentir al final"'
+            className="flex-1 min-w-0 px-3 py-2 text-xs bg-[#0F172A] border border-slate-700 rounded-md text-slate-100 placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-blue-500"
+          />
+          <button
+            type="button"
+            onClick={handleToggleCommandPicker}
+            className={`px-3 py-2 text-xs font-medium rounded-md border flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+              mentionOpen
+                ? 'bg-slate-800 border-blue-500 text-blue-300'
+                : 'bg-[#0F172A] border-slate-700 text-slate-200 hover:bg-slate-800'
+            }`}
+            title="Insertar comandos de movimientos, gestos del Taller o variantes"
+          >
+            @ Comandos
+          </button>
+          <button
+            type="button"
+            onClick={handleRunAiDirector}
+            disabled={aiLoading || aiConfigured === false}
+            className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-45 disabled:cursor-not-allowed text-white flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            {aiLoading ? 'Dirigiendo…' : 'Dirigir con IA'}
+          </button>
+        </div>
+
+        {activeExplicitDirectives.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
+            <span>Directivas detectadas:</span>
+            {activeExplicitDirectives.map((d, idx) => (
+              <span key={d.token} className="text-slate-200">
+                {idx > 0 && <span className="text-slate-600 mr-2">·</span>}
+                <span className="font-mono text-blue-300">{d.token}</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {mentionOpen && (
+          <div className="absolute left-0 right-0 top-full mt-1 z-30 bg-[#1E293B] border border-slate-700 rounded-md overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-[#0F172A] border-b border-slate-700/80">
+              <div className="flex flex-wrap items-center gap-1">
+                {(['all', 'movimiento', 'gesto_taller', 'expresion', 'variante'] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setMentionCategory(cat);
+                      setMentionIndex(0);
+                    }}
+                    className={`px-2 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                      mentionCategory === cat
+                        ? 'bg-blue-600 text-white'
+                        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800'
+                    }`}
+                  >
+                    {DIRECTION_COMMAND_CATEGORY_LABELS[cat]}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setMentionOpen(false)}
+                className="text-[11px] text-slate-400 hover:text-slate-100 px-1.5 py-0.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                Esc cerrar
+              </button>
+            </div>
+            <div className="max-h-60 overflow-y-auto divide-y divide-slate-800/70">
+              {filteredDirectionCommands.length === 0 ? (
+                <div className="px-3 py-4 text-xs text-slate-400">
+                  Sin coincidencias para «{mentionQuery}». Prueba con palabras como inclinacion, ladeo, giro, mirada o boca.
+                </div>
+              ) : (
+                filteredDirectionCommands.slice(0, 40).map((item, idx) => {
+                  const isActive = idx === mentionIndex;
+                  return (
+                    <button
+                      key={item.slug}
+                      type="button"
+                      onMouseEnter={() => setMentionIndex(idx)}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handleInsertDirectionCommand(item);
+                      }}
+                      className={`w-full px-3 py-2 text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                        isActive ? 'bg-blue-600/20 text-white' : 'text-slate-200 hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <div className="min-w-0 flex items-center gap-2 truncate text-xs">
+                        <span className="font-mono text-blue-300 whitespace-nowrap shrink-0">
+                          {item.token}
+                        </span>
+                        <span className="text-slate-500" aria-hidden="true">·</span>
+                        <span className="font-medium truncate">{item.label}</span>
+                      </div>
+                      <span className="text-[11px] text-slate-400 truncate max-w-[46%] shrink-0">
+                        {item.meta}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -4251,7 +4518,7 @@ export function SceneDirectorView({
                 <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2.5">
                   <div className="space-y-1">
                     <span className="text-[11px] text-slate-400 block">
-                      Postura Corporal Base (Guía de Personaje)
+                      Postura Corporal Base (Actuación y Ficha)
                     </span>
                     <select
                       value={activeGestureBeat.bodyPoseId ?? ''}

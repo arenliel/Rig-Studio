@@ -2,8 +2,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { buildDefaultBodyPoses } from '../armResolver';
+import {
+  buildDefaultBodyPoses,
+  detectArmPoseSemanticTags,
+  isTwinnedArmPose,
+  pickContextualBodyArmPair,
+  resolveArmPoseForIntent,
+  resolveArmPoseId,
+  resolveBrowForBundle,
+  resolveEyeForBundle,
+  resolveRestMouthForBundle,
+} from '../armResolver';
 import { buildLipSyncFrameState, LIP_SYNC_MOODS } from '../lipSync';
+import { BASE_SCENE_FPS } from '../limitedAnimation';
+import {
+  createDefaultSceneProject,
+  DEFAULT_GESTURES,
+  evaluateSceneFrame,
+  resolveAvailableMouthChart,
+  type SceneProject,
+} from '../sceneDirector';
 import type { DiscoveredArmPose, RigCapabilities } from '../../types/rig';
 
 function makeArmPose(
@@ -118,9 +136,97 @@ test('buildDefaultBodyPoses assigns view-aware fallback arms for split expressiv
   const poses = buildDefaultBodyPoses(caps);
   const split = poses.find((p) => p.id === 'pose_split_expressive');
   assert.ok(split, 'expected pose_split_expressive to exist');
+  assert.equal(split.name, 'Brazo articulado (codo)');
   // Without actual split poses, q3 fallback keeps Right=Behind and Left=Front
   assert.equal(split.armR, 'B.palm');
   assert.equal(split.armL, 'F.rest');
+});
+
+test('buildDefaultBodyPoses excludes phantom body poses missing from the PSD', () => {
+  const caps = makeDualPassCaps();
+  // makeDualPassCaps has rest, palm, point — NO waist, crossed, or behind-back layers
+  const poses = buildDefaultBodyPoses(caps);
+  const ids = poses.map((p) => p.id);
+  assert.ok(ids.includes('pose_idle_neutral'));
+  assert.ok(ids.includes('pose_palm_up_present'));
+  assert.ok(ids.includes('pose_point_assertive'));
+  assert.equal(ids.includes('pose_waist_confident'), false);
+  assert.equal(ids.includes('pose_crossed_defensive'), false);
+  assert.equal(ids.includes('pose_behind_back'), false);
+  assert.equal(ids.includes('pose_split_expressive'), false);
+});
+
+test('bilingual ES/EN semantic tags detect PSD arm names and prevent mirrored twinning', () => {
+  const tagsWave = detectArmPoseSemanticTags({ id: 'ext:saludo_1', label: 'Brazo Saludando', layerPaths: [] });
+  assert.ok(tagsWave.includes('wave'));
+  const tagsThink = detectArmPoseSemanticTags({ id: 'ext:barbilla', label: 'Mano en mentón', layerPaths: [] });
+  assert.ok(tagsThink.includes('think'));
+  const tagsPocket = detectArmPoseSemanticTags({ id: 'ext:pocket', label: 'Bolsillo casual', layerPaths: [] });
+  assert.ok(tagsPocket.includes('pocket'));
+  const tagsShrug = detectArmPoseSemanticTags({ id: 'ext:encoger', label: 'Encoger hombros', layerPaths: [] });
+  assert.ok(tagsShrug.includes('shrug'));
+
+  const caps = makeDualPassCaps();
+  // Adding Left point creates a potential twinned pair (B.point / F.point)
+  caps.armPosesLeft.push(makeArmPose('F.point', 'Point', 'Front', 'Left', 'point'));
+  assert.equal(isTwinnedArmPose(caps, 'B.point', 'F.point'), true);
+  assert.equal(isTwinnedArmPose(caps, 'B.rest', 'F.rest'), false);
+
+  const pair = pickContextualBodyArmPair({
+    caps,
+    view: 'q3',
+    preferredTags: ['point'],
+    preferAsymmetry: true,
+  });
+  assert.equal(isTwinnedArmPose(caps, pair.armR, pair.armL), false);
+});
+
+test('fluida mode applies arm overlap stagger so head/eyes lead before arms settle', () => {
+  const caps = makeDualPassCaps();
+  const scene: SceneProject = {
+    ...createDefaultSceneProject(),
+    name: 'Overlap',
+    durationSec: 3,
+    animationStyle: 'fluida',
+    viewBeats: [{ id: 'vb1', startSec: 0, endSec: 3, ang: 'q3', flipX: false, framing: 'bust', transition: 'cut', transitionFrames: 4 }],
+    gestureBeats: [
+      { id: 'gb1', startSec: 0, endSec: 1, gestureId: DEFAULT_GESTURES[0].id, overrides: { armR: 'B.rest', armL: 'F.rest' } },
+      { id: 'gb2', startSec: 1, endSec: 3, gestureId: 'reclamo_senalando', overrides: { armR: 'B.point', armL: 'F.rest' } },
+    ],
+    accents: [],
+    enableHairLag: false,
+    enableSquashStretch: false,
+  };
+
+  const fEarly = evaluateSceneFrame(scene, 1 + 1 / BASE_SCENE_FPS, DEFAULT_GESTURES, caps);
+  const fSettled = evaluateSceneFrame(scene, 1 + 4 / BASE_SCENE_FPS, DEFAULT_GESTURES, caps);
+  assert.equal(fEarly.expr.armR, 'B.rest', 'arms should trail ~2.5 frames behind beat start in fluida');
+  assert.equal(fSettled.expr.armR, 'B.point', 'arms should land on target pose after overlap');
+});
+
+test('missing eyes, brows, resting mouth, mouth chart, and arms always fall back to neutral/resting', () => {
+  const caps = makeDualPassCaps();
+  // Put extreme variants FIRST to prove fallback does not pick index 0
+  caps.eyeStates = ['Wide-Open', 'Angry', 'Ojo_Neutro', 'Closed'];
+  caps.closedEyeStates = ['Closed'];
+  caps.browStates = ['Downward', 'Cejas_Relajadas'];
+  caps.restingMouths = ['Wide-Open-Jaw-Drop', 'Boca_Reposo'];
+  caps.mouthCharts = ['Angry', 'Boca_Neutra'];
+  caps.armPosesRight = [
+    makeArmPose('B.point', 'Point', 'Behind', 'Right', 'point'),
+    makeArmPose('B.rest', 'Rest', 'Behind', 'Right', 'rest'),
+  ];
+  caps.armPosesLeft = [
+    makeArmPose('F.palm', 'Palm', 'Front', 'Left', 'palm'),
+    makeArmPose('F.rest', 'Rest', 'Front', 'Left', 'rest'),
+  ];
+
+  assert.equal(resolveEyeForBundle(caps, 'Inexistente'), 'Ojo_Neutro');
+  assert.equal(resolveBrowForBundle(caps, 'Inexistente'), 'Cejas_Relajadas');
+  assert.equal(resolveRestMouthForBundle(caps, 'Inexistente'), 'Boca_Reposo');
+  assert.equal(resolveAvailableMouthChart('Inexistente', caps), 'Boca_Neutra');
+  assert.equal(resolveArmPoseId(caps, 'Right', 'ext:missing_arm', 'fr'), 'B.rest');
+  assert.equal(resolveArmPoseForIntent(caps, 'Left', 'point', undefined, 'q3'), 'F.rest');
 });
 
 test('all resolveArmPoseForIntent / resolveArmPoseForIntentWithFallback calls pass an explicit view argument', () => {

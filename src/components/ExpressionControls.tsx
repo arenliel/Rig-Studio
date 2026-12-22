@@ -556,14 +556,17 @@ export function ExpressionControls({
             </div>
 
             {onSaveBodyPose && !hideLibrarySaver && activeBodyPose && (
-              <div className="flex items-center gap-1.5 pt-0.5">
+              <div className="space-y-1 pt-0.5">
                 <button
                   type="button"
                   onClick={handleUpdateActiveBodyPoseForView}
-                  className="flex-1 px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/85 hover:bg-blue-500 text-white transition-colors cursor-pointer truncate"
+                  className="w-full px-2.5 py-1.5 text-[11px] font-medium rounded bg-blue-600/85 hover:bg-blue-500 text-white transition-colors cursor-pointer truncate"
                 >
                   Guardar cambios en «{activeBodyPose.name}» ({HEAD_ANGLE_LABELS[expr.ang]})
                 </button>
+                <p className="text-[10px] text-slate-400">
+                  Ajusta brazos o manos abajo y guarda para actualizar esta postura en la vista actual.
+                </p>
               </div>
             )}
 

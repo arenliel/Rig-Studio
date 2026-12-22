@@ -21,6 +21,10 @@ Cada tarea explica qué es, por qué hace falta y qué necesidad atiende.
 | 9 | Capturar la pose actual como pose clave | Media |
 | 10 | Convención de ladeo con volteo y fantasma de pose cero | Baja |
 | 11 | Perfil de calibración de giros por personaje | Baja |
+| 12 | Conectar guía morfológica, notas de Estudio, pupilas dinámicas y lágrimas al generador IA del Taller de Gestos | Completada |
+| 13 | Generalizar reglas del servidor/esquema para evitar sesgos hacia bocas/ojos fijos | Completada |
+| 14 | Corregir `tilt_curious` → `headRoll` y activar ladeo/inclinación/gestos del Taller en ambos directores | Completada |
+| 15 | Selector de comandos `@` con etiquetas humanas para dirección con IA | Completada |
 
 ## Instrucciones para el agente
 
@@ -98,6 +102,24 @@ El motor ya soporta cosas que la interfaz y la IA todavía no exponen.
 - *Qué:* un botón en el Taller que guarda como pose clave el estado actual del personaje (vista, ojos, boca, brazos, giro, cabeza), con duración y tipo de transición editables.
 - *Por qué:* hoy cada pose clave se rellena campo por campo.
 - *Necesidad:* animar de pose a pose. Colocas al personaje con los controles de siempre y la herramienta calcula lo que hay entre una pose y otra. Va después de la tarea 1.
+
+**12. Conectar guía morfológica, notas de Estudio, pupilas dinámicas y lágrimas al generador IA del Taller de Gestos** *(Completada)*
+
+- *Qué:* se conectaron `morphologyGuidance` y `variantAiNotes` desde `GestureWorkshopCreator.tsx` a `/api/studio/suggest-gesture`, se reemplazó el enum fijo heredado de `pupR`/`pupL` por los `pupilTypes` dinámicos del rig, se añadió soporte de `tears`, `reactions` y guía diferenciada de ojos cerrados tanto en el esquema/IA como en el evaluador/editor de keyframes, y se incorporó la regla de variación entre poses clave.
+- *Por qué:* hoy el Taller de Gestos sí reconoce y reproduce variantes nuevas manualmente, pero su generador IA (`/api/studio/suggest-gesture`) solo recibía nombres crudos, carecía de `morphologyGuidance`/`variantAiNotes` y mantenía pupilas hardcodeadas (`Pupils`, `Thin-Pupils-2`, `Thin-Pupils`).
+- *Necesidad:* que el generador IA del Taller tenga la misma conciencia morfológica, de notas del artista y de recursos dinámicos del rig que el Director de Escenas.
+
+**13. Generalizar reglas del servidor/esquema** *(Completada)*
+
+- *Qué:* se eliminaron ejemplos fijos de nombres de bocas y ojos en las instrucciones de `server.ts` y `sceneSchema.ts`, remitiendo directamente a `morphologyGuidance`, `closedEyeBlinkNuances`, `pupilTypes` y `customNote`.
+
+**14. Corregir `tilt_curious` y activar movimiento contextual + gestos del Taller en ambos directores** *(Completada)*
+
+- *Qué:* `tilt_curious` ahora suma a `headRoll` en lugar de `yaw`. `autoDirectSceneFromTranscript` ahora emite `headRoll`, `bodyRoll`, `bodyPitch` contextuales y dispara acentos `animated_gesture` compatibles y sin solapamientos; las reglas de IA también recomiendan usar activamente estos ejes y gestos según el subtexto.
+
+**15. Selector de comandos `@` con etiquetas humanas para dirección con IA** *(Completada)*
+
+- *Qué:* se añadió un catálogo dinámico (`directionCommands.ts`) y desplegable de autocompletado `@` en `SceneDirectorView.tsx` cubriendo movimientos de Estudio, gestos del Taller, expresiones/posturas y variantes reales del rig, enviando `explicitDirectives` estructuradas a `/api/scene/direct`.
 
 ## Grupo D: ladeo y giros por personaje
 

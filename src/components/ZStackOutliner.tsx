@@ -20,6 +20,7 @@ interface ZStackOutlinerProps {
   onShowAll: () => void;
   onReorder: (draggedId: string, targetId: string, position: 'above' | 'below') => void;
   onResetOrder: () => void;
+  showHeaderActions?: boolean;
 }
 
 export function ZStackOutliner({
@@ -34,6 +35,7 @@ export function ZStackOutliner({
   onShowAll,
   onReorder,
   onResetOrder,
+  showHeaderActions = true,
 }: ZStackOutlinerProps) {
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<{
@@ -53,29 +55,31 @@ export function ZStackOutliner({
         <span className="text-slate-400 truncate">
           Frente arriba <span aria-hidden="true">·</span> Atrás abajo
         </span>
-        <div className="flex items-center gap-2 shrink-0">
-          {hiddenCount > 0 && (
-            <button
-              type="button"
-              onClick={onShowAll}
-              className="text-[10px] font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap"
-              title="Volver a mostrar todas las capas ocultas en vista previa"
-            >
-              Mostrar todo ({hiddenCount})
-            </button>
-          )}
-          {hasCustomOrder && (
-            <button
-              type="button"
-              onClick={onResetOrder}
-              className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-400 hover:text-amber-300 cursor-pointer whitespace-nowrap"
-              title="Restaurar el orden anatómico automático de esta vista"
-            >
-              <RotateCcw className="w-3 h-3" />
-              Restaurar Z
-            </button>
-          )}
-        </div>
+        {showHeaderActions && (
+          <div className="flex items-center gap-2 shrink-0">
+            {hiddenCount > 0 && (
+              <button
+                type="button"
+                onClick={onShowAll}
+                className="text-[10px] font-medium text-cyan-300 hover:text-cyan-200 cursor-pointer whitespace-nowrap"
+                title="Volver a mostrar todas las capas ocultas en vista previa"
+              >
+                Mostrar todo ({hiddenCount})
+              </button>
+            )}
+            {hasCustomOrder && (
+              <button
+                type="button"
+                onClick={onResetOrder}
+                className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-400 hover:text-amber-300 cursor-pointer whitespace-nowrap"
+                title="Restaurar el orden anatómico automático de esta vista"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Restaurar Z
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {total === 0 ? (

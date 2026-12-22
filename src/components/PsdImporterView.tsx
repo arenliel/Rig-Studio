@@ -23,6 +23,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { LayerLegendStrip } from './LayerLegendStrip';
 import {
   LayerPickerModal,
   type LayerPickerFilterHint,
@@ -1095,7 +1096,7 @@ export function PsdImporterView({
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
         <div>
           <h1 className="text-lg font-semibold text-slate-100">
-            Importador Visual de PSD &amp; Editor de Rigs Flexibles
+            Montaje del Personaje · .PSD y Capas
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
             Clasificación automática por Rol · Lado · Profundidad · Vista, base compartida (<span className="font-mono text-slate-300">Shared/</span>) con overrides por ángulo y simetría Frontal.
@@ -1371,6 +1372,7 @@ export function PsdImporterView({
                 </span>
               )}
             </div>
+            <LayerLegendStrip variant="psd" className="pt-0.5 border-t border-slate-800/70" />
           </div>
 
           <div className="p-2 overflow-y-auto studio-scroll flex-1 space-y-0.5">

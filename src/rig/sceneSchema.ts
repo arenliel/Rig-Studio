@@ -1,9 +1,11 @@
 import {
   auditStandardArmIntents,
   describeArmRuleShort,
+  detectArmPoseIntent,
+  detectArmPoseSemanticTags,
   getAvailableAnglesFromCapabilities,
   getArmPoseIntentLabel,
-  detectArmPoseIntent,
+  isTwinnedArmPose,
   resolveArmEffectiveRule,
   resolveBodyPosesForRig,
 } from './armResolver';
@@ -186,13 +188,13 @@ export function buildAiDirectionJsonSchema(
       type: 'string',
       enum: caps.eyeStates,
       description:
-        'Optional right-eye shape override from rigCapabilities.eyeStates (use morphologyGuidance.eyeStates for neutral eyelid/pupil names like Lower Lifted, Upper Closed, Thin Narrowed, Tight Closed, Softly Closed, Wide Open).',
+        'Optional right-eye shape override from rigCapabilities.eyeStates; interpret neutral eyelid/pupil geometry using morphologyGuidance.eyeStates and closedEyeBlinkNuances.',
     };
     overridesProps.eyeL = {
       type: 'string',
       enum: caps.eyeStates,
       description:
-        'Optional left-eye shape override from rigCapabilities.eyeStates (match morphologyGuidance.eyeStates).',
+        'Optional left-eye shape override from rigCapabilities.eyeStates; interpret using morphologyGuidance.eyeStates.',
     };
   }
   if (caps.browStates.length > 0) {
@@ -279,18 +281,23 @@ export function buildAiDirectionJsonSchema(
       'Optional vertical pupil gaze offset in px (-10 look up/thinking .. 0 straight ahead .. +10 look down).',
   };
   const pupilOptions = Array.from(
-    new Set(['auto', 'Pupils', 'Thin-Pupils', 'Thin-Pupils-2', ...(caps.pupilTypes || [])])
+    new Set([
+      'auto',
+      ...(caps.pupilTypes && caps.pupilTypes.length > 0
+        ? caps.pupilTypes
+        : ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2']),
+    ])
   );
   if (caps.hasSeparatePupils || (caps.pupilTypes && caps.pupilTypes.length > 0)) {
     overridesProps.pupR = {
       type: 'string',
       enum: pupilOptions,
-      description: 'Optional right pupil shape override (e.g. auto, Pupils, Thin-Pupils, Thin-Pupils-2).',
+      description: 'Optional right pupil shape override from rigCapabilities.pupilTypes (or auto).',
     };
     overridesProps.pupL = {
       type: 'string',
       enum: pupilOptions,
-      description: 'Optional left pupil shape override.',
+      description: 'Optional left pupil shape override from rigCapabilities.pupilTypes (or auto).',
     };
   }
   const tearOptions: TearLevel[] = [
@@ -457,7 +464,7 @@ export function buildAiDirectionJsonSchema(
                     type: 'string',
                     enum: caps.closedEyeStates,
                     description:
-                      'Optional expressive closed-eye variant when kind is "blink" (e.g. Softly-Closed, Tight-Closed, Closed).',
+                      'Optional expressive closed-eye variant from rigCapabilities.closedEyeStates when kind is "blink" (follow morphologyGuidance.closedEyeBlinkNuances).',
                   },
                 }
               : {}),
@@ -549,6 +556,7 @@ export interface AiSceneContextPackage {
       availableViews?: HeadAngle[];
       intent?: string;
       intentLabel?: string;
+      semanticTags?: string[];
     }>;
     armPosesLeft: Array<{
       id: string;
@@ -561,6 +569,7 @@ export interface AiSceneContextPackage {
       availableViews?: HeadAngle[];
       intent?: string;
       intentLabel?: string;
+      semanticTags?: string[];
     }>;
     hasSplitArmsRight: boolean;
     hasSplitArmsLeft: boolean;
@@ -727,6 +736,7 @@ export function buildAiContextPackage(
   const sanitizeArmPose = (a: RigCapabilities['armPosesRight'][number]) => {
     const intent = detectArmPoseIntent(a);
     const intentLabel = getArmPoseIntentLabel(a, bundle.rigDefinition);
+    const semanticTags = detectArmPoseSemanticTags(a);
     return {
       id: a.id,
       label: a.label,
@@ -738,6 +748,7 @@ export function buildAiContextPackage(
       ...(a.availableViews ? { availableViews: a.availableViews } : {}),
       ...(intent ? { intent } : {}),
       ...(intentLabel ? { intentLabel } : {}),
+      ...(semanticTags.length > 0 ? { semanticTags } : {}),
     };
   };
 
@@ -773,21 +784,21 @@ export function buildAiContextPackage(
       'Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats controla actuación reutilizable independiente de la vista.',
       'Usa ÚNICAMENTE los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft), gestureCatalog y opcionalmente bodyPoseId de bodyPosesCatalog.',
       'Animación limitada: elige presets y cadencias opcionales por beat (gestureBeats[].cadence: 1=golpe, 2=gesto, 3=reposo) sin inventar fórmulas matemáticas ni curvas. Respeta animationStyle, channelCadence, bridgePoses y armAngleLadder (solo 45° cuando hasMid45Smear=true).',
-      'Coherencia y versatilidad morfológica de bocas, ojos y cejas: usa UN SOLO mouthChart y UN SOLO mood/restMouth coherente por cada gesto o beat. Interpreta los nombres NEUTROS/ANATÓMICOS usando morphologyGuidance (ej: Wide Open sirve para enojo, grito o sorpresa; Downward sirve para asco, conformidad/"ok", aburrimiento, indiferencia o tristeza; Teeth sirve para rabia contenida, tensión, incomodidad, esfuerzo o ironía; Lower Lifted para sonrisa/malicia/complicidad; Upper Closed para aburrimiento/indiferencia/calma/resignación; Thin Narrowed para shock helado/rabia fría; Tight Closed para grito/esfuerzo/cringe; Softly Closed para alivio/tristeza serena). Puedes usar overrides.{ eyeR, eyeL } con eyeStates y overrides.{ browR, browL, browRy, browLy, browRr, browLr } (-16..16 px altura, -28..28° inclinación, incluso asimétricas para duda o sarcasmo).',
+      'Coherencia y versatilidad morfológica de bocas, ojos y cejas: usa UN SOLO mouthChart y UN SOLO mood/restMouth coherente por cada gesto o beat. Interpreta cada variante (incluidas variantes nuevas o personalizadas) según morphologyGuidance y prioriza cualquier customNote del artista. Puedes usar overrides.{ eyeR, eyeL } con rigCapabilities.eyeStates y overrides.{ browR, browL, browRy, browLy, browRr, browLr } (-16..16 px altura, -28..28° inclinación, incluso asimétricas para duda o sarcasmo).',
       'Lenguaje de cámara cinematográfico: además de framing (bust, face, head, full), alterna ocasionalmente planos cerrados (face), zoom-ins sutiles o punch-ins (zoomMode: slow_zoom_in | punch_in | slow_zoom_out, zoomAmount: 1.04..1.35) y cámara inquieta estilo documental/reality show (cameraMotion: static | handheld | handheld_intense) según la energía del diálogo. No abuses: los planos cerrados y zooms destacan mejor cuando se dosifican.',
       'Límites estrictos sobre brazos (armRigConfig): recibes en rigCapabilities.armPosesRight y rigCapabilities.armPosesLeft todas las combinaciones ya resueltas por el usuario (incluidas combinaciones personalizadas custom_arm:*). Elige únicamente entre esas combinaciones pre-resueltas (o bodyPoseId) según la vista actual (availableViews) y armDepthRulesSummary. NUNCA elijas el ángulo del brazo superior (Upper-Arm) por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso (pass Front vs Behind) ni muevas, rotes o escales el antebrazo (Forearm).',
       'Reglas deterministas de Estudio (solo lectura): (1) Over (Front) siempre dibuja delante del torso y Under (Behind) detrás; (2) cada Forearm hereda su vínculo 1:1 con Upper-Arm y orden de codo configurados en armRigConfig (armDepthRulesSummary); (3) en 3/4 (q3) el brazo cercano (Left) es Over y el lejano (Right) es Under (inverso en back34); en Frontal 0 (fr) la postura neutra inicia con ambos brazos Under.',
-      'Cuando combines expresión facial (gestureId) con una postura corporal base del personaje (bodyPoseId), respeta las allowedViews indicadas en bodyPosesCatalog. El motor aplica automáticamente las reglas de profundidad de brazos y ajustes hijos Forearm configurados en Estudio.',
+      'Cuando combines expresión facial (gestureId) con una postura corporal base del personaje (bodyPoseId), respeta las allowedViews indicadas en bodyPosesCatalog. El motor aplica automáticamente las reglas de profundidad de brazos y ajustes hijos Forearm configurados en Estudio. Evita poses gemelas simétricas (twinning) en gestos expresivos: combina brazo expresivo + brazo en reposo salvo en posturas intencionalmente simétricas (reposo, cruzados, espalda, encoger hombros). Mantén continuidad corporal entre frases del mismo tono sin cambiar brazos en cada beat.',
       'Respeta la convención Over/Under (profundidad respecto al torso) frente a Near/Far (perspectiva respecto a cámara). Solo usa handR/handL como override cuando existan manos en handsRight/handsLeft (si están vacíos, asume manos pegadas al Forearm).',
       'El rig hereda capas desde Shared/ y soporta tripletes dinámicos [Color, Shadow, Line] (C/S/L) y overrides por vista (View-*). No pidas duplicar capas en otras vistas si ya están en Shared/.',
       'Nunca inventes IDs no soportados dentro de viewBeats o gestureBeats. Si una vista, gesto o recurso faltante mejoraría la escena, repórtalo dentro del array suggestions.',
       'Respeta las proporciones reales (rigDimensions), los límites relativos de giro (turnCoefficientsSummary) y las intenciones estándar de brazo (standardArmIntents). Si falta una intención estándar de brazo en algún lado, no inventes IDs: elige una pose existente o repórtalo en suggestions.',
       'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
-      'Inclinación y ladeo lateral (overrides opcionales en gestureBeats): puedes usar headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, espejado con flipX, ideal para duda en Frontal o asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura, espejado con flipX). Las piernas permanecen firmes y el motor aplica automáticamente la perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
-      'Gestos animados y ciclos del Taller (caminar, reír, asentir, etc.): cuando la instrucción pida caminar o ejecutar una acción cíclica/animada, usa accents con kind: "animated_gesture", gesturePresetId EXACTO de animatedGesturesCatalog (ej. "caminar_ciclo" para caminar con vaivén de hombros y sube/baja sin pies), repeatCount (1..6) y durationSec acorde a durationSec * repeatCount. Si el ciclo tiene mouthMode: "none", el lip-sync seguirá activo sin interrupciones.',
+      'Movimiento expresivo de torso y cabeza (overrides en gestureBeats): aprovecha activamente según el subtexto headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, ideal en dudas, preguntas y énfasis), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia, ideal en sospecha, risa, énfasis, sobresalto o desánimo) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura). Las piernas permanecen firmes y el motor aplica automáticamente la perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
+      'Gestos animados y ciclos del Taller: usa activamente accents con kind: "animated_gesture", gesturePresetId EXACTO de animatedGesturesCatalog, repeatCount (1..6) y durationSec acorde a durationSec * repeatCount cuando el contexto dramático o la instrucción lo pidan (asentir, negar, duda, suspiro, sobresalto, risa, caminar, etc.). Si el ciclo tiene mouthMode: "none", el lip-sync seguirá activo sin interrupciones.',
       'Puesta en escena estilo YouTuber / Vlog (sin deformar el rig): en viewBeats puedes posicionar y desplazar al personaje con stageFrom, stageTo (center, left, right, corner_bl, corner_br para asomarse desde esquinas inferiores, close_center, offscreen_l/r/b para entradas/salidas) y stageMoveStyle (static, slide, walk con ciclo de caminata automático, o hop con salto parabólico). También puedes dar profundidad al fondo con bgParallax (0..1, ej. 0.35 durante cámara inquieta o caminata) y activar modo reacción Picture-in-Picture con pipMode (none, corner_bl, corner_br, corner_tl, corner_tr) y pipShape (rounded o circle) dejando la imagen de fondo completa al centro. Para remates e impactos usa accents: cam_shake (sacudida breve), cam_shake_heavy (sacudida fuerte con flash), jump_pop (salto en el sitio con squash/stretch) y cam_zoom_pop (golpe rápido de zoom).',
-      'Entropía y variación equilibrada de variantes dibujadas: NUNCA repitas mecánicamente el mismo mouthChart (ej. quedar pegado en Smirk) en beats seguidos cuando cambia el subtexto. Declara explícitamente overrides.mouthChart y overrides.restMouth en cada beat usando TODAS las variantes reales en rigCapabilities.mouthCharts según morphologyGuidance (Wide-open para gritos/enojo/sorpresa/énfasis; Downward para asco/conformidad "ok"/aburrimiento/tristeza; teeth para rabia contenida/tensión/incomodidad/esfuerzo; Smirk para ironía/confianza/buen humor; Neutral para calma/pregunta/deadpan). Si alguna variante incluye customNote en morphologyGuidance, prioriza esa indicación del artista.',
-      'Mirada dinámica, pupilas, ojos cerrados expresivos y lágrimas: dirige la mirada con overrides.gx (-14..14 px) y overrides.gy (-10..10 px), alternando desvíos pensativos/laterales con contacto visual directo a cámara (gx: 0, gy: 0) en remates y líneas clave. Usa overrides.{ pupR, pupL } si pupilTypes está disponible, aprovecha los ojos cerrados diferenciados (Softly-Closed, Tight-Closed/Tightly-Closed, Closed) tanto en overrides.{ eyeR, eyeL } como en accents[].blinkEyeState, y activa overrides.tears ("small" | "big" | "none") u overrides.reactions cuando existan en rigCapabilities.',
+      'Entropía y variación equilibrada de variantes dibujadas: NUNCA repitas mecánicamente el mismo mouthChart en beats seguidos cuando cambia el subtexto. Declara explícitamente overrides.mouthChart y overrides.restMouth en cada beat usando TODAS las variantes reales en rigCapabilities.mouthCharts según morphologyGuidance. Si alguna variante incluye customNote en morphologyGuidance, prioriza esa indicación del artista.',
+      'Mirada dinámica, pupilas, ojos cerrados expresivos y lágrimas: dirige la mirada con overrides.gx (-14..14 px) y overrides.gy (-10..10 px), alternando desvíos pensativos/laterales con contacto visual directo a cámara (gx: 0, gy: 0) en remates y líneas clave. Usa overrides.{ pupR, pupL } usando únicamente rigCapabilities.pupilTypes (o "auto"), aprovecha las distintas variantes de rigCapabilities.closedEyeStates según morphologyGuidance.closedEyeBlinkNuances tanto en overrides.{ eyeR, eyeL } como en accents[].blinkEyeState, y activa overrides.tears ("small" | "big" | "none") u overrides.reactions cuando existan en rigCapabilities.',
       'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
     ],
     morphologyGuidance: buildMorphologyGuidanceForAi(caps, bundle.rigDefinition),
@@ -1092,7 +1103,7 @@ export function validateSceneAgainstRig(
           severity: 'warning',
           code: 'unknown_body_pose',
           path: `${path}.bodyPoseId`,
-          message: `La pose corporal "${gb.bodyPoseId}" no existe en la Guía de Personaje actual.`,
+          message: `La pose corporal "${gb.bodyPoseId}" no existe en Actuación y Ficha actual.`,
           suggestion: 'Omitir bodyPoseId o elegir una del catálogo.',
         });
       }
@@ -1269,6 +1280,15 @@ export function validateSceneAgainstRig(
             path: `${path}.overrides.armL`,
             message: `Brazo izquierdo "${ov.armL}" no existe en este rig.`,
             suggestion: 'Omitir override.',
+          });
+        }
+        if (ov.armR && ov.armL && isTwinnedArmPose(caps, ov.armR, ov.armL)) {
+          warnings.push({
+            severity: 'warning',
+            code: 'twinned_arm_pose',
+            path: `${path}.overrides`,
+            message: `Poses simétricas idénticas (${ov.armR} / ${ov.armL}) pueden leerse rígidas ("twinning").`,
+            suggestion: 'Mantener el brazo secundario en reposo o usar una postura asimétrica.',
           });
         }
         if (ov.handR && handRSet.size > 0 && !handRSet.has(ov.handR)) {

@@ -1,6 +1,5 @@
 import {
   Copy,
-  Download,
   Layers,
   Pencil,
   Plus,
@@ -34,6 +33,13 @@ import {
   type GestureCategory,
   type GestureEntryDynamic,
 } from '../rig/sceneDirector';
+import {
+  describeBrowMorphology,
+  describeEyeMorphology,
+  describeMouthMorphology,
+  getVariantCustomNote,
+} from '../rig/morphologySemantics';
+import { CharacterModelSheet } from './CharacterModelSheet';
 import type {
   BodyPoseCategory,
   BodyPosePreset,
@@ -45,9 +51,10 @@ import type {
   MouthChartId,
   RigAssetBundle,
   RigPoseProfile,
+  VariantNoteCategory,
 } from '../types/rig';
 
-type GuideTabId = 'turnaround' | 'body_poses' | 'library' | 'mouths' | 'eyes' | 'brows' | 'turn';
+export type GuideTabId = 'turnaround' | 'body_poses' | 'library' | 'mouths' | 'eyes' | 'brows';
 
 interface ExpressionMatrixViewProps {
   bundle: RigAssetBundle;
@@ -62,6 +69,13 @@ interface ExpressionMatrixViewProps {
   onResetDefaultLibrary: () => void;
   onSaveBodyPose?: (pose: BodyPosePreset) => void;
   onDeleteBodyPose?: (poseId: string) => void;
+  onUpdateVariantAiNote?: (
+    category: VariantNoteCategory,
+    variantId: string,
+    note: string
+  ) => void;
+  onOpenMontaje?: () => void;
+  embeddedTab?: GuideTabId;
 }
 
 interface ThumbTileProps {
@@ -118,6 +132,145 @@ function ThumbTile({
         )}
       </div>
     </button>
+  );
+}
+
+interface CatalogVariantTileProps {
+  bundle: RigAssetBundle;
+  profile: RigPoseProfile;
+  baseExpr: ExpressionState;
+  patch: Partial<ExpressionState>;
+  crop: { x: number; y: number; w: number; h: number };
+  label: string;
+  variantId: string;
+  noteCategory: VariantNoteCategory;
+  inferredHint: string;
+  onClick: () => void;
+  onSaveNote?: (category: VariantNoteCategory, variantId: string, note: string) => void;
+}
+
+function CatalogVariantTile({
+  bundle,
+  profile,
+  baseExpr,
+  patch,
+  crop,
+  label,
+  variantId,
+  noteCategory,
+  inferredHint,
+  onClick,
+  onSaveNote,
+}: CatalogVariantTileProps) {
+  const cvRef = useRef<HTMLCanvasElement | null>(null);
+  const savedNote = getVariantCustomNote(bundle.rigDefinition, noteCategory, variantId);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(savedNote || '');
+
+  useEffect(() => {
+    const cv = cvRef.current;
+    if (!cv) return;
+    paintRigThumbnail(
+      cv,
+      bundle,
+      { ...baseExpr, yaw: 0, pitch: 0, bodyTurn: 0, ...patch },
+      profile,
+      crop,
+      160
+    );
+  }, [bundle, profile, baseExpr, patch, crop]);
+
+  const commit = () => {
+    onSaveNote?.(noteCategory, variantId, draft);
+    setEditing(false);
+  };
+
+  return (
+    <div className="flex flex-col bg-[#141C2B] border border-slate-800 hover:border-slate-700 rounded-lg overflow-hidden transition-colors">
+      <button
+        type="button"
+        onClick={onClick}
+        title="Probar esta variante en Estudio"
+        className="group text-left cursor-pointer"
+      >
+        <div className="stage-checker w-full aspect-[4/3] flex items-center justify-center overflow-hidden p-1.5">
+          <canvas ref={cvRef} className="max-w-full max-h-full object-contain" />
+        </div>
+        <div className="px-2.5 pt-2 pb-1 border-t border-slate-800/80">
+          <div className="text-xs font-medium text-slate-100 group-hover:text-blue-300 truncate">
+            {label}
+          </div>
+        </div>
+      </button>
+
+      <div className="px-2.5 pb-2 mt-auto space-y-1.5">
+        {!editing ? (
+          <>
+            <p className="text-[10px] text-slate-400 leading-snug line-clamp-2" title={savedNote || inferredHint}>
+              {savedNote ? (
+                <span className="text-blue-300">Nota: </span>
+              ) : null}
+              {savedNote || inferredHint}
+            </p>
+            {onSaveNote && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDraft(savedNote || '');
+                  setEditing(true);
+                }}
+                className="text-[10px] text-slate-300 hover:text-white underline underline-offset-2 cursor-pointer"
+              >
+                {savedNote ? 'Editar nota IA' : 'Añadir nota IA'}
+              </button>
+            )}
+          </>
+        ) : (
+          <div className="space-y-1">
+            <input
+              type="text"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commit();
+                if (e.key === 'Escape') setEditing(false);
+              }}
+              placeholder="Ej: usar en ironía o sospecha"
+              className="w-full px-1.5 py-1 text-[11px] bg-[#0F172A] border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-blue-500"
+            />
+            <div className="flex items-center justify-end gap-1">
+              {savedNote && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onSaveNote?.(noteCategory, variantId, '');
+                    setDraft('');
+                    setEditing(false);
+                  }}
+                  className="px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+                >
+                  Auto
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setEditing(false)}
+                className="px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-slate-200 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={commit}
+                className="px-2 py-0.5 text-[10px] font-medium rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+              >
+                Guardar
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -237,129 +390,6 @@ function LibraryShowcaseCard({
           </button>
         )}
       </div>
-    </div>
-  );
-}
-
-interface TurnaroundViewCardProps {
-  bundle: RigAssetBundle;
-  profile: RigPoseProfile;
-  baseExpr: ExpressionState;
-  viewAngle: HeadAngle;
-  posePatch: Partial<ExpressionState>;
-  poseName: string;
-  framing: 'full' | 'bust';
-  onOpenInStudio: () => void;
-}
-
-function TurnaroundViewCard({
-  bundle,
-  profile,
-  baseExpr,
-  viewAngle,
-  posePatch,
-  poseName,
-  framing,
-  onOpenInStudio,
-}: TurnaroundViewCardProps) {
-  const cvRef = useRef<HTMLCanvasElement | null>(null);
-  const caps = bundle.capabilities;
-
-  const crop = useMemo(() => {
-    const views = getCameraViewsForBundle(bundle);
-    return framing === 'bust' ? views.bust : views.full;
-  }, [bundle, framing]);
-
-  const mergedExpr = useMemo<ExpressionState>(
-    () => ({
-      ...baseExpr,
-      ...posePatch,
-      ang: viewAngle,
-      yaw: 0,
-      pitch: 0,
-      bodyTurn: 0,
-    }),
-    [baseExpr, posePatch, viewAngle]
-  );
-
-  const armRInfo = useMemo(
-    () => caps.armPosesRight.find((p) => p.id === mergedExpr.armR),
-    [caps.armPosesRight, mergedExpr.armR]
-  );
-  const armLInfo = useMemo(
-    () => caps.armPosesLeft.find((p) => p.id === mergedExpr.armL),
-    [caps.armPosesLeft, mergedExpr.armL]
-  );
-
-  const isBackView = viewAngle === 'back34' || viewAngle === 'back0';
-  const ruleR = useMemo(
-    () =>
-      resolveArmEffectiveRule(
-        bundle.rigDefinition,
-        viewAngle as CharacterView,
-        mergedExpr.armR,
-        armRInfo?.forearmPath,
-        armRInfo?.pass || 'Behind',
-        isBackView,
-        armRInfo?.pass === 'Behind',
-        armRInfo?.upperArmPath,
-        'Right',
-        armRInfo?.label
-      ),
-    [bundle.rigDefinition, viewAngle, mergedExpr.armR, armRInfo, isBackView]
-  );
-  const ruleL = useMemo(
-    () =>
-      resolveArmEffectiveRule(
-        bundle.rigDefinition,
-        viewAngle as CharacterView,
-        mergedExpr.armL,
-        armLInfo?.forearmPath,
-        armLInfo?.pass || 'Front',
-        isBackView,
-        armLInfo?.pass === 'Behind',
-        armLInfo?.upperArmPath,
-        'Left',
-        armLInfo?.label
-      ),
-    [bundle.rigDefinition, viewAngle, mergedExpr.armL, armLInfo, isBackView]
-  );
-
-  useEffect(() => {
-    const cv = cvRef.current;
-    if (!cv) return;
-    paintRigThumbnail(cv, bundle, mergedExpr, profile, crop, 260);
-  }, [bundle, profile, mergedExpr, crop]);
-
-  return (
-    <div className="flex flex-col bg-[#141C2B] border border-slate-800 hover:border-blue-500/50 rounded-lg overflow-hidden transition-colors">
-      <button
-        type="button"
-        onClick={onOpenInStudio}
-        title="Abrir esta vista y pose en Estudio"
-        className="group text-left cursor-pointer"
-      >
-        <div className="stage-checker w-full aspect-[3/4] flex items-center justify-center overflow-hidden p-2">
-          <canvas ref={cvRef} className="max-w-full max-h-full object-contain" />
-        </div>
-        <div className="px-3 py-2.5 border-t border-slate-800/80 space-y-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-sm font-semibold text-slate-100 group-hover:text-blue-300">
-              {HEAD_ANGLE_LABELS[viewAngle]}
-            </span>
-            <span className="text-[10px] font-mono tabular-nums text-slate-400">Pose 0</span>
-          </div>
-          <div className="text-[11px] text-slate-400 truncate">{poseName}</div>
-          <div className="pt-1 border-t border-slate-800/70 space-y-0.5 text-[10px] font-mono text-slate-400">
-            <div className="truncate">
-              <span className="text-slate-500">Der:</span> {describeArmRuleShort(ruleR)}
-            </div>
-            <div className="truncate">
-              <span className="text-slate-500">Izq:</span> {describeArmRuleShort(ruleL)}
-            </div>
-          </div>
-        </div>
-      </button>
     </div>
   );
 }
@@ -517,15 +547,19 @@ export function ExpressionMatrixView({
   onResetDefaultLibrary,
   onSaveBodyPose,
   onDeleteBodyPose,
+  onUpdateVariantAiNote,
+  onOpenMontaje,
+  embeddedTab,
 }: ExpressionMatrixViewProps) {
-  const [tab, setTab] = useState<GuideTabId>('turnaround');
+  const [localTab, setLocalTab] = useState<GuideTabId>('turnaround');
+  const tab = embeddedTab ?? localTab;
+  const setTab = setLocalTab;
   const [catFilter, setCatFilter] = useState<'all' | GestureCategory>('all');
   const [poseCatFilter, setPoseCatFilter] = useState<'all' | BodyPoseCategory>('all');
   const [searchText, setSearchText] = useState('');
   const [previewAng, setPreviewAng] = useState<HeadAngle>(currentExpr.ang);
   const [previewFraming, setPreviewFraming] = useState<'face' | 'bust'>('face');
   const [turnaroundFraming, setTurnaroundFraming] = useState<'full' | 'bust'>('full');
-  const [turnaroundPoseId, setTurnaroundPoseId] = useState<string>('pose_idle_neutral');
   const [editingMeta, setEditingMeta] = useState<GestureAction | null>(null);
   const [showNewPoseForm, setShowNewPoseForm] = useState(false);
   const [newPoseName, setNewPoseName] = useState('');
@@ -592,9 +626,6 @@ export function ExpressionMatrixView({
         w: Math.round(dynamicViews.face.w * 0.64),
         h: Math.round(dynamicViews.face.h * 0.36),
       };
-  const HEAD_CROP = isLegacy
-    ? { x: 320 + shift * 0.4, y: 100, w: 420, h: 410 }
-    : dynamicViews.head;
 
   const availableAngles = useMemo<HeadAngle[]>(
     () => getAvailableAnglesFromCapabilities(bundle.capabilities),
@@ -639,11 +670,6 @@ export function ExpressionMatrixView({
       bodyTurn: 0,
     };
   }, [availableAngles, caps]);
-
-  const selectedTurnaroundPose = useMemo(
-    () => bodyPoses.find((p) => p.id === turnaroundPoseId) || bodyPoses[0],
-    [bodyPoses, turnaroundPoseId]
-  );
 
   const filteredBodyPoses = useMemo(
     () =>
@@ -749,96 +775,6 @@ export function ExpressionMatrixView({
     });
   }, [expressionLibrary, catFilter, searchText]);
 
-  const handleExportTurnaroundSheet = () => {
-    const count = Math.max(1, availableAngles.length);
-    const cellW = 360;
-    const cellH = 480;
-    const headerH = 72;
-    const footerH = 48;
-    const pad = 24;
-    const sheetW = pad * 2 + count * cellW + (count - 1) * 16;
-    const sheetH = headerH + cellH + footerH + 24;
-
-    const sheet = document.createElement('canvas');
-    sheet.width = sheetW;
-    sheet.height = sheetH;
-    const ctx = sheet.getContext('2d');
-    if (!ctx) return;
-
-    ctx.fillStyle = '#0B1120';
-    ctx.fillRect(0, 0, sheetW, sheetH);
-
-    ctx.fillStyle = '#F1F5F9';
-    ctx.font = '600 22px system-ui, -apple-system, sans-serif';
-    ctx.fillText(
-      `${bundle.rigDefinition.name || 'Personaje'} — Guía de Personaje · Turnaround Pose 0`,
-      pad,
-      36
-    );
-    ctx.fillStyle = '#94A3B8';
-    ctx.font = '400 13px system-ui, -apple-system, sans-serif';
-    const poseTitle = selectedTurnaroundPose?.name || 'Reposo Neutro';
-    ctx.fillText(
-      `Postura base: ${poseTitle} · Encuadre: ${
-        turnaroundFraming === 'bust' ? 'Busto' : 'Cuerpo completo'
-      } · Vistas: ${availableAngles.map((a) => HEAD_ANGLE_LABELS[a]).join(' / ')}`,
-      pad,
-      58
-    );
-
-    const crop =
-      turnaroundFraming === 'bust' ? dynamicViews.bust : dynamicViews.full;
-
-    availableAngles.forEach((v, idx) => {
-      const x = pad + idx * (cellW + 16);
-      const y = headerH;
-
-      ctx.fillStyle = '#141C2B';
-      ctx.fillRect(x, y, cellW, cellH);
-      ctx.strokeStyle = '#1E293B';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(x, y, cellW, cellH);
-
-      const cellCanvas = document.createElement('canvas');
-      const patch = selectedTurnaroundPose
-        ? bodyPoseToExpressionPatch(selectedTurnaroundPose, caps, bundle.rigDefinition, v)
-        : {};
-      const exprForView: ExpressionState = {
-        ...neutralTurnaroundExpr,
-        ...patch,
-        ang: v,
-        yaw: 0,
-        pitch: 0,
-        bodyTurn: 0,
-      };
-      paintRigThumbnail(cellCanvas, bundle, exprForView, profile, crop, cellW - 24);
-
-      const drawX = x + Math.round((cellW - cellCanvas.width) / 2);
-      const drawY = y + Math.round((cellH - 36 - cellCanvas.height) / 2);
-      ctx.drawImage(cellCanvas, drawX, Math.max(y + 8, drawY));
-
-      ctx.fillStyle = '#E2E8F0';
-      ctx.font = '600 14px system-ui, -apple-system, sans-serif';
-      ctx.fillText(HEAD_ANGLE_LABELS[v], x + 12, y + cellH - 12);
-    });
-
-    ctx.fillStyle = '#64748B';
-    ctx.font = '400 12px monospace';
-    ctx.fillText(
-      `Reglas de brazos configuradas: ${armRuleEntries.length} · Poses corporales: ${bodyPoses.length} · Expresiones: ${expressionLibrary.length}`,
-      pad,
-      sheetH - 18
-    );
-
-    const link = document.createElement('a');
-    const slug = (bundle.rigDefinition.name || 'personaje')
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '_');
-    link.download = `guia_turnaround_${slug}.png`;
-    link.href = sheet.toDataURL('image/png');
-    link.click();
-  };
-
   const handleCaptureCurrentBodyPose = () => {
     if (!onSaveBodyPose) return;
     const cleanName = newPoseName.trim() || 'Nueva Pose Corporal';
@@ -878,145 +814,58 @@ export function ExpressionMatrixView({
   };
 
   return (
-    <div className="max-w-[1320px] mx-auto px-6 py-6 space-y-5">
-      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-4">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-100">
-            Guía de Personaje · {bundle.rigDefinition.name || 'Personaje'}
-          </h1>
-          <p className="text-xs text-slate-400 mt-1 tabular-nums">
-            Turnaround de vistas en Pose 0 · Poses corporales ({bodyPoses.length}) · Reglas de brazos ({armRuleEntries.length}) · Expresiones ({expressionLibrary.length})
-          </p>
-        </div>
+    <div className={embeddedTab ? 'space-y-4' : 'max-w-[1320px] mx-auto px-4 lg:px-6 py-6 space-y-5'}>
+      {!embeddedTab && (
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-800 pb-4">
+          <div>
+            <h1 className="text-xl font-semibold text-slate-100">
+              Ficha de Personaje · {bundle.rigDefinition.name || 'Personaje'}
+            </h1>
+            <p className="text-xs text-slate-400 mt-1 tabular-nums">
+              Turnaround Pose 0 · Poses corporales ({bodyPoses.length}) · Expresiones ({expressionLibrary.length}) · Reglas de brazos ({armRuleEntries.length})
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
-          {(
-            [
-              ['turnaround', `Turnaround (${availableAngles.length})`],
-              ['body_poses', `Poses Corporales (${bodyPoses.length})`],
-              ['library', `Expresiones (${expressionLibrary.length})`],
-              ['mouths', 'Bocas'],
-              ...(eyeOptions.length > 0 ? ([['eyes', `Ojos (${eyeOptions.length})`]] as const) : []),
-              ...(browOptions.length > 0 ? ([['brows', `Cejas (${browOptions.length})`]] as const) : []),
-              ['turn', 'Prueba −1 / 0 / +1'],
-            ] as const
-          ).map(([id, lbl]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                tab === id
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              {lbl}
-            </button>
-          ))}
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#141C2B] border border-slate-800 rounded-md">
+            {(
+              [
+                ['turnaround', `Turnaround (${availableAngles.length})`],
+                ['body_poses', `Poses Corporales (${bodyPoses.length})`],
+                ['library', `Expresiones (${expressionLibrary.length})`],
+                ['mouths', 'Bocas'],
+                ...(eyeOptions.length > 0 ? ([['eyes', `Ojos (${eyeOptions.length})`]] as const) : []),
+                ...(browOptions.length > 0 ? ([['brows', `Cejas (${browOptions.length})`]] as const) : []),
+              ] as const
+            ).map(([id, lbl]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  tab === id
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {tab === 'turnaround' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="flex items-center gap-2 text-xs text-slate-300">
-                <span className="text-slate-400">Postura en Hoja:</span>
-                <select
-                  value={selectedTurnaroundPose?.id || 'pose_idle_neutral'}
-                  onChange={(e) => setTurnaroundPoseId(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs bg-[#141C2B] border border-slate-800 rounded-md text-slate-100 focus:outline-none focus:border-blue-500"
-                >
-                  {bodyPoses.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <div className="flex items-center gap-1 p-0.5 bg-[#141C2B] border border-slate-800 rounded-md">
-                {(
-                  [
-                    ['full', 'Cuerpo completo'],
-                    ['bust', 'Busto'],
-                  ] as const
-                ).map(([fId, fLbl]) => (
-                  <button
-                    key={fId}
-                    type="button"
-                    onClick={() => setTurnaroundFraming(fId)}
-                    className={`px-2.5 py-1 text-[11px] rounded cursor-pointer whitespace-nowrap ${
-                      turnaroundFraming === fId
-                        ? 'bg-slate-800 text-white font-medium'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {fLbl}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={handleExportTurnaroundSheet}
-              className="px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Exportar Hoja PNG
-            </button>
-          </div>
-
-          <div
-            className="grid gap-4"
-            style={{
-              gridTemplateColumns: `repeat(${Math.min(Math.max(availableAngles.length, 1), 5)}, minmax(200px, 1fr))`,
-            }}
-          >
-            {availableAngles.map((angOpt) => {
-              const posePatch = selectedTurnaroundPose
-                ? bodyPoseToExpressionPatch(
-                    selectedTurnaroundPose,
-                    caps,
-                    bundle.rigDefinition,
-                    angOpt
-                  )
-                : {};
-              return (
-                <TurnaroundViewCard
-                  key={angOpt}
-                  bundle={bundle}
-                  profile={profile}
-                  baseExpr={neutralTurnaroundExpr}
-                  viewAngle={angOpt}
-                  posePatch={posePatch}
-                  poseName={selectedTurnaroundPose?.name || 'Reposo Neutro'}
-                  framing={turnaroundFraming}
-                  onOpenInStudio={() =>
-                    onSelectPatch({
-                      ...posePatch,
-                      ang: angOpt,
-                      yaw: 0,
-                      pitch: 0,
-                      bodyTurn: 0,
-                    })
-                  }
-                />
-              );
-            })}
-          </div>
-
-          <div className="p-3.5 rounded-lg border border-slate-800 bg-[#141C2B] flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
-            <div>
-              Cada tarjeta muestra la Pose 0 oficial del rig con las reglas reales de capas de brazos por vista y por Forearm. Haz clic en cualquier vista para editarla en Estudio.
-            </div>
-            <div className="font-mono text-[11px] text-slate-300 tabular-nums whitespace-nowrap">
-              {bundle.canvasWidth}×{bundle.canvasHeight}px · {caps.customSlots.length} custom slots · {armRuleEntries.length} reglas de brazo
-            </div>
-          </div>
-        </div>
+        <CharacterModelSheet
+          bundle={bundle}
+          profile={profile}
+          bodyPoses={bodyPoses}
+          expressionLibrary={expressionLibrary}
+          armRulesCount={armRuleEntries.length}
+          neutralExpr={neutralTurnaroundExpr}
+          onSelectPatch={onSelectPatch}
+          onOpenLibraryItemInStudio={onOpenLibraryItemInStudio}
+          onOpenMontaje={onOpenMontaje}
+        />
       )}
 
       {tab === 'body_poses' && (
@@ -1498,19 +1347,26 @@ export function ExpressionMatrixView({
               <h2 className="text-sm font-semibold text-slate-200">
                 Bocas en Reposo ({restOptions.length})
               </h2>
-              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-3">
-                {restOptions.map((m) => (
-                  <ThumbTile
-                    key={m}
-                    bundle={bundle}
-                    profile={profile}
-                    baseExpr={safeThumbBaseExpr}
-                    patch={{ ang, mouthMode: 'rest', rest: m }}
-                    crop={FACE_CROP}
-                    label={formatMouthLabel(m)}
-                    onClick={() => onSelectPatch({ mouthMode: 'rest', rest: m })}
-                  />
-                ))}
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                {restOptions.map((m) => {
+                  const desc = describeMouthMorphology(m);
+                  return (
+                    <CatalogVariantTile
+                      key={m}
+                      bundle={bundle}
+                      profile={profile}
+                      baseExpr={safeThumbBaseExpr}
+                      patch={{ ang, mouthMode: 'rest', rest: m }}
+                      crop={FACE_CROP}
+                      label={formatMouthLabel(m)}
+                      variantId={m}
+                      noteCategory="restingMouths"
+                      inferredHint={desc.hint}
+                      onClick={() => onSelectPatch({ mouthMode: 'rest', rest: m })}
+                      onSaveNote={onUpdateVariantAiNote}
+                    />
+                  );
+                })}
               </div>
             </section>
           )}
@@ -1541,76 +1397,52 @@ export function ExpressionMatrixView({
       )}
 
       {tab === 'eyes' && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3">
-          {eyeOptions.map((eye) => (
-            <ThumbTile
-              key={eye}
-              bundle={bundle}
-              profile={profile}
-              baseExpr={safeThumbBaseExpr}
-              patch={{ ang, eyeR: eye as EyeState, eyeL: eye as EyeState }}
-              crop={EYE_CROP}
-              label={eye}
-              onClick={() => onSelectPatch({ eyeR: eye as EyeState, eyeL: eye as EyeState })}
-            />
-          ))}
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+          {eyeOptions.map((eye) => {
+            const desc = describeEyeMorphology(eye);
+            return (
+              <CatalogVariantTile
+                key={eye}
+                bundle={bundle}
+                profile={profile}
+                baseExpr={safeThumbBaseExpr}
+                patch={{ ang, eyeR: eye as EyeState, eyeL: eye as EyeState }}
+                crop={EYE_CROP}
+                label={eye}
+                variantId={eye}
+                noteCategory="eyeStates"
+                inferredHint={desc.hint}
+                onClick={() => onSelectPatch({ eyeR: eye as EyeState, eyeL: eye as EyeState })}
+                onSaveNote={onUpdateVariantAiNote}
+              />
+            );
+          })}
         </div>
       )}
 
       {tab === 'brows' && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-3">
-          {browOptions.map((brow) => (
-            <ThumbTile
-              key={brow}
-              bundle={bundle}
-              profile={profile}
-              baseExpr={safeThumbBaseExpr}
-              patch={{ ang, browR: brow as BrowState, browL: brow as BrowState }}
-              crop={BROW_CROP}
-              label={brow}
-              onClick={() =>
-                onSelectPatch({ browR: brow as BrowState, browL: brow as BrowState })
-              }
-            />
-          ))}
-        </div>
-      )}
-
-      {tab === 'turn' && (
-        <div className="space-y-4">
-          <p className="text-xs text-slate-400">
-            Inspección comparativa de tus poses clave actuales ({HEAD_ANGLE_LABELS[ang]}) con la expresión activa.
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-3 md:grid-cols-5 gap-3">
-            {[-1, -0.5, 0, 0.5, 1].map((yVal) => (
-              <ThumbTile
-                key={yVal}
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+          {browOptions.map((brow) => {
+            const desc = describeBrowMorphology(brow);
+            return (
+              <CatalogVariantTile
+                key={brow}
                 bundle={bundle}
                 profile={profile}
                 baseExpr={safeThumbBaseExpr}
-                patch={{ ...currentExpr, yaw: yVal, pitch: 0 }}
-                crop={HEAD_CROP}
-                label={`Yaw ${yVal > 0 ? `+${yVal}` : yVal}`}
-                sub={yVal === -1 ? 'Extremo −1' : yVal === 1 ? 'Extremo +1' : yVal === 0 ? 'Reposo 0' : 'Interpolado'}
-                onClick={() => onSelectPatch({ yaw: yVal, pitch: 0 })}
+                patch={{ ang, browR: brow as BrowState, browL: brow as BrowState }}
+                crop={BROW_CROP}
+                label={brow}
+                variantId={brow}
+                noteCategory="browStates"
+                inferredHint={desc.hint}
+                onClick={() =>
+                  onSelectPatch({ browR: brow as BrowState, browL: brow as BrowState })
+                }
+                onSaveNote={onUpdateVariantAiNote}
               />
-            ))}
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            {[-1, 0, 1].map((pVal) => (
-              <ThumbTile
-                key={`p-${pVal}`}
-                bundle={bundle}
-                profile={profile}
-                baseExpr={safeThumbBaseExpr}
-                patch={{ ...currentExpr, yaw: 0, pitch: pVal }}
-                crop={HEAD_CROP}
-                label={`Pitch ${pVal > 0 ? `+${pVal}` : pVal}`}
-                sub={pVal === -1 ? 'Mirar arriba' : pVal === 1 ? 'Mirar abajo' : 'Reposo 0'}
-                onClick={() => onSelectPatch({ yaw: 0, pitch: pVal })}
-              />
-            ))}
-          </div>
+            );
+          })}
         </div>
       )}
     </div>

@@ -262,6 +262,7 @@ export interface ExpressionState {
   mouthMode: MouthMode;
   rest: string;
   letter: string;
+  mouthScale?: number;
   tears: TearLevel;
   armR: ArmPoseCode;
   armL: ArmPoseCode;
@@ -864,6 +865,8 @@ export interface AnimatedGestureKeyframe {
   eyeL?: EyeState;
   pupR?: PupilChoice;
   pupL?: PupilChoice;
+  tears?: TearLevel;
+  reactions?: Partial<Record<ReactionFlag, boolean>>;
   browR?: BrowState;
   browL?: BrowState;
   mouthChart?: MouthChartId;

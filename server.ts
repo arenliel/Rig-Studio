@@ -190,7 +190,9 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
   overridesProps.gx = { type: 'number' };
   overridesProps.gy = { type: 'number' };
   if (hasSeparatePupils) {
-    const pupilEnum = Array.from(new Set(['auto', 'Pupils', 'Thin-Pupils', 'Thin-Pupils-2', ...pupilTypes]));
+    const pupilEnum = Array.from(
+      new Set(['auto', ...(pupilTypes.length > 0 ? pupilTypes : ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2'])])
+    );
     overridesProps.pupR = { type: 'string', enum: pupilEnum };
     overridesProps.pupL = { type: 'string', enum: pupilEnum };
   }
@@ -665,26 +667,37 @@ async function startServer(): Promise<void> {
       return;
     }
     const pkg = pkgCheck.obj;
+    const rawDirectives = (body as { explicitDirectives?: unknown }).explicitDirectives;
+    const explicitDirectives = Array.isArray(rawDirectives)
+      ? rawDirectives
+          .filter((d): d is Record<string, unknown> => isPlainObject(d) && typeof d.token === 'string')
+          .slice(0, 32)
+      : [];
     const serverSchema = buildServerDirectionSchema(pkg);
     const systemInstruction = [
       'Eres un director profesional de animación 2D de personajes para Aren Rig Studio.',
       'Devuelve ÚNICAMENTE el objeto JSON que cumple el esquema proporcionado.',
       'Reglas obligatorias:',
       '1. Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats solo controla actuación reutilizable independiente de la vista.',
-      '2. Trabaja ESTRICTAMENTE con los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft) y gestureCatalog. Los brazos ya vienen pre-resueltos como combinaciones finales en armPosesRight/armPosesLeft (IDs ext:*, split:* o custom_arm:*); nunca asumas códigos legacy (B.rest, F.palm, B.point, F.waist) si no están listados.',
+      '2. Trabaja ESTRICTAMENTE con los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft) y gestureCatalog. Los brazos ya vienen pre-resueltos como combinaciones finales en armPosesRight/armPosesLeft (IDs ext:*, split:* o custom_arm:*); nunca asumas códigos legacy si no están listados.',
       '3. Límites estrictos de la IA sobre brazos (armRigConfig): elige únicamente entre las combinaciones de brazo ya resueltas según la vista actual y armDepthRulesSummary, respetando Over/Under (profundidad Front/Behind con el torso) vs Near/Far (perspectiva de cámara). NUNCA elijas el ángulo del Upper-Arm por tu cuenta, NUNCA cambies el orden del codo (elbowOrder), NUNCA intercambies Over/Under respecto al torso ni muevas o rotes el antebrazo (Forearm). Usa handR/handL solo cuando exista en handsRight/handsLeft.',
-      '4. Morfología versátil y entropía expresiva equilibrada (morphologyGuidance): SIEMPRE declara overrides.mouthChart y overrides.restMouth explícitamente en tus gestureBeats usando TODAS las variantes reales en rigCapabilities.mouthCharts, evitando repetir en cadena el mismo mouthChart (especialmente NO quedarte pegado en Smirk) cuando cambia el subtexto. No encasilles los nombres morfológicos en una sola emoción: interpreta su forma física (Wide-open para grito/enojo/sorpresa/asco intenso; Downward para asco/conformidad "ok"/aburrimiento/indiferencia/tristeza; teeth para rabia contenida/tensión/incomodidad/esfuerzo/sarcasmo; Smirk para ironía/confianza/buen humor; Neutral para calma/pregunta/deadpan). Si alguna variante en morphologyGuidance trae customNote, prioriza esa nota del artista.',
-      '4b. Mirada dinámica, pupilas, ojos cerrados expresivos y lágrimas: dirige la mirada con overrides.gx (-14..14 px) y overrides.gy (-10..10 px), alternando desvíos pensativos/laterales con contacto visual directo a cámara (gx: 0, gy: 0) en remates y líneas clave. Usa overrides.{ pupR, pupL } si pupilTypes existe; usa overrides.{ eyeR, eyeL } con eyeStates y elige variantes cerradas diferenciadas (Softly-Closed en alivio/tristeza suave, Tight-Closed/Tightly-Closed en esfuerzo/grito/cringe, Closed en neutro) tanto en beats como en accents[].blinkEyeState; y usa overrides.tears ("none" | "small" | "big") u overrides.reactions cuando existan en rigCapabilities.',
+      '4. Morfología versátil y entropía expresiva equilibrada (morphologyGuidance): SIEMPRE declara overrides.mouthChart y overrides.restMouth explícitamente en tus gestureBeats usando TODAS las variantes reales en rigCapabilities.mouthCharts sin sesgarte por un solo nombre ni repetir en cadena el mismo mouthChart cuando cambia el subtexto. Interpreta cada variante (incluidas variantes nuevas o personalizadas) según su forma descrita en morphologyGuidance; si una variante incluye customNote, prioriza esa nota del artista.',
+      '4b. Mirada dinámica, pupilas, ojos cerrados expresivos y lágrimas: dirige la mirada con overrides.gx (-14..14 px) y overrides.gy (-10..10 px), alternando desvíos pensativos/laterales con contacto visual directo a cámara (gx: 0, gy: 0) en remates y líneas clave. Usa overrides.{ pupR, pupL } usando únicamente rigCapabilities.pupilTypes (o "auto"), elige variantes de ojos desde rigCapabilities.eyeStates y aprovecha las distintas variantes de rigCapabilities.closedEyeStates (siguiendo morphologyGuidance.closedEyeBlinkNuances) tanto en beats como en accents[].blinkEyeState; y usa overrides.tears ("none" | "small" | "big") u overrides.reactions cuando existan en rigCapabilities.',
       '5. Nunca inventes IDs inexistentes en viewBeats ni gestureBeats. Si una vista, gesto, brazo, mano o reacción que falta mejoraría la actuación, añádela al arreglo suggestions con un título claro, motivo en español y timeSec aproximado.',
       '6. En vistas traseras (back34, back0) no uses expresiones que dependan de ojos, cejas o boca visibles.',
       '7. Cubre de forma continua desde 0 hasta durationSec sin huecos ni solapamientos en viewBeats y gestureBeats.',
-      '8. Acompaña el ritmo de la transcripción cuando esté disponible (palabras, pausas, signos de exclamación/pregunta) y agrega acentos útiles (blink, head_bob, squash_pop, impact_bw) con criterio.',
+      '8. Acompaña el ritmo de la transcripción cuando esté disponible (palabras, pausas, signos de exclamación/pregunta) y agrega acentos útiles (blink, head_bob, squash_pop, impact_bw, cam_shake, jump_pop, cam_zoom_pop y animated_gesture del Taller cuando encaje dramáticamente).',
       '9. Lenguaje de cámara: alterna ocasionalmente framing "face" (primer plano), zoomMode ("slow_zoom_in", "punch_in", "slow_zoom_out" con zoomAmount 1.04–1.35) y cámara inquieta estilo documental/reality show (cameraMotion: "static" | "handheld" | "handheld_intense") en momentos clave sin abusar.',
       mode === 'refine'
         ? '10. Estás REFINANDO una escena ya creada por el usuario (currentScene): mejora lo que pide la instrucción conservando los buenos cortes y tiempos existentes.'
         : '10. Estás creando la PRIMERA VERSIÓN dirigida por IA de la escena para que el usuario luego la edite manualmente en la línea de tiempo.',
       '11. Animación limitada: puedes asignar cadence (3=reposo, 2=gesto normal, 1=golpe/impacto) en gestureBeats usando los presets y tablas del contexto (animationStyle, channelCadence, bridgePoses, armAngleLadder, actionTimingTables). NUNCA inventes fórmulas ni cadencias fuera de 1..3.',
-      '12. Desplazamientos expresivos de torso y cabeza: puedes usar opcionalmente en gestureBeats.overrides los ejes continuos headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, espejado con flipX, ideal para curiosidad en Frontal y asentir natural en 3/4), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura, espejado con flipX). Las piernas se mantienen fijas y el motor aplica automáticamente la perspectiva del torso, brazos, solapas de cuello y arco cervical.',
+      '12. Movimiento expresivo de torso, cabeza y gestos del Taller: aprovecha activamente según el subtexto los ejes continuos headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, ideal en dudas, énfasis y preguntas), bodyTurn (-1..1), bodyPitch (-1 atrás..0 neutro..+1 adelante/reverencia, útil en énfasis, sospecha, risa, sobresalto o desánimo) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura, manteniendo piernas fijas). Además dispara gestos de animatedGesturesCatalog (kind: "animated_gesture", gesturePresetId exacto, repeatCount 1..6) cuando el diálogo o la acción lo pidan.',
+      ...(explicitDirectives.length > 0
+        ? [
+            '13. Directivas explícitas (@comandos) del usuario: el arreglo explicitDirectives contiene comandos exactos seleccionados por el usuario (movimientos de Estudio, gestos del Taller, expresiones o variantes). Respétalos e intégralos fielmente en los beats o acentos correspondientes usando sus IDs/ejes indicados.',
+          ]
+        : []),
     ].join('\n');
 
     const promptContext = { ...pkg };
@@ -693,6 +706,9 @@ async function startServer(): Promise<void> {
     const userPrompt = [
       `Modo: ${mode === 'refine' ? 'Refinar escena actual' : 'Dirigir escena desde cero'}`,
       `Instrucción del usuario: ${instruction}`,
+      ...(explicitDirectives.length > 0
+        ? ['Directivas explícitas (@comandos) resueltas (JSON):', JSON.stringify(explicitDirectives)]
+        : []),
       'Contexto de rig, catálogo y transcripción (JSON):',
       JSON.stringify(promptContext),
     ].join('\n\n');
@@ -926,13 +942,75 @@ async function startServer(): Promise<void> {
       return;
     }
 
+    const snapObj = snapCheck.obj;
+    const snapPupilTypes = sanitizeIdList(snapObj.pupilTypes, 40);
+    const snapClosedEyes = sanitizeIdList(snapObj.closedEyeStates, 40);
+    const snapReactions = sanitizeIdList(snapObj.reactions, 16);
+    const snapHasSmallTears = Boolean(snapObj.hasSmallTears);
+    const snapHasBigTears = Boolean(snapObj.hasBigTears);
+    const snapPupilEnum = Array.from(
+      new Set([
+        'auto',
+        ...(snapPupilTypes.length > 0 ? snapPupilTypes : ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2']),
+      ])
+    );
+    const snapTearEnum = [
+      'none',
+      ...(snapHasSmallTears ? ['small'] : []),
+      ...(snapHasBigTears ? ['big'] : []),
+    ];
+
+    const keyframeProps: Record<string, unknown> = {
+      label: { type: 'string' },
+      durationFrames: { type: 'integer' },
+      transition: { type: 'string', enum: ['hold', 'cut', 'smear', 'bounce'] },
+      headYawDelta: { type: 'number' },
+      headPitchDelta: { type: 'number' },
+      headRollDelta: { type: 'number' },
+      headDy: { type: 'number' },
+      bodyTurnDelta: { type: 'number' },
+      bodyPitchDelta: { type: 'number' },
+      bodyRollDelta: { type: 'number' },
+      bodyDy: { type: 'number' },
+      gxDelta: { type: 'number' },
+      gyDelta: { type: 'number' },
+      browRyDelta: { type: 'number' },
+      browLyDelta: { type: 'number' },
+      browRrDelta: { type: 'number' },
+      browLrDelta: { type: 'number' },
+      eyeR: { type: 'string' },
+      eyeL: { type: 'string' },
+      pupR: { type: 'string', enum: snapPupilEnum },
+      pupL: { type: 'string', enum: snapPupilEnum },
+      browR: { type: 'string' },
+      browL: { type: 'string' },
+      mouthChart: { type: 'string' },
+      restMouth: { type: 'string' },
+      armIntentR: { type: 'string', enum: ['rest', 'palm', 'point', 'waist'] },
+      armIntentL: { type: 'string', enum: ['rest', 'palm', 'point', 'waist'] },
+      headSquashX: { type: 'number' },
+      headSquashY: { type: 'number' },
+      bodySquashX: { type: 'number' },
+      bodySquashY: { type: 'number' },
+      impactInvert: { type: 'boolean' },
+      camShake: { type: 'number' },
+    };
+    if (snapTearEnum.length > 1) {
+      keyframeProps.tears = { type: 'string', enum: snapTearEnum };
+    }
+    if (snapReactions.length > 0) {
+      const reactionProps: Record<string, unknown> = {};
+      for (const r of snapReactions) reactionProps[r] = { type: 'boolean' };
+      keyframeProps.reactions = { type: 'object', properties: reactionProps };
+    }
+
     const gestureSchema = {
       type: 'object',
       properties: {
         name: { type: 'string' },
         category: {
           type: 'string',
-          enum: ['Reacción', 'Cuerpo', 'Muletilla', 'Ciclo', 'Personalizado'],
+          enum: ['Reacción', 'Cuerpo', 'Muletilla', 'Ciclo', 'Expresión', 'Personalizado'],
         },
         description: { type: 'string' },
         channels: {
@@ -950,41 +1028,7 @@ async function startServer(): Promise<void> {
           type: 'array',
           items: {
             type: 'object',
-            properties: {
-              label: { type: 'string' },
-              durationFrames: { type: 'integer' },
-              transition: { type: 'string', enum: ['hold', 'cut', 'smear', 'bounce'] },
-              headYawDelta: { type: 'number' },
-              headPitchDelta: { type: 'number' },
-              headRollDelta: { type: 'number' },
-              headDy: { type: 'number' },
-              bodyTurnDelta: { type: 'number' },
-              bodyPitchDelta: { type: 'number' },
-              bodyRollDelta: { type: 'number' },
-              bodyDy: { type: 'number' },
-              gxDelta: { type: 'number' },
-              gyDelta: { type: 'number' },
-              browRyDelta: { type: 'number' },
-              browLyDelta: { type: 'number' },
-              browRrDelta: { type: 'number' },
-              browLrDelta: { type: 'number' },
-              eyeR: { type: 'string' },
-              eyeL: { type: 'string' },
-              pupR: { type: 'string', enum: ['auto', 'Pupils', 'Thin-Pupils-2', 'Thin-Pupils'] },
-              pupL: { type: 'string', enum: ['auto', 'Pupils', 'Thin-Pupils-2', 'Thin-Pupils'] },
-              browR: { type: 'string' },
-              browL: { type: 'string' },
-              mouthChart: { type: 'string' },
-              restMouth: { type: 'string' },
-              armIntentR: { type: 'string', enum: ['rest', 'palm', 'point', 'waist'] },
-              armIntentL: { type: 'string', enum: ['rest', 'palm', 'point', 'waist'] },
-              headSquashX: { type: 'number' },
-              headSquashY: { type: 'number' },
-              bodySquashX: { type: 'number' },
-              bodySquashY: { type: 'number' },
-              impactInvert: { type: 'boolean' },
-              camShake: { type: 'number' },
-            },
+            properties: keyframeProps,
             required: ['label', 'durationFrames', 'transition'],
           },
         },
@@ -998,17 +1042,19 @@ async function startServer(): Promise<void> {
       'Reglas estrictas:',
       '1. Declara únicamente los canales que este gesto realmente controla (ej. risa: headBody, eyes, mouth, effects; saludo: arms, headBody).',
       '2. Para la boca usa mouthMode: "none" si no la necesita, "silence_only" para muletillas en pausa, o "override" si pisa el habla (ej. carcajada).',
-      '3. Todos los valores continuos son deltas relativos (headYawDelta/headPitchDelta/headRollDelta/bodyTurnDelta/bodyPitchDelta/bodyRollDelta entre -1 y 1; en bodyPitchDelta: -1 inclina el torso atrás y +1 adelante/reverencia; en headRollDelta/bodyRollDelta: rotación lateral rígida, -1 izquierda del personaje y +1 derecha del personaje espejado con flipX, con piernas fijas; headDy/bodyDy en px; browRyDelta/browLyDelta en -16..16 px y browRrDelta/browLrDelta en -28..28°; gxDelta/gyDelta/pupR/pupL solo si hasSeparatePupils=true).',
+      '3. Todos los valores continuos son deltas relativos (headYawDelta/headPitchDelta/headRollDelta/bodyTurnDelta/bodyPitchDelta/bodyRollDelta entre -1 y 1; en bodyPitchDelta: -1 inclina el torso atrás y +1 adelante/reverencia; en headRollDelta/bodyRollDelta: rotación lateral rígida, -1 izquierda del personaje y +1 derecha del personaje espejado con flipX, con piernas fijas; headDy/bodyDy en px; browRyDelta/browLyDelta en -16..16 px y browRrDelta/browLrDelta en -28..28°; gxDelta/gyDelta/pupR/pupL solo si hasSeparatePupils=true y usando únicamente los pupilTypes del snapshot).',
       '4. Para brazos usa SOLO intenciones semánticas ("rest", "palm", "point", "waist"), nunca nombres de capas ni códigos de vista.',
       '5. Si es un gesto repetible como risa o respiración, marca loopable=true y defaultRepeats=2.',
-      '6. Usa SOLO nombres exactos de eyeStates, browStates, mouthCharts y restingMouths que aparezcan en el snapshot.',
-      '7. Responde en español claro y conciso.',
+      '6. Usa SOLO nombres exactos de eyeStates, closedEyeStates, browStates, mouthCharts y restingMouths que aparezcan en el snapshot. Interpreta cada variante con morphologyGuidance y prioriza cualquier customNote/variantAiNotes del artista.',
+      `7. Variación morfológica y matices expresivos: evita repetir mecánicamente la misma boca u ojo en todas las poses clave si el gesto tiene progresión (ej. anticipación -> clímax -> reposo). Si existen múltiples opciones en closedEyeStates (${snapClosedEyes.length > 0 ? snapClosedEyes.join(', ') : 'ninguna'}), elige la que corresponda al esfuerzo o suavidad del gesto según morphologyGuidance.closedEyeBlinkNuances.`,
+      '8. Puedes usar tears ("none" | "small" | "big") en keyframes de ojos y reactions booleanas en keyframes de efectos SOLO cuando estén disponibles en el snapshot.',
+      '9. Responde en español claro y conciso.',
     ].join('\n');
 
     const userPrompt = [
       `Gesto solicitado: ${instruction}`,
       'Capacidades reales del personaje (JSON):',
-      JSON.stringify(snapCheck.obj),
+      JSON.stringify(snapObj),
     ].join('\n\n');
 
     try {
