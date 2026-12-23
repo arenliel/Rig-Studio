@@ -4011,7 +4011,8 @@ export function evaluateSceneFrame(
   const t = isLimited ? channels.tCabeza : clampedRaw;
   const tBody = isLimited ? channels.tCuerpo : clampedRaw;
   const tHair = isLimited ? channels.tCabello : clampedRaw;
-  const tMouth = computeMouthEvaluationTimeSec(clampedRaw, isLimited);
+  const isMouthLimited = isLimited && cadenceTable.boca.cadence > 1;
+  const tMouth = computeMouthEvaluationTimeSec(clampedRaw, isMouthLimited);
   const tEyes = isLimited ? channels.tOjos : clampedRaw;
   const tCam = isLimited ? channels.tCamara : clampedRaw;
   const tOptic = channels.tContinuous;
@@ -4554,10 +4555,11 @@ export function evaluateSceneFrame(
     }
   }
 
-  // 4. Active Word & Phoneme Lip-Sync (on mouth clock; min 2 frames merge ONLY in limitada)
+  // 4. Active Word & Phoneme Lip-Sync (on mouth clock; unreduced on 1s cadence for decoupled expressive lip-sync)
   const words = scene.transcript?.words ?? [];
   const rawPhonemes = scene.transcript?.phonemes ?? [];
-  const phonemes = isLimited
+  const useLimitedPhonemeReduction = isLimited && cadenceTable.boca.cadence > 1;
+  const phonemes = useLimitedPhonemeReduction
     ? normalizePhonemesForLimited(
         rawPhonemes,
         Math.max(LIP_SYNC_CONFIG.minNormalFrames, cadenceTable.boca.cadence),

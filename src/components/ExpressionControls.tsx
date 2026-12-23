@@ -1,5 +1,6 @@
 import { BookmarkPlus, ExternalLink, Lock, Unlock } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import { InfoTip } from './InfoTip';
 import {
   ARM_INTENT_LABELS,
   BODY_POSE_CATEGORY_LABEL,
@@ -121,9 +122,15 @@ function VariantAiNoteField({
     <div className="px-2.5 py-2 rounded-lg border border-md-outline-variant bg-md-surface-lowest space-y-1.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1 space-y-0.5">
-          <div className="text-[10px] text-md-on-surface-variant">
-            Uso IA para <span className="font-mono text-md-on-surface">{variantId}</span>
-            {savedNote ? ' · Nota personalizada' : ' · Inferencia automática'}
+          <div className="flex items-center gap-1 text-[10px] text-md-on-surface-variant">
+            <span>
+              Uso IA para <span className="font-mono text-md-on-surface">{variantId}</span>
+              {savedNote ? ' · Nota personalizada' : ' · Inferencia automática'}
+            </span>
+            <InfoTip
+              title="Nota de uso para Escenas e IA"
+              text="Indica en qué emoción o momento dramático conviene usar esta variante. El Director IA en Escenas leerá esta nota para elegirla automáticamente."
+            />
           </div>
           <div className="text-[11px] text-md-on-surface leading-snug">
             {savedNote || inferredHint}
@@ -507,6 +514,10 @@ export function ExpressionControls({
                 <span className="text-xs font-medium text-md-on-surface truncate">
                   Poses Corporales Base
                 </span>
+                <InfoTip
+                  title="Poses Corporales Base"
+                  text="Plantillas reutilizables de brazos y manos por vista (el punto verde indica una calibración guardada en este ángulo) disponibles luego en Escenas."
+                />
                 <span className="px-1.5 py-0.5 rounded bg-md-secondary-container border border-md-primary/35 text-[9px] font-mono text-md-on-secondary-container shrink-0">
                   {HEAD_ANGLE_LABELS[expr.ang]}
                 </span>
@@ -676,7 +687,13 @@ export function ExpressionControls({
                       return (
                         <div className="space-y-1">
                           <div className="flex items-center gap-1.5 text-[10px]">
-                            <span className="text-md-on-surface-variant shrink-0">Intención:</span>
+                            <span className="inline-flex items-center gap-1 text-md-on-surface-variant shrink-0">
+                              Intención:
+                              <InfoTip
+                                title="Intención estándar de brazo"
+                                text="Etiqueta semántica compartida entre personajes (ej. Reposo, Señalar, Pensativo) para que las escenas y gestos elijan la pose equivalente correcta aunque el PSD use nombres distintos."
+                              />
+                            </span>
                             <select
                               value={currentIntent || ''}
                               onChange={(e) => {
@@ -1545,8 +1562,12 @@ export function ExpressionControls({
                   <div className="space-y-2">
                     {!isProfile && (
                       <div className="flex items-center justify-between text-[10px]">
-                        <span className="text-md-on-surface-variant">
+                        <span className="inline-flex items-center gap-1 text-md-on-surface-variant">
                           {effectiveUnlocked ? 'Cejas independientes (4 controles)' : 'Cejas vinculadas (simétricas)'}
+                          <InfoTip
+                            title="Cejas vinculadas vs separadas"
+                            text="Vinculadas mueven ambas cejas simétricamente. Desbloquéalas para levantar una sola ceja (duda, sarcasmo o asimetría expresiva)."
+                          />
                         </span>
                         <button
                           type="button"
@@ -1748,7 +1769,13 @@ export function ExpressionControls({
           {/* Mouth & Tears */}
           {(restOptions.length > 0 || caps.mouthCharts.length > 0 || eyeOptions.length > 0) && (
             <div className="space-y-2.5">
-              <div className="text-xs font-medium text-md-on-surface">Boca y Lágrimas</div>
+              <div className="flex items-center gap-1.5 text-xs font-medium text-md-on-surface">
+                <span>Boca y Lágrimas</span>
+                <InfoTip
+                  title="Resting vs Mouth Chart"
+                  text="«Resting» muestra una boca en silencio/reposo según la emoción. Los «Mouth Chart» muestran fonemas (A, E, O, M…) usados para hablar y sincronización labial."
+                />
+              </div>
               {(restOptions.length > 0 || caps.mouthCharts.length > 0) ? (
                 <>
                   <div className="flex flex-wrap gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">

@@ -442,9 +442,26 @@ test('Regresión parpadeo, lip-sync y cejas en fluida vs limitada', () => {
   );
   assert.equal(fluidShortLip.expr.mouthMode, 'Neutral');
   assert.equal(fluidShortLip.expr.letter, 'B');
-  // En limitada el fonema corto de 0.03s fue absorbido hacia 'A'
+  // En limitada con lip-sync desacoplado a 1s, la boca conserva máxima expresividad y no omite el fonema corto 'B'
   assert.equal(limShortLip.expr.mouthMode, 'Neutral');
-  assert.equal(limShortLip.expr.letter, 'A');
+  assert.equal(limShortLip.expr.letter, 'B');
+
+  // En personalizada con cadencia forzada a 2s en boca, el fonema corto de 0.03s se reduce hacia 'A'
+  const custom2sLip = evaluateSceneFrame(
+    makeScene({
+      ...lipSceneBase,
+      animationStyle: 'personalizada',
+      channelCadence: {
+        boca: { cadence: 2, phase: 0 },
+      },
+    }),
+    0.51,
+    DEFAULT_GESTURES,
+    bundle.capabilities,
+    bundle.rigDefinition
+  );
+  assert.equal(custom2sLip.expr.mouthMode, 'Neutral');
+  assert.equal(custom2sLip.expr.letter, 'A');
 
   // Cejas: overrides y delta numérico en gestureBeats
   const browScene = makeScene({

@@ -3,22 +3,28 @@ import {
   BookOpen,
   Camera,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ClipboardCopy,
   Copy,
   Download,
   FileAudio,
   FileJson,
+  FileText,
   Film,
   Grid,
   Image as ImageIcon,
+  Loader2,
   Lock,
+  Mic,
   Move,
   Pause,
   Pencil,
   Play,
   Plus,
+  Radio,
   Redo2,
   RotateCcw,
   Scissors,
@@ -31,6 +37,11 @@ import {
   X,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { InfoTip } from './InfoTip';
+import {
+  extractOfflineLipSync,
+  mergeOfflineLipSyncWithTranscript,
+} from '../rig/offlineLipSync';
 import {
   formatArmPoseLabelClean,
   getArmPoseIntentLabel,
@@ -422,6 +433,7 @@ export function SceneDirectorView({
   const bgUploadSeqRef = useRef<number>(0);
   const audioUploadSeqRef = useRef<number>(0);
   const decodedAudioRef = useRef<{ pcm: Float32Array; sampleRate: number } | null>(null);
+  const lipSyncAbortRef = useRef<AbortController | null>(null);
   const lastAppliedExternalSeqRef = useRef<number>(0);
   const [dragMode, setDragMode] = useState<'off' | 'char' | 'bg'>('off');
   const [mp4Caps, setMp4Caps] = useState<Mp4Capabilities | null>(null);
@@ -451,6 +463,24 @@ export function SceneDirectorView({
   const [notice, setNotice] = useState<string | null>(null);
   const [newGestureName, setNewGestureName] = useState('');
   const lastProcessedCommitRef = useRef<number>(0);
+  const [showLipSyncModal, setShowLipSyncModal] = useState(false);
+  const [lipSyncLoading, setLipSyncLoading] = useState(false);
+  const [lipSyncMode, setLipSyncMode] = useState<'idle' | 'ai' | 'offline'>('idle');
+  const [lipSyncError, setLipSyncError] = useState<string | null>(null);
+  const [lipSyncRegenerateBeats, setLipSyncRegenerateBeats] = useState(true);
+  const [showAdvancedJsonOption, setShowAdvancedJsonOption] = useState(false);
+
+  const hasCustomSceneDirection = (s: SceneProject): boolean =>
+    Boolean(
+      s.transcript &&
+        (s.viewBeats.length > 1 || s.gestureBeats.length > 1 || s.accents.length > 0)
+    );
+
+  const openLipSyncModal = () => {
+    setLipSyncError(null);
+    setLipSyncRegenerateBeats(!hasCustomSceneDirection(sceneRef.current));
+    setShowLipSyncModal(true);
+  };
 
   // Export UI state
   const [showExportPanel, setShowExportPanel] = useState(false);
@@ -517,6 +547,8 @@ export function SceneDirectorView({
 
   useEffect(() => {
     return () => {
+      lipSyncAbortRef.current?.abort();
+      lipSyncAbortRef.current = null;
       if (bgImageUrlRef.current) {
         URL.revokeObjectURL(bgImageUrlRef.current);
         bgImageUrlRef.current = null;
@@ -667,6 +699,8 @@ export function SceneDirectorView({
     }
 
     const audioSeq = ++audioUploadSeqRef.current;
+    lipSyncAbortRef.current?.abort();
+    lipSyncAbortRef.current = null;
     if (externalSceneLoad.audioBlob) {
       const aBlob = externalSceneLoad.audioBlob;
       const nextAudioUrl = URL.createObjectURL(aBlob);
@@ -886,11 +920,12 @@ export function SceneDirectorView({
     }
   };
 
-  // Apply parsed transcript & run local rules director (or furious Oye Andrea preset)
+  // Apply parsed transcript & optionally run local rules director (or furious Oye Andrea preset)
   const applyParsedTranscript = (
     parsed: ParsedTranscript,
     sourceName: string,
-    keepAudioDuration?: number
+    keepAudioDuration?: number,
+    opts?: { preserveExistingBeats?: boolean; noticeOverride?: string }
   ) => {
     const finalDur = keepAudioDuration
       ? Math.max(keepAudioDuration, parsed.durationSec)
@@ -904,6 +939,30 @@ export function SceneDirectorView({
           decodedAudioRef.current.sampleRate
         )
       : baseTranscript;
+
+    if (opts?.preserveExistingBeats && !isOyeAndrea) {
+      setScene((prev) => ({
+        ...prev,
+        transcriptName: sourceName,
+        durationSec: finalDur,
+        transcript: normalizedTranscript,
+        viewBeats: prev.viewBeats.map((v, i) =>
+          i === prev.viewBeats.length - 1 ? { ...v, endSec: Math.max(v.endSec, finalDur) } : v
+        ),
+        gestureBeats: prev.gestureBeats.map((g, i) =>
+          i === prev.gestureBeats.length - 1 ? { ...g, endSec: Math.max(g.endSec, finalDur) } : g
+        ),
+      }));
+      if (!audioUrlRef.current) {
+        setWaveformBars(buildSpeechEnvelopeBars(parsed.words, finalDur, 180));
+      }
+      setNotice(
+        opts.noticeOverride ||
+          `Lip-sync actualizado (${parsed.phonemes.length} fonemas) conservando tus bloques de actuación y cámara.`
+      );
+      return;
+    }
+
     const directed = isOyeAndrea
       ? directOyeAndreaFuriousScene(
           normalizedTranscript,
@@ -927,7 +986,7 @@ export function SceneDirectorView({
       accents: directed.accents,
       pinnedCastIds: [],
     }));
-    if (!audioUrl) {
+    if (!audioUrlRef.current) {
       setWaveformBars(buildSpeechEnvelopeBars(parsed.words, finalDur, 180));
     }
     setSelectedViewBeatId(directed.viewBeats[0]?.id ?? 'vb_0');
@@ -935,9 +994,10 @@ export function SceneDirectorView({
     setTimeSec(0);
     setPlaying(false);
     setNotice(
-      isOyeAndrea
-        ? 'Demo "Oye Andrea" dirigido: inicia Frontal (0) + Neutral y escala a furia contenida y explosiva.'
-        : `Transcritas ${parsed.words.filter((w) => !w.isAmbientTag).length} palabras y autogenerados ${directed.gestureBeats.length} bloques de actuación + ${directed.viewBeats.length} cambios de vista.`
+      opts?.noticeOverride ||
+        (isOyeAndrea
+          ? 'Demo "Oye Andrea" dirigido: inicia Frontal (0) + Neutral y escala a furia contenida y explosiva.'
+          : `Transcritas ${parsed.words.filter((w) => !w.isAmbientTag).length} palabras y autogenerados ${directed.gestureBeats.length} bloques de actuación + ${directed.viewBeats.length} cambios de vista.`)
     );
   };
 
@@ -946,6 +1006,11 @@ export function SceneDirectorView({
     if (!file) return;
     e.target.value = '';
     const reqSeq = ++audioUploadSeqRef.current;
+    lipSyncAbortRef.current?.abort();
+    lipSyncAbortRef.current = null;
+    setLipSyncError(null);
+    setLipSyncLoading(false);
+    setLipSyncMode('idle');
     try {
       const buf = await file.arrayBuffer();
       const { durationSec, bars, pcm, sampleRate } = await decodeAudioWaveform(buf, 180);
@@ -955,6 +1020,7 @@ export function SceneDirectorView({
       replaceAudioUrl(url);
       setAudioBlob(file);
       setWaveformBars(bars);
+      const hadTranscript = Boolean(sceneRef.current.transcript);
       setScene((prev) => {
         const nextDur = Math.max(durationSec, prev.transcript?.durationSec ?? 0);
         const updatedViews = prev.viewBeats.map((v, i) =>
@@ -975,11 +1041,197 @@ export function SceneDirectorView({
           gestureBeats: updatedGestures,
         };
       });
-      setNotice(`Audio "${file.name}" cargado (${durationSec.toFixed(2)}s).`);
+      setNotice(
+        hadTranscript
+          ? `Audio "${file.name}" cargado (${durationSec.toFixed(2)}s). Usa "Sincronizar Boca" si deseas recalcular fonemas.`
+          : `Audio "${file.name}" cargado (${durationSec.toFixed(2)}s).`
+      );
+      if (!hadTranscript) {
+        setLipSyncRegenerateBeats(true);
+        setShowLipSyncModal(true);
+      }
     } catch (err) {
+      if (reqSeq !== audioUploadSeqRef.current) return;
       setNotice(
         err instanceof Error ? err.message : 'No se pudo decodificar el archivo de audio.'
       );
+    }
+  };
+
+  const blobToBase64 = (blob: Blob): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const res = reader.result;
+        if (typeof res !== 'string') {
+          reject(new Error('No se pudo leer el archivo de audio.'));
+          return;
+        }
+        const commaIdx = res.indexOf(',');
+        resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+      };
+      reader.onerror = () => reject(reader.error ?? new Error('Error leyendo archivo de audio.'));
+      reader.readAsDataURL(blob);
+    });
+
+  const handleRunAiLipSync = async () => {
+    const targetBlob = audioBlob;
+    if (!targetBlob) {
+      const msg = 'Primero carga un archivo de audio para sincronizar.';
+      setLipSyncError(msg);
+      setNotice(msg);
+      return;
+    }
+    const MAX_CLIENT_AUDIO_BYTES = 18 * 1024 * 1024;
+    if (targetBlob.size > MAX_CLIENT_AUDIO_BYTES) {
+      const msg =
+        'El audio supera los 18 MB permitidos para el servidor. Usa "Generar Local (Offline)" o comprime el archivo (MP3/M4A).';
+      setLipSyncError(msg);
+      setNotice(msg);
+      return;
+    }
+
+    const reqSeq = audioUploadSeqRef.current;
+    const targetAudioName = sceneRef.current.audioName || 'audio';
+    lipSyncAbortRef.current?.abort();
+    const controller = new AbortController();
+    lipSyncAbortRef.current = controller;
+    setLipSyncError(null);
+    setLipSyncLoading(true);
+    setLipSyncMode('ai');
+    try {
+      const base64 = await blobToBase64(targetBlob);
+      if (reqSeq !== audioUploadSeqRef.current || controller.signal.aborted) return;
+      const mimeType = targetBlob.type || 'audio/mp3';
+      const res = await fetch('/api/audio/lipsync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ audioBase64: base64, mimeType }),
+        signal: controller.signal,
+      });
+      if (reqSeq !== audioUploadSeqRef.current || controller.signal.aborted) return;
+      if (!res.ok) {
+        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errJson.error || `Error del servidor (${res.status})`);
+      }
+      const data = await res.json();
+      if (reqSeq !== audioUploadSeqRef.current || controller.signal.aborted) return;
+      const parsedTranscript = parseElevenLabsJson(data);
+      const keepDur =
+        audioRef.current?.duration && Number.isFinite(audioRef.current.duration)
+          ? audioRef.current.duration
+          : undefined;
+      const preserveBeats =
+        hasCustomSceneDirection(sceneRef.current) && !lipSyncRegenerateBeats;
+      applyParsedTranscript(parsedTranscript, `IA: ${targetAudioName}`, keepDur, {
+        preserveExistingBeats: preserveBeats,
+        noticeOverride: `Lip-sync con IA completado para "${targetAudioName}". Transcripción y fonemas listos.`,
+      });
+      setShowLipSyncModal(false);
+    } catch (err) {
+      if (controller.signal.aborted || reqSeq !== audioUploadSeqRef.current) return;
+      const msg =
+        err instanceof Error
+          ? `${err.message} Puedes usar "Generar Local (Offline)" sin conexión.`
+          : 'Error procesando lip-sync con IA.';
+      setLipSyncError(msg);
+      setNotice(msg);
+    } finally {
+      if (lipSyncAbortRef.current === controller) {
+        lipSyncAbortRef.current = null;
+      }
+      if (reqSeq === audioUploadSeqRef.current) {
+        setLipSyncLoading(false);
+        setLipSyncMode('idle');
+      }
+    }
+  };
+
+  const handleRunOfflineLipSync = () => {
+    const decoded = decodedAudioRef.current;
+    if (!decoded) {
+      const msg = 'No hay datos de audio PCM decodificados disponibles.';
+      setLipSyncError(msg);
+      setNotice(msg);
+      return;
+    }
+    const targetAudioName = sceneRef.current.audioName || 'audio';
+    setLipSyncError(null);
+    setLipSyncLoading(true);
+    setLipSyncMode('offline');
+    try {
+      const offlineTranscript = extractOfflineLipSync(decoded.pcm, decoded.sampleRate);
+      if (offlineTranscript.phonemes.length === 0) {
+        const msg =
+          'No se detectó voz audible en el audio. Verifica el volumen de la pista o prueba el modo IA.';
+        setLipSyncError(msg);
+        setNotice(msg);
+        return;
+      }
+      const keepDur =
+        audioRef.current?.duration && Number.isFinite(audioRef.current.duration)
+          ? audioRef.current.duration
+          : undefined;
+      const preserveBeats =
+        hasCustomSceneDirection(sceneRef.current) && !lipSyncRegenerateBeats;
+      applyParsedTranscript(offlineTranscript, `Offline: ${targetAudioName}`, keepDur, {
+        preserveExistingBeats: preserveBeats,
+        noticeOverride: `Lip-sync offline generado (${offlineTranscript.phonemes.length} fonemas detectados). Puedes integrar un JSON en opciones avanzadas para ver las palabras.`,
+      });
+      setShowLipSyncModal(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error en análisis offline.';
+      setLipSyncError(msg);
+      setNotice(msg);
+    } finally {
+      setLipSyncLoading(false);
+      setLipSyncMode('idle');
+    }
+  };
+
+  const handleIntegrateAdvancedJson = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    setLipSyncError(null);
+    try {
+      const text = await file.text();
+      const parsedJson = JSON.parse(text) as Record<string, unknown>;
+      const parsedTranscript = parseElevenLabsJson(parsedJson);
+      if (parsedTranscript.words.length === 0 && parsedTranscript.phonemes.length === 0) {
+        throw new Error('El JSON no contiene palabras ni fonemas válidos de ElevenLabs o transcripción.');
+      }
+      const curScene = sceneRef.current;
+      const keepDur =
+        audioRef.current?.duration && Number.isFinite(audioRef.current.duration)
+          ? audioRef.current.duration
+          : undefined;
+      const isCurrentOffline = Boolean(
+        curScene.transcript &&
+          (curScene.transcriptName?.startsWith('Offline') ||
+            curScene.transcript.words.some((w) => w.id.startsWith('off_w_')))
+      );
+      const preserveBeats = hasCustomSceneDirection(curScene) && !lipSyncRegenerateBeats;
+
+      if (curScene.transcript && isCurrentOffline) {
+        const merged = mergeOfflineLipSyncWithTranscript(curScene.transcript, parsedTranscript, {
+          preferAcousticPhonemes: true,
+        });
+        applyParsedTranscript(merged, `Offline + ${file.name}`, keepDur, {
+          preserveExistingBeats: preserveBeats,
+          noticeOverride: `Guion de "${file.name}" integrado sobre el lip-sync offline para ubicar expresiones.`,
+        });
+      } else {
+        applyParsedTranscript(parsedTranscript, file.name, keepDur, {
+          preserveExistingBeats: preserveBeats,
+          noticeOverride: `JSON de "${file.name}" cargado en la línea de tiempo.`,
+        });
+      }
+      setShowLipSyncModal(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Error cargando archivo JSON.';
+      setLipSyncError(msg);
+      setNotice(msg);
     }
   };
 
@@ -1739,6 +1991,10 @@ export function SceneDirectorView({
       seekTo(Number(nextT.toFixed(3)));
     },
     exporting: Boolean(exportProgress?.active),
+    modalBlocked: showLipSyncModal,
+    closeLipSyncModal: () => {
+      if (!lipSyncLoading) setShowLipSyncModal(false);
+    },
   });
   shortcutsRef.current = {
     undo: handleUndoScene,
@@ -1756,10 +2012,21 @@ export function SceneDirectorView({
       seekTo(Number(nextT.toFixed(3)));
     },
     exporting: Boolean(exportProgress?.active),
+    modalBlocked: showLipSyncModal,
+    closeLipSyncModal: () => {
+      if (!lipSyncLoading) setShowLipSyncModal(false);
+    },
   };
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (shortcutsRef.current.modalBlocked) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          shortcutsRef.current.closeLipSyncModal();
+        }
+        return;
+      }
       const target = e.target as HTMLElement | null;
       if (target) {
         const tag = target.tagName;
@@ -2323,8 +2590,12 @@ export function SceneDirectorView({
     <>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div className="text-sm font-medium text-md-on-surface">
-            Director IA (Esquema Estricto + Validador de Rig)
+          <div className="text-sm font-medium text-md-on-surface flex items-center gap-1.5">
+            <span>Director IA (Esquema Estricto + Validador de Rig)</span>
+            <InfoTip
+              title="Director IA"
+              text="Genera cortes de cámara, actuaciones, miradas, parpadeos y gestos sincronizados al diálogo usando exclusivamente las piezas reales de tu rig."
+            />
           </div>
           <div className="text-xs text-md-on-surface-variant">
             Usa únicamente las vistas, brazos y gestos de <span className="text-md-on-surface font-medium">{bundle.sourceName}</span>. Lo que el personaje no tenga se lista aparte como sugerencia.
@@ -2334,6 +2605,7 @@ export function SceneDirectorView({
           <button
             type="button"
             onClick={() => setAiMode('new')}
+            title="Crea una dirección completa desde cero sobre el guion actual"
             className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
               aiMode === 'new' ? 'bg-md-primary text-md-on-primary font-medium' : 'text-md-on-surface-variant hover:text-md-on-surface'
             }`}
@@ -2343,6 +2615,7 @@ export function SceneDirectorView({
           <button
             type="button"
             onClick={() => setAiMode('refine')}
+            title="Conserva la estructura base de tu escena y aplica solo los ajustes que pidas"
             className={`px-2.5 py-1 rounded cursor-pointer whitespace-nowrap ${
               aiMode === 'refine' ? 'bg-md-primary text-md-on-primary font-medium' : 'text-md-on-surface-variant hover:text-md-on-surface'
             }`}
@@ -2505,6 +2778,7 @@ export function SceneDirectorView({
           <button
             type="button"
             onClick={handleCopyAiPackage}
+            title="Copia al portapapeles el catálogo exacto de tu rig + transcripción + prompt listo para pegar en ChatGPT, Claude o Gemini externo"
             className="px-2.5 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <ClipboardCopy className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
@@ -2516,6 +2790,7 @@ export function SceneDirectorView({
               setAiError(null);
               setShowPasteModal(true);
             }}
+            title="Pega la respuesta JSON generada por una IA externa y valídala antes de aplicarla"
             className="px-2.5 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
           >
             Pegar y validar JSON IA
@@ -2523,10 +2798,15 @@ export function SceneDirectorView({
           <button
             type="button"
             onClick={handleDownloadAiPackage}
+            title="Descarga el paquete completo de contexto de tu rig en archivo .json"
             className="px-2.5 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
           >
             Descargar paquete (.json)
           </button>
+          <InfoTip
+            title="Flujo con IA externa"
+            text="Si prefieres usar otro chat de IA, copia o descarga el paquete, pídele que responda con el JSON de dirección y pégalo con 'Pegar y validar JSON IA'."
+          />
         </div>
         {aiConfigured === false && (
           <span className="text-[11px] text-amber-700 dark:text-amber-300">
@@ -2689,18 +2969,25 @@ export function SceneDirectorView({
           </div>
 
           <label
+            title={
+              audioUrl
+                ? `Audio activo: ${scene.audioName}`
+                : scene.audioName
+                  ? `Pista previa "${scene.audioName}" (selecciona el archivo para reproducir o sincronizar audio)`
+                  : 'Cargar archivo de audio (MP3, WAV, M4A)'
+            }
             className={`px-3 py-1.5 text-xs font-medium rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-              scene.audioName
+              audioUrl
                 ? 'border-emerald-600/45 dark:border-emerald-500/50 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
                 : 'border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface'
             }`}
           >
-            {scene.audioName ? (
+            {audioUrl ? (
               <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
             ) : (
               <FileAudio className="w-3.5 h-3.5 text-md-primary" />
             )}
-            {scene.audioName ? 'Audio Cargado' : 'Importar Audio'}
+            {audioUrl ? 'Audio Cargado' : scene.audioName ? 'Reimportar Audio' : 'Importar Audio'}
             <input
               type="file"
               accept="audio/*"
@@ -2708,6 +2995,18 @@ export function SceneDirectorView({
               className="hidden"
             />
           </label>
+
+          {audioUrl && (
+            <button
+              type="button"
+              onClick={openLipSyncModal}
+              title="Sincronizar boca desde audio (con IA o modo local offline)"
+              className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-md-primary/45 bg-md-secondary-container text-md-on-secondary-container hover:brightness-105 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            >
+              <Mic className="w-3.5 h-3.5 text-md-primary" />
+              <span>Sincronizar Boca</span>
+            </button>
+          )}
 
           <label
             className={`px-3 py-1.5 text-xs font-medium rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
@@ -3601,7 +3900,13 @@ export function SceneDirectorView({
                 </div>
 
                 <label className="flex items-center justify-between gap-2 px-3 py-2 rounded border border-md-outline-variant bg-md-surface-lowest text-xs text-md-on-surface cursor-pointer">
-                  <span>Espejo Horizontal (3/4 Invertido · conserva lunar)</span>
+                  <span className="flex items-center gap-1.5">
+                    <span>Espejo Horizontal (3/4 Invertido · conserva lunar)</span>
+                    <InfoTip
+                      title="Espejo inteligente"
+                      text="Voltea el personaje hacia el lado opuesto de la pantalla manteniendo intactos rasgos asimétricos del diseño original, como el lado correcto del lunar."
+                    />
+                  </span>
                   <input
                     type="checkbox"
                     checked={activeViewBeat.flipX}
@@ -3962,8 +4267,12 @@ export function SceneDirectorView({
                 {/* Estilo de Animación y Cadencia por Canal */}
                 <div className="space-y-2 pb-3 border-b border-md-outline-variant">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-md-on-surface">
-                      Estilo de Animación (Exportación fija a 24 fps)
+                    <span className="text-xs font-medium text-md-on-surface flex items-center gap-1.5">
+                      <span>Estilo de Animación (Exportación fija a 24 fps)</span>
+                      <InfoTip
+                        title="Ritmo por canales (24 fps)"
+                        text="En Limitada, cuerpo y cabeza avanzan cada 2 fotogramas (2s) y el cabello cada 3 (3s), mientras la boca queda en 1s (24 fps) para no perder ninguna consonante. En Fluida todo corre en 1s continuo."
+                      />
                     </span>
                     <span className="text-[10px] font-mono text-md-on-surface-variant">
                       {ANIMATION_STYLE_LABELS[activeAnimationStyle]}
@@ -3987,7 +4296,7 @@ export function SceneDirectorView({
                   </div>
                   <p className="text-[10px] text-md-on-surface-variant leading-snug">
                     {activeAnimationStyle === 'limitada'
-                      ? 'Cadencias mixtas (cuerpo/cabeza/boca en 2s, cabello en 3s con desfase, pestañeo en tabla, pose puente y smear limpio en brazo). Fonemas mínimos de 2 frames.'
+                      ? 'Cadencias mixtas (cuerpo/cabeza en 2s, cabello en 3s con desfase, pestañeo en tabla, pose puente y smear limpio en brazo). Lip-sync desacoplado en 1s (24 fps) para máxima expresividad sin omitir letras.'
                       : activeAnimationStyle === 'fluida'
                         ? 'Movimiento continuo en 1s con respiración orgánica, rebote sutil en gestos y arrastre continuo del cabello.'
                         : 'Ajusta manualmente cada canal (1s a 4s) y su desfase en frames.'}
@@ -3996,8 +4305,20 @@ export function SceneDirectorView({
                     <div className="space-y-1.5 pt-1 p-2 rounded border border-md-outline-variant bg-md-surface-lowest">
                       <div className="grid grid-cols-[1fr_auto_auto] gap-x-2 text-[10px] text-md-on-surface-variant/80 px-0.5 pb-0.5 border-b border-md-outline-variant/80">
                         <span>Canal</span>
-                        <span className="w-[62px] text-center">Cadencia</span>
-                        <span className="w-[62px] text-center">Fase</span>
+                        <span className="w-[62px] text-center flex items-center justify-center gap-0.5">
+                          Cadencia
+                          <InfoTip
+                            title="Cadencia (1s – 4s)"
+                            text="Cada cuántos fotogramas (sobre base 24 fps) cambia la pose del canal: 1s = fluido (24 cambios/s), 2s = clásico animado (12 cambios/s), 3s = pausado (8 cambios/s)."
+                          />
+                        </span>
+                        <span className="w-[62px] text-center flex items-center justify-center gap-0.5">
+                          Fase
+                          <InfoTip
+                            title="Desfase (+0f – +3f)"
+                            text="Retrasa el refresco de este canal en frames para crear acción secundaria (por ejemplo, que el cabello reaccione 1 frame después que la cabeza)."
+                          />
+                        </span>
                       </div>
                       {ANIMATION_CHANNEL_IDS.map((ch) => {
                         const cfg = activeCadenceTable[ch];
@@ -4052,8 +4373,12 @@ export function SceneDirectorView({
                 {/* Formato de Salida (Presets estándar redes) */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-md-on-surface">
-                      Formato de Escena (Lienzo de Salida)
+                    <span className="text-xs font-medium text-md-on-surface flex items-center gap-1.5">
+                      <span>Formato de Escena (Lienzo de Salida)</span>
+                      <InfoTip
+                        title="Resolución y dimensiones pares"
+                        text="Define las proporciones del video final (16:9 horizontal, 9:16 vertical o 1:1). En formato personalizado se redondea automáticamente a píxeles pares porque el códec MP4/H.264 los exige."
+                      />
                     </span>
                     <span className="text-[11px] font-mono tabular-nums text-md-on-surface-variant">
                       {outputCfg.width}×{outputCfg.height}
@@ -4120,9 +4445,15 @@ export function SceneDirectorView({
                   )}
 
                   <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest text-xs text-md-on-surface cursor-pointer">
-                    <span>
-                      Guías seguras (Acción 90% · Título 80%
-                      {outputCfg.height / Math.max(1, outputCfg.width) > 1.35 ? ' · UI Reels/TikTok' : ''})
+                    <span className="flex items-center gap-1.5">
+                      <span>
+                        Guías seguras (Acción 90% · Título 80%
+                        {outputCfg.height / Math.max(1, outputCfg.width) > 1.35 ? ' · UI Reels/TikTok' : ''})
+                      </span>
+                      <InfoTip
+                        title="Guías seguras"
+                        text="Superpone marcos de referencia solo en pantalla (no se exportan) para evitar que pantallas de TV o botones de TikTok/Reels tapen al personaje o textos."
+                      />
                     </span>
                     <input
                       type="checkbox"
@@ -4554,8 +4885,12 @@ export function SceneDirectorView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2.5">
                   <div className="space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant block">
-                      Postura Corporal Base (Actuación y Ficha)
+                    <span className="text-[11px] text-md-on-surface-variant flex items-center gap-1">
+                      <span>Postura Corporal Base (Actuación y Ficha)</span>
+                      <InfoTip
+                        title="Postura Corporal Base"
+                        text="Combina la expresión facial del bloque con una postura completa de cuerpo y brazos guardada en Actuación y Ficha, sin tener que editar los brazos manualmente."
+                      />
                     </span>
                     <select
                       value={activeGestureBeat.bodyPoseId ?? ''}
@@ -4576,7 +4911,13 @@ export function SceneDirectorView({
                   </div>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant block">Ritmo del beat</span>
+                    <span className="text-[11px] text-md-on-surface-variant flex items-center gap-1">
+                      <span>Ritmo del beat</span>
+                      <InfoTip
+                        title="Ritmo del bloque"
+                        text="Anula temporalmente la cadencia general solo en este bloque: Golpe (1s) para impactos rápidos, Gesto (2s) para actuación normal o Reposo (3s) para pausas."
+                      />
+                    </span>
                     <select
                       value={activeGestureBeat.cadence ?? ''}
                       onChange={(e) => {
@@ -4598,7 +4939,13 @@ export function SceneDirectorView({
 
                 <div className="grid grid-cols-2 gap-2.5">
                   <label className="space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Dinámica de entrada</span>
+                    <span className="text-[11px] text-md-on-surface-variant flex items-center gap-1">
+                      <span>Dinámica de entrada</span>
+                      <InfoTip
+                        title="Curva de transición"
+                        text="Define cómo llega el personaje a esta pose al iniciar el bloque: suave, golpe seco (snap), con anticipación o con rebote elástico."
+                      />
+                    </span>
                     <select
                       value={
                         activeGestureBeat.entryDynamic ??
@@ -4623,7 +4970,13 @@ export function SceneDirectorView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Mouth Chart</span>
+                    <span className="text-[11px] text-md-on-surface-variant flex items-center gap-1">
+                      <span>Mouth Chart</span>
+                      <InfoTip
+                        title="Mouth Chart (Al hablar)"
+                        text="Familia emocional de fonemas A–H que se dibuja mientras el personaje está hablando (Neutral, Alegre, Enojado, Triste, etc.)."
+                      />
+                    </span>
                     <select
                       value={
                         activeGestureBeat.overrides?.mouthChart ??
@@ -4657,7 +5010,13 @@ export function SceneDirectorView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Ojos (Override)</span>
+                    <span className="text-[11px] text-md-on-surface-variant flex items-center gap-1">
+                      <span>Ojos (Override)</span>
+                      <InfoTip
+                        title="Override de ambos ojos"
+                        text="Aplica una variante rápida a ambos ojos a la vez solo en este tramo, o deja 'Según gesto base' para respetar la expresión original."
+                      />
+                    </span>
                     <select
                       value={activeGestureBeat.overrides?.eyeR ?? ''}
                       onChange={(e) => {
@@ -4686,7 +5045,13 @@ export function SceneDirectorView({
                   </label>
 
                   <label className="space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Boca Reposo (Mood)</span>
+                    <span className="text-[11px] text-md-on-surface-variant flex items-center gap-1">
+                      <span>Boca Reposo (Mood)</span>
+                      <InfoTip
+                        title="Boca en Reposo"
+                        text="Forma de la boca cuando el personaje está en silencio o en pausa entre frases. A diferencia de Mouth Chart, no se usa para vocales/consonantes."
+                      />
+                    </span>
                     <select
                       value={
                         activeGestureBeat.overrides?.restMouth ??
@@ -5485,6 +5850,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('squash_pop')}
+                title="Añade un estiramiento y rebote elástico (Squash & Stretch) en el cabezal"
                 className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <Sparkles className="w-3 h-3 text-amber-600 dark:text-amber-400" />
@@ -5493,6 +5859,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('impact_bw')}
+                title="Flash de impacto en blanco y negro de alto contraste en el cabezal"
                 className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
               >
                 + Impacto B/N
@@ -5500,6 +5867,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('cam_shake')}
+                title="Vibración suave de cámara en el punto del cabezal"
                 className="px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
               >
                 + Sacudida
@@ -5507,6 +5875,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('cam_shake_heavy')}
+                title="Sacudida intensa de cámara ideal para golpes o gritos"
                 className="px-2 py-1 text-[11px] rounded border border-rose-600/40 dark:border-rose-500/40 bg-rose-500/12 hover:bg-rose-500/20 text-rose-800 dark:text-rose-200 cursor-pointer whitespace-nowrap"
               >
                 + Golpe fuerte
@@ -5514,6 +5883,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('jump_pop')}
+                title="Pequeño salto vertical con rebote en el punto del cabezal"
                 className="px-2 py-1 text-[11px] rounded border border-emerald-600/40 dark:border-emerald-500/40 bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 cursor-pointer whitespace-nowrap"
               >
                 + Salto
@@ -5521,6 +5891,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('cam_zoom_pop')}
+                title="Acercamiento rápido (punch-in) de cámara para enfatizar una palabra"
                 className="px-2 py-1 text-[11px] rounded border border-cyan-600/40 dark:border-cyan-500/40 bg-cyan-500/12 hover:bg-cyan-500/20 text-cyan-800 dark:text-cyan-200 cursor-pointer whitespace-nowrap"
               >
                 + Zoom golpe
@@ -5528,6 +5899,7 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={() => handleAddAccentAtPlayhead('blink')}
+                title="Inserta un parpadeo natural (con posible variante cerrada) en el cabezal"
                 className="px-2 py-1 text-[11px] rounded border border-sky-600/40 dark:border-sky-500/40 bg-sky-500/12 hover:bg-sky-500/20 text-sky-800 dark:text-sky-200 cursor-pointer whitespace-nowrap"
               >
                 + Parpadeo
@@ -5535,6 +5907,7 @@ export function SceneDirectorView({
               {supportedAnimatedGestures.length > 0 && (
                 <select
                   aria-label="Añadir gesto animado en el cabezal"
+                  title="Dispara un gesto animado de fotograma clave del Taller en el punto actual"
                   value=""
                   onChange={(e) => {
                     if (e.target.value) handleAddAnimatedGestureAtPlayhead(e.target.value);
@@ -6135,6 +6508,194 @@ export function SceneDirectorView({
           <Copy className="w-4 h-4" />
         </button>
       </div>
+
+      {/* Sincronización Labial desde Audio Modal */}
+      {showLipSyncModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs"
+          onClick={() => {
+            if (!lipSyncLoading) setShowLipSyncModal(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="lipsync-modal-title"
+            className="bg-md-surface-container border border-md-outline-variant rounded-2xl shadow-2xl max-w-lg w-full p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-md-outline-variant/60 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-md-primary/10 text-md-primary">
+                  <Mic className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 id="lipsync-modal-title" className="text-sm font-semibold text-md-on-surface flex items-center gap-1.5">
+                    <span>Sincronización Labial desde Audio</span>
+                    <InfoTip
+                      title="¿IA Online o Local Offline?"
+                      text="IA Online transcribe palabras reales en inglés/español para colocar gestos por frase. Local Offline analiza energía y frecuencias al instante sin conexión, y permite fusionar un JSON de ElevenLabs después."
+                    />
+                  </h3>
+                  <p className="text-[11px] text-md-on-surface-variant">
+                    {scene.audioName || 'Pista de audio'} •{' '}
+                    {(audioRef.current?.duration && Number.isFinite(audioRef.current.duration)
+                      ? audioRef.current.duration
+                      : scene.durationSec
+                    ).toFixed(1)}
+                    s
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={lipSyncLoading}
+                onClick={() => setShowLipSyncModal(false)}
+                className="p-1 rounded-lg text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Cerrar (Esc)"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {lipSyncError && (
+              <div className="flex items-start gap-2 rounded-xl border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="leading-snug">{lipSyncError}</span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {/* Option 1: AI (Online) */}
+              <button
+                type="button"
+                onClick={handleRunAiLipSync}
+                disabled={lipSyncLoading}
+                className="p-3.5 rounded-xl border border-md-primary/40 bg-md-secondary-container/30 hover:bg-md-secondary-container/60 hover:border-md-primary transition-all text-left flex flex-col justify-between gap-2.5 cursor-pointer disabled:opacity-50"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1.5 font-medium text-xs text-md-on-surface">
+                      <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+                      <span>Generar con IA (Online)</span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-md-on-surface-variant leading-snug">
+                    Reconoce inglés y español. Transcribe palabras a texto y genera fonemas exactos (A–H).
+                  </p>
+                  {aiConfigured === false && (
+                    <p className="text-[10px] font-medium text-amber-700 dark:text-amber-300 pt-0.5">
+                      IA del servidor sin configurar; usa el modo Local Offline.
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center gap-1 text-[11px] font-medium text-md-primary pt-1">
+                  {lipSyncLoading && lipSyncMode === 'ai' ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Procesando audio...</span>
+                    </>
+                  ) : (
+                    <span>Usar IA del servidor &rarr;</span>
+                  )}
+                </div>
+              </button>
+
+              {/* Option 2: Local Offline (Web Audio API) */}
+              <button
+                type="button"
+                onClick={handleRunOfflineLipSync}
+                disabled={lipSyncLoading}
+                className="p-3.5 rounded-xl border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-high/70 hover:border-md-outline transition-all text-left flex flex-col justify-between gap-2.5 cursor-pointer disabled:opacity-50"
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 font-medium text-xs text-md-on-surface">
+                    <Radio className="w-4 h-4 text-sky-500 shrink-0" />
+                    <span>Generar Local (Offline)</span>
+                  </div>
+                  <p className="text-[11px] text-md-on-surface-variant leading-snug">
+                    100% en el navegador con Web Audio API. Análisis acústico instantáneo sin internet ni IA.
+                  </p>
+                </div>
+                <div className="flex items-center gap-1 text-[11px] font-medium text-sky-600 dark:text-sky-400 pt-1">
+                  {lipSyncLoading && lipSyncMode === 'offline' ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Analizando onda...</span>
+                    </>
+                  ) : (
+                    <span>Analizar en navegador &rarr;</span>
+                  )}
+                </div>
+              </button>
+            </div>
+
+            {hasCustomSceneDirection(scene) && (
+              <label className="flex items-start gap-2 rounded-xl border border-md-outline-variant/60 bg-md-surface-low px-3 py-2 text-[11px] text-md-on-surface-variant cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={lipSyncRegenerateBeats}
+                  onChange={(e) => setLipSyncRegenerateBeats(e.target.checked)}
+                  disabled={lipSyncLoading}
+                  className="mt-0.5 rounded border-md-outline-variant accent-md-primary cursor-pointer"
+                />
+                <span>
+                  Regenerar automáticamente bloques de cámara y expresiones (desmárcalo para actualizar solo el lip-sync y conservar tus poses actuales).
+                </span>
+              </label>
+            )}
+
+            {/* Advanced Section: Integrate ElevenLabs / Transcript JSON */}
+            <div className="pt-2 border-t border-md-outline-variant/60">
+              <button
+                type="button"
+                onClick={() => setShowAdvancedJsonOption((v) => !v)}
+                className="w-full flex items-center justify-between text-xs text-md-on-surface-variant hover:text-md-on-surface py-1 cursor-pointer font-medium"
+              >
+                <span className="flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5" />
+                  Opciones avanzadas: Integrar guion / JSON de ElevenLabs
+                </span>
+                {showAdvancedJsonOption ? (
+                  <ChevronUp className="w-4 h-4" />
+                ) : (
+                  <ChevronDown className="w-4 h-4" />
+                )}
+              </button>
+
+              {showAdvancedJsonOption && (
+                <div className="mt-2.5 p-3 rounded-xl border border-md-outline-variant/70 bg-md-surface-lowest space-y-2">
+                  <p className="text-[11px] text-md-on-surface-variant leading-relaxed">
+                    Si utilizas el modo offline (que no produce texto escrito) o deseas sincronizar un guion específico para ubicar expresiones en la línea de tiempo, puedes integrar un archivo JSON de ElevenLabs o transcripción:
+                  </p>
+                  <label className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer transition-colors">
+                    <FileJson className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Seleccionar archivo JSON</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      disabled={lipSyncLoading}
+                      onChange={handleIntegrateAdvancedJson}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                disabled={lipSyncLoading}
+                onClick={() => setShowLipSyncModal(false)}
+                className="px-3 py-1.5 text-xs font-medium rounded-lg text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Saltar por ahora (solo cargar audio)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

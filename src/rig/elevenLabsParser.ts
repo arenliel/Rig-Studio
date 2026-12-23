@@ -244,10 +244,12 @@ function findSpanishSyllablesAndStress(
  * phonetic role (`vowel` | `critical` | `consonant`), and syllable stress metadata.
  */
 export function spanishWordToPhonemeUnitsWithRanges(
-  rawWord: string
+  rawWord: string,
+  languageCode: string = 'spa'
 ): PhonemeUnitWithRange[] {
   if (!rawWord.trim() || isAmbientAnnotation(rawWord)) return [];
 
+  const isEnglish = /^en(g)?\b/i.test(languageCode.trim());
   const { normalized, stressedPositions } = normalizeCharKeepLen(rawWord);
   const { syllableByChar, stressedSyllableIdx } = findSpanishSyllablesAndStress(
     normalized,
@@ -304,7 +306,67 @@ export function spanishWordToPhonemeUnitsWithRanges(
     const inStressedSyl = sylIdx === stressedSyllableIdx;
     const sylMult = inStressedSyl ? LIP_SYNC_CONFIG.scribeStressedSyllableBoost : 1.0;
 
-    // Silent h unless part of ch
+    // English-specific consonant digraphs & silent final -e
+    if (isEnglish) {
+      if (c === 'p' && n === 'h') {
+        pushUnit('G', 'ph', 0.92 * sylMult, i, i + 1, 'critical');
+        i += 2;
+        continue;
+      }
+      if (c === 's' && n === 'h') {
+        pushUnit('G', 'sh', 0.92 * sylMult, i, i + 1, 'critical');
+        i += 2;
+        continue;
+      }
+      if (c === 't' && n === 'h') {
+        pushUnit('B', 'th', LIP_SYNC_CONFIG.scribeOnsetConsonantWeight * sylMult, i, i + 1, 'consonant');
+        i += 2;
+        continue;
+      }
+      if (c === 'c' && n === 'h') {
+        pushUnit('G', 'ch', 0.92 * sylMult, i, i + 1, 'critical');
+        i += 2;
+        continue;
+      }
+      if ((c === 'k' && n === 'n') || (c === 'w' && n === 'r')) {
+        pushUnit('B', c + n, LIP_SYNC_CONFIG.scribeOnsetConsonantWeight * sylMult, i, i + 1, 'consonant');
+        i += 2;
+        continue;
+      }
+      if (c === 'w' && n === 'h') {
+        pushUnit('F', 'wh', LIP_SYNC_CONFIG.scribeOnsetConsonantWeight * sylMult, i, i + 1, 'consonant');
+        i += 2;
+        continue;
+      }
+      if (c === 'o' && n === 'o') {
+        pushUnit('F', 'oo', LIP_SYNC_CONFIG.scribeStressedVowelWeight * sylMult, i, i + 1, 'vowel', inStressedSyl);
+        i += 2;
+        continue;
+      }
+      if (c === 'e' && (n === 'e' || n === 'a')) {
+        pushUnit('B', c + n, LIP_SYNC_CONFIG.scribeStressedVowelWeight * sylMult, i, i + 1, 'vowel', inStressedSyl);
+        i += 2;
+        continue;
+      }
+      if (c === 'v') {
+        pushUnit('G', 'v', 0.92 * sylMult, i, i, 'critical');
+        i++;
+        continue;
+      }
+      // Silent trailing 'e' in multi-letter English words with prior vowel (e.g. make, time, like)
+      const hasMoreLetters = /[a-z]/.test(normalized.slice(i + 1));
+      if (c === 'e' && !hasMoreLetters && i > 1 && /[aeiou]/.test(normalized.slice(0, i))) {
+        i++;
+        continue;
+      }
+      // Aspirated initial English 'h' (hello, hi, home) opens slightly to following vowel
+      if (c === 'h' && n && VOWEL_CHARS.has(n)) {
+        i++;
+        continue;
+      }
+    }
+
+    // Silent h unless part of ch (Spanish)
     if (c === 'h' && n !== 'h') {
       i++;
       continue;
@@ -486,6 +548,7 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
 
   // Case 1: ElevenLabs Scribe STT JSON (segments[].words[])
   if (Array.isArray(data?.segments)) {
+    const langCode = String(data.language_code ?? 'spa');
     const rawSegs = data.segments as RawScribeSegment[];
     const words: ParsedWord[] = [];
     const segments: TranscriptSegment[] = [];
@@ -515,7 +578,7 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
         const punctuation = punctMatch ? punctMatch.join('') : '';
 
         const wIndex = words.length;
-        const units = ambient ? [] : spanishWordToPhonemeUnitsWithRanges(txt);
+        const units = ambient ? [] : spanishWordToPhonemeUnitsWithRanges(txt, langCode);
         const wordPhonemes = distributeUnitsInSpan(wIndex, units, wStart, wEnd);
         phonemes.push(...wordPhonemes);
 
@@ -563,6 +626,7 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
     Array.isArray(align.character_start_times_seconds) &&
     Array.isArray(align.character_end_times_seconds)
   ) {
+    const langCode = String(data.language_code ?? 'spa');
     const chars = align.characters;
     const starts = align.character_start_times_seconds;
     const ends = align.character_end_times_seconds;
@@ -585,7 +649,7 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
       const punctuation = punctMatch ? punctMatch.join('') : '';
 
       const wIndex = words.length;
-      const units = ambient ? [] : spanishWordToPhonemeUnitsWithRanges(txt);
+      const units = ambient ? [] : spanishWordToPhonemeUnitsWithRanges(txt, langCode);
       const wordPhonemes = buildPhonemesFromCharAlignment(wIndex, units, bufStarts, bufEnds);
       phonemes.push(...wordPhonemes);
 
@@ -624,7 +688,7 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
     const maxEnd = ends.length > 0 ? Math.max(...ends.map(Number)) : 1;
     return {
       sourceFormat: 'elevenlabs_tts_alignment',
-      languageCode: 'spa',
+      languageCode: langCode,
       durationSec: Math.max(1, Number((maxEnd + 0.35).toFixed(3))),
       segments: [
         {

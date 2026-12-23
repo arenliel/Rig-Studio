@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExpressionControls } from './components/ExpressionControls';
+import { InfoTip } from './components/InfoTip';
 import {
   AddArmCombinationModal,
   type AddArmCombinationContext,
@@ -4569,6 +4570,11 @@ export default function App() {
                     >
                       Orden Z
                     </button>
+                    <InfoTip
+                      title="Anatomía vs Orden Z"
+                      text="«Anatomía» agrupa las piezas por cabeza y cuerpo para editarlas rápido. «Orden Z» muestra el apilado exacto de dibujo de arriba a abajo para subir o bajar capas por vista."
+                      className="px-1"
+                    />
                   </div>
 
                   <div className="flex items-center justify-between gap-2 text-[10px]">
@@ -7778,9 +7784,15 @@ export default function App() {
                     <div className="pt-2.5 border-t border-md-outline-variant space-y-2.5">
                       {!sceneGestureSession && (
                         <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className="text-md-on-surface-variant">
-                            Todos los ejes <span aria-hidden="true">·</span>{' '}
-                            {HEAD_ANGLE_LABELS[expr.ang]}
+                          <span className="inline-flex items-center gap-1 text-md-on-surface-variant">
+                            <span>
+                              Todos los ejes <span aria-hidden="true">·</span>{' '}
+                              {HEAD_ANGLE_LABELS[expr.ang]}
+                            </span>
+                            <InfoTip
+                              title="Modos de prueba continua (Girar)"
+                              text="Elige qué anima el botón Girar: solo el eje actual, todo el rig, Órbita 3D o pruebas combinadas de estrés (2 y 3 ejes a la vez) para detectar desajustes en diagonales."
+                            />
                           </span>
                           <select
                             value={turntableMode}

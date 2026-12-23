@@ -23,6 +23,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { InfoTip } from './InfoTip';
 import { LayerLegendStrip } from './LayerLegendStrip';
 import {
   LayerPickerModal,
@@ -1171,6 +1172,11 @@ export function PsdImporterView({
               <Layers className="w-3.5 h-3.5" />
               Actualizar personaje actual
             </button>
+            <InfoTip
+              title="Nuevo vs Actualizar personaje"
+              text="«Nuevo personaje» crea una ficha independiente desde cero. «Actualizar actual» reemplaza las ilustraciones del PSD manteniendo tus calibraciones de pose, jerarquías y poses guardadas."
+              className="px-1"
+            />
           </div>
 
           <div className="flex items-center gap-2">
@@ -1355,17 +1361,23 @@ export function PsdImporterView({
             </div>
 
             <div className="flex items-center justify-between gap-2 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setTreeOnlyUnassigned((v) => !v)}
-                className={`px-2 py-1 rounded border transition-colors cursor-pointer ${
-                  treeOnlyUnassigned
-                    ? 'border-amber-600/45 dark:border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                    : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
-                }`}
-              >
-                {treeOnlyUnassigned ? 'Mostrando solo sin asignar' : 'Solo sin asignar'}
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTreeOnlyUnassigned((v) => !v)}
+                  className={`px-2 py-1 rounded border transition-colors cursor-pointer ${
+                    treeOnlyUnassigned
+                      ? 'border-amber-600/45 dark:border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                      : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
+                  }`}
+                >
+                  {treeOnlyUnassigned ? 'Mostrando solo sin asignar' : 'Solo sin asignar'}
+                </button>
+                <InfoTip
+                  title="Capas sin asignar"
+                  text="Muestra únicamente las capas o carpetas del PSD que todavía no están vinculadas a ninguna parte base, variante ni Custom Rig Slot."
+                />
+              </div>
               {selectedTreeNode && (
                 <span className="text-md-primary truncate max-w-[130px]" title={selectedTreeNode.path}>
                   Sel: {selectedTreeNode.name}
@@ -1400,6 +1412,10 @@ export function PsdImporterView({
                 <span className="text-xs font-semibold text-md-on-surface">
                   Mínimo Viable para Animar
                 </span>
+                <InfoTip
+                  title="Mínimo Viable para Animar"
+                  text="Checklist de piezas indispensables (cabeza, ojos, boca y torso) para poder animar el personaje. Lo faltante no bloquea el montaje y se omite automáticamente."
+                />
               </div>
               <span
                 className={`text-[11px] font-medium ${
@@ -1494,8 +1510,12 @@ export function PsdImporterView({
               return (
                 <div className="pt-2.5 border-t border-md-outline-variant space-y-1.5">
                   <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="font-medium text-md-on-surface">
+                    <span className="inline-flex items-center gap-1 font-medium text-md-on-surface">
                       Intenciones estándar de brazo
+                      <InfoTip
+                        title="Intenciones estándar de brazo"
+                        text="Mapea poses de brazo por su rol (Reposo, Señalar, Pensar, Sorpresa) para que las escenas funcionen en cualquier personaje sin depender del nombre exacto en Photoshop."
+                      />
                     </span>
                     <span className="text-[10px] text-md-on-surface-variant">
                       {anyMissing
@@ -1615,8 +1635,12 @@ export function PsdImporterView({
                 {showAnchors && (
                   <div className="p-3 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-md-on-surface">
+                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-md-on-surface">
                         Anclajes por Vista &amp; Pivotes del Personaje
+                        <InfoTip
+                          title="Anclajes y Pivotes"
+                          text="Ajustan el eje de rotación de cabeza, cuello y suelo, más los desplazamientos base en 3/4. Puedes calcularlos automáticamente desde los píxeles del PSD."
+                        />
                       </span>
                       <button
                         type="button"
@@ -2096,7 +2120,13 @@ export function PsdImporterView({
                     </label>
 
                     <label className="space-y-1">
-                      <span className="text-[11px] text-md-on-surface-variant block">Profundidad Z</span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-md-on-surface-variant">
+                        Profundidad Z
+                        <InfoTip
+                          title="Profundidad Z inicial"
+                          text="Ubicación de dibujo respecto a la pieza padre (más adelante o más atrás). Luego podrás ajustarla vista por vista en Estudio → Orden Z."
+                        />
+                      </span>
                       <select
                         value={customDepth}
                         onChange={(e) => setCustomDepth(e.target.value as CustomSlotDepth)}
@@ -2111,7 +2141,13 @@ export function PsdImporterView({
                     </label>
 
                     <label className="space-y-1">
-                      <span className="text-[11px] text-md-on-surface-variant block">Eje de Pose (−1 / 0 / +1)</span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-md-on-surface-variant">
+                        Eje de Pose (−1 / 0 / +1)
+                        <InfoTip
+                          title="Eje de Pose del Slot"
+                          text="Elige si este accesorio o pieza extra se calibra junto con los giros de Cabeza (Yaw/Pitch) o con el giro del Cuerpo."
+                        />
+                      </span>
                       <select
                         value={customAxis}
                         onChange={(e) => setCustomAxis(e.target.value as 'head' | 'body')}
@@ -2433,8 +2469,12 @@ export function PsdImporterView({
           {/* Compact Inheritance Matrix + C/S/L Triplets Summary */}
           <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold text-md-on-surface">
-                Herencia por Vista
+              <div className="inline-flex items-center gap-1 text-xs font-semibold text-md-on-surface">
+                <span>Herencia por Vista</span>
+                <InfoTip
+                  title="Herencia por Vista y C/S/L"
+                  text="Muestra qué vistas usan dibujo propio y cuáles heredan de Shared/ o se espejan automáticamente. C/S/L indica carpetas con capas separadas de Color, Sombra y Línea."
+                />
               </div>
               {(bundle.capabilities.tripletNodesCount ?? 0) > 0 && (
                 <span className="px-1.5 py-0.5 rounded border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/12 text-[10px] font-mono tabular-nums text-cyan-800 dark:text-cyan-300">

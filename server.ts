@@ -632,6 +632,216 @@ async function startServer(): Promise<void> {
     });
   });
 
+  const MAX_AUDIO_BASE64_CHARS = 28 * 1024 * 1024; // ~20 MB binary audio
+
+  function normalizeAudioMimeType(rawMime: unknown): string {
+    const clean = typeof rawMime === 'string' ? rawMime.split(';')[0].trim().toLowerCase() : '';
+    const aliases: Record<string, string> = {
+      'audio/mp3': 'audio/mp3',
+      'audio/mpeg': 'audio/mpeg',
+      'audio/wav': 'audio/wav',
+      'audio/x-wav': 'audio/wav',
+      'audio/wave': 'audio/wav',
+      'audio/vnd.wave': 'audio/wav',
+      'audio/mp4': 'audio/mp4',
+      'audio/m4a': 'audio/mp4',
+      'audio/x-m4a': 'audio/mp4',
+      'audio/aac': 'audio/aac',
+      'audio/ogg': 'audio/ogg',
+      'audio/opus': 'audio/ogg',
+      'audio/webm': 'audio/webm',
+      'video/webm': 'audio/webm',
+      'audio/flac': 'audio/flac',
+      'audio/x-flac': 'audio/flac',
+    };
+    return aliases[clean] ?? 'audio/mp3';
+  }
+
+  function sanitizeAudioLipSyncPayload(raw: unknown): {
+    language_code: string;
+    segments: Array<{
+      text: string;
+      start_time: number;
+      end_time: number;
+      words: Array<{ text: string; start_time: number; end_time: number }>;
+    }>;
+  } {
+    const obj = isPlainObject(raw) ? raw : {};
+    const rawLang = typeof obj.language_code === 'string' ? obj.language_code.trim().toLowerCase() : 'spa';
+    const language_code = /^en(g)?\b/.test(rawLang) ? 'eng' : 'spa';
+    const rawSegs = Array.isArray(obj.segments) ? obj.segments : [];
+    const segments: Array<{
+      text: string;
+      start_time: number;
+      end_time: number;
+      words: Array<{ text: string; start_time: number; end_time: number }>;
+    }> = [];
+    let prevEnd = 0;
+
+    for (const seg of rawSegs) {
+      if (!isPlainObject(seg)) continue;
+      const rawWords = Array.isArray(seg.words) ? seg.words : [];
+      const words: Array<{ text: string; start_time: number; end_time: number }> = [];
+
+      for (const rw of rawWords) {
+        if (!isPlainObject(rw)) continue;
+        const text = typeof rw.text === 'string' ? rw.text.trim() : '';
+        if (!text) continue;
+        const rawStart = Number(rw.start_time);
+        const rawEnd = Number(rw.end_time);
+        const start_time = Number.isFinite(rawStart) ? Math.max(prevEnd, rawStart) : prevEnd;
+        const end_time = Number.isFinite(rawEnd) ? Math.max(start_time + 0.02, rawEnd) : start_time + 0.12;
+        prevEnd = end_time;
+        words.push({
+          text,
+          start_time: Number(start_time.toFixed(3)),
+          end_time: Number(end_time.toFixed(3)),
+        });
+      }
+
+      if (words.length === 0) continue;
+      const segStartRaw = Number(seg.start_time);
+      const segEndRaw = Number(seg.end_time);
+      const start_time = Number.isFinite(segStartRaw)
+        ? Math.max(0, Math.min(segStartRaw, words[0].start_time))
+        : words[0].start_time;
+      const lastWordEnd = words[words.length - 1].end_time;
+      const end_time = Number.isFinite(segEndRaw) ? Math.max(lastWordEnd, segEndRaw) : lastWordEnd;
+      prevEnd = Math.max(prevEnd, end_time);
+      const text = typeof seg.text === 'string' && seg.text.trim() ? seg.text.trim() : words.map((w) => w.text).join(' ');
+      segments.push({ text, start_time, end_time, words });
+    }
+
+    return { language_code, segments };
+  }
+
+  app.post('/api/audio/lipsync', aiRateLimiter, express.json({ limit: '32mb' }), async (req: Request, res: Response) => {
+    const apiKey = getGeminiApiKeyOrRespond(
+      res,
+      'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets para usar la sincronización por IA, o usa el modo Offline.'
+    );
+    if (!apiKey) return;
+
+    const body = (isPlainObject(req.body) ? req.body : {}) as {
+      audioBase64?: unknown;
+      mimeType?: unknown;
+    };
+
+    if (typeof body.audioBase64 !== 'string' || !body.audioBase64.trim()) {
+      res.status(400).json({ error: 'Falta el audio en formato Base64.' });
+      return;
+    }
+
+    // Strip optional data-URI prefix and whitespace
+    const cleanedBase64 = body.audioBase64
+      .trim()
+      .replace(/^data:[^;]+;base64,/i, '')
+      .replace(/\s+/g, '');
+    if (cleanedBase64.length === 0) {
+      res.status(400).json({ error: 'El audio enviado está vacío.' });
+      return;
+    }
+    if (!/^[A-Za-z0-9+/=]+$/.test(cleanedBase64)) {
+      res.status(400).json({ error: 'La cadena Base64 del audio no es válida.' });
+      return;
+    }
+    if (cleanedBase64.length > MAX_AUDIO_BASE64_CHARS) {
+      res.status(413).json({
+        error: 'El archivo de audio supera el límite para IA online (~20 MB). Usa el modo Local (Offline).',
+      });
+      return;
+    }
+
+    const mimeType = normalizeAudioMimeType(body.mimeType);
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+
+      const interaction = await ai.interactions.create({
+        model: GEMINI_MODEL,
+        input: [
+          {
+            type: 'audio',
+            data: cleanedBase64,
+            mime_type: mimeType,
+          },
+          {
+            type: 'text',
+            text: 'Transcribe the spoken speech in this audio clip accurately in its original language (Spanish or English). Return every spoken word with precise start and end timestamps in seconds (start_time, end_time) with millisecond accuracy. Set language_code to "spa" for Spanish or "eng" for English. Return strictly valid JSON adhering to the schema.',
+          },
+        ],
+        system_instruction: 'You are a precise acoustic speech-to-text alignment engine for 2D character animation lip-sync. Never invent speech if the clip is silent. Output strictly valid JSON matching the schema.',
+        generation_config: { thinking_level: 'low' },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              language_code: { type: 'string', description: 'ISO code: spa or eng' },
+              segments: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    text: { type: 'string' },
+                    start_time: { type: 'number' },
+                    end_time: { type: 'number' },
+                    words: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        properties: {
+                          text: { type: 'string' },
+                          start_time: { type: 'number' },
+                          end_time: { type: 'number' },
+                        },
+                        required: ['text', 'start_time', 'end_time'],
+                      },
+                    },
+                  },
+                  required: ['text', 'start_time', 'end_time', 'words'],
+                },
+              },
+            },
+            required: ['language_code', 'segments'],
+          },
+        },
+        store: false,
+      });
+
+      const rawText = interaction.output_text
+        ?.trim()
+        .replace(/^```json\s*/i, '')
+        .replace(/```$/, '')
+        .trim();
+      if (!rawText) {
+        throw new EmptyGeminiOutputError();
+      }
+
+      let parsedRaw: unknown;
+      try {
+        parsedRaw = JSON.parse(rawText);
+      } catch {
+        throw new EmptyGeminiOutputError();
+      }
+      const sanitized = sanitizeAudioLipSyncPayload(parsedRaw);
+      if (sanitized.segments.length === 0) {
+        res.status(422).json({
+          error: 'La IA no detectó diálogo hablado claro en este clip de audio. Prueba el modo Local (Offline) para sincronizar por energía acústica.',
+        });
+        return;
+      }
+
+      res.json(sanitized);
+    } catch (err) {
+      sendGeminiError(res, err);
+    }
+  });
+
   app.post('/api/scene/direct', aiRateLimiter, express.json({ limit: '512kb' }), async (req: Request, res: Response) => {
     const apiKey = getGeminiApiKeyOrRespond(
       res,

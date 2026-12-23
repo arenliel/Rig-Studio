@@ -54,7 +54,7 @@ export const DEFAULT_LIMITED_CADENCE: AnimationCadenceTable = {
   cuerpo: { cadence: 2, phase: 0 },
   cabeza: { cadence: 2, phase: 0 },
   cabello: { cadence: 3, phase: 2 },
-  boca: { cadence: 2, phase: 0 },
+  boca: { cadence: 1, phase: 0 },
   ojos: { cadence: 2, phase: 1 },
   camara: { cadence: 2, phase: 0 },
 };

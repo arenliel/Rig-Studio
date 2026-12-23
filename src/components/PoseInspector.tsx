@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Wand2,
 } from 'lucide-react';
+import { InfoTip } from './InfoTip';
 import {
   ARM_INTENT_LABELS,
   computeSmartDefaultElbowPivotNorm,
@@ -672,6 +673,10 @@ export function PoseInspector({
                   className="accent-md-primary w-3 h-3"
                 />
                 <span>Aislar eje al editar</span>
+                <InfoTip
+                  title="Aislar eje al editar"
+                  text="Al cambiar o editar un eje (por ejemplo Pitch), pone el eje opuesto (Yaw) en 0 automáticamente para evitar vistas diagonales mientras calibras."
+                />
               </label>
             )}
             {onToggleLockZeroDrag && (
@@ -686,13 +691,17 @@ export function PoseInspector({
                   className="accent-emerald-500 w-3 h-3"
                 />
                 <span>Bloquear arrastre en 0</span>
+                <InfoTip
+                  title="Bloquear arrastre en Pose 0"
+                  text="Protege la postura base neutra (0) para no desplazar capas por error al hacer clic o arrastrar en el lienzo."
+                />
               </label>
             )}
           </div>
         )}
 
         {/* Unified or Scoped Auto-rig Button */}
-        <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex items-center justify-between gap-1.5 pt-0.5">
           <button
             type="button"
             onClick={() =>
@@ -701,10 +710,10 @@ export function PoseInspector({
                 : onSuggestFullPose(axis, extreme)
             }
             title="Calcula automáticamente −1 y +1 en esta vista respetando capas editadas manualmente"
-            className="w-full min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container border border-md-primary/40 transition-all cursor-pointer whitespace-nowrap"
+            className="flex-1 min-w-0 min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container border border-md-primary/40 transition-all cursor-pointer whitespace-nowrap"
           >
             <Wand2 className="w-3.5 h-3.5 shrink-0" />
-            <span>
+            <span className="truncate">
               {isUnifiedGroupsView
                 ? `Auto-rig −1 y +1 · ${
                     previewScope === 'both'
@@ -718,6 +727,10 @@ export function PoseInspector({
                   : `Auto-rig −1 y +1 · ${isBodyAxis ? 'cuerpo' : 'cabeza'}`}
             </span>
           </button>
+          <InfoTip
+            title="Auto-rig −1 y +1"
+            text="Calcula automáticamente los extremos de giro (−1 y +1) según las proporciones reales del personaje, respetando las capas que ya hayas ajustado manualmente."
+          />
         </div>
 
         {/* Mode Switch Bar when inspecting a single piece */}
@@ -1658,6 +1671,10 @@ export function PoseInspector({
                           ? 'Brazos vinculados (copia exacta)'
                           : 'Editar ambos brazos a la vez'}
                       </span>
+                      <InfoTip
+                        title="Vincular ambos brazos"
+                        text="Replica exactamente tus cambios hacia el brazo opuesto. «Espejo ↔» invierte ΔX, rotación y pivote horizontal (ideal en Frontal/Espalda 0); «Igual →» copia los mismos signos."
+                      />
                     </label>
                     {syncBothArms && onToggleSyncArmsMirror && (
                       <button
@@ -2242,6 +2259,10 @@ export function PoseInspector({
                     <span className="text-[11px] font-semibold text-md-on-surface whitespace-nowrap">
                       Jerarquía Padre–Hijo
                     </span>
+                    <InfoTip
+                      title="Jerarquía Padre–Hijo"
+                      text="Permite que esta pieza siga los movimientos del padre elegido (Global para todas las vistas, o Solo esta vista si necesitas un anclaje especial en 3/4 o Perfil)."
+                    />
                     <span className="text-[10px] text-md-on-surface-variant truncate">
                       ·{' '}
                       {hasViewOverride
@@ -2353,8 +2374,12 @@ export function PoseInspector({
                     {/* Socket Anchor Config (Auto vs Manual) */}
                     <div className="pt-2 border-t border-md-outline-variant/80 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11px] text-md-on-surface whitespace-nowrap">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-md-on-surface whitespace-nowrap">
                           Anclaje (Socket)
+                          <InfoTip
+                            title="Anclaje (Socket)"
+                            text="Auto pivota desde el centro del padre. Manual te deja fijar un punto exacto X/Y dentro de la silueta del padre (ideal para hombros, cola o accesorios)."
+                          />
                         </span>
                         <div className="flex items-center gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
                           <button
@@ -2504,7 +2529,11 @@ export function PoseInspector({
                       }
                       className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
                     />
-                    <span>Heredar también poses ±1 del padre (modo estricto)</span>
+                    <span className="flex-1">Heredar también poses ±1 del padre (modo estricto)</span>
+                    <InfoTip
+                      title="Modo estricto de herencia ±1"
+                      text="Si está activo, los hijos suman los extremos −1/+1 del padre. Si está desactivado, protege tus calibraciones ±1 ya hechas y solo hereda Pose 0, squash y anclajes."
+                    />
                   </label>
                 )}
 
@@ -2529,10 +2558,14 @@ export function PoseInspector({
                         }
                         className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
                       />
-                      <span>
+                      <span className="flex-1">
                         Recortar a la silueta de la Cabeza Base
                         {effectiveSlot === 'faceHair' ? ' (desactivar para barba larga)' : ''}
                       </span>
+                      <InfoTip
+                        title="Recorte a Cabeza Base"
+                        text="Usa la forma de la cabeza como máscara para evitar que el vello facial o lunar sobresalgan hacia el cuello en giros 3/4. Desactívalo si usa barba larga colgante."
+                      />
                     </label>
                   )}
               </>
@@ -2635,8 +2668,12 @@ export function PoseInspector({
             ) : (
               <>
                 <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-medium text-md-on-surface" htmlFor="interp-curve-select">
-                    Curva de Interpolación (0 → {extreme === 'plus1' ? '+1' : '−1'})
+                  <label className="inline-flex items-center gap-1 text-xs font-medium text-md-on-surface" htmlFor="interp-curve-select">
+                    <span>Curva de Interpolación (0 → {extreme === 'plus1' ? '+1' : '−1'})</span>
+                    <InfoTip
+                      title="Curva de Interpolación"
+                      text="Define cómo avanza la pieza entre 0 y el extremo: Smoothstep simula volumen cilíndrico en cabezas 2.5D; Lineal es uniforme; Ease Out acelera al inicio; Dos etapas permite ajustar el punto medio 0.5."
+                    />
                   </label>
                   <select
                     id="interp-curve-select"
@@ -2820,6 +2857,10 @@ export function PoseInspector({
                   <ChevronRight className="w-3.5 h-3.5 text-md-on-surface-variant" />
                 )}
                 <span>Poses puente entre vistas (Limitada)</span>
+                <InfoTip
+                  title="Poses puente (Animación Limitada)"
+                  text="En Escenas con estilo Limitada (2s/3s), inserta un frame intermedio breve al cambiar entre vistas (p. ej. Frontal → 3/4) para suavizar el corte sin interpolar todo el camino."
+                />
               </span>
               <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                 {customCount > 0 ? `${customCount} config.` : `${pairs.length} pares`}
@@ -3154,6 +3195,10 @@ export function PoseInspector({
                   <ChevronRight className="w-3.5 h-3.5 text-md-on-surface-variant" />
                 )}
                 <span>Calibración de giro por personaje</span>
+                <InfoTip
+                  title="Calibración de giro por personaje"
+                  text="Ajusta cuánto se desplazan cabello, orejas, rasgos y ojos al usar Auto-rig según las proporciones reales del dibujo de este personaje."
+                />
               </span>
               <span className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-md-on-surface-variant">
                 {(poseWarnings.length > 0 || auditReport.usesFallbacks) && (

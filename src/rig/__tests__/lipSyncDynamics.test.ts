@@ -369,3 +369,35 @@ test('analyzeAudioDynamicsForAi detects impact spikes, sustained loud bursts, an
   );
 });
 
+test('Decoupled 1s lip-sync: limitada mode preserves all consonants without omitting letters, while body stays on 2s', () => {
+  const chars = ['h', 'o', 'l', 'a', 'd', 'e', 't', 'o', 'd', 'o'];
+  const starts = [0.00, 0.05, 0.12, 0.18, 0.28, 0.33, 0.38, 0.44, 0.52, 0.57];
+  const ends   = [0.05, 0.12, 0.18, 0.28, 0.33, 0.38, 0.44, 0.52, 0.57, 0.68];
+
+  const transcript = parseElevenLabsJson({
+    alignment: {
+      characters: chars,
+      character_start_times_seconds: starts,
+      character_end_times_seconds: ends,
+    },
+  });
+
+  const scene = createDefaultSceneProject();
+  scene.animationStyle = 'limitada';
+  scene.durationSec = 1.0;
+  scene.transcript = transcript;
+
+  // Frame 0 vs Frame 1: body is on 2s (cuerpo does not move between frame 0 and 1)
+  const f0 = evaluateSceneFrame(scene, 0 / BASE_SCENE_FPS, DEFAULT_GESTURES, undefined);
+  const f1 = evaluateSceneFrame(scene, 1 / BASE_SCENE_FPS, DEFAULT_GESTURES, undefined);
+  assert.equal(f0.expr.bodyDy, f1.expr.bodyDy, 'Body must stay on 2s in limitada');
+
+  // Short consonant 'd' at ~0.30s (0.28-0.33s = ~50ms, would previously be dropped by 2-frame filter)
+  const fD = evaluateSceneFrame(scene, 0.30, DEFAULT_GESTURES, undefined);
+  assert.equal(fD.expr.letter, 'B', 'Consonant "d" must not be omitted');
+
+  // Short consonant 't' at ~0.40s (0.38-0.44s)
+  const fT = evaluateSceneFrame(scene, 0.40, DEFAULT_GESTURES, undefined);
+  assert.equal(fT.expr.letter, 'B', 'Consonant "t" must not be omitted');
+});
+
