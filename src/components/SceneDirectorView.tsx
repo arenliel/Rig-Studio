@@ -15,14 +15,18 @@ import {
   FileJson,
   FileText,
   Film,
+  GitCompare,
   Grid,
   Image as ImageIcon,
   Keyboard,
+  Layers,
   Loader2,
   Lock,
   MapPin,
   Mic,
   Move,
+  PanelRightClose,
+  PanelRightOpen,
   Pause,
   Pencil,
   Play,
@@ -35,6 +39,7 @@ import {
   Scissors,
   SkipBack,
   SkipForward,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
@@ -43,12 +48,50 @@ import {
   Volume2,
   VolumeX,
   Wand2,
+  WifiOff,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useOnlineStatus } from '../hooks/usePWA';
 import { InfoTip } from './InfoTip';
+import { EasingPresetPicker } from './EasingPresetPicker';
+import { SceneAiDiffModal } from './SceneAiDiffModal';
+import { SceneHeaderOverflowMenu } from './SceneHeaderOverflowMenu';
+import { SceneMobileQuickSheet } from './SceneMobileQuickSheet';
+import { SceneMobileWorkspace } from './SceneMobileWorkspace';
+import { SceneSecondaryAudioPanel } from './SceneSecondaryAudioPanel';
+import { SceneSequencerPanel } from './SceneSequencerPanel';
+import {
+  mergeProposalWithLocks,
+  type SceneProposalSelection,
+  type SceneTrackLocks,
+} from '../rig/sceneLocksAndEasing';
+import {
+  computeSecondaryAudioGainAtTime,
+  resolveSecondaryAudioConfig,
+  type SecondaryAudioConfig,
+} from '../rig/sceneAudioMix';
+import {
+  applyScopedBeatProposal,
+  buildScopedAiInstruction,
+  buildScopedPreviewSnapshot,
+  createClearedPairedScene,
+  isAiGeneratedTranscript,
+  type ScopedBeatTarget,
+} from '../rig/scopedBeatDirection';
+import {
+  addSceneToSequence,
+  deleteSceneFromSequence,
+  duplicateSceneInSequence,
+  loadStoredSceneSequence,
+  moveSceneInSequence,
+  renameSceneInSequence,
+  saveStoredSceneSequence,
+  updateSceneInSequence,
+  type SceneSequenceStore,
+} from '../rig/sceneSequencer';
 import {
   extractOfflineLipSync,
   mergeOfflineLipSyncWithTranscript,
@@ -56,6 +99,7 @@ import {
 import {
   formatArmPoseLabelClean,
   getArmPoseIntentLabel,
+  getAvailableAnglesFromCapabilities,
   inferArmIntentFromCode,
   resolveArmPoseForIntentWithFallback,
   resolveBodyPosesForRig,
@@ -98,6 +142,18 @@ import {
   paintRigCompositionFrame,
   paintRigThumbnail,
 } from '../rig/renderer';
+import {
+  copySceneMediaById,
+  deleteSceneMediaById,
+  loadActiveSceneMedia,
+  loadSceneMediaById,
+  replaceAllActiveSceneMedia,
+  saveActiveSceneAudio,
+  saveActiveSceneBackground,
+  saveActiveSceneCubemapFaces,
+  saveActiveSceneSecondaryAudio,
+  saveSceneMediaById,
+} from '../rig/sceneMediaStorage';
 import {
   auditSceneAnimatedGestures,
   autoDirectSceneFromTranscript,
@@ -152,6 +208,7 @@ import {
   duplicateAccentInList,
   duplicateGestureBeatInList,
   duplicateViewBeatInList,
+  findContiguousBeatAtTime,
   MAX_SCENE_HISTORY_STEPS,
   MIN_BEAT_DURATION_SEC,
   moveAccentMarkerTime,
@@ -174,10 +231,14 @@ import {
   buildSceneExportJson,
   exportLosslessPngZip,
   exportMp4WithAudio,
+  exportStitchedSequenceWebm,
   exportWebmAlphaVideo,
   fetchMp4Capabilities,
+  resolveSceneFps,
+  VALID_EXPORT_FPS,
   type ExportFramingMode,
   type Mp4Capabilities,
+  type SequenceExportSegment,
 } from '../rig/sceneExport';
 import {
   buildAiContextPackage,
@@ -477,6 +538,32 @@ export function SceneDirectorView({
   const [isAudioMuted, setIsAudioMuted] = useState(false);
   const [followPlayhead, setFollowPlayhead] = useState(true);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  const [showMobileQuickSheet, setShowMobileQuickSheet] = useState(false);
+  const [isMobileLayout, setIsMobileLayout] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
+  );
+  const [mobileSelectedBlockKind, setMobileSelectedBlockKind] = useState<null | 'view' | 'gesture'>(null);
+  const [showAiDiffModal, setShowAiDiffModal] = useState(false);
+  const [showSequencerModal, setShowSequencerModal] = useState(false);
+  const [onionSkinEnabled, setOnionSkinEnabled] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const onChange = (ev: MediaQueryListEvent) => setIsMobileLayout(ev.matches);
+    setIsMobileLayout(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  const [sequenceStore, setSequenceStore] = useState<SceneSequenceStore>(() =>
+    loadStoredSceneSequence(scene)
+  );
+  const [secondaryAudioUrl, setSecondaryAudioUrl] = useState<string | null>(null);
+  const [secondaryAudioBlob, setSecondaryAudioBlob] = useState<Blob | null>(null);
+  const secondaryAudioRef = useRef<HTMLAudioElement | null>(null);
+  const secondaryAudioUrlRef = useRef<string | null>(null);
+  const onionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const playbackRateRef = useRef<number>(1);
   playbackRateRef.current = playbackRate;
   const loopBoundsRef = useRef<{ startSec: number; endSec: number; isLooped: boolean }>({
@@ -495,6 +582,8 @@ export function SceneDirectorView({
   const [cubemapFaceBlobs, setCubemapFaceBlobs] = useState<
     Partial<Record<CubemapFaceId, Blob | null>>
   >({});
+  const cubemapFaceBlobsRef = useRef<Partial<Record<CubemapFaceId, Blob | null>>>({});
+  cubemapFaceBlobsRef.current = cubemapFaceBlobs;
   const cubemapFaceUrlsRef = useRef<Partial<Record<CubemapFaceId, string>>>({});
   const cubemapSeqRef = useRef<number>(0);
   const [floorEdit360Mode, setFloorEdit360Mode] = useState<'orbit' | 'place_waypoint'>('orbit');
@@ -513,6 +602,7 @@ export function SceneDirectorView({
   const decodedAudioRef = useRef<{ pcm: Float32Array; sampleRate: number } | null>(null);
   const lipSyncAbortRef = useRef<AbortController | null>(null);
   const lastAppliedExternalSeqRef = useRef<number>(0);
+  const isTrimmingBeatRef = useRef<boolean>(false);
   const [dragMode, setDragMode] = useState<'off' | 'char' | 'bg'>('off');
   const [mp4Caps, setMp4Caps] = useState<Mp4Capabilities | null>(null);
   const [aiConfigured, setAiConfigured] = useState<boolean | null>(null);
@@ -533,7 +623,12 @@ export function SceneDirectorView({
     result: AiSceneDirectionResult;
     report: SceneValidationReport;
     sourceLabel: string;
+    scopedTarget?: ScopedBeatTarget;
   } | null>(null);
+  const [scopedPromptTarget, setScopedPromptTarget] = useState<ScopedBeatTarget | null>(null);
+  const [scopedPromptNote, setScopedPromptNote] = useState('');
+  const [scopedAiLoading, setScopedAiLoading] = useState(false);
+  const audioUndoCacheRef = useRef<Map<string, { blob: Blob; name: string }>>(new Map());
   const [importValidation, setImportValidation] = useState<SceneValidationReport | null>(null);
   const [waveformBars, setWaveformBars] = useState<number[]>(() =>
     new Array(180).fill(0.08)
@@ -590,6 +685,8 @@ export function SceneDirectorView({
   const timelineRef = useRef<HTMLDivElement | null>(null);
   const timelineScrollRef = useRef<HTMLDivElement | null>(null);
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
+  const timelinePinchRef = useRef<{ startDist: number; startZoom: number } | null>(null);
+  const isOnline = useOnlineStatus();
   const [timelineDragTooltip, setTimelineDragTooltip] = useState<{
     label: string;
     timeSec: number;
@@ -783,6 +880,7 @@ export function SceneDirectorView({
       replaceBgImageUrl(url);
       setBgImageEl(img);
       setBgImageBlob(file);
+      void saveActiveSceneBackground(file, file.name);
       updateBackground({
         mode: 'image',
         imageName: file.name,
@@ -816,6 +914,7 @@ export function SceneDirectorView({
       replaceBgImageUrl(url);
       setBgImageEl(img);
       setBgImageBlob(file);
+      void saveActiveSceneBackground(file, file.name);
       const ratio = img.naturalWidth / Math.max(1, img.naturalHeight);
       const cur360 = resolveScene360Config(resolveSceneBackground(sceneRef.current).bg360);
       updateBackground({
@@ -885,11 +984,21 @@ export function SceneDirectorView({
         }
         return next;
       });
-      setCubemapFaceBlobs((prev) => {
-        const next = { ...prev };
-        for (const item of valid) next[item.face] = item.file;
-        return next;
-      });
+      const nextMergedBlobs: Partial<Record<CubemapFaceId, Blob | null>> = {
+        ...cubemapFaceBlobsRef.current,
+      };
+      for (const item of valid) nextMergedBlobs[item.face] = item.file;
+      cubemapFaceBlobsRef.current = nextMergedBlobs;
+      setCubemapFaceBlobs(nextMergedBlobs);
+
+      const curBgSnapshot = resolveSceneBackground(sceneRef.current);
+      const cur360Snapshot = resolveScene360Config(curBgSnapshot.bg360);
+      const nextNamesMerged = { ...(cur360Snapshot.cubemapFaceNames || {}) };
+      for (const item of valid) {
+        nextNamesMerged[item.face] = item.file.name;
+      }
+      void saveActiveSceneCubemapFaces(nextMergedBlobs, nextNamesMerged);
+
       setScene((prev) => {
         const curBg = resolveSceneBackground(prev);
         const cur360 = resolveScene360Config(curBg.bg360);
@@ -965,6 +1074,7 @@ export function SceneDirectorView({
     }
     setCubemapFaceEls({});
     setCubemapFaceBlobs({});
+    void saveActiveSceneCubemapFaces({}, {});
     updateBg360Config({ cubemapFaceNames: {} }, 'bg360:clear_cubemap');
     setNotice('Caras de cubemap limpiadas.');
   };
@@ -974,6 +1084,7 @@ export function SceneDirectorView({
     replaceBgImageUrl(null);
     setBgImageEl(null);
     setBgImageBlob(null);
+    void saveActiveSceneBackground(null, null);
     updateBackground({
       mode: bgCfg.mode === 'bg360' ? 'bg360' : 'transparent',
       imageName: null,
@@ -1029,6 +1140,15 @@ export function SceneDirectorView({
     setSelectedAccentId(null);
     setSelectedWordIdx(null);
     setAiProposal(null);
+
+    void replaceAllActiveSceneMedia({
+      audioBlob: externalSceneLoad.audioBlob,
+      audioName: externalSceneLoad.scene.audioName || null,
+      backgroundImageBlob: externalSceneLoad.backgroundImageBlob,
+      backgroundImageName: externalSceneLoad.scene.background?.imageName || null,
+      cubemapFaceBlobs: externalSceneLoad.cubemapFaceBlobs,
+      cubemapFaceNames: externalSceneLoad.scene.background?.bg360?.cubemapFaceNames,
+    });
 
     const bgSeq = ++bgUploadSeqRef.current;
     if (externalSceneLoad.backgroundImageBlob) {
@@ -1151,6 +1271,150 @@ export function SceneDirectorView({
     };
   }, [externalSceneLoad]);
 
+  // Restore persisted scene media blobs (audio, background, cubemap) from IndexedDB on initial mount
+  useEffect(() => {
+    let cancelled = false;
+    const initAudioSeq = audioUploadSeqRef.current;
+    const initBgSeq = bgUploadSeqRef.current;
+    const initCmSeq = cubemapSeqRef.current;
+
+    loadActiveSceneMedia().then((saved) => {
+      if (cancelled || !saved || lastAppliedExternalSeqRef.current > 0) return;
+
+      const curScene = sceneRef.current;
+      const curBg = resolveSceneBackground(curScene);
+      const cur360 = resolveScene360Config(curBg.bg360);
+
+      if (
+        initBgSeq === bgUploadSeqRef.current &&
+        saved.backgroundImageBlob &&
+        curBg.imageName &&
+        (!saved.backgroundImageName || saved.backgroundImageName === curBg.imageName)
+      ) {
+        const bgBlob = saved.backgroundImageBlob;
+        const nextBgUrl = URL.createObjectURL(bgBlob);
+        const img = new Image();
+        img.onload = () => {
+          if (cancelled || initBgSeq !== bgUploadSeqRef.current || lastAppliedExternalSeqRef.current > 0) {
+            URL.revokeObjectURL(nextBgUrl);
+            return;
+          }
+          replaceBgImageUrl(nextBgUrl);
+          setBgImageEl(img);
+          setBgImageBlob(bgBlob);
+        };
+        img.onerror = () => {
+          URL.revokeObjectURL(nextBgUrl);
+        };
+        img.src = nextBgUrl;
+      }
+
+      const savedFaces = saved.cubemapFaceBlobs || {};
+      const presentFaces = CUBEMAP_FACE_ORDER.filter((f) => Boolean(savedFaces[f]));
+      if (
+        initCmSeq === cubemapSeqRef.current &&
+        presentFaces.length > 0 &&
+        curBg.mode === 'bg360' &&
+        cur360.format === 'cubemap'
+      ) {
+        Promise.all(
+          presentFaces.map(
+            (face) =>
+              new Promise<{
+                face: CubemapFaceId;
+                blob: Blob;
+                url: string;
+                img: HTMLImageElement;
+              } | null>((resolve) => {
+                const blob = savedFaces[face];
+                if (!blob) return resolve(null);
+                const url = URL.createObjectURL(blob);
+                const img = new Image();
+                img.onload = () => resolve({ face, blob, url, img });
+                img.onerror = () => {
+                  URL.revokeObjectURL(url);
+                  resolve(null);
+                };
+                img.src = url;
+              })
+          )
+        ).then((loaded) => {
+          const valid = loaded.filter(
+            (
+              x
+            ): x is { face: CubemapFaceId; blob: Blob; url: string; img: HTMLImageElement } =>
+              Boolean(x)
+          );
+          if (cancelled || initCmSeq !== cubemapSeqRef.current || lastAppliedExternalSeqRef.current > 0) {
+            for (const item of valid) URL.revokeObjectURL(item.url);
+            return;
+          }
+          const nextEls: Partial<Record<CubemapFaceId, HTMLImageElement | null>> = {};
+          const nextBlobs: Partial<Record<CubemapFaceId, Blob | null>> = {};
+          for (const item of valid) {
+            replaceCubemapFaceUrl(item.face, item.url);
+            nextEls[item.face] = item.img;
+            nextBlobs[item.face] = item.blob;
+          }
+          setCubemapFaceEls(nextEls);
+          setCubemapFaceBlobs(nextBlobs);
+        });
+      }
+
+      if (
+        initAudioSeq === audioUploadSeqRef.current &&
+        saved.audioBlob &&
+        curScene.audioName &&
+        (!saved.audioName || saved.audioName === curScene.audioName)
+      ) {
+        const aBlob = saved.audioBlob;
+        const nextAudioUrl = URL.createObjectURL(aBlob);
+        replaceAudioUrl(nextAudioUrl);
+        setAudioBlob(aBlob);
+        aBlob
+          .arrayBuffer()
+          .then((buf) => decodeAudioWaveform(buf, 180))
+          .then(({ bars, pcm, sampleRate }) => {
+            if (
+              cancelled ||
+              initAudioSeq !== audioUploadSeqRef.current ||
+              lastAppliedExternalSeqRef.current > 0
+            ) {
+              return;
+            }
+            decodedAudioRef.current = { pcm, sampleRate };
+            setWaveformBars(bars);
+            setScene((prev) => {
+              if (!prev.transcript) return prev;
+              const hasSavedEmphasis = prev.transcript.words.some(
+                (w) => w.emphasis !== undefined
+              );
+              if (hasSavedEmphasis) return prev;
+              return {
+                ...prev,
+                transcript: applyWordEmphasisToTranscript(prev.transcript, pcm, sampleRate),
+              };
+            });
+          })
+          .catch(() => {
+            // keep fallback waveform bars
+          });
+      }
+      if (saved.secondaryAudioBlob) {
+        const nextSecUrl = URL.createObjectURL(saved.secondaryAudioBlob);
+        if (secondaryAudioUrlRef.current) URL.revokeObjectURL(secondaryAudioUrlRef.current);
+        secondaryAudioUrlRef.current = nextSecUrl;
+        setSecondaryAudioUrl(nextSecUrl);
+        setSecondaryAudioBlob(saved.secondaryAudioBlob);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   const [sceneBrowsUnlocked, setSceneBrowsUnlocked] = useState(false);
 
   const effectiveGestures = useMemo(
@@ -1170,6 +1434,54 @@ export function SceneDirectorView({
     audioEl.playbackRate = playbackRate;
     audioEl.muted = isAudioMuted;
   }, [playbackRate, isAudioMuted, audioUrl]);
+
+  // Sync active scene edits into sequence store
+  useEffect(() => {
+    setSequenceStore((prev) => {
+      const next = updateSceneInSequence(prev, prev.activeSceneId, scene);
+      saveStoredSceneSequence(next);
+      return next;
+    });
+  }, [scene]);
+
+  // Sync secondary BGM/SFX audio playback & fade envelope
+  useEffect(() => {
+    const secEl = secondaryAudioRef.current;
+    if (!secEl || !secondaryAudioUrl) return;
+    const cfg = resolveSecondaryAudioConfig(scene.secondaryAudio);
+    secEl.loop = cfg.loop;
+    secEl.playbackRate = playbackRate;
+    const gain = isAudioMuted
+      ? 0
+      : computeSecondaryAudioGainAtTime(timeSec, scene.durationSec, cfg);
+    secEl.volume = Math.max(0, Math.min(1, gain));
+    secEl.muted = isAudioMuted || cfg.muted;
+
+    if (playing && timeSec >= cfg.offsetSec) {
+      const targetTime = cfg.loop && secEl.duration > 0
+        ? (timeSec - cfg.offsetSec) % secEl.duration
+        : Math.max(0, timeSec - cfg.offsetSec);
+      if (Math.abs(secEl.currentTime - targetTime) > 0.35) {
+        try {
+          secEl.currentTime = targetTime;
+        } catch {
+          // ignore
+        }
+      }
+      if (secEl.paused) secEl.play().catch(() => {});
+    } else if (!secEl.paused) {
+      secEl.pause();
+    }
+  }, [playing, timeSec, playbackRate, isAudioMuted, secondaryAudioUrl, scene.secondaryAudio, scene.durationSec]);
+
+  useEffect(() => {
+    return () => {
+      if (secondaryAudioUrlRef.current) {
+        URL.revokeObjectURL(secondaryAudioUrlRef.current);
+        secondaryAudioUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Playback sync loop (locks to <audio> clock when audio is loaded, RAF otherwise)
   useEffect(() => {
@@ -1256,11 +1568,31 @@ export function SceneDirectorView({
     }
   }, [timeSec, playing, followPlayhead, timelineZoom, scene.durationSec]);
 
-  const seekTo = (nextSec: number) => {
+  const syncSelectionToTime = (sec: number) => {
+    const curScene = sceneRef.current;
+    const vb = findContiguousBeatAtTime(curScene.viewBeats, sec);
+    if (vb) {
+      setSelectedViewBeatId((prev) => (prev === vb.id ? prev : vb.id));
+    }
+    const gb = findContiguousBeatAtTime(curScene.gestureBeats, sec);
+    if (gb) {
+      setSelectedGestureBeatId((prev) => (prev === gb.id ? prev : gb.id));
+    }
+  };
+
+  useEffect(() => {
+    if (isTrimmingBeatRef.current) return;
+    syncSelectionToTime(timeSec);
+  }, [timeSec]);
+
+  const seekTo = (nextSec: number, opts?: { syncBeats?: boolean }) => {
     const clamped = Math.max(0, Math.min(scene.durationSec, nextSec));
     setTimeSec(clamped);
     if (audioRef.current && audioUrl) {
       audioRef.current.currentTime = clamped;
+    }
+    if (opts?.syncBeats !== false && !isTrimmingBeatRef.current) {
+      syncSelectionToTime(clamped);
     }
   };
 
@@ -1382,11 +1714,66 @@ export function SceneDirectorView({
           }
         : undefined,
     });
+    const onionCv = onionCanvasRef.current;
+    if (onionCv) {
+      onionCv.width = pw;
+      onionCv.height = ph;
+      const oCtx = onionCv.getContext('2d');
+      if (oCtx) {
+        oCtx.clearRect(0, 0, pw, ph);
+        if (onionSkinEnabled) {
+          const fps = resolveSceneFps(scene);
+          const offsets: Array<{ delta: number; alpha: number; tint: string }> = [
+            { delta: -2, alpha: 0.14, tint: '#0ea5e9' },
+            { delta: -1, alpha: 0.24, tint: '#0ea5e9' },
+            { delta: 1, alpha: 0.24, tint: '#f59e0b' },
+            { delta: 2, alpha: 0.14, tint: '#f59e0b' },
+          ];
+          const tmpCv = document.createElement('canvas');
+          tmpCv.width = pw;
+          tmpCv.height = ph;
+          const tCtx = tmpCv.getContext('2d');
+          if (tCtx) {
+            for (const step of offsets) {
+              const sampleT = Math.max(0, Math.min(scene.durationSec, timeSec + step.delta / fps));
+              if (Math.abs(sampleT - timeSec) < 0.0005) continue;
+              const sampleEval = evaluateSceneFrame(
+                scene,
+                sampleT,
+                effectiveGestures,
+                bundle.capabilities,
+                bundle.rigDefinition,
+                effectiveAllAnimatedGestures
+              );
+              tCtx.clearRect(0, 0, pw, ph);
+              paintRigCompositionFrame(tmpCv, bundle, sampleEval.expr, profile, pw, ph, {
+                framing: sampleEval.expr.view,
+                charScale: outputCfg.charScale,
+                charOffsetX: outputCfg.charOffsetX,
+                charOffsetY: outputCfg.charOffsetY,
+                backgroundMode: 'transparent',
+                backgroundColor: 'transparent',
+              });
+              tCtx.globalCompositeOperation = 'source-in';
+              tCtx.fillStyle = step.tint;
+              tCtx.fillRect(0, 0, pw, ph);
+              tCtx.globalCompositeOperation = 'source-over';
+              oCtx.globalAlpha = step.alpha;
+              oCtx.drawImage(tmpCv, 0, 0);
+            }
+            oCtx.globalAlpha = 1;
+          }
+          tmpCv.width = 0;
+          tmpCv.height = 0;
+        }
+      }
+    }
   }, [
     bundle,
     profile,
     exprForStage,
     frameEval.activeViewBeat,
+    scene,
     scene.viewBeats,
     selectedViewBeatId,
     outputCfg,
@@ -1398,6 +1785,11 @@ export function SceneDirectorView({
     showFloorGrid360,
     calibratingFloor360,
     hoverFloorHit360,
+    onionSkinEnabled,
+    timeSec,
+    effectiveGestures,
+    effectiveAllAnimatedGestures,
+    isMobileLayout,
   ]);
 
   const raycastCanvasPointToFloor = (
@@ -1843,12 +2235,28 @@ export function SceneDirectorView({
   ) => {
     pendingAudioUrlRef.current = null;
     setPendingAudioReplace(null);
+    const prevSceneSnap = sceneRef.current;
+    if (audioBlob && prevSceneSnap.audioName) {
+      audioUndoCacheRef.current.set(prevSceneSnap.audioName, {
+        blob: audioBlob,
+        name: prevSceneSnap.audioName,
+      });
+    }
+    audioUndoCacheRef.current.set(payload.file.name, {
+      blob: payload.file,
+      name: payload.file.name,
+    });
+    const mustReplaceBecauseAiJson =
+      isAiGeneratedTranscript(prevSceneSnap.transcript, prevSceneSnap.transcriptName);
+    const effectiveMode =
+      mode === 'audio_only' && mustReplaceBecauseAiJson ? 'replace_scene' : mode;
     decodedAudioRef.current = { pcm: payload.pcm, sampleRate: payload.sampleRate };
     replaceAudioUrl(payload.url);
     setAudioBlob(payload.file);
+    void saveActiveSceneAudio(payload.file, payload.file.name);
     setWaveformBars(payload.bars);
 
-    if (mode === 'replace_scene') {
+    if (effectiveMode === 'replace_scene') {
       const freshBaseName =
         payload.file.name.replace(/\.[^/.]+$/, '').trim().slice(0, 42) || 'Escena 01';
       setScene((prev) => ({
@@ -2026,7 +2434,8 @@ export function SceneDirectorView({
         audioUrlRef.current || cur.transcript || hasCustomSceneDirection(cur)
       );
 
-      if (hasExistingSceneContent && !isRelinkSameFileAfterReload) {
+      const forceReplaceForAiJson = isAiGeneratedTranscript(cur.transcript, cur.transcriptName);
+      if (hasExistingSceneContent && !isRelinkSameFileAfterReload && !forceReplaceForAiJson) {
         if (pendingAudioUrlRef.current) {
           URL.revokeObjectURL(pendingAudioUrlRef.current);
         }
@@ -2037,7 +2446,7 @@ export function SceneDirectorView({
 
       applyLoadedAudioToScene(
         { file, url, durationSec, bars, pcm, sampleRate },
-        'audio_only'
+        forceReplaceForAiJson ? 'replace_scene' : 'audio_only'
       );
     } catch (err) {
       if (reqSeq !== audioUploadSeqRef.current) return;
@@ -2442,18 +2851,29 @@ export function SceneDirectorView({
           effectiveGestures,
           effectiveAllAnimatedGestures
         );
+    const merged = mergeProposalWithLocks(
+      {
+        viewBeats: scene.viewBeats,
+        gestureBeats: scene.gestureBeats,
+        accents: scene.accents,
+      },
+      directed,
+      scene.trackLocks
+    );
     setScene((prev) => ({
       ...prev,
-      viewBeats: directed.viewBeats,
-      gestureBeats: directed.gestureBeats,
-      accents: directed.accents,
+      viewBeats: merged.viewBeats,
+      gestureBeats: merged.gestureBeats,
+      accents: merged.accents,
     }));
-    setSelectedViewBeatId(directed.viewBeats[0]?.id ?? 'vb_0');
-    setSelectedGestureBeatId(directed.gestureBeats[0]?.id ?? 'gb_0');
+    setSelectedViewBeatId(merged.viewBeats[0]?.id ?? 'vb_0');
+    setSelectedGestureBeatId(merged.gestureBeats[0]?.id ?? 'gb_0');
+    const lockNote =
+      merged.keptLockedCount > 0 ? ` (${merged.keptLockedCount} bloque(s) protegidos conservados).` : '.';
     setNotice(
       isOyeAndrea
-        ? 'Dirección furiosa de "Oye Andrea" reaplicada (inicio Frontal + Neutral).'
-        : 'Reglas locales reaplicadas a la escena.'
+        ? `Dirección furiosa de "Oye Andrea" reaplicada${lockNote}`
+        : `Reglas locales reaplicadas a la escena${lockNote}`
     );
   };
 
@@ -2484,13 +2904,45 @@ export function SceneDirectorView({
     setSceneBrowsUnlocked(false);
   }, [activeGestureBeat?.id]);
 
+  const syncAudioWithHistoryScene = (nextScene: SceneProject) => {
+    const targetName = nextScene.audioName;
+    if (!targetName) {
+      if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
+      replaceAudioUrl(null);
+      setAudioBlob(null);
+      void saveActiveSceneAudio(null, null);
+      decodedAudioRef.current = null;
+      setWaveformBars(new Array(180).fill(0.08));
+      return;
+    }
+    const cached = audioUndoCacheRef.current.get(targetName);
+    if (cached) {
+      const nextUrl = URL.createObjectURL(cached.blob);
+      replaceAudioUrl(nextUrl);
+      setAudioBlob(cached.blob);
+      void saveActiveSceneAudio(cached.blob, cached.name);
+      cached.blob
+        .arrayBuffer()
+        .then((buf) => decodeAudioWaveform(buf, 180))
+        .then(({ bars, pcm, sampleRate }) => {
+          decodedAudioRef.current = { pcm, sampleRate };
+          setWaveformBars(bars);
+        })
+        .catch(() => {});
+    }
+  };
+
   const handleUndoScene = () => {
+    const prevName = sceneRef.current.audioName;
     const res = undoSceneHistory(sceneHistoryRef.current, sceneRef.current);
     if (!res) return;
     sceneRef.current = res.scene;
     sceneHistoryRef.current = res.history;
     setSceneRaw(res.scene);
     setSceneHistory(res.history);
+    if (res.scene.audioName !== prevName) {
+      syncAudioWithHistoryScene(res.scene);
+    }
     const reconciled = reconcileSceneSelections(
       res.scene,
       selectedViewBeatId,
@@ -2504,12 +2956,16 @@ export function SceneDirectorView({
   };
 
   const handleRedoScene = () => {
+    const prevName = sceneRef.current.audioName;
     const res = redoSceneHistory(sceneHistoryRef.current, sceneRef.current);
     if (!res) return;
     sceneRef.current = res.scene;
     sceneHistoryRef.current = res.history;
     setSceneRaw(res.scene);
     setSceneHistory(res.history);
+    if (res.scene.audioName !== prevName) {
+      syncAudioWithHistoryScene(res.scene);
+    }
     const reconciled = reconcileSceneSelections(
       res.scene,
       selectedViewBeatId,
@@ -2567,6 +3023,10 @@ export function SceneDirectorView({
     }
     setScene((prev) => ({ ...prev, viewBeats: res.viewBeats }));
     setSelectedViewBeatId(res.duplicatedId);
+    const dupVb = res.viewBeats.find((v) => v.id === res.duplicatedId);
+    if (dupVb) {
+      seekTo(Math.min(dupVb.endSec - 0.001, dupVb.startSec + 0.005), { syncBeats: false });
+    }
     setInspectorTab('bloque');
     setBloqueSubTab('view');
     setNotice('Bloque de vista duplicado.');
@@ -2644,6 +3104,10 @@ export function SceneDirectorView({
     }
     setScene((prev) => ({ ...prev, gestureBeats: res.gestureBeats }));
     setSelectedGestureBeatId(res.duplicatedId);
+    const dupGb = res.gestureBeats.find((g) => g.id === res.duplicatedId);
+    if (dupGb) {
+      seekTo(Math.min(dupGb.endSec - 0.001, dupGb.startSec + 0.005), { syncBeats: false });
+    }
     setInspectorTab('bloque');
     setBloqueSubTab('beat');
     setNotice('Bloque de actuación duplicado.');
@@ -2889,6 +3353,7 @@ export function SceneDirectorView({
     if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
     replaceAudioUrl(null);
     setAudioBlob(null);
+    void saveActiveSceneAudio(null, null);
     setLipSyncLoading(false);
     setLipSyncMode('idle');
     setLipSyncError(null);
@@ -2920,37 +3385,43 @@ export function SceneDirectorView({
     );
   };
 
-  const handleClearAudio = () => {
+  const discardScenePairWithUndo = (reason: 'audio' | 'json') => {
+    const cur = sceneRef.current;
+    if (audioBlob && cur.audioName) {
+      audioUndoCacheRef.current.set(cur.audioName, {
+        blob: audioBlob,
+        name: cur.audioName,
+      });
+    }
     audioUploadSeqRef.current += 1;
     decodedAudioRef.current = null;
     if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
     replaceAudioUrl(null);
     setAudioBlob(null);
+    void saveActiveSceneAudio(null, null);
     setPlaying(false);
-    setScene((prev) => ({
-      ...prev,
-      audioName: null,
-      transcript: prev.transcript
-        ? clearWordEmphasisFromTranscript(prev.transcript)
-        : prev.transcript,
-    }));
-    if (scene.transcript) {
-      setWaveformBars(buildSpeechEnvelopeBars(scene.transcript.words, scene.durationSec, 180));
-    } else {
-      setWaveformBars(new Array(180).fill(0.08));
-    }
+    setTimeSec(0);
+    setSelectedWordIdx(null);
+    setSelectedAccentId(null);
+    setSelectedViewBeatId('vb_0');
+    setSelectedGestureBeatId('gb_0');
+    setAiProposal(null);
+    setImportValidation(null);
+    setWaveformBars(new Array(180).fill(0.08));
+    setScene((prev) => createClearedPairedScene(prev, 12));
+    setNotice(
+      reason === 'audio'
+        ? 'Audio eliminado: también se descartó el JSON y la escena. Usa Ctrl+Z para revertir.'
+        : 'JSON eliminado: también se descartó el audio y la escena. Usa Ctrl+Z para revertir.'
+    );
+  };
+
+  const handleClearAudio = () => {
+    discardScenePairWithUndo('audio');
   };
 
   const handleClearTranscript = () => {
-    setScene((prev) => ({
-      ...prev,
-      transcriptName: null,
-      transcript: null,
-    }));
-    setSelectedWordIdx(null);
-    if (!audioUrl) {
-      setWaveformBars(new Array(180).fill(0.08));
-    }
+    discardScenePairWithUndo('json');
   };
 
   const stepGestureBeat = (delta: -1 | 1) => {
@@ -3376,12 +3847,13 @@ export function SceneDirectorView({
     initial: ActiveTimelineDrag,
     e: React.PointerEvent<HTMLElement>
   ) => {
-    if (e.button !== 0) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     if (timelineCleanupDragRef.current) {
       timelineCleanupDragRef.current();
       timelineCleanupDragRef.current = null;
     }
     const drag: ActiveTimelineDrag = { ...initial };
+    isTrimmingBeatRef.current = drag.kind === 'trim_beat';
     if (drag.kind === 'scrub') {
       const t = clientXToTimelineSec(e.clientX);
       seekTo(t);
@@ -3459,7 +3931,7 @@ export function SceneDirectorView({
           label: `Corte ${formatTimecode(boundaryT)} · f${Math.round(boundaryT * BASE_SCENE_FPS)}`,
           timeSec: boundaryT,
         });
-        seekTo(boundaryT);
+        seekTo(boundaryT, { syncBeats: false });
         return;
       }
       if (drag.kind === 'drag_accent') {
@@ -3517,6 +3989,7 @@ export function SceneDirectorView({
     };
 
     const cleanup = () => {
+      isTrimmingBeatRef.current = false;
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
@@ -3780,6 +4253,86 @@ export function SceneDirectorView({
     }
   };
 
+  const handleRunScopedAi = async (target: ScopedBeatTarget, note?: string) => {
+    if (!isSceneReadyForProduction) {
+      setNotice(
+        `Faltan requisitos (${missingPrerequisiteLabels.join(' y ')}) para dirigir este bloque con IA.`
+      );
+      return;
+    }
+    const targetBeat =
+      target.kind === 'view'
+        ? scene.viewBeats.find((v) => v.id === target.beatId)
+        : scene.gestureBeats.find((g) => g.id === target.beatId);
+    if (!targetBeat) return;
+    if (targetBeat.locked) {
+      setNotice('Este bloque está bloqueado. Quita el candado antes de regenerarlo con IA.');
+      return;
+    }
+    setScopedAiLoading(true);
+    try {
+      const instruction = buildScopedAiInstruction(scene, target, note);
+      const pkg = buildAiContextPackage(
+        scene,
+        bundle,
+        effectiveGestures,
+        true,
+        effectiveAllAnimatedGestures,
+        getAudioDynamicsForAi()
+      );
+      const res = await fetch('/api/scene/direct', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instruction,
+          contextPackage: pkg,
+          mode: 'refine',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        direction?: Partial<AiSceneDirectionResult>;
+        error?: string;
+        model?: string;
+      };
+      if (!res.ok || !data.direction) {
+        throw new Error(data.error || 'No se pudo obtener una propuesta para este bloque.');
+      }
+      const report = validateSceneAgainstRig(
+        data.direction,
+        bundle,
+        effectiveGestures,
+        scene.durationSec,
+        effectiveAllAnimatedGestures
+      );
+      const normalized = normalizeDirectionForRig(
+        data.direction,
+        bundle,
+        effectiveGestures,
+        scene.durationSec
+      );
+      const scopedSnapshot = buildScopedPreviewSnapshot(scene, target, normalized);
+      const labelPrefix = target.kind === 'view' ? 'Plano' : 'Línea';
+      setAiProposal({
+        result: {
+          ...normalized,
+          viewBeats: scopedSnapshot.viewBeats,
+          gestureBeats: scopedSnapshot.gestureBeats,
+          accents: scopedSnapshot.accents,
+        },
+        report,
+        sourceLabel: `${labelPrefix} ${targetBeat.startSec.toFixed(2)}s–${targetBeat.endSec.toFixed(2)}s (${data.model || 'IA'})`,
+        scopedTarget: target,
+      });
+      setScopedPromptTarget(null);
+      setScopedPromptNote('');
+      setShowAiDiffModal(true);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Error consultando a la IA para este bloque.');
+    } finally {
+      setScopedAiLoading(false);
+    }
+  };
+
   const handleValidatePastedAiJson = () => {
     if (!pasteJsonText.trim()) {
       setAiError('Pega primero el JSON devuelto por la IA.');
@@ -3820,22 +4373,305 @@ export function SceneDirectorView({
     }
   };
 
-  const handleApplyAiProposal = () => {
-    if (!aiProposal) return;
-    const next = aiProposal.result;
+  const handleToggleTrackLock = (track: keyof SceneTrackLocks) => {
     setScene((prev) => ({
       ...prev,
-      viewBeats: next.viewBeats,
-      gestureBeats: next.gestureBeats,
-      accents: next.accents,
+      trackLocks: {
+        ...(prev.trackLocks || {}),
+        [track]: !prev.trackLocks?.[track],
+      },
     }));
-    setSelectedViewBeatId(next.viewBeats[0]?.id ?? 'vb_0');
-    setSelectedGestureBeatId(next.gestureBeats[0]?.id ?? 'gb_0');
-    setImportValidation(null);
-    setAiProposal(null);
+  };
+
+  const handleUploadSecondaryAudio = (file: File) => {
+    if (secondaryAudioUrlRef.current) URL.revokeObjectURL(secondaryAudioUrlRef.current);
+    const nextUrl = URL.createObjectURL(file);
+    secondaryAudioUrlRef.current = nextUrl;
+    setSecondaryAudioUrl(nextUrl);
+    setSecondaryAudioBlob(file);
+    setScene((prev) => ({
+      ...prev,
+      secondaryAudio: {
+        ...resolveSecondaryAudioConfig(prev.secondaryAudio),
+        name: file.name,
+      },
+    }));
+    saveActiveSceneSecondaryAudio(file, file.name).catch(() => {});
+    setNotice(`Pista adicional cargada: ${file.name}`);
+  };
+
+  const handleUpdateSecondaryAudio = (patch: Partial<SecondaryAudioConfig>) => {
+    setScene((prev) => ({
+      ...prev,
+      secondaryAudio: {
+        ...resolveSecondaryAudioConfig(prev.secondaryAudio),
+        ...patch,
+      },
+    }));
+  };
+
+  const handleRemoveSecondaryAudio = () => {
+    if (secondaryAudioUrlRef.current) {
+      URL.revokeObjectURL(secondaryAudioUrlRef.current);
+      secondaryAudioUrlRef.current = null;
+    }
+    setSecondaryAudioUrl(null);
+    setSecondaryAudioBlob(null);
+    setScene((prev) => ({
+      ...prev,
+      secondaryAudio: undefined,
+    }));
+    saveActiveSceneSecondaryAudio(null, null).catch(() => {});
+    setNotice('Pista BGM/SFX eliminada de la escena.');
+  };
+
+  const persistCurrentSceneMedia = async (sceneId: string) => {
+    await saveSceneMediaById(sceneId, {
+      audioBlob,
+      audioName: scene.audioName,
+      secondaryAudioBlob,
+      secondaryAudioName: scene.secondaryAudio?.name ?? null,
+      backgroundImageBlob: bgImageBlob,
+      backgroundImageName: bgCfg.imageName ?? null,
+      cubemapFaceBlobs,
+    });
+  };
+
+  const loadMediaIntoActiveScene = async (sceneId: string) => {
+    const rec = await loadSceneMediaById(sceneId);
+    if (rec?.audioBlob) {
+      replaceAudioUrl(URL.createObjectURL(rec.audioBlob));
+      setAudioBlob(rec.audioBlob);
+    } else {
+      replaceAudioUrl(null);
+      setAudioBlob(null);
+    }
+    if (secondaryAudioUrlRef.current) URL.revokeObjectURL(secondaryAudioUrlRef.current);
+    if (rec?.secondaryAudioBlob) {
+      const nextUrl = URL.createObjectURL(rec.secondaryAudioBlob);
+      secondaryAudioUrlRef.current = nextUrl;
+      setSecondaryAudioUrl(nextUrl);
+      setSecondaryAudioBlob(rec.secondaryAudioBlob);
+    } else {
+      secondaryAudioUrlRef.current = null;
+      setSecondaryAudioUrl(null);
+      setSecondaryAudioBlob(null);
+    }
+    if (rec?.backgroundImageBlob) {
+      setBgImageBlob(rec.backgroundImageBlob);
+      const img = new Image();
+      img.onload = () => setBgImageEl(img);
+      img.src = URL.createObjectURL(rec.backgroundImageBlob);
+    } else {
+      setBgImageBlob(null);
+      setBgImageEl(null);
+    }
+  };
+
+  const handleSelectSequenceScene = async (targetId: string) => {
+    if (targetId === sequenceStore.activeSceneId) {
+      setShowSequencerModal(false);
+      return;
+    }
+    await persistCurrentSceneMedia(sequenceStore.activeSceneId);
+    const targetEntry = sequenceStore.entries.find((e) => e.id === targetId);
+    if (!targetEntry) return;
+    const nextStore = { ...sequenceStore, activeSceneId: targetId };
+    setSequenceStore(nextStore);
+    saveStoredSceneSequence(nextStore);
+    setScene(structuredClone(targetEntry.scene));
+    setSelectedViewBeatId(targetEntry.scene.viewBeats[0]?.id ?? 'vb_0');
+    setSelectedGestureBeatId(targetEntry.scene.gestureBeats[0]?.id ?? 'gb_0');
     setTimeSec(0);
     setPlaying(false);
-    setNotice('Propuesta aplicada a la línea de tiempo. Usa Deshacer (Ctrl+Z) si deseas revertirla.');
+    await loadMediaIntoActiveScene(targetId);
+    setShowSequencerModal(false);
+    setNotice(`Escena abierta: ${targetEntry.scene.name}`);
+  };
+
+  const handleAddSequenceScene = async () => {
+    await persistCurrentSceneMedia(sequenceStore.activeSceneId);
+    const nextNum = sequenceStore.entries.length + 1;
+    const blank = createDefaultSceneProject();
+    blank.name = `Escena ${String(nextNum).padStart(2, '0')}`;
+    const nextStore = addSceneToSequence(sequenceStore, blank);
+    setSequenceStore(nextStore);
+    saveStoredSceneSequence(nextStore);
+    setScene(structuredClone(blank));
+    setTimeSec(0);
+    setPlaying(false);
+    replaceAudioUrl(null);
+    setAudioBlob(null);
+    if (secondaryAudioUrlRef.current) URL.revokeObjectURL(secondaryAudioUrlRef.current);
+    secondaryAudioUrlRef.current = null;
+    setSecondaryAudioUrl(null);
+    setSecondaryAudioBlob(null);
+    setBgImageBlob(null);
+    setBgImageEl(null);
+    setNotice(`Nueva escena creada: ${blank.name}`);
+  };
+
+  const handleDuplicateSequenceScene = async (id: string) => {
+    await persistCurrentSceneMedia(sequenceStore.activeSceneId);
+    const nextStore = duplicateSceneInSequence(sequenceStore, id);
+    const added = nextStore.entries.find((e) => e.id === nextStore.activeSceneId);
+    if (added) {
+      await copySceneMediaById(id, added.id);
+      setScene(structuredClone(added.scene));
+      await loadMediaIntoActiveScene(added.id);
+    }
+    setSequenceStore(nextStore);
+    saveStoredSceneSequence(nextStore);
+  };
+
+  const handleRenameSequenceScene = (id: string, name: string) => {
+    const nextStore = renameSceneInSequence(sequenceStore, id, name);
+    setSequenceStore(nextStore);
+    saveStoredSceneSequence(nextStore);
+    if (id === sequenceStore.activeSceneId) {
+      setScene((prev) => ({ ...prev, name }));
+    }
+  };
+
+  const handleMoveSequenceScene = (id: string, dir: -1 | 1) => {
+    const nextStore = moveSceneInSequence(sequenceStore, id, dir);
+    setSequenceStore(nextStore);
+    saveStoredSceneSequence(nextStore);
+  };
+
+  const handleDeleteSequenceScene = async (id: string) => {
+    if (sequenceStore.entries.length <= 1) return;
+    await deleteSceneMediaById(id);
+    const nextStore = deleteSceneFromSequence(sequenceStore, id);
+    setSequenceStore(nextStore);
+    saveStoredSceneSequence(nextStore);
+    if (id === sequenceStore.activeSceneId) {
+      const nextActive = nextStore.entries.find((e) => e.id === nextStore.activeSceneId);
+      if (nextActive) {
+        setScene(structuredClone(nextActive.scene));
+        await loadMediaIntoActiveScene(nextActive.id);
+      }
+    }
+  };
+
+  const handleExportStitchedSequence = async () => {
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setShowSequencerModal(false);
+    setExportProgress({
+      active: true,
+      label: `Preparando secuencia (${sequenceStore.entries.length} escenas)…`,
+      done: 0,
+      total: 100,
+    });
+    try {
+      await persistCurrentSceneMedia(sequenceStore.activeSceneId);
+      const loadImg = (blob?: Blob | null): Promise<HTMLImageElement | null> =>
+        new Promise((resolve) => {
+          if (!blob) return resolve(null);
+          const url = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            URL.revokeObjectURL(url);
+            resolve(img);
+          };
+          img.onerror = () => {
+            URL.revokeObjectURL(url);
+            resolve(null);
+          };
+          img.src = url;
+        });
+
+      const segments: SequenceExportSegment[] = [];
+      for (const entry of sequenceStore.entries) {
+        const isCurrent = entry.id === sequenceStore.activeSceneId;
+        const rec = isCurrent ? null : await loadSceneMediaById(entry.id);
+        const segBg = isCurrent ? bgImageEl : await loadImg(rec?.backgroundImageBlob);
+        segments.push({
+          scene: isCurrent ? scene : entry.scene,
+          audioBlob: isCurrent ? audioBlob : rec?.audioBlob,
+          secondaryAudioBlob: isCurrent ? secondaryAudioBlob : rec?.secondaryAudioBlob,
+          backgroundImage: segBg,
+        });
+      }
+
+      const webmBlob = await exportStitchedSequenceWebm({
+        segments,
+        bundle,
+        profile,
+        gestures: library,
+        animatedGestures: effectiveAllAnimatedGestures,
+        framing: exportFraming,
+        scale: exportScale,
+        signal: ctrl.signal,
+        onProgress: (done, total, label) =>
+          setExportProgress({ active: true, label, done, total }),
+      });
+      downloadBlob(webmBlob, `Secuencia_${segments.length}_Escenas.webm`);
+      setNotice(`Secuencia unida de ${segments.length} escenas exportada en WebM.`);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Error exportando la secuencia unida.');
+    } finally {
+      setExportProgress(null);
+      abortRef.current = null;
+    }
+  };
+
+  const handleApplyAiProposal = (selection?: SceneProposalSelection) => {
+    if (!aiProposal) return;
+    if (aiProposal.scopedTarget) {
+      const scopedRes = applyScopedBeatProposal(
+        scene,
+        aiProposal.scopedTarget,
+        aiProposal.result
+      );
+      if (!scopedRes.applied) {
+        setNotice(
+          scopedRes.reason === 'locked'
+            ? 'El bloque está bloqueado y no se modificó.'
+            : 'No se encontró una propuesta compatible para este bloque.'
+        );
+        setAiProposal(null);
+        setShowAiDiffModal(false);
+        return;
+      }
+      setScene(scopedRes.scene);
+      setImportValidation(null);
+      setAiProposal(null);
+      setShowAiDiffModal(false);
+      setNotice(
+        `${aiProposal.scopedTarget.kind === 'view' ? 'Plano' : 'Línea'} actualizado sin alterar el resto de la escena. Usa Deshacer (Ctrl+Z) para revertir.`
+      );
+      return;
+    }
+    const merged = mergeProposalWithLocks(
+      {
+        viewBeats: scene.viewBeats,
+        gestureBeats: scene.gestureBeats,
+        accents: scene.accents,
+      },
+      aiProposal.result,
+      scene.trackLocks,
+      selection
+    );
+    setScene((prev) => ({
+      ...prev,
+      viewBeats: merged.viewBeats,
+      gestureBeats: merged.gestureBeats,
+      accents: merged.accents,
+    }));
+    setSelectedViewBeatId(merged.viewBeats[0]?.id ?? 'vb_0');
+    setSelectedGestureBeatId(merged.gestureBeats[0]?.id ?? 'gb_0');
+    setImportValidation(null);
+    setAiProposal(null);
+    setShowAiDiffModal(false);
+    setTimeSec(0);
+    setPlaying(false);
+    setNotice(
+      merged.keptLockedCount > 0
+        ? `Propuesta aplicada (${merged.keptLockedCount} bloque(s) protegidos intactos). Usa Ctrl+Z para revertir.`
+        : 'Propuesta aplicada a la línea de tiempo. Usa Deshacer (Ctrl+Z) si deseas revertirla.'
+    );
   };
 
   const handleAutoFixCurrentScene = () => {
@@ -3891,6 +4727,7 @@ export function SceneDirectorView({
         backgroundImage: bgImageEl,
         backgroundCubemapFaces: cubemapFaceEls,
         audioBlob,
+        secondaryAudioBlob,
         signal: ctrl.signal,
         onProgress: (done, t, label) =>
           setExportProgress({
@@ -3978,6 +4815,7 @@ export function SceneDirectorView({
         backgroundImage: bgImageEl,
         backgroundCubemapFaces: cubemapFaceEls,
         audioBlob,
+        secondaryAudioBlob,
         signal: ctrl.signal,
         onProgress: (done, t) =>
           setExportProgress({
@@ -4171,16 +5009,27 @@ export function SceneDirectorView({
           <button
             type="button"
             onClick={handleRunAiDirector}
-            disabled={aiLoading || aiConfigured === false || !isSceneReadyForProduction}
+            disabled={aiLoading || aiConfigured === false || !isSceneReadyForProduction || !isOnline}
             title={
-              !isSceneReadyForProduction
-                ? `Requiere: ${missingPrerequisiteLabels.join(' + ')}`
-                : 'Generar propuesta de dirección con IA'
+              !isOnline
+                ? 'Requiere conexión a internet'
+                : !isSceneReadyForProduction
+                  ? `Requiere: ${missingPrerequisiteLabels.join(' + ')}`
+                  : 'Generar propuesta de dirección con IA'
             }
             className="px-4 py-2 text-xs font-medium rounded-md bg-md-primary hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed text-md-on-primary flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            {aiLoading ? 'Dirigiendo…' : 'Dirigir con IA'}
+            {!isOnline ? (
+              <>
+                <WifiOff className="w-3.5 h-3.5" />
+                Sin conexión
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                {aiLoading ? 'Dirigiendo…' : 'Dirigir con IA'}
+              </>
+            )}
           </button>
         </div>
 
@@ -4359,10 +5208,18 @@ export function SceneDirectorView({
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={handleApplyAiProposal}
+                onClick={() => setShowAiDiffModal(true)}
+                className="px-2.5 py-1.5 text-xs font-medium rounded border border-md-primary/50 bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <GitCompare className="w-3.5 h-3.5" />
+                Revisar diff
+              </button>
+              <button
+                type="button"
+                onClick={() => handleApplyAiProposal()}
                 className="px-3 py-1.5 text-xs font-medium rounded bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer whitespace-nowrap"
               >
-                Aplicar a la escena
+                Aplicar todo
               </button>
               <button
                 type="button"
@@ -4411,36 +5268,145 @@ export function SceneDirectorView({
   );
 
   return (
-    <div className="max-w-[1440px] mx-auto px-6 py-5 space-y-4">
+    <div
+      className={
+        isMobileLayout
+          ? 'w-full h-[calc(100dvh-52px)] overflow-hidden'
+          : 'max-w-[1440px] mx-auto px-3 sm:px-6 py-3 sm:py-5 pb-24 md:pb-5 space-y-3 sm:space-y-4'
+      }
+    >
       {audioUrl && (
         <audio ref={audioRef} src={audioUrl} muted={isAudioMuted} preload="auto" className="hidden" />
       )}
+      {secondaryAudioUrl && (
+        <audio ref={secondaryAudioRef} src={secondaryAudioUrl} preload="auto" className="hidden" />
+      )}
+
+      {isMobileLayout ? (
+        <SceneMobileWorkspace
+          scene={scene}
+          stageCanvasRef={stageCanvasRef}
+          onionCanvasRef={onionCanvasRef}
+          outputWidth={outputCfg.width}
+          outputHeight={outputCfg.height}
+          outputPresetLabel={
+            SCENE_OUTPUT_PRESETS.find((p) => p.id === outputCfg.preset)?.shortLabel ??
+            `${outputCfg.width}×${outputCfg.height}`
+          }
+          showSafeGuides={Boolean(outputCfg.showSafeGuides)}
+          onToggleSafeGuides={() => updateOutput({ showSafeGuides: !outputCfg.showSafeGuides })}
+          onionSkinEnabled={onionSkinEnabled}
+          onToggleOnionSkin={() => setOnionSkinEnabled((v) => !v)}
+          playing={playing}
+          onTogglePlay={() => setPlaying((p) => !p)}
+          timeSec={timeSec}
+          onSeek={(sec) => seekTo(sec)}
+          isLooped={playbackLoopBounds.isLooped}
+          onCycleLoop={cycleLoopMode}
+          waveformBars={waveformBars}
+          sequenceCount={sequenceStore.entries.length}
+          onOpenSequencer={() => setShowSequencerModal(true)}
+          canUndo={sceneHistory.past.length > 0}
+          canRedo={sceneHistory.future.length > 0}
+          onUndo={handleUndoScene}
+          onRedo={handleRedoScene}
+          isDemoActive={scene.transcriptName === 'Oye-Andrea_e1949f48.json'}
+          hasCustomTranscript={
+            hasTranscriptJson && scene.transcriptName !== 'Oye-Andrea_e1949f48.json'
+          }
+          onNewScene={handleOpenNewSceneDialog}
+          onDiscardScene={handleOpenNewSceneDialog}
+          onLoadJsonFile={handleLoadJsonFile}
+          onLoadAudioFile={handleLoadAudioFile}
+          onClearAudio={handleClearAudio}
+          onClearTranscript={handleClearTranscript}
+          onLoadDemo={handleLoadDemoOyeAndrea}
+          onOpenShortcuts={() => setShowShortcutsModal(true)}
+          hasLoadedAudio={hasLoadedAudio}
+          hasTranscriptJson={hasTranscriptJson}
+          onOpenLipSync={openLipSyncModal}
+          isAudioMuted={isAudioMuted}
+          onToggleMute={() => setIsAudioMuted((m) => !m)}
+          playbackRate={playbackRate}
+          onChangePlaybackRate={(rate) => setPlaybackRate(rate as 0.5 | 0.75 | 1 | 1.25)}
+          hasSecondaryAudio={Boolean(secondaryAudioBlob)}
+          onUploadSecondaryAudio={handleUploadSecondaryAudio}
+          onUpdateSecondaryAudio={handleUpdateSecondaryAudio}
+          onRemoveSecondaryAudio={handleRemoveSecondaryAudio}
+          onToggleAudioPeakMouthScale={() =>
+            setScene((prev) => ({
+              ...prev,
+              enableAudioPeakMouthScale: !prev.enableAudioPeakMouthScale,
+            }))
+          }
+          availableViews={getAvailableAnglesFromCapabilities(bundle.capabilities)}
+          mouthCharts={bundle.capabilities.mouthCharts}
+          gestures={effectiveGestures}
+          activeViewBeat={activeViewBeat}
+          activeGestureBeat={activeGestureBeat}
+          selectedBlockKind={mobileSelectedBlockKind}
+          onSelectViewBeat={(id) => {
+            setSelectedViewBeatId(id);
+            setMobileSelectedBlockKind('view');
+            const beat = scene.viewBeats.find((v) => v.id === id);
+            if (beat) seekTo(Math.max(0, beat.startSec + 0.01));
+          }}
+          onSelectGestureBeat={(id) => {
+            setSelectedGestureBeatId(id);
+            setMobileSelectedBlockKind('gesture');
+            const beat = scene.gestureBeats.find((g) => g.id === id);
+            if (beat) seekTo(Math.max(0, beat.startSec + 0.01));
+          }}
+          onClearSelectedBlock={() => setMobileSelectedBlockKind(null)}
+          onUpdateViewBeat={updateViewBeat}
+          onUpdateGestureBeat={updateGestureBeat}
+          onSplitAtPlayhead={(kind) => {
+            if (kind === 'view') splitViewBeatAtPlayhead();
+            else splitGestureBeatAtPlayhead();
+          }}
+          onDuplicateBlock={(kind, id) => {
+            if (kind === 'view') duplicateViewBeat(id);
+            else duplicateGestureBeat(id);
+          }}
+          onDeleteBlock={(kind, id) => {
+            if (kind === 'view') deleteViewBeat(id);
+            else deleteGestureBeat(id);
+          }}
+          onToggleTrackLock={handleToggleTrackLock}
+          onChangeFps={(fps) => setScene((prev) => ({ ...prev, fps }))}
+          bgMode={bgCfg.mode}
+          bgColor={bgCfg.color}
+          onChangeBgMode={(mode) => updateBackground({ mode })}
+          onChangeBgColor={(color) => updateBackground({ color })}
+          onUploadBgImage={handleUploadBgImage}
+          aiInstruction={aiInstruction}
+          onChangeAiInstruction={setAiInstruction}
+          aiLoading={aiLoading}
+          hasAiProposal={Boolean(aiProposal)}
+          isSceneReadyForProduction={isSceneReadyForProduction}
+          onRunAiDirector={handleRunAiDirector}
+          onOpenAiDiff={() => setShowAiDiffModal(true)}
+          onAutoDirectLocal={handleAutoDirect}
+          onRunScopedAi={(kind, beatId, note) => handleRunScopedAi({ kind, beatId }, note)}
+          scopedAiLoading={scopedAiLoading}
+          onExportWebm={handleExportWebm}
+          onExportMp4={handleExportMp4}
+          onExportPngZip={handleExportPngZip}
+          mp4Available={Boolean(mp4Caps?.mp4Available)}
+          exportProgress={exportProgress}
+          notice={notice}
+          onDismissNotice={() => setNotice(null)}
+        />
+      ) : (
+        <>
 
       {/* Top Header & Media Importers */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 border-b border-md-outline-variant pb-3 sm:pb-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-semibold text-md-on-surface">
+            <h1 className="text-lg sm:text-xl font-semibold text-md-on-surface">
               Director de Escenas y Lip-Sync
             </h1>
-            <button
-              type="button"
-              onClick={handleOpenNewSceneDialog}
-              title="Iniciar nueva escena en blanco o descartar el montaje actual"
-              className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5 text-md-primary" />
-              Nueva escena
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenNewSceneDialog}
-              title="Descartar escena actual o restablecer pistas de dirección"
-              className="px-2.5 py-1 text-[11px] font-medium rounded-md border border-red-600/30 dark:border-red-500/35 bg-red-500/8 hover:bg-red-500/15 text-red-700 dark:text-red-300 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            >
-              <Trash2 className="w-3 h-3" />
-              Descartar
-            </button>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-md-on-surface-variant mt-1 tabular-nums">
             {isEditingSceneName ? (
@@ -4481,7 +5447,7 @@ export function SceneDirectorView({
             <span aria-hidden="true">·</span>
             <span>{scene.durationSec.toFixed(2)}s</span>
             <span aria-hidden="true">·</span>
-            <span>{BASE_SCENE_FPS} fps</span>
+            <span>{resolveSceneFps(scene)} fps</span>
             <span aria-hidden="true">·</span>
             <span className="text-md-primary font-medium">{ANIMATION_STYLE_LABELS[activeAnimationStyle]}</span>
           </div>
@@ -4559,40 +5525,25 @@ export function SceneDirectorView({
             </button>
           )}
 
-          <label
-            title="Importar JSON de transcripción (ElevenLabs) o una escena guardada (.scene.json)"
-            className={`px-3 py-1.5 text-xs font-medium rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-              hasTranscriptJson && scene.transcriptName !== 'Oye-Andrea_e1949f48.json'
-                ? 'border-emerald-600/45 dark:border-emerald-500/50 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
-                : 'border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface'
-            }`}
-          >
-            {hasTranscriptJson && scene.transcriptName !== 'Oye-Andrea_e1949f48.json' ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            ) : (
-              <FileJson className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-            )}
-            Importar JSON
-            <input
-              type="file"
-              accept=".json,application/json"
-              onChange={handleLoadJsonFile}
-              className="hidden"
-            />
-          </label>
-
           <button
             type="button"
-            onClick={handleLoadDemoOyeAndrea}
-            title="Cargar guion de ejemplo (vista previa sin archivo de audio)"
-            className={`px-2.5 py-1.5 text-xs font-medium rounded-md border cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
-              scene.transcriptName === 'Oye-Andrea_e1949f48.json'
-                ? 'border-md-primary/45 bg-md-secondary-container text-md-on-secondary-container'
-                : 'border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface'
-            }`}
+            onClick={() => setShowSequencerModal(true)}
+            title="Gestionar múltiples escenas completas y exportar secuencia unida"
+            className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
           >
-            Demo
+            <Film className="w-3.5 h-3.5" />
+            <span>Escenas ({sequenceStore.entries.length})</span>
           </button>
+
+          <SceneHeaderOverflowMenu
+            isDemoActive={scene.transcriptName === 'Oye-Andrea_e1949f48.json'}
+            hasCustomTranscript={hasTranscriptJson && scene.transcriptName !== 'Oye-Andrea_e1949f48.json'}
+            onNewScene={handleOpenNewSceneDialog}
+            onDiscardScene={handleOpenNewSceneDialog}
+            onLoadJsonFile={handleLoadJsonFile}
+            onLoadDemo={handleLoadDemoOyeAndrea}
+            onOpenShortcuts={() => setShowShortcutsModal(true)}
+          />
 
           <button
             type="button"
@@ -4953,6 +5904,12 @@ export function SceneDirectorView({
                   Codificador MP4 del servidor no disponible; descarga la secuencia PNG y ejecuta assemble_ffmpeg.sh.
                 </div>
               )}
+              {!isOnline && (
+                <div className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                  <WifiOff className="w-3.5 h-3.5 shrink-0" />
+                  <span>Sin conexión: la exportación MP4 del servidor requiere red; Secuencia PNG (.zip) y WebM siguen disponibles en local.</span>
+                </div>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs">
               <label className="flex items-center gap-2 text-md-on-surface">
@@ -5035,12 +5992,14 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={handleExportMp4}
-                disabled={!isSceneReadyForProduction || (mp4Caps !== null && !mp4Caps.mp4Available)}
+                disabled={!isOnline || !isSceneReadyForProduction || (mp4Caps !== null && !mp4Caps.mp4Available)}
+                title={!isOnline ? 'Requiere conexión al servidor' : undefined}
                 className="px-3.5 py-2 text-xs font-medium rounded-md bg-md-primary hover:brightness-110 disabled:opacity-45 disabled:cursor-not-allowed text-md-on-primary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Film className="w-3.5 h-3.5" />
+                {!isOnline ? <WifiOff className="w-3.5 h-3.5" /> : <Film className="w-3.5 h-3.5" />}
                 Exportar MP4 {exportOutW}×{exportOutH}
                 {audioBlob ? ' + Audio' : ''}
+                {!isOnline ? ' (Requiere red)' : ''}
               </button>
               <button
                 type="button"
@@ -5092,8 +6051,23 @@ export function SceneDirectorView({
       {/* Upper Split: Stage Preview + Contextual Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         {/* Left: Live Stage + Transport */}
-        <div className="lg:col-span-7 bg-md-surface-low border border-md-outline-variant rounded-lg overflow-hidden flex flex-col">
-          <div className="relative h-[430px] bg-md-surface-lowest flex items-center justify-center p-4 pb-14 overflow-hidden">
+        <div
+          className={`${
+            inspectorCollapsed ? 'lg:col-span-12' : 'lg:col-span-7'
+          } bg-md-surface-low border border-md-outline-variant rounded-lg overflow-hidden flex flex-col relative`}
+        >
+          {inspectorCollapsed && (
+            <button
+              type="button"
+              onClick={() => setInspectorCollapsed(false)}
+              title="Mostrar panel lateral del inspector"
+              className="hidden lg:inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-md-outline-variant bg-md-surface-high/95 hover:bg-md-surface-highest text-md-on-surface shadow-md cursor-pointer absolute top-2.5 right-2.5 z-20"
+            >
+              <PanelRightOpen className="w-3.5 h-3.5 text-md-primary" />
+              <span>Inspector</span>
+            </button>
+          )}
+          <div className="relative h-[280px] sm:h-[360px] lg:h-[430px] bg-md-surface-lowest flex items-center justify-center p-2.5 sm:p-4 pb-14 pt-12 sm:pt-11 overflow-hidden">
             {/* Exact aspect-ratio composition frame surrounded by studio matte */}
             <div
               className={`relative max-w-full max-h-full shadow-lg border border-md-outline-variant ${
@@ -5122,14 +6096,20 @@ export function SceneDirectorView({
                         : ''
                 }`}
               />
+              <canvas
+                ref={onionCanvasRef}
+                className={`absolute inset-0 w-full h-full pointer-events-none ${
+                  onionSkinEnabled ? 'opacity-100' : 'opacity-0'
+                }`}
+              />
             </div>
 
             {/* Subtle top-left composition toolbar */}
-            <div className="absolute top-2.5 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none">
-              <div className="text-[11px] font-mono tabular-nums text-md-on-surface bg-md-surface-low/90 px-2 py-0.5 rounded border border-md-outline-variant">
+            <div className="absolute top-2 left-2 right-2 sm:top-2.5 sm:left-3 sm:right-3 flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 pointer-events-none">
+              <div className="text-[10px] sm:text-[11px] font-mono tabular-nums text-md-on-surface bg-md-surface-low/90 px-1.5 sm:px-2 py-0.5 rounded border border-md-outline-variant">
                 {outputCfg.width}×{outputCfg.height} · {outputCfg.preset === 'custom' ? 'Libre' : outputCfg.preset}
               </div>
-              <div className="flex items-center gap-1 pointer-events-auto">
+              <div className="flex flex-wrap items-center justify-end gap-1 pointer-events-auto">
                 <button
                   type="button"
                   onClick={() => updateOutput({ showSafeGuides: !outputCfg.showSafeGuides })}
@@ -5142,6 +6122,19 @@ export function SceneDirectorView({
                 >
                   <Grid className="w-3 h-3" />
                   Guías
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOnionSkinEnabled((v) => !v)}
+                  className={`px-2 py-1 text-[11px] rounded border flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${
+                    onionSkinEnabled
+                      ? 'border-amber-500/60 bg-amber-500/20 text-amber-900 dark:text-amber-100'
+                      : 'border-md-outline-variant bg-md-surface-low/90 text-md-on-surface hover:bg-md-surface-container'
+                  }`}
+                  title="Onion skin ±2 fotogramas (azul = anteriores, ámbar = siguientes)"
+                >
+                  <Layers className="w-3 h-3" />
+                  Onion ±2
                 </button>
                 {bgCfg.mode !== 'bg360' ? (
                   <>
@@ -5446,12 +6439,21 @@ export function SceneDirectorView({
                   ['enableHeadBob', 'Acento Cabeza'],
                   ['enableHairLag', 'Retraso Pelo'],
                   ['enableSquashStretch', 'Squash'],
+                  ['enableAudioPeakMouthScale', 'Escalar boca en picos'],
                 ] as const
               ).map(([key, label]) => (
-                <label key={key} className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap">
+                <label
+                  key={key}
+                  className="flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  title={
+                    key === 'enableAudioPeakMouthScale'
+                      ? 'Ajusta el tamaño de la boca ante picos fuertes de audio (desactivado por defecto para evitar saltos de tamaño en frases contundentes)'
+                      : undefined
+                  }
+                >
                   <input
                     type="checkbox"
-                    checked={scene[key]}
+                    checked={Boolean(scene[key])}
                     onChange={(e) =>
                       setScene((prev) => ({ ...prev, [key]: e.target.checked }))
                     }
@@ -5470,7 +6472,11 @@ export function SceneDirectorView({
         </div>
 
         {/* Right: Contextual Inspector (Gestures / Views / Scene Format & BG) */}
-        <div className="lg:col-span-5 bg-md-surface-low border border-md-outline-variant rounded-lg flex flex-col h-[492px]">
+        <div
+          className={`${
+            inspectorCollapsed ? 'lg:hidden' : 'lg:flex lg:col-span-5'
+          } bg-md-surface-low border border-md-outline-variant rounded-lg flex flex-col lg:h-[492px]`}
+        >
           <div className="flex items-center gap-1 p-1.5 border-b border-md-outline-variant bg-md-surface-lowest/60">
             {(
               [
@@ -5491,6 +6497,15 @@ export function SceneDirectorView({
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => setInspectorCollapsed(true)}
+              title="Contraer panel lateral para ampliar el escenario"
+              aria-label="Contraer inspector"
+              className="hidden lg:inline-flex items-center justify-center p-1.5 rounded text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface cursor-pointer shrink-0"
+            >
+              <PanelRightClose className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           <div className="flex-1 overflow-y-auto studio-scroll p-4 space-y-4">
@@ -5701,6 +6716,55 @@ export function SceneDirectorView({
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      onClick={() =>
+                        updateViewBeat(activeViewBeat.id, { locked: !activeViewBeat.locked })
+                      }
+                      title={
+                        activeViewBeat.locked
+                          ? 'Desbloquear plano (la IA podrá modificarlo)'
+                          : 'Bloquear plano para protegerlo de IA/reglas'
+                      }
+                      className={`p-1 rounded border cursor-pointer ${
+                        activeViewBeat.locked
+                          ? 'border-amber-500/60 bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                          : 'border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface'
+                      }`}
+                    >
+                      {activeViewBeat.locked ? (
+                        <Lock className="w-3 h-3" />
+                      ) : (
+                        <Unlock className="w-3 h-3" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(activeViewBeat.locked) || scopedAiLoading || !isSceneReadyForProduction}
+                      onClick={() => {
+                        setScopedPromptTarget((cur) =>
+                          cur?.kind === 'view' && cur.beatId === activeViewBeat.id
+                            ? null
+                            : { kind: 'view', beatId: activeViewBeat.id }
+                        );
+                        setScopedPromptNote('');
+                      }}
+                      title={
+                        activeViewBeat.locked
+                          ? 'Desbloquea este plano para editarlo con IA'
+                          : 'Pedir a la IA que rehaga solo este plano sin mover el resto'
+                      }
+                      className="px-2 py-1 text-[11px] rounded border border-md-primary/45 bg-md-secondary-container/60 hover:bg-md-secondary-container text-md-on-secondary-container flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {scopedAiLoading &&
+                      scopedPromptTarget?.kind === 'view' &&
+                      scopedPromptTarget.beatId === activeViewBeat.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3 h-3" />
+                      )}
+                      IA plano
+                    </button>
+                    <button
+                      type="button"
                       onClick={splitViewBeatAtPlayhead}
                       title="Dividir vista en el cabezal (S)"
                       className="px-2.5 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
@@ -5729,6 +6793,43 @@ export function SceneDirectorView({
                     )}
                   </div>
                 </div>
+
+                {scopedPromptTarget?.kind === 'view' &&
+                  scopedPromptTarget.beatId === activeViewBeat.id && (
+                    <div className="p-2 rounded-lg border border-md-primary/40 bg-md-secondary-container/30 flex items-center gap-1.5">
+                      <input
+                        autoFocus
+                        type="text"
+                        value={scopedPromptNote}
+                        onChange={(e) => setScopedPromptNote(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            void handleRunScopedAi(
+                              { kind: 'view', beatId: activeViewBeat.id },
+                              scopedPromptNote
+                            );
+                          } else if (e.key === 'Escape') {
+                            setScopedPromptTarget(null);
+                          }
+                        }}
+                        placeholder="Indicación opcional para este plano (ej. 3/4 más cerrado)…"
+                        className="flex-1 min-w-0 px-2 py-1 text-xs rounded border border-md-outline-variant bg-md-surface text-md-on-surface focus:outline-none focus:border-md-primary"
+                      />
+                      <button
+                        type="button"
+                        disabled={scopedAiLoading}
+                        onClick={() =>
+                          void handleRunScopedAi(
+                            { kind: 'view', beatId: activeViewBeat.id },
+                            scopedPromptNote
+                          )
+                        }
+                        className="px-2.5 py-1 text-xs font-medium rounded bg-md-primary text-md-on-primary hover:brightness-110 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      >
+                        {scopedAiLoading ? 'Generando…' : 'Generar'}
+                      </button>
+                    </div>
+                  )}
 
                 <div className="space-y-1.5">
                   <div className="text-[11px] text-md-on-surface-variant">Vista de Personaje</div>
@@ -5785,7 +6886,7 @@ export function SceneDirectorView({
                       text="En fondos 2D recorta el plano y en Entorno 360° ajusta ópticamente el lente y la inclinación para encuadrar cuerpo completo, plano medio, rostro o cabeza, combinándose con Zoom y Movimiento."
                     />
                   </div>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                     {(Object.keys(getCameraViewsForBundle(bundle)) as CameraViewId[]).map((vId) => (
                       <button
                         key={vId}
@@ -6622,6 +7723,14 @@ export function SceneDirectorView({
                       />
                     </label>
                   )}
+
+                  <div className="pt-1.5">
+                    <EasingPresetPicker
+                      label="Curva de cámara / zoom del plano"
+                      value={activeViewBeat.easing}
+                      onChange={(easing) => updateViewBeat(activeViewBeat.id, { easing })}
+                    />
+                  </div>
                 </div>
               </div>
                 )}
@@ -6634,7 +7743,7 @@ export function SceneDirectorView({
                 <div className="space-y-2 pb-3 border-b border-md-outline-variant">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-medium text-md-on-surface flex items-center gap-1.5">
-                      <span>Estilo de Animación (Exportación fija a 24 fps)</span>
+                      <span>Estilo de Animación ({resolveSceneFps(scene)} fps)</span>
                       <InfoTip
                         title="Ritmo por canales (24 fps)"
                         text="En Limitada, cuerpo y cabeza avanzan cada 2 fotogramas (2s) y el cabello cada 3 (3s), mientras la boca queda en 1s (24 fps) para no perder ninguna consonante. En Fluida todo corre en 1s continuo."
@@ -6773,6 +7882,42 @@ export function SceneDirectorView({
                     ))}
                   </div>
 
+                  {/* Selector real de FPS para exportación */}
+                  <div className="pt-1.5 space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-md-on-surface font-medium">Cuadros por segundo (FPS)</span>
+                      <span className="font-mono text-md-on-surface-variant">{resolveSceneFps(scene)} fps</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {VALID_EXPORT_FPS.map((fpsOption) => {
+                        const active = resolveSceneFps(scene) === fpsOption;
+                        return (
+                          <button
+                            key={fpsOption}
+                            type="button"
+                            onClick={() => setScene((prev) => ({ ...prev, fps: fpsOption }))}
+                            className={`py-1.5 text-[11px] font-mono rounded border cursor-pointer transition-colors ${
+                              active
+                                ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-semibold'
+                                : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-container'
+                            }`}
+                          >
+                            {fpsOption} fps
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <SceneSecondaryAudioPanel
+                    config={scene.secondaryAudio}
+                    durationSec={scene.durationSec}
+                    hasBlob={Boolean(secondaryAudioBlob && secondaryAudioUrl)}
+                    onUploadFile={handleUploadSecondaryAudio}
+                    onUpdateConfig={handleUpdateSecondaryAudio}
+                    onRemove={handleRemoveSecondaryAudio}
+                  />
+
                   {outputCfg.preset === 'custom' && (
                     <div className="grid grid-cols-2 gap-2 pt-1">
                       <label className="space-y-1">
@@ -6854,7 +7999,7 @@ export function SceneDirectorView({
                   </div>
 
                   {bgCfg.mode !== 'bg360' && (
-                    <div className="grid grid-cols-4 gap-1.5">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                       {(
                         [
                           ['Izq.', { charOffsetX: -0.35 }],
@@ -6942,7 +8087,7 @@ export function SceneDirectorView({
                 {/* Fondo de Escena */}
                 <div className="space-y-2.5 pt-3 border-t border-md-outline-variant">
                   <div className="text-xs font-medium text-md-on-surface">Fondo de Escena</div>
-                  <div className="grid grid-cols-4 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
                     {(
                       [
                         ['transparent', 'Transparente'],
@@ -7551,6 +8696,57 @@ export function SceneDirectorView({
                     </button>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateGestureBeat(activeGestureBeat.id, {
+                          locked: !activeGestureBeat.locked,
+                        })
+                      }
+                      title={
+                        activeGestureBeat.locked
+                          ? 'Desbloquear actuación (la IA podrá modificarla)'
+                          : 'Bloquear actuación para protegerla de IA/reglas'
+                      }
+                      className={`p-1 rounded border cursor-pointer ${
+                        activeGestureBeat.locked
+                          ? 'border-amber-500/60 bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                          : 'border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface'
+                      }`}
+                    >
+                      {activeGestureBeat.locked ? (
+                        <Lock className="w-3 h-3" />
+                      ) : (
+                        <Unlock className="w-3 h-3" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(activeGestureBeat.locked) || scopedAiLoading || !isSceneReadyForProduction}
+                      onClick={() => {
+                        setScopedPromptTarget((cur) =>
+                          cur?.kind === 'gesture' && cur.beatId === activeGestureBeat.id
+                            ? null
+                            : { kind: 'gesture', beatId: activeGestureBeat.id }
+                        );
+                        setScopedPromptNote('');
+                      }}
+                      title={
+                        activeGestureBeat.locked
+                          ? 'Desbloquea esta línea para editarla con IA'
+                          : 'Pedir a la IA que rehaga solo esta línea sin mover el resto'
+                      }
+                      className="px-2 py-1 text-[11px] rounded border border-md-primary/45 bg-md-secondary-container/60 hover:bg-md-secondary-container text-md-on-secondary-container flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      {scopedAiLoading &&
+                      scopedPromptTarget?.kind === 'gesture' &&
+                      scopedPromptTarget.beatId === activeGestureBeat.id ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3 h-3" />
+                      )}
+                      IA línea
+                    </button>
                     {activeBaseGesture && (
                       <button
                         type="button"
@@ -7592,6 +8788,43 @@ export function SceneDirectorView({
                     )}
                   </div>
                 </div>
+
+                {scopedPromptTarget?.kind === 'gesture' &&
+                  scopedPromptTarget.beatId === activeGestureBeat.id && (
+                    <div className="p-2 rounded-lg border border-md-primary/40 bg-md-secondary-container/30 flex items-center gap-1.5">
+                      <input
+                        autoFocus
+                        type="text"
+                        value={scopedPromptNote}
+                        onChange={(e) => setScopedPromptNote(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            void handleRunScopedAi(
+                              { kind: 'gesture', beatId: activeGestureBeat.id },
+                              scopedPromptNote
+                            );
+                          } else if (e.key === 'Escape') {
+                            setScopedPromptTarget(null);
+                          }
+                        }}
+                        placeholder="Indicación opcional para esta línea (ej. más sorprendido)…"
+                        className="flex-1 min-w-0 px-2 py-1 text-xs rounded border border-md-outline-variant bg-md-surface text-md-on-surface focus:outline-none focus:border-md-primary"
+                      />
+                      <button
+                        type="button"
+                        disabled={scopedAiLoading}
+                        onClick={() =>
+                          void handleRunScopedAi(
+                            { kind: 'gesture', beatId: activeGestureBeat.id },
+                            scopedPromptNote
+                          )
+                        }
+                        className="px-2.5 py-1 text-xs font-medium rounded bg-md-primary text-md-on-primary hover:brightness-110 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                      >
+                        {scopedAiLoading ? 'Generando…' : 'Generar'}
+                      </button>
+                    </div>
+                  )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2.5">
                   <div className="space-y-1">
@@ -7678,6 +8911,13 @@ export function SceneDirectorView({
                       )}
                     </select>
                   </label>
+                  <div className="sm:col-span-2 pt-0.5">
+                    <EasingPresetPicker
+                      label="Curva de entrada del gesto"
+                      value={activeGestureBeat.easing}
+                      onChange={(easing) => updateGestureBeat(activeGestureBeat.id, { easing })}
+                    />
+                  </div>
 
                   <label className="space-y-1">
                     <span className="text-[11px] text-md-on-surface-variant flex items-center gap-1">
@@ -8743,6 +9983,33 @@ export function SceneDirectorView({
                 handleSetTimelineZoom(timelineZoom * (e.deltaY < 0 ? 1.18 : 0.85));
               }
             }}
+            onTouchStart={(e) => {
+              if (e.touches.length === 2) {
+                const dx = e.touches[0].clientX - e.touches[1].clientX;
+                const dy = e.touches[0].clientY - e.touches[1].clientY;
+                timelinePinchRef.current = {
+                  startDist: Math.max(10, Math.hypot(dx, dy)),
+                  startZoom: timelineZoom,
+                };
+              }
+            }}
+            onTouchMove={(e) => {
+              if (e.touches.length === 2 && timelinePinchRef.current) {
+                e.preventDefault();
+                const dx = e.touches[0].clientX - e.touches[1].clientX;
+                const dy = e.touches[0].clientY - e.touches[1].clientY;
+                const dist = Math.hypot(dx, dy);
+                handleSetTimelineZoom(
+                  timelinePinchRef.current.startZoom * (dist / timelinePinchRef.current.startDist)
+                );
+              }
+            }}
+            onTouchEnd={() => {
+              timelinePinchRef.current = null;
+            }}
+            onTouchCancel={() => {
+              timelinePinchRef.current = null;
+            }}
             className="rounded border border-md-outline-variant bg-md-surface-lowest px-2 py-2 overflow-x-auto studio-scroll"
           >
             <div
@@ -8798,7 +10065,7 @@ export function SceneDirectorView({
                   beginTimelineDrag({ kind: 'scrub', startX: e.clientX, hasMoved: false }, e);
                 }}
                 title="Clic o arrastra en la regla para mover el cabezal"
-                className="relative h-5 border-b border-md-outline-variant/70 cursor-ew-resize"
+                className="relative h-6 sm:h-5 border-b border-md-outline-variant/70 cursor-ew-resize touch-none"
               >
                 {timelineRuler.ticks.map((tk) => {
                   const pct = (tk.timeSec / Math.max(0.1, scene.durationSec)) * 100;
@@ -8835,7 +10102,7 @@ export function SceneDirectorView({
                   e.stopPropagation();
                   beginTimelineDrag({ kind: 'scrub', startX: e.clientX, hasMoved: false }, e);
                 }}
-                className="h-9 flex items-center gap-px cursor-ew-resize"
+                className="h-9 flex items-center gap-px cursor-ew-resize touch-none"
               >
                 {waveformBars.map((v, i) => (
                   <div
@@ -8846,10 +10113,29 @@ export function SceneDirectorView({
                 ))}
               </div>
 
-              {/* Track 1: Vistas (Exclusive View Track with Direct Edge Resize) */}
+              {/* Track 1: Planos / Vistas (Exclusive View Track with Direct Edge Resize) */}
               <div className="space-y-0.5">
-                <div className="text-[10px] text-md-on-surface-variant font-medium">
-                  Pista 1 · Vistas y Transiciones (arrastra los bordes entre vistas para ajustar el corte)
+                <div className="flex items-center justify-between text-[10px] text-md-on-surface-variant font-medium">
+                  <span className="truncate">
+                    Pista 1 · Planos y Transiciones (arrastra bordes para ajustar corte)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleTrackLock('views')}
+                    title={
+                      scene.trackLocks?.views
+                        ? 'Desbloquear pista de Planos'
+                        : 'Bloquear pista de Planos (protege contra IA y reglas)'
+                    }
+                    className={`px-1.5 py-0.5 rounded border flex items-center gap-1 text-[9px] cursor-pointer shrink-0 ${
+                      scene.trackLocks?.views
+                        ? 'border-amber-500/60 bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                        : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface'
+                    }`}
+                  >
+                    {scene.trackLocks?.views ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    <span>{scene.trackLocks?.views ? 'Bloqueada' : 'Libre'}</span>
+                  </button>
                 </div>
                 <div className="relative h-7 bg-md-surface-container/60 border border-md-outline-variant/60 rounded overflow-hidden">
                   {scene.viewBeats.map((vb, idx) => {
@@ -8867,7 +10153,9 @@ export function SceneDirectorView({
                             setSelectedViewBeatId(vb.id);
                             setInspectorTab('bloque');
                             setBloqueSubTab('view');
-                            seekTo(vb.startSec);
+                            seekTo(Math.min(vb.endSec - 0.001, vb.startSec + 0.002), {
+                              syncBeats: false,
+                            });
                           }}
                           style={{ left: `${leftPct}%`, width: `${Math.max(1.2, widthPct)}%` }}
                           className={`absolute top-0.5 bottom-0.5 px-2 text-left text-[11px] rounded border truncate cursor-pointer ${
@@ -8903,9 +10191,9 @@ export function SceneDirectorView({
                             }}
                             onClick={(e) => e.stopPropagation()}
                             style={{ left: `${(vb.endSec / scene.durationSec) * 100}%` }}
-                            className="absolute top-0 bottom-0 w-2.5 -ml-1.25 z-10 cursor-ew-resize group flex items-center justify-center"
+                            className="absolute top-0 bottom-0 w-6 -ml-3 sm:w-3.5 sm:-ml-1.75 z-10 cursor-ew-resize touch-none group flex items-center justify-center"
                           >
-                            <span className="w-0.5 h-4 rounded-full bg-sky-500/60 group-hover:bg-sky-400 group-hover:w-1 transition-all" />
+                            <span className="w-0.5 h-4 rounded-full bg-sky-500/70 group-hover:bg-sky-400 group-hover:w-1 transition-all" />
                           </div>
                         )}
                       </React.Fragment>
@@ -8914,10 +10202,29 @@ export function SceneDirectorView({
                 </div>
               </div>
 
-              {/* Track 2: Actuaciones (Reusable View-Agnostic Gestures with Direct Edge Resize) */}
+              {/* Track 2: Actuaciones / Líneas (Reusable View-Agnostic Gestures with Direct Edge Resize) */}
               <div className="space-y-0.5">
-                <div className="text-[10px] text-md-on-surface-variant font-medium">
-                  Pista 2 · Actuaciones y Gestos (arrastra los bordes para ajustar duración)
+                <div className="flex items-center justify-between text-[10px] text-md-on-surface-variant font-medium">
+                  <span className="truncate">
+                    Pista 2 · Actuaciones y Líneas (arrastra bordes para ajustar duración)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleTrackLock('gestures')}
+                    title={
+                      scene.trackLocks?.gestures
+                        ? 'Desbloquear pista de Actuaciones'
+                        : 'Bloquear pista de Actuaciones (protege contra IA y reglas)'
+                    }
+                    className={`px-1.5 py-0.5 rounded border flex items-center gap-1 text-[9px] cursor-pointer shrink-0 ${
+                      scene.trackLocks?.gestures
+                        ? 'border-amber-500/60 bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                        : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface'
+                    }`}
+                  >
+                    {scene.trackLocks?.gestures ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                    <span>{scene.trackLocks?.gestures ? 'Bloqueada' : 'Libre'}</span>
+                  </button>
                 </div>
                 <div className="relative h-7 bg-md-surface-container/60 border border-md-outline-variant/60 rounded overflow-hidden">
                   {scene.gestureBeats.map((gb, idx) => {
@@ -8936,7 +10243,9 @@ export function SceneDirectorView({
                             setSelectedGestureBeatId(gb.id);
                             setInspectorTab('bloque');
                             setBloqueSubTab('beat');
-                            seekTo(gb.startSec);
+                            seekTo(Math.min(gb.endSec - 0.001, gb.startSec + 0.002), {
+                              syncBeats: false,
+                            });
                           }}
                           style={{ left: `${leftPct}%`, width: `${Math.max(1.2, widthPct)}%` }}
                           className={`absolute top-0.5 bottom-0.5 px-2 text-left text-[11px] rounded border truncate cursor-pointer ${
@@ -8971,9 +10280,9 @@ export function SceneDirectorView({
                             }}
                             onClick={(e) => e.stopPropagation()}
                             style={{ left: `${(gb.endSec / scene.durationSec) * 100}%` }}
-                            className="absolute top-0 bottom-0 w-2.5 -ml-1.25 z-10 cursor-ew-resize group flex items-center justify-center"
+                            className="absolute top-0 bottom-0 w-6 -ml-3 sm:w-3.5 sm:-ml-1.75 z-10 cursor-ew-resize touch-none group flex items-center justify-center"
                           >
-                            <span className="w-0.5 h-4 rounded-full bg-amber-500/60 group-hover:bg-amber-400 group-hover:w-1 transition-all" />
+                            <span className="w-0.5 h-4 rounded-full bg-amber-500/70 group-hover:bg-amber-400 group-hover:w-1 transition-all" />
                           </div>
                         )}
                       </React.Fragment>
@@ -8984,15 +10293,34 @@ export function SceneDirectorView({
 
               {/* Track 3: Unified Actions & Accents (Draggable Markers + Optional Edge Resize) */}
               <div className="space-y-0.5">
-                <div className="flex items-center justify-between text-[10px] text-md-on-surface-variant font-medium">
-                  <span>
-                    Pista 3 · Acciones y Acentos (arrastra cualquier marcador horizontalmente o clic para editar)
+                <div className="flex items-center justify-between gap-2 text-[10px] text-md-on-surface-variant font-medium">
+                  <span className="truncate">
+                    Pista 3 · Acciones y Acentos (arrastra marcadores o clic para editar)
                   </span>
-                  <span className="text-md-on-surface-variant/80">
-                    {scene.accents.filter((a) => a.kind === 'animated_gesture').length} acciones
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-md-on-surface-variant/80">
+                      {scene.accents.filter((a) => a.kind === 'animated_gesture').length} acciones
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleTrackLock('accents')}
+                      title={
+                        scene.trackLocks?.accents
+                          ? 'Desbloquear pista de Acentos'
+                          : 'Bloquear pista de Acentos (protege contra IA y reglas)'
+                      }
+                      className={`px-1.5 py-0.5 rounded border flex items-center gap-1 text-[9px] cursor-pointer ${
+                        scene.trackLocks?.accents
+                          ? 'border-amber-500/60 bg-amber-500/20 text-amber-800 dark:text-amber-200'
+                          : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface'
+                      }`}
+                    >
+                      {scene.trackLocks?.accents ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                      <span>{scene.trackLocks?.accents ? 'Bloqueada' : 'Libre'}</span>
+                    </button>
+                  </div>
                 </div>
-                <div className="relative h-6 bg-md-surface-container/60 border border-md-outline-variant/60 rounded overflow-hidden">
+                <div className="relative h-8 sm:h-6 bg-md-surface-container/60 border border-md-outline-variant/60 rounded overflow-hidden">
                   {scene.accents.map((ac) => {
                     const leftPct = (ac.timeSec / scene.durationSec) * 100;
                     if (ac.kind === 'animated_gesture') {
@@ -9042,7 +10370,7 @@ export function SceneDirectorView({
                               : `${baseLabel} (${ac.timeSec.toFixed(2)}s · ${ac.durationSec.toFixed(2)}s · ${ac.repeatCount ?? 1}x) — arrastra para mover`
                           }
                           style={{ left: `${leftPct}%`, width: `${Math.min(widthPct, 100 - leftPct)}%` }}
-                          className={`absolute top-0.5 bottom-0.5 px-1 rounded text-[9px] font-medium text-white truncate flex items-center gap-0.5 cursor-grab active:cursor-grabbing transition-colors border ${
+                          className={`absolute top-0.5 bottom-0.5 px-1 rounded text-[9px] font-medium text-white truncate flex items-center gap-0.5 cursor-grab active:cursor-grabbing touch-none transition-colors border ${
                             auditIssue
                               ? isSelected
                                 ? 'bg-amber-600 border-amber-200 ring-1 ring-amber-300'
@@ -9113,7 +10441,7 @@ export function SceneDirectorView({
                           }}
                           title={accentTitle}
                           style={{ left: `${leftPct}%` }}
-                          className={`absolute top-0.5 bottom-0.5 w-2.5 -ml-1 rounded-sm cursor-grab active:cursor-grabbing transition-colors ${
+                          className={`absolute top-0.5 bottom-0.5 w-3.5 -ml-1.75 sm:w-2.5 sm:-ml-1 rounded-sm cursor-grab active:cursor-grabbing touch-none transition-colors ${
                             isSelected
                               ? 'bg-sky-400 ring-1 ring-md-on-surface'
                               : 'bg-sky-500/90 dark:bg-sky-400/90 hover:bg-sky-400'
@@ -9153,7 +10481,7 @@ export function SceneDirectorView({
                             seekTo(ac.timeSec);
                           }}
                           title={accentTitle}
-                          className={`w-full h-full rounded-sm cursor-grab active:cursor-grabbing transition-colors ${color} ${
+                          className={`w-full h-full rounded-sm cursor-grab active:cursor-grabbing touch-none transition-colors ${color} ${
                             isSelected ? 'ring-1 ring-md-on-surface brightness-110' : 'opacity-90 hover:opacity-100'
                           }`}
                         />
@@ -9456,7 +10784,7 @@ export function SceneDirectorView({
       </div>
 
       {/* Mobile Floating Ergonomic Toolbar */}
-      <div className="block sm:hidden fixed bottom-3 left-3 right-3 z-30 p-2 rounded-xl border border-md-outline bg-md-surface-high/95 backdrop-blur shadow-2xl flex items-center justify-around gap-1.5">
+      <div className="flex md:hidden fixed bottom-3 left-3 right-3 z-30 p-2 pb-safe rounded-xl border border-md-outline bg-md-surface-high/95 backdrop-blur shadow-2xl items-center justify-around gap-1.5">
         <button
           type="button"
           onClick={() => setPlaying((p) => !p)}
@@ -9495,6 +10823,15 @@ export function SceneDirectorView({
         </button>
         <button
           type="button"
+          onClick={() => setShowMobileQuickSheet(true)}
+          className="py-2 px-2.5 text-xs font-medium rounded-lg border border-md-primary/45 bg-md-secondary-container text-md-on-secondary-container flex items-center justify-center gap-1 cursor-pointer shrink-0"
+          title="Abrir Director rápido"
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span>Rápido</span>
+        </button>
+        <button
+          type="button"
           onClick={handleDuplicateSelected}
           className="p-2.5 rounded-lg border border-md-outline-variant bg-md-surface-low text-md-on-surface cursor-pointer flex items-center justify-center"
           title="Duplicar"
@@ -9502,6 +10839,34 @@ export function SceneDirectorView({
           <Copy className="w-4 h-4" />
         </button>
       </div>
+
+      <SceneMobileQuickSheet
+        isOpen={showMobileQuickSheet}
+        onClose={() => setShowMobileQuickSheet(false)}
+        activeViewBeat={activeViewBeat ?? null}
+        activeGestureBeat={activeGestureBeat ?? null}
+        availableViews={getAvailableAnglesFromCapabilities(bundle.capabilities)}
+        gestures={effectiveGestures}
+        mouthCharts={bundle.capabilities.mouthCharts}
+        onUpdateViewBeat={(patch) => {
+          if (activeViewBeat) updateViewBeat(activeViewBeat.id, patch);
+        }}
+        onUpdateGestureBeat={(patch) => {
+          if (activeGestureBeat) updateGestureBeat(activeGestureBeat.id, patch);
+        }}
+        onUpdateMouthChart={(chart) => {
+          if (!activeGestureBeat) return;
+          updateGestureBeat(activeGestureBeat.id, {
+            overrides: {
+              ...(activeGestureBeat.overrides || {}),
+              mouthChart: chart,
+            },
+          });
+        }}
+        onOpenAi={() => setShowAiPanel(true)}
+      />
+        </>
+      )}
 
       {/* Sincronización Labial desde Audio Modal */}
       {showLipSyncModal && (
@@ -9515,7 +10880,7 @@ export function SceneDirectorView({
             role="dialog"
             aria-modal="true"
             aria-labelledby="lipsync-modal-title"
-            className="bg-md-surface-container border border-md-outline-variant rounded-2xl shadow-2xl max-w-lg w-full p-5 space-y-4"
+            className="bg-md-surface-container border border-md-outline-variant rounded-2xl shadow-2xl max-w-lg w-full max-h-[90dvh] overflow-y-auto studio-scroll p-4 sm:p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 border-b border-md-outline-variant/60 pb-3">
@@ -9564,24 +10929,32 @@ export function SceneDirectorView({
               <button
                 type="button"
                 onClick={handleRunAiLipSync}
-                disabled={lipSyncLoading}
-                className="p-3.5 rounded-xl border border-md-primary/40 bg-md-secondary-container/30 hover:bg-md-secondary-container/60 hover:border-md-primary transition-all text-left flex flex-col justify-between gap-2.5 cursor-pointer disabled:opacity-50"
+                disabled={lipSyncLoading || !isOnline}
+                className="p-3.5 rounded-xl border border-md-primary/40 bg-md-secondary-container/30 hover:bg-md-secondary-container/60 hover:border-md-primary transition-all text-left flex flex-col justify-between gap-2.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <div className="space-y-1">
                   <div className="flex items-center justify-between gap-1.5">
                     <div className="flex items-center gap-1.5 font-medium text-xs text-md-on-surface">
-                      <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+                      {!isOnline ? (
+                        <WifiOff className="w-4 h-4 text-amber-500 shrink-0" />
+                      ) : (
+                        <Sparkles className="w-4 h-4 text-amber-500 shrink-0" />
+                      )}
                       <span>Generar con IA (Online)</span>
                     </div>
                   </div>
                   <p className="text-[11px] text-md-on-surface-variant leading-snug">
                     Reconoce inglés y español. Transcribe palabras a texto y genera fonemas exactos (A–H).
                   </p>
-                  {aiConfigured === false && (
+                  {!isOnline ? (
+                    <p className="text-[10px] font-medium text-amber-700 dark:text-amber-300 pt-0.5">
+                      Sin conexión a internet; usa el modo Local Offline a la derecha.
+                    </p>
+                  ) : aiConfigured === false ? (
                     <p className="text-[10px] font-medium text-amber-700 dark:text-amber-300 pt-0.5">
                       IA del servidor sin configurar; usa el modo Local Offline.
                     </p>
-                  )}
+                  ) : null}
                 </div>
                 <div className="flex items-center gap-1 text-[11px] font-medium text-md-primary pt-1">
                   {lipSyncLoading && lipSyncMode === 'ai' ? (
@@ -9589,6 +10962,8 @@ export function SceneDirectorView({
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       <span>Procesando audio...</span>
                     </>
+                  ) : !isOnline ? (
+                    <span>Requiere conexión</span>
                   ) : (
                     <span>Usar IA del servidor &rarr;</span>
                   )}
@@ -9701,7 +11076,7 @@ export function SceneDirectorView({
             role="dialog"
             aria-modal="true"
             aria-labelledby="new-scene-modal-title"
-            className="bg-md-surface-container border border-md-outline-variant rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4"
+            className="bg-md-surface-container border border-md-outline-variant rounded-2xl shadow-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto studio-scroll p-4 sm:p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 border-b border-md-outline-variant/60 pb-3">
@@ -9803,7 +11178,7 @@ export function SceneDirectorView({
             role="dialog"
             aria-modal="true"
             aria-labelledby="replace-audio-modal-title"
-            className="bg-md-surface-container border border-md-outline-variant rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4"
+            className="bg-md-surface-container border border-md-outline-variant rounded-2xl shadow-2xl max-w-md w-full max-h-[90dvh] overflow-y-auto studio-scroll p-4 sm:p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3 border-b border-md-outline-variant/60 pb-3">
@@ -9848,18 +11223,25 @@ export function SceneDirectorView({
                 </div>
               </button>
 
-              <button
-                type="button"
-                onClick={() => applyLoadedAudioToScene(pendingAudioReplace, 'audio_only')}
-                className="w-full p-3 rounded-xl border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-high text-left cursor-pointer transition-colors"
-              >
-                <div className="text-xs font-semibold text-md-on-surface">
-                  Solo actualizar pista de audio
+              {!isAiGeneratedTranscript(scene.transcript, scene.transcriptName) && (
+                <button
+                  type="button"
+                  onClick={() => applyLoadedAudioToScene(pendingAudioReplace, 'audio_only')}
+                  className="w-full p-3 rounded-xl border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-high text-left cursor-pointer transition-colors"
+                >
+                  <div className="text-xs font-semibold text-md-on-surface">
+                    Solo actualizar pista de audio (JSON ElevenLabs)
+                  </div>
+                  <div className="text-[11px] text-md-on-surface-variant mt-0.5">
+                    El JSON de ElevenLabs es externo (no está anidado al audio) y puede conservarse al cambiar la pista.
+                  </div>
+                </button>
+              )}
+              {isAiGeneratedTranscript(scene.transcript, scene.transcriptName) && (
+                <div className="p-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-200">
+                  El JSON actual fue generado por IA para el audio anterior, por lo que se reemplazará automáticamente junto con la escena.
                 </div>
-                <div className="text-[11px] text-md-on-surface-variant mt-0.5">
-                  Mantiene el JSON, vistas y actuaciones actuales (ideal para re-grabaciones del mismo diálogo).
-                </div>
-              </button>
+              )}
             </div>
 
             <div className="flex justify-end">
@@ -9882,7 +11264,7 @@ export function SceneDirectorView({
           onClick={() => setShowShortcutsModal(false)}
         >
           <div
-            className="w-full max-w-md rounded-2xl border border-md-outline bg-md-surface-container shadow-2xl p-5 space-y-4"
+            className="w-full max-w-md max-h-[90dvh] overflow-y-auto studio-scroll rounded-2xl border border-md-outline bg-md-surface-container shadow-2xl p-4 sm:p-5 space-y-4"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3">
@@ -9936,6 +11318,40 @@ export function SceneDirectorView({
           </div>
         </div>
       )}
+
+      {aiProposal && (
+        <SceneAiDiffModal
+          isOpen={showAiDiffModal}
+          sourceLabel={aiProposal.sourceLabel}
+          summary={aiProposal.result.summary}
+          current={{
+            viewBeats: scene.viewBeats,
+            gestureBeats: scene.gestureBeats,
+            accents: scene.accents,
+          }}
+          proposed={aiProposal.result}
+          locks={scene.trackLocks ?? {}}
+          validatorErrorsCount={aiProposal.report.errors.length}
+          validatorWarningsCount={aiProposal.report.warnings.length}
+          onApply={(selection) => handleApplyAiProposal(selection)}
+          onDiscard={() => setShowAiDiffModal(false)}
+        />
+      )}
+
+      <SceneSequencerPanel
+        isOpen={showSequencerModal}
+        onClose={() => setShowSequencerModal(false)}
+        entries={sequenceStore.entries}
+        activeSceneId={sequenceStore.activeSceneId}
+        isExporting={Boolean(exportProgress?.active)}
+        onSelectScene={handleSelectSequenceScene}
+        onAddScene={handleAddSequenceScene}
+        onDuplicateScene={handleDuplicateSequenceScene}
+        onRenameScene={handleRenameSequenceScene}
+        onMoveScene={handleMoveSequenceScene}
+        onDeleteScene={handleDeleteSequenceScene}
+        onExportStitched={handleExportStitchedSequence}
+      />
     </div>
   );
 }

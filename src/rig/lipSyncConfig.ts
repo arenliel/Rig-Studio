@@ -74,6 +74,13 @@ export const LIP_SYNC_CONFIG = {
   offlineStepSec: 0.01,               // 10 ms analysis step (captures 55 ms M/B/P closures)
   offlineFricativeMinRmsRatio: 0.22,  // minimum RMS / speech median to emit G (avoids breath hiss)
   offlineFricativeMinRmsAbs: 0.012,   // absolute floor for G when speech is active
+
+  // Step 9: Fast-speech articulation (never stuck open mouth) & automatic phrase segmentation
+  fastSpeechConsonantFloorSec: 0.032,  // minimum separating consonant share in dense fast words
+  fastSpeechMaxOpenHoldSec: 0.175,     // max open-vowel hold during fast multi-phoneme speech
+  fastSpeechWindowChangesPerSec: 8.5,  // rolling phoneme-change density threshold for fast speech
+  autoSegmentPauseSec: 0.34,           // inter-word pause threshold to split monolithic segments
+  autoSegmentMaxSpanSec: 4.5,          // max segment span before splitting at clause boundaries
 } as const;
 
 export function isCriticalViseme(code: string): boolean {

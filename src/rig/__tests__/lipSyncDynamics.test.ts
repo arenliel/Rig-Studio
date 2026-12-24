@@ -310,11 +310,20 @@ test('Paso 6: evaluateSceneFrame applies emphasis without altering mouthChart, a
   const sceneWithEmphasis = { ...sceneNoEmphasis, transcript: emphTranscript };
   const emphFrameC = evaluateSceneFrame(sceneWithEmphasis, 0.05, DEFAULT_GESTURES, undefined);
   assert.equal(emphFrameC.expr.letter, 'D'); // C -> D on +1
-  assert.equal(emphFrameC.expr.mouthScale, 1.06);
+  assert.equal(
+    emphFrameC.expr.mouthScale,
+    undefined,
+    'Debe mantener escala 1:1 por defecto para evitar saltos de tamaño en picos'
+  );
   assert.equal(emphFrameC.expr.mouthMode, baseFrameC.expr.mouthMode, 'Must never change mouth chart');
 
+  // When enableAudioPeakMouthScale is explicitly enabled, it applies the dynamic scale
+  const sceneWithPeakScale = { ...sceneWithEmphasis, enableAudioPeakMouthScale: true };
+  const scaledFrameC = evaluateSceneFrame(sceneWithPeakScale, 0.05, DEFAULT_GESTURES, undefined);
+  assert.equal(scaledFrameC.expr.mouthScale, 1.06, 'Debe aplicar escala dinámica al activar la opción');
+
   // Critical closure 'p' (A) stays untouched
-  const emphFrameA = evaluateSceneFrame(sceneWithEmphasis, 0.25, DEFAULT_GESTURES, undefined);
+  const emphFrameA = evaluateSceneFrame(sceneWithPeakScale, 0.25, DEFAULT_GESTURES, undefined);
   assert.equal(emphFrameA.expr.letter, 'A');
   assert.equal(emphFrameA.expr.mouthScale, undefined);
 
@@ -400,4 +409,77 @@ test('Decoupled 1s lip-sync: limitada mode preserves all consonants without omit
   const fT = evaluateSceneFrame(scene, 0.40, DEFAULT_GESTURES, undefined);
   assert.equal(fT.expr.letter, 'B', 'Consonant "t" must not be omitted');
 });
+
+test('Fast speech never freezes open-mouth shapes across consecutive 24fps frames in fluida or limitada (all mouth charts)', () => {
+  const fastWords = ['cada', 'palabra', 'rápida', 'pasa', 'para', 'nada'];
+  const wordDur = 0.19;
+  const transcript = parseElevenLabsJson({
+    language_code: 'spa',
+    segments: [
+      {
+        text: fastWords.join(' '),
+        start_time: 0,
+        end_time: fastWords.length * wordDur,
+        pace_hint: 'fast',
+        words: fastWords.map((w, i) => ({
+          text: w,
+          start_time: Number((i * wordDur).toFixed(3)),
+          end_time: Number(((i + 1) * wordDur - 0.01).toFixed(3)),
+        })),
+      },
+    ],
+  });
+
+  // Confirm normalizePhonemesForLimited prevents long open-vowel plateaus in limitada
+  const limitedFast = normalizePhonemesForLimited(transcript.phonemes, 2, {
+    cadence: 2,
+    phase: 0,
+    applyMixedCadence: true,
+    audioSpeechRate: 5.5,
+  });
+  const maxOpenHold = Math.max(
+    ...limitedFast
+      .filter((p) => p.v === 'C' || p.v === 'D' || p.v === 'E' || p.v === 'F')
+      .map((p) => p.endSec - p.startSec)
+  );
+  assert.ok(
+    maxOpenHold <= LIP_SYNC_CONFIG.fastSpeechMaxOpenHoldSec + 0.06,
+    `Limited fast open vowel plateau (${maxOpenHold.toFixed(3)}s) must stay articulated`
+  );
+  assert.ok(limitedFast.filter((p) => p.v === 'A').length >= 3, 'Must preserve bilabial p/b closures');
+
+  // Evaluate 24fps timeline in BOTH fluida and limitada on Wide-Open chart:
+  // never hold the identical open vowel across >= 2 consecutive frames without articulation!
+  const totalFrames = Math.floor(fastWords.length * wordDur * BASE_SCENE_FPS);
+  for (const style of ['fluida', 'limitada'] as const) {
+    const scene = createDefaultSceneProject();
+    scene.animationStyle = style;
+    scene.durationSec = fastWords.length * wordDur + 0.2;
+    scene.transcript = transcript;
+    scene.gestureBeats[0].overrides = { mouthChart: 'Wide-Open' };
+
+    const letters: string[] = [];
+    for (let f = 0; f < totalFrames; f++) {
+      const ev = evaluateSceneFrame(scene, f / BASE_SCENE_FPS, DEFAULT_GESTURES, undefined);
+      letters.push(ev.expr.letter);
+    }
+
+    let maxSameOpenRun = 1;
+    let curRun = 1;
+    for (let i = 1; i < letters.length; i++) {
+      const isOpen = letters[i] === 'C' || letters[i] === 'D' || letters[i] === 'E' || letters[i] === 'F';
+      if (isOpen && letters[i] === letters[i - 1]) {
+        curRun++;
+        if (curRun > maxSameOpenRun) maxSameOpenRun = curRun;
+      } else {
+        curRun = 1;
+      }
+    }
+    assert.ok(
+      maxSameOpenRun <= 1,
+      `[${style}] Fast speech stuck open mouth (${maxSameOpenRun} identical open frames in a row): ${letters.join(',')}`
+    );
+  }
+});
+
 

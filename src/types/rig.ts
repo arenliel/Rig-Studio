@@ -201,7 +201,7 @@ export type BrowState =
   | 'Furrowed-Frown'
   | (string & {});
 
-export type PupilChoice = 'auto' | 'Pupils' | 'Thin-Pupils-2' | 'Thin-Pupils' | (string & {});
+export type PupilChoice = 'auto' | 'Pupils' | 'Narrow-Pupils' | 'Wide-Pupils' | (string & {});
 
 export type MouthLetter = 'A' | 'B' | 'C' | 'D' | 'E' | 'F' | 'G' | 'H';
 

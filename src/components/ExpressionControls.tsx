@@ -1,4 +1,17 @@
-import { BookmarkPlus, ExternalLink, Lock, Unlock } from 'lucide-react';
+import {
+  Activity,
+  BookmarkPlus,
+  ExternalLink,
+  Eye,
+  Heart,
+  Layers,
+  Lock,
+  SlidersHorizontal,
+  Smile,
+  Sparkles,
+  Unlock,
+  User,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { InfoTip } from './InfoTip';
 import {
@@ -230,6 +243,10 @@ export function ExpressionControls({
   const [browsUnlocked, setBrowsUnlocked] = useState(false);
   const [noteEyeSide, setNoteEyeSide] = useState<'L' | 'R'>('L');
   const [noteBrowSide, setNoteBrowSide] = useState<'L' | 'R'>('L');
+  const [mobileBodyTab, setMobileBodyTab] = useState<'all' | 'pose' | 'arms' | 'offsets' | 'hair'>('pose');
+  const [mobileExprTab, setMobileExprTab] = useState<
+    'all' | 'presets' | 'eyes' | 'brows' | 'mouth' | 'reactions'
+  >('presets');
 
   const activeCategories = useMemo(() => {
     const present = new Set(expressionLibrary.map((g) => g.category));
@@ -505,10 +522,14 @@ export function ExpressionControls({
         : armBlocks;
 
     return (
-      <div className="space-y-4">
+      <div className="space-y-4 pb-20 lg:pb-0">
         {/* Editable Per-View Body Pose Presets */}
         {showArmsSection && (
-          <div className="space-y-2 pb-3 border-b border-md-outline-variant">
+          <div
+            className={`${
+              mobileBodyTab === 'all' || mobileBodyTab === 'pose' ? 'block' : 'hidden'
+            } lg:block space-y-2 pb-3 border-b border-md-outline-variant`}
+          >
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-xs font-medium text-md-on-surface truncate">
@@ -630,7 +651,11 @@ export function ExpressionControls({
 
         {/* Arms for Full-Body Scene Posture Composition */}
         {(showArmsSection || showLegsOption) && (
-          <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
+          <div
+            className={`${
+              mobileBodyTab === 'all' || mobileBodyTab === 'arms' ? 'block' : 'hidden'
+            } lg:block space-y-2.5 pb-3 border-b border-md-outline-variant`}
+          >
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-md-on-surface">
                 Brazos de la Postura
@@ -852,7 +877,11 @@ export function ExpressionControls({
         )}
 
         {/* Neck & Body Offsets */}
-        <div className="space-y-3 pb-3 border-b border-md-outline-variant">
+        <div
+          className={`${
+            mobileBodyTab === 'all' || mobileBodyTab === 'offsets' ? 'block' : 'hidden'
+          } lg:block space-y-3 pb-3 border-b border-md-outline-variant`}
+        >
           <div className="text-xs font-medium text-md-on-surface">Cuello, Torso y Sombra</div>
 
           <label className="block space-y-1">
@@ -922,7 +951,11 @@ export function ExpressionControls({
 
         {/* Hair Spring */}
         {showHairInertia && (
-          <div className="space-y-3">
+          <div
+            className={`${
+              mobileBodyTab === 'all' || mobileBodyTab === 'hair' ? 'block' : 'hidden'
+            } lg:block space-y-3`}
+          >
             <div className="text-xs font-medium text-md-on-surface">Inercia del Cabello (Secundario)</div>
             <label className="block space-y-1">
               <div className="flex justify-between text-xs">
@@ -997,6 +1030,50 @@ export function ExpressionControls({
             )}
           </div>
         )}
+
+        {/* Material 3 Bottom Navigation Bar for Posturas (< lg) */}
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-md-outline-variant bg-md-surface-container/95 backdrop-blur-md pb-safe">
+          <div className="flex items-center justify-between gap-1 px-1.5 h-14 overflow-x-auto no-scrollbar">
+            {(
+              [
+                showArmsSection ? { id: 'pose' as const, label: 'Postura', Icon: User } : null,
+                showArmsSection || showLegsOption
+                  ? { id: 'arms' as const, label: 'Brazos', Icon: Activity }
+                  : null,
+                { id: 'offsets' as const, label: 'Offsets', Icon: SlidersHorizontal },
+                showHairInertia ? { id: 'hair' as const, label: 'Cabello', Icon: Sparkles } : null,
+                { id: 'all' as const, label: 'Todo', Icon: Layers },
+              ].filter(Boolean) as Array<{
+                id: typeof mobileBodyTab;
+                label: string;
+                Icon: React.ComponentType<{ className?: string }>;
+              }>
+            ).map(({ id, label, Icon }) => {
+              const active = mobileBodyTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setMobileBodyTab(id)}
+                  className={`min-w-[50px] min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 px-1 py-1 text-[10px] transition-colors cursor-pointer shrink-0 ${
+                    active ? 'text-md-on-surface font-semibold' : 'text-md-on-surface-variant'
+                  }`}
+                >
+                  <span
+                    className={`px-3 py-0.5 rounded-full transition-colors ${
+                      active
+                        ? 'bg-md-secondary-container text-md-on-secondary-container'
+                        : 'bg-transparent'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </span>
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
     );
   }
@@ -1026,10 +1103,16 @@ export function ExpressionControls({
         ? [...RIG_CONSTANTS.letters]
         : [];
 
+  const isBackView = expr.ang === 'back34' || expr.ang === 'back0';
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 pb-20 lg:pb-0">
       {/* Presets Compartidos + Creador de Variantes */}
-      <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
+      <div
+        className={`${
+          isBackView || mobileExprTab === 'all' || mobileExprTab === 'presets' ? 'block' : 'hidden'
+        } lg:block space-y-2.5 pb-3 border-b border-md-outline-variant`}
+      >
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-md-on-surface">Biblioteca de Expresiones</span>
           <div className="flex items-center gap-2 shrink-0">
@@ -1237,7 +1320,11 @@ export function ExpressionControls({
         <>
           {/* Optional Anime Reactions (only shown if PSD contains Reactions/*) */}
           {caps.reactions.length > 0 && (
-            <div className="space-y-2 pb-3 border-b border-md-outline-variant">
+            <div
+              className={`${
+                mobileExprTab === 'all' || mobileExprTab === 'reactions' ? 'block' : 'hidden'
+              } lg:block space-y-2 pb-3 border-b border-md-outline-variant`}
+            >
               <div className="text-xs font-medium text-md-on-surface">Reacciones Faciales (PSD)</div>
               <div className="flex flex-wrap gap-1.5">
                 {caps.reactions.map((flag) => {
@@ -1267,7 +1354,11 @@ export function ExpressionControls({
 
           {/* Eyes & Pupils (Hidden in Back views; Single Eye in Profile; Anatomical L/R in Frontal; Near/Far in 3/4) */}
           {eyeOptions.length > 0 && (
-            <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
+            <div
+              className={`${
+                mobileExprTab === 'all' || mobileExprTab === 'eyes' ? 'block' : 'hidden'
+              } lg:block space-y-2.5 pb-3 border-b border-md-outline-variant`}
+            >
               <div className="flex items-center justify-between text-xs font-medium text-md-on-surface">
                 <span>Ojos y Pupilas ({eyeOptions.length})</span>
                 <span className="text-[11px] font-normal text-md-on-surface-variant">
@@ -1490,7 +1581,11 @@ export function ExpressionControls({
 
           {/* Brows */}
           {browOptions.length > 0 && (
-            <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
+            <div
+              className={`${
+                mobileExprTab === 'all' || mobileExprTab === 'brows' ? 'block' : 'hidden'
+              } lg:block space-y-2.5 pb-3 border-b border-md-outline-variant`}
+            >
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-md-on-surface">
                   Cejas ({browOptions.length})
@@ -1768,7 +1863,11 @@ export function ExpressionControls({
 
           {/* Mouth & Tears */}
           {(restOptions.length > 0 || caps.mouthCharts.length > 0 || eyeOptions.length > 0) && (
-            <div className="space-y-2.5">
+            <div
+              className={`${
+                mobileExprTab === 'all' || mobileExprTab === 'mouth' ? 'block' : 'hidden'
+              } lg:block space-y-2.5`}
+            >
               <div className="flex items-center gap-1.5 text-xs font-medium text-md-on-surface">
                 <span>Boca y Lágrimas</span>
                 <InfoTip
@@ -1821,13 +1920,13 @@ export function ExpressionControls({
                       ))}
                     </select>
                   ) : letterOptions.length > 0 ? (
-                    <div className="grid grid-cols-4 gap-1">
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 sm:gap-1">
                       {letterOptions.map((l) => (
                         <button
                           key={l}
                           type="button"
                           onClick={() => onChange({ letter: l })}
-                          className={`py-1.5 text-xs font-mono rounded-lg border cursor-pointer ${
+                          className={`min-h-[40px] sm:min-h-0 py-1.5 text-xs font-mono rounded-lg border cursor-pointer ${
                             expr.letter === l
                               ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
                               : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
@@ -1894,6 +1993,57 @@ export function ExpressionControls({
             </div>
           )}
         </>
+      )}
+
+      {/* Material 3 Bottom Navigation Bar for Expresiones (< lg) */}
+      {!isBackView && (
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-md-outline-variant bg-md-surface-container/95 backdrop-blur-md pb-safe">
+          <div className="flex items-center justify-between gap-1 px-1.5 h-14 overflow-x-auto no-scrollbar">
+            {(
+              [
+                { id: 'presets' as const, label: 'Presets', Icon: Sparkles },
+                eyeOptions.length > 0 ? { id: 'eyes' as const, label: 'Ojos', Icon: Eye } : null,
+                browOptions.length > 0
+                  ? { id: 'brows' as const, label: 'Cejas', Icon: SlidersHorizontal }
+                  : null,
+                restOptions.length > 0 || caps.mouthCharts.length > 0 || eyeOptions.length > 0
+                  ? { id: 'mouth' as const, label: 'Boca', Icon: Smile }
+                  : null,
+                caps.reactions.length > 0
+                  ? { id: 'reactions' as const, label: 'Reacc.', Icon: Heart }
+                  : null,
+                { id: 'all' as const, label: 'Todo', Icon: Layers },
+              ].filter(Boolean) as Array<{
+                id: typeof mobileExprTab;
+                label: string;
+                Icon: React.ComponentType<{ className?: string }>;
+              }>
+            ).map(({ id, label, Icon }) => {
+              const active = mobileExprTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setMobileExprTab(id)}
+                  className={`min-w-[50px] min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 px-1 py-1 text-[10px] transition-colors cursor-pointer shrink-0 ${
+                    active ? 'text-md-on-surface font-semibold' : 'text-md-on-surface-variant'
+                  }`}
+                >
+                  <span
+                    className={`px-3 py-0.5 rounded-full transition-colors ${
+                      active
+                        ? 'bg-md-secondary-container text-md-on-secondary-container'
+                        : 'bg-transparent'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                  </span>
+                  <span className="truncate">{label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       )}
     </div>
   );

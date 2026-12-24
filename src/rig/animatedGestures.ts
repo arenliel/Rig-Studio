@@ -115,7 +115,7 @@ export function hasSeparatePupils(
   }
   if (!nodes) return false;
   return Object.keys(nodes).some((nodeKey) =>
-    /\/Face\/Eyes\/[^/]+\/(?:Right|Left)\/(?:Pupils|Thin-Pupils|Thin-Pupils-2)$/.test(nodeKey)
+    /\/Face\/Eyes\/[^/]+\/(?:Right|Left)\/(?:Pupils?|Narrow-Pupils|Wide-Pupils)$/.test(nodeKey)
   );
 }
 
@@ -2131,7 +2131,7 @@ export function validateAndNormalizeAnimatedGesture(
       const gx = optNum('gxDelta', -12, 12);
       const gy = optNum('gyDelta', -12, 12);
       const dynamicPupils = Array.from(
-        new Set(['auto', ...(caps.pupilTypes || []), 'Pupils', 'Thin-Pupils-2', 'Thin-Pupils'])
+        new Set(['auto', ...(caps.pupilTypes || []), 'Pupils', 'Narrow-Pupils', 'Wide-Pupils'])
       );
       if (pupilsOk) {
         if (gx !== undefined && Math.abs(gx) > 0.1) usesPupils = true;

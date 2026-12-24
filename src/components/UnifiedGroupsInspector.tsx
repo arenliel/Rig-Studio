@@ -1,5 +1,20 @@
-import { useState } from 'react';
-import { ChevronDown, ChevronRight, Copy, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Activity,
+  ArrowUpDown,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Eye,
+  HelpCircle,
+  Moon,
+  MoreHorizontal,
+  RotateCcw,
+  Shirt,
+  SlidersHorizontal,
+  Smile,
+  Sparkles,
+} from 'lucide-react';
 import {
   extractForearmRuleKey,
   resolveArmEffectiveRule,
@@ -38,6 +53,27 @@ import type {
   StudioAxis,
   StudioGroupId,
 } from '../types/rig';
+
+function getGroupIcon(id: StudioGroupId) {
+  switch (id) {
+    case 'headBase':
+      return <Smile className="w-4 h-4" />;
+    case 'hair':
+      return <Sparkles className="w-4 h-4" />;
+    case 'face':
+      return <Eye className="w-4 h-4" />;
+    case 'shadows':
+      return <Moon className="w-4 h-4" />;
+    case 'neck':
+      return <ArrowUpDown className="w-4 h-4" />;
+    case 'body':
+      return <Shirt className="w-4 h-4" />;
+    case 'arms':
+      return <Activity className="w-4 h-4" />;
+    default:
+      return <SlidersHorizontal className="w-4 h-4" />;
+  }
+}
 
 interface GroupSliderProps {
   label: string;
@@ -212,6 +248,45 @@ export function UnifiedGroupsInspector({
   const customSlots = capabilities?.customSlots || [];
   const [showNeckFineTune, setShowNeckFineTune] = useState(false);
   const [propagateHeadChildren, setPropagateHeadChildren] = useState(true);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
+  );
+  const [mobileGroupId, setMobileGroupId] = useState<StudioGroupId>(
+    () => activeGroupId ?? groups[0]?.id ?? 'headBase'
+  );
+  const [mobileShowHelp, setMobileShowHelp] = useState(false);
+  const [mobileShowActions, setMobileShowActions] = useState(false);
+  const [mobileSubTab, setMobileSubTab] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const onChange = (ev: MediaQueryListEvent) => setIsMobileViewport(ev.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (activeGroupId && groups.some((g) => g.id === activeGroupId)) {
+      setMobileGroupId(activeGroupId);
+      setMobileSubTab(null);
+    }
+  }, [activeGroupId, groups.length]);
+
+  const resolvedMobileGroupId = groups.some((g) => g.id === mobileGroupId)
+    ? mobileGroupId
+    : (groups[0]?.id ?? 'headBase');
+
+  const SHORT_GROUP_LABELS: Record<StudioGroupId, string> = {
+    headBase: 'Cabeza',
+    hair: 'Cabello',
+    face: 'Cara',
+    shadows: 'Sombras',
+    neck: 'Cuello',
+    body: 'Cuerpo',
+    arms: 'Brazos',
+  };
 
   const [expandedGroups, setExpandedGroups] = useState<Partial<Record<StudioGroupId, boolean>>>(() => ({
     headBase: true,
@@ -230,7 +305,7 @@ export function UnifiedGroupsInspector({
 
   if (extreme === 'zero') {
     return (
-      <div className="space-y-3">
+      <div className="space-y-3 pb-20 lg:pb-0">
         <div className="p-3 rounded-xl bg-md-surface-lowest border border-emerald-600/35 dark:border-emerald-500/25 space-y-2.5">
           <p className="text-xs text-md-on-surface font-medium">
             Pose neutra de referencia (0) en {HEAD_ANGLE_LABELS[ang]}
@@ -264,7 +339,9 @@ export function UnifiedGroupsInspector({
           {groups.map((g) => (
             <div
               key={g.id}
-              className="p-2.5 rounded-xl bg-md-surface-lowest border border-md-outline-variant space-y-2"
+              className={`${
+                isMobileViewport && resolvedMobileGroupId !== g.id ? 'hidden' : 'block'
+              } p-2.5 rounded-xl bg-md-surface-lowest border border-md-outline-variant space-y-2`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-md-on-surface">{g.label}</span>
@@ -288,6 +365,36 @@ export function UnifiedGroupsInspector({
             </div>
           ))}
         </div>
+
+        {/* Material 3 Bottom Navigation Bar for Groups in Pose 0 (< lg) */}
+        <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-md-outline-variant bg-md-surface-container/95 backdrop-blur-md pb-safe">
+          <div className="flex items-center justify-between gap-1 px-1.5 h-14 overflow-x-auto no-scrollbar">
+            {groups.map((g) => {
+              const selected = resolvedMobileGroupId === g.id;
+              return (
+                <button
+                  key={g.id}
+                  type="button"
+                  onClick={() => setMobileGroupId(g.id)}
+                  className={`min-w-[50px] min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 px-1 py-1 text-[10px] transition-colors cursor-pointer shrink-0 ${
+                    selected ? 'text-md-on-surface font-semibold' : 'text-md-on-surface-variant'
+                  }`}
+                >
+                  <span
+                    className={`px-3 py-0.5 rounded-full transition-colors ${
+                      selected
+                        ? 'bg-md-secondary-container text-md-on-secondary-container'
+                        : 'bg-transparent'
+                    }`}
+                  >
+                    {getGroupIcon(g.id)}
+                  </span>
+                  <span className="truncate">{SHORT_GROUP_LABELS[g.id] ?? g.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </div>
     );
   }
@@ -295,8 +402,9 @@ export function UnifiedGroupsInspector({
   const extremeTag = extreme === 'plus1' ? '+1' : '−1';
 
   return (
-    <div className="space-y-2.5">
-      <div className="flex items-center justify-between gap-2 px-0.5 text-[11px] text-md-on-surface-variant">
+    <div className="space-y-2.5 pb-20 lg:pb-0">
+
+      <div className="hidden lg:flex items-center justify-between gap-2 px-0.5 text-[11px] text-md-on-surface-variant">
         <span>
           {studioAxis === 'yaw'
             ? `Controles horizontales (${extremeTag})`
@@ -306,7 +414,10 @@ export function UnifiedGroupsInspector({
       </div>
 
       {groups.map((group) => {
-        const isOpen = expandedGroups[group.id] ?? (group.id === activeGroupId);
+        const isMobileSelected = resolvedMobileGroupId === group.id;
+        const isOpen = isMobileViewport
+          ? isMobileSelected
+          : (expandedGroups[group.id] ?? (group.id === activeGroupId));
         const summary = computeGroupSummary(group, profile, ang, studioAxis, extreme, capabilities);
 
         // Dual neck readouts
@@ -328,17 +439,20 @@ export function UnifiedGroupsInspector({
         return (
           <section
             key={group.id}
-            className={`rounded-xl border transition-colors ${
-              activeGroupId === group.id
+            className={`${
+              isMobileViewport && !isMobileSelected ? 'hidden' : 'block'
+            } rounded-xl border transition-colors ${
+              activeGroupId === group.id || (isMobileViewport && isMobileSelected)
                 ? 'bg-md-surface-lowest border-md-primary/50'
                 : 'bg-md-surface-lowest border-md-outline-variant'
             }`}
           >
+            {/* Desktop accordion header */}
             <button
               type="button"
               onClick={() => toggleGroup(group.id)}
               aria-expanded={isOpen}
-              className="w-full min-h-[44px] px-3 py-2 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-md-surface-container rounded-xl"
+              className="hidden lg:flex w-full min-h-[44px] px-3 py-2 items-center justify-between gap-2 text-left cursor-pointer hover:bg-md-surface-container rounded-xl"
             >
               <div className="flex items-center gap-2 min-w-0">
                 {isOpen ? (
@@ -378,15 +492,117 @@ export function UnifiedGroupsInspector({
               </div>
             </button>
 
+            {/* Mobile compact header with ? help and ⋯ actions */}
+            <div className="lg:hidden px-3 py-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-xs font-semibold text-md-on-surface truncate">
+                  {group.label}
+                </span>
+                <span className="text-[10px] font-mono text-md-on-surface-variant shrink-0">
+                  {extremeTag}
+                </span>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileShowHelp((v) => !v)}
+                  aria-label="Mostrar ayuda del grupo"
+                  className={`p-1.5 rounded-lg border cursor-pointer ${
+                    mobileShowHelp
+                      ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
+                      : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
+                  }`}
+                >
+                  <HelpCircle className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileShowActions((v) => !v)}
+                  aria-label="Más acciones del grupo"
+                  className={`p-1.5 rounded-lg border cursor-pointer ${
+                    mobileShowActions
+                      ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
+                      : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
+                  }`}
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
             {isOpen && (
               <div className="px-3 pb-3 pt-1.5 border-t border-md-outline-variant space-y-3">
-                <p className="text-[11px] text-md-on-surface-variant leading-snug">{group.description}</p>
+                <p className={`${isMobileViewport && !mobileShowHelp ? 'hidden' : 'block'} text-[11px] text-md-on-surface-variant leading-snug`}>
+                  {group.description}
+                </p>
+
+                {/* Mobile-only sub-chips for Cuello and Sombras so only 1 card shows at a time */}
+                {isMobileViewport && group.id === 'neck' && (
+                  <div className="flex gap-1 overflow-x-auto no-scrollbar">
+                    {(
+                      [
+                        ['neck', 'Cuello'],
+                        ['collar', 'Camisa'],
+                      ] as const
+                    ).map(([id, lbl]) => {
+                      const active = (mobileSubTab ?? 'neck') === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setMobileSubTab(id)}
+                          className={`px-2.5 py-1 text-[11px] rounded-lg border whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {isMobileViewport && group.id === 'shadows' && shadowSlots.length > 1 && (
+                  <div className="flex gap-1 overflow-x-auto no-scrollbar">
+                    {shadowSlots.map((shSlot) => {
+                      const active = (mobileSubTab ?? shadowSlots[0]) === shSlot;
+                      const lbl =
+                        shSlot === 'torsoShadow'
+                          ? 'Pecho'
+                          : shSlot === 'neckShadow'
+                            ? 'Cuello'
+                            : shSlot === 'foreheadShadow'
+                              ? 'Frente'
+                              : getSlotMeta(shSlot, customSlots, ang).label.split(' (')[0];
+                      return (
+                        <button
+                          key={shSlot}
+                          type="button"
+                          onClick={() => setMobileSubTab(shSlot)}
+                          className={`px-2.5 py-1 text-[11px] rounded-lg border whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* UNIFIED NECK + SHIRT COLLAR CARD */}
                 {group.id === 'neck' && neckHeadT ? (
                   <div className="space-y-3">
                     {/* Primary unified neck block */}
-                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                    <div
+                      className={`${
+                        isMobileViewport && (mobileSubTab ?? 'neck') !== 'neck' ? 'hidden' : 'block'
+                      } p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5`}
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold text-md-primary">
                           Cuello ({studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})
@@ -545,7 +761,11 @@ export function UnifiedGroupsInspector({
                     {/* Shirt collar (Front / Back) moved into Cuello */}
                     {onUpdateSlotTransform &&
                       (group.slots.includes('neckBody') || group.slots.includes('shirtBack')) && (
-                        <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                        <div
+                          className={`${
+                            isMobileViewport && (mobileSubTab ?? 'neck') !== 'collar' ? 'hidden' : 'block'
+                          } p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5`}
+                        >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-semibold text-md-on-surface">
                               Cuello de camisa (Front / Back)
@@ -831,7 +1051,11 @@ export function UnifiedGroupsInspector({
                       return (
                         <div
                           key={shSlot}
-                          className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5"
+                          className={`${
+                            isMobileViewport && (mobileSubTab ?? shadowSlots[0]) !== shSlot
+                              ? 'hidden'
+                              : 'block'
+                          } p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5`}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-semibold text-md-on-surface truncate">
@@ -1614,56 +1838,97 @@ export function UnifiedGroupsInspector({
                   </div>
                 )}
 
-                {/* Piece-by-piece drill-down chips */}
-                <div className="pt-2 border-t border-md-outline-variant space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[10px] text-md-on-surface-variant">
-                    <span className="flex items-center gap-1">
-                      <SlidersHorizontal className="w-3 h-3" />
-                      Ajustar pieza individual
-                    </span>
+                {/* Piece-by-piece drill-down chips & actions (collapsed behind ⋯ on mobile) */}
+                <div
+                  className={`${
+                    isMobileViewport && !mobileShowActions ? 'hidden' : 'block'
+                  } pt-2 border-t border-md-outline-variant space-y-2`}
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[10px] text-md-on-surface-variant">
+                      <span className="flex items-center gap-1">
+                        <SlidersHorizontal className="w-3 h-3" />
+                        Ajustar pieza individual
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {group.slots.map((slotId) => {
+                        const chipLabel = getSlotMeta(slotId, customSlots, ang).label.split(' (')[0];
+                        return (
+                          <button
+                            key={slotId}
+                            type="button"
+                            onClick={() => onEnterPieceMode(slotId)}
+                            title={`Abrir calibración individual de «${chipLabel}»`}
+                            className="min-h-[38px] lg:min-h-[30px] px-2.5 lg:px-2 py-1 lg:py-0.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container hover:border-md-primary/50 hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container cursor-pointer transition-colors"
+                          >
+                            {chipLabel}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {group.slots.map((slotId) => {
-                      const chipLabel = getSlotMeta(slotId, customSlots, ang).label.split(' (')[0];
-                      return (
-                        <button
-                          key={slotId}
-                          type="button"
-                          onClick={() => onEnterPieceMode(slotId)}
-                          title={`Abrir calibración individual de «${chipLabel}»`}
-                          className="min-h-[38px] lg:min-h-[30px] px-2.5 lg:px-2 py-1 lg:py-0.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container hover:border-md-primary/50 hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container cursor-pointer transition-colors"
-                        >
-                          {chipLabel}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
 
-                {/* Mirror & Reset row for this group */}
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => onMirrorGroup(group, extreme)}
-                    className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-lg border border-cyan-600/35 dark:border-cyan-500/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-900 dark:text-cyan-100 cursor-pointer transition-colors"
-                  >
-                    <Copy className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-300 shrink-0" />
-                    <span>Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onResetGroup(group)}
-                    className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer transition-colors"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5 text-md-on-surface-variant shrink-0" />
-                    <span>Restablecer</span>
-                  </button>
+                  {/* Mirror & Reset row for this group */}
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onMirrorGroup(group, extreme)}
+                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-lg border border-cyan-600/35 dark:border-cyan-500/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-900 dark:text-cyan-100 cursor-pointer transition-colors"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-300 shrink-0" />
+                      <span>Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResetGroup(group)}
+                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer transition-colors"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-md-on-surface-variant shrink-0" />
+                      <span>Restablecer</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
           </section>
         );
       })}
+
+      {/* Material 3 Bottom Navigation Bar for Groups in Extremes (< lg) */}
+      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-md-outline-variant bg-md-surface-container/95 backdrop-blur-md pb-safe">
+        <div className="flex items-center justify-between gap-1 px-1.5 h-14 overflow-x-auto no-scrollbar">
+          {groups.map((g) => {
+            const selected = resolvedMobileGroupId === g.id;
+            return (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => {
+                  setMobileGroupId(g.id);
+                  setMobileShowHelp(false);
+                  setMobileShowActions(false);
+                  setMobileSubTab(null);
+                }}
+                className={`min-w-[50px] min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 px-1 py-1 text-[10px] transition-colors cursor-pointer shrink-0 ${
+                  selected ? 'text-md-on-surface font-semibold' : 'text-md-on-surface-variant'
+                }`}
+              >
+                <span
+                  className={`px-3 py-0.5 rounded-full transition-colors ${
+                    selected
+                      ? 'bg-md-secondary-container text-md-on-secondary-container'
+                      : 'bg-transparent'
+                  }`}
+                >
+                  {getGroupIcon(g.id)}
+                </span>
+                <span className="truncate">{SHORT_GROUP_LABELS[g.id] ?? g.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
     </div>
   );
 }

@@ -370,17 +370,17 @@ const CONTEXT_MOUTH_PRIORITY: Record<DramaticContext, RegExp[]> = {
   effort: [/teeth|clench|strain/i, /wide[-_\s]?open/i],
   cringe: [/teeth|clench/i, /downward|downturn|disgust/i],
   disgust: [/downward|downturn|disgust|frown/i, /teeth|clench/i, /wide[-_\s]?open/i],
-  ok_resigned: [/downward|downturn|pout/i, /neutral|neutro/i, /smirk/i],
+  ok_resigned: [/downward|downturn|pout/i, /neutral|neutro/i],
   bored: [/downward|downturn|pout/i, /neutral|neutro/i],
   indifferent: [/neutral|neutro/i, /downward|downturn|pout/i],
   sad: [/downward|downturn|sad|frown|pout/i, /neutral|neutro/i],
-  skeptical: [/downward|downturn/i, /smirk/i, /teeth|clench/i, /neutral|neutro/i],
-  ironic: [/smirk/i, /teeth|clench/i, /downward|downturn/i],
+  skeptical: [/downward|downturn/i, /neutral|neutro/i, /smirk/i],
+  ironic: [/smirk/i, /downward|downturn/i, /neutral|neutro/i],
   smirk: [/smirk|smile|grin/i, /neutral|neutro/i],
   happy: [/smirk|smile|happy|joy/i, /wide[-_\s]?open/i, /neutral|neutro/i],
-  playful: [/smirk|smile|grin/i, /teeth/i, /neutral|neutro/i],
-  curious: [/neutral|neutro/i, /smirk/i, /downward|downturn/i],
-  calm: [/neutral|neutro/i, /smirk/i],
+  playful: [/smirk|smile|grin/i, /wide[-_\s]?open/i, /neutral|neutro/i],
+  curious: [/neutral|neutro/i, /downward|downturn/i],
+  calm: [/neutral|neutro/i],
   relieved: [/neutral|neutro/i, /smirk|smile/i],
 };
 
@@ -434,14 +434,21 @@ export function pickContextualMouthChart(
     if (fallbackMatched) return fallbackMatched;
     return availableCharts[0];
   }
-  if (usedCharts) {
-    const unused = candidates.find((c) => !usedCharts.has(c) && c !== recentChart);
-    if (unused) return unused;
-    const anyUnused = candidates.find((c) => !usedCharts.has(c));
-    if (anyUnused) return anyUnused;
-  }
-  if (recentChart && candidates[0] === recentChart && candidates.length > 1) {
-    return candidates[1];
+  // Keep calm/curious/indifferent/relieved grounded in their primary Neutral mouth
+  // rather than artificially jumping into Smirk/Downward just to avoid repeating Neutral.
+  const preservePrimaryNeutral =
+    (context === 'calm' || context === 'curious' || context === 'indifferent' || context === 'relieved') &&
+    /neutral|neutro/i.test(candidates[0]);
+  if (!preservePrimaryNeutral) {
+    if (usedCharts) {
+      const unused = candidates.find((c) => !usedCharts.has(c) && c !== recentChart);
+      if (unused) return unused;
+      const anyUnused = candidates.find((c) => !usedCharts.has(c));
+      if (anyUnused) return anyUnused;
+    }
+    if (recentChart && candidates[0] === recentChart && candidates.length > 1) {
+      return candidates[1];
+    }
   }
   return candidates[0];
 }
@@ -578,6 +585,58 @@ export function pickContextualTearsForBeat(
     if (intensity >= 0.88 && hasSmall) return 'small';
   }
   return 'none';
+}
+
+/**
+ * Picks an expressive pupil style from rigCapabilities.pupilTypes (e.g., Narrow-Pupils for shock/cold_angry/tense,
+ * Wide-Pupils for surprise/shout, standard Pupils otherwise).
+ */
+export function pickContextualPupilForBeat(
+  availablePupils: readonly PupilChoice[] | undefined,
+  context: DramaticContext
+): PupilChoice | undefined {
+  if (!availablePupils || availablePupils.length <= 1) return undefined;
+  const findByRx = (rx: RegExp) => availablePupils.find((p) => rx.test(normalizeToken(p)));
+  if (context === 'shock' || context === 'cold_angry') {
+    return (
+      findByRx(/narrow-pupil|pinpoint/) ||
+      findByRx(/^pupils?$/)
+    );
+  }
+  if (context === 'surprise' || context === 'shout') {
+    return findByRx(/wide-pupil/) || findByRx(/narrow-pupil/) || findByRx(/^pupils?$/);
+  }
+  if (context === 'tense' || context === 'cringe') {
+    return findByRx(/narrow-pupil/) || findByRx(/^pupils?$/);
+  }
+  return findByRx(/^pupils?$/) || availablePupils[0];
+}
+
+/**
+ * Picks a contextual brow shape from rigCapabilities.browStates matching the dramatic subtext.
+ */
+export function pickContextualBrowForBeat(
+  availableBrows: readonly string[] | undefined,
+  context: DramaticContext
+): string | undefined {
+  if (!availableBrows || availableBrows.length === 0) return undefined;
+  const findByRx = (rx: RegExp) => availableBrows.find((b) => rx.test(normalizeToken(b)));
+  if (context === 'angry' || context === 'shout' || context === 'cold_angry' || context === 'disgust') {
+    return findByRx(/furrow.*frown/) || findByRx(/furrow|knit|scowl/) || findByRx(/downward/);
+  }
+  if (context === 'tense' || context === 'effort' || context === 'cringe') {
+    return findByRx(/furrow/) || findByRx(/downward/);
+  }
+  if (context === 'surprise' || context === 'shock') {
+    return findByRx(/rais|high|surpris|shock/) || findByRx(/upward/);
+  }
+  if (context === 'curious' || context === 'skeptical' || context === 'ironic' || context === 'smirk') {
+    return findByRx(/upward|arch/) || findByRx(/rais/);
+  }
+  if (context === 'sad' || context === 'ok_resigned') {
+    return findByRx(/downward|sad|worry/) || findByRx(/neutral/);
+  }
+  return findByRx(/^neutral$|^normal$/) || availableBrows[0];
 }
 
 export interface PupilGuidanceItem {

@@ -131,6 +131,13 @@ export function ProjectImportModal({
                   </span>
                 </div>
 
+                {summary.hasCustomGuides && (
+                  <div className="px-3 py-2 flex items-center justify-between gap-4">
+                    <span className="text-md-on-surface-variant">Guías de proporción</span>
+                    <span className="text-md-on-surface">Personalizadas incluidas</span>
+                  </div>
+                )}
+
                 {(summary.hasBackgroundImage || summary.hasAudio) && (
                   <div className="px-3 py-2 flex items-center justify-between gap-4">
                     <span className="text-md-on-surface-variant">Medios adjuntos</span>
@@ -142,6 +149,12 @@ export function ProjectImportModal({
                         .filter(Boolean)
                         .join(' + ')}
                     </span>
+                  </div>
+                )}
+
+                {summary.audioOmittedReason && (
+                  <div className="px-3 py-2 text-[11px] text-amber-800 dark:text-amber-200 bg-amber-500/10">
+                    {summary.audioOmittedReason}
                   </div>
                 )}
               </div>

@@ -1279,7 +1279,7 @@ export function MouthActionView({
                 {showRemap ? 'Ocultar equivalencia de fonemas (A–H)' : 'Ajustar equivalencia de fonemas (A–H)'}
               </button>
               {showRemap && (
-                <div className="grid grid-cols-4 gap-2 pt-2">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2">
                   {letterOptions.map((l) => (
                     <label key={l} className="space-y-0.5">
                       <span className="block text-[10px] text-md-on-surface-variant font-mono">

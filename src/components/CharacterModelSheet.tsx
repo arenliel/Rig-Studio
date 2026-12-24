@@ -928,11 +928,11 @@ export function CharacterModelSheet({
           </span>
         </div>
 
-        <div className="rounded-xl border border-md-outline-variant bg-md-surface-container p-3">
+        <div className="rounded-xl border border-md-outline-variant bg-md-surface-container p-3 overflow-x-auto studio-scroll">
           <div
-            className="grid gap-3"
+            className="grid gap-3 min-w-max sm:min-w-0"
             style={{
-              gridTemplateColumns: `repeat(${Math.min(Math.max(availableAngles.length, 1), 5)}, minmax(150px, 1fr))`,
+              gridTemplateColumns: `repeat(${Math.min(Math.max(availableAngles.length, 1), 5)}, minmax(140px, 1fr))`,
             }}
           >
             {availableAngles.map((angOpt, idx) => {

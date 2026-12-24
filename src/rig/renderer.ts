@@ -517,8 +517,8 @@ function drawNode(
 }
 
 function nativePupil(state: string): string {
-  if (state === 'Wide-Open') return 'Thin-Pupils';
-  if (state === 'Thin-Narrowed') return 'Thin-Pupils-2';
+  if (state === 'Wide-Open') return 'Wide-Pupils';
+  if (state === 'Thin-Narrowed' || state === 'Narrowed') return 'Narrow-Pupils';
   return 'Pupils';
 }
 
@@ -754,6 +754,31 @@ function drawMouthNodeWithScale(
   ctx.restore();
 }
 
+const SAME_CHART_LETTER_FALLBACKS: Record<string, readonly string[]> = {
+  A: ['A', 'B'],
+  B: ['B', 'A', 'C'],
+  C: ['C', 'D', 'B'],
+  D: ['D', 'C', 'B'],
+  E: ['E', 'C', 'D', 'B'],
+  F: ['F', 'B', 'C', 'A'],
+  G: ['G', 'B', 'A'],
+  H: ['H', 'B', 'C'],
+};
+
+export function resolveMouthChartNodePath(
+  bundle: RigAssetBundle,
+  pfx: string,
+  chartName: string,
+  letter: string
+): string | null {
+  const fallbacks = SAME_CHART_LETTER_FALLBACKS[letter] ?? [letter, 'B', 'A'];
+  for (const candLetter of fallbacks) {
+    const p = `${pfx}/Face/Mouth-${chartName}/${candLetter}`;
+    if (bundle.nodes[p]) return p;
+  }
+  return null;
+}
+
 function drawMouth(
   ctx: CanvasRenderingContext2D,
   bundle: RigAssetBundle,
@@ -778,24 +803,23 @@ function drawMouth(
   }
   const matchedChart =
     findMatchingVariantToken(bundle.capabilities.mouthCharts, s.mouthMode) || s.mouthMode;
-  const candidates = [
-    `${pfx}/Face/Mouth-${s.mouthMode}/${s.letter}`,
-    ...(s.letter === 'H' ? [`${pfx}/Face/Mouth-${s.mouthMode}/B`] : []),
-    ...(matchedChart !== s.mouthMode
-      ? [
-          `${pfx}/Face/Mouth-${matchedChart}/${s.letter}`,
-          ...(s.letter === 'H' ? [`${pfx}/Face/Mouth-${matchedChart}/B`] : []),
-        ]
-      : []),
-    `${pfx}/Face/Mouth-Neutral/${s.letter}`,
-    ...(s.letter === 'H' ? [`${pfx}/Face/Mouth-Neutral/B`] : []),
-    `${pfx}/Face/Resting-Mouth/${matchedRest}`,
-  ];
-  for (const path of candidates) {
-    if (bundle.nodes[path]) {
-      drawMouthNodeWithScale(ctx, bundle, path, s.mouthScale);
-      return;
-    }
+  const activeChartHit =
+    resolveMouthChartNodePath(bundle, pfx, s.mouthMode, s.letter) ||
+    (matchedChart !== s.mouthMode
+      ? resolveMouthChartNodePath(bundle, pfx, matchedChart, s.letter)
+      : null);
+  if (activeChartHit) {
+    drawMouthNodeWithScale(ctx, bundle, activeChartHit, s.mouthScale);
+    return;
+  }
+  const neutralHit = resolveMouthChartNodePath(bundle, pfx, 'Neutral', s.letter);
+  if (neutralHit) {
+    drawMouthNodeWithScale(ctx, bundle, neutralHit, s.mouthScale);
+    return;
+  }
+  const restPath = `${pfx}/Face/Resting-Mouth/${matchedRest}`;
+  if (bundle.nodes[restPath]) {
+    drawMouthNodeWithScale(ctx, bundle, restPath, s.mouthScale);
   }
 }
 
@@ -3509,8 +3533,10 @@ export function paintSlotCroppedPreview(
       const chosenPup =
         pup === 'auto'
           ? st === 'Narrowed' || st === 'Thin-Narrowed'
-            ? 'Thin-Pupils'
-            : 'Pupils'
+            ? 'Narrow-Pupils'
+            : st === 'Wide-Open'
+              ? 'Wide-Pupils'
+              : 'Pupils'
           : pup;
       const pupilNode =
         bundle.nodes[`${pfx}/Face/Eyes/${side}/${st}/${chosenPup}`] ||
@@ -3530,10 +3556,19 @@ export function paintSlotCroppedPreview(
           bundle.nodes['Prof/Face/Mouth']
       );
     } else {
+      const matchedChart =
+        findMatchingVariantToken(bundle.capabilities.mouthCharts, s.mouthMode) || s.mouthMode;
+      const chartNodePath =
+        s.mouthMode !== 'rest'
+          ? resolveMouthChartNodePath(bundle, pfx, s.mouthMode, s.letter) ||
+            (matchedChart !== s.mouthMode
+              ? resolveMouthChartNodePath(bundle, pfx, matchedChart, s.letter)
+              : null)
+          : null;
       const node =
         s.mouthMode === 'rest'
           ? bundle.nodes[`${pfx}/Face/Resting-Mouth/${s.rest}`]
-          : bundle.nodes[`${pfx}/Face/Mouth-Charts/${s.mouthMode}/${s.letter}`] ||
+          : (chartNodePath ? bundle.nodes[chartNodePath] : undefined) ||
             bundle.nodes[`${pfx}/Face/Resting-Mouth/${s.rest}`];
       pushNode(node || bundle.nodes[activeNodeKey]);
     }

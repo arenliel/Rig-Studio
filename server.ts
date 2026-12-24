@@ -763,7 +763,27 @@ async function startServer(): Promise<void> {
       let end_time = Number.isFinite(segEndRaw) ? Math.max(lastWordEnd, segEndRaw) : lastWordEnd;
       if (safeMaxDur !== undefined) end_time = Math.min(safeMaxDur, Math.max(lastWordEnd, end_time));
       const text = typeof seg.text === 'string' && seg.text.trim() ? seg.text.trim() : words.map((w) => w.text).join(' ');
-      segments.push({ text, start_time, end_time, words });
+
+      const VALID_EMOTIONS = new Set([
+        'calm', 'happy', 'playful', 'curious', 'surprise', 'shock',
+        'angry', 'cold_angry', 'shout', 'tense', 'disgust', 'sad',
+        'skeptical', 'ironic', 'smirk', 'bored', 'ok_resigned',
+        'relieved', 'effort', 'cringe',
+      ]);
+      const VALID_PACES = new Set(['slow', 'normal', 'fast']);
+      const rawEmotion = typeof seg.emotion_hint === 'string' ? seg.emotion_hint.trim().toLowerCase() : '';
+      const rawPace = typeof seg.pace_hint === 'string' ? seg.pace_hint.trim().toLowerCase() : '';
+      const emotion_hint = VALID_EMOTIONS.has(rawEmotion) ? rawEmotion : undefined;
+      const pace_hint = VALID_PACES.has(rawPace) ? rawPace : undefined;
+
+      segments.push({
+        text,
+        start_time,
+        end_time,
+        words,
+        ...(emotion_hint ? { emotion_hint } : {}),
+        ...(pace_hint ? { pace_hint } : {}),
+      });
     }
 
     return { language_code, segments };
@@ -825,10 +845,21 @@ async function startServer(): Promise<void> {
           },
           {
             type: 'text',
-            text: 'Transcribe the spoken speech in this audio clip accurately in its original language (Spanish or English). Return every spoken word with precise start and end timestamps in seconds (start_time, end_time) with millisecond accuracy. Set language_code to "spa" for Spanish or "eng" for English. Return strictly valid JSON adhering to the schema.',
+            text: [
+              'Transcribe the spoken performance in this audio clip accurately in its original language (Spanish or English, set language_code to "spa" or "eng").',
+              'Return EVERY spoken word individually with tight acoustic start_time and end_time in seconds (millisecond precision), keeping contractions/attached punctuation intact.',
+              'Split segments[] naturally at dramatic phrase boundaries, pauses (>= 0.30 s), punctuation shifts (., !, ?, ...), or changes in vocal emotion/energy — never dump a long monologue into a single flat segment.',
+              'Preserve expressive punctuation matching the real voice performance (¡!, ¿?, ..., caps on shouted emphasis) and include audible non-verbal vocal tags inside words[] like [risa], [carcajada], [suspiro], [jadeo], [gruñido], or [llanto] with their exact time span.',
+              'For each segment, listen directly to vocal pitch, loudness, sarcasm, tremor, breath, and cadence to set emotion_hint and pace_hint ("slow" | "normal" | "fast").',
+              'Return strictly valid JSON adhering to the schema.',
+            ].join(' '),
           },
         ],
-        system_instruction: 'You are a precise acoustic speech-to-text alignment engine for 2D character animation lip-sync. Never invent speech if the clip is silent. Output strictly valid JSON matching the schema.',
+        system_instruction: [
+          'You are an elite acoustic speech-to-text alignment and vocal acting analysis engine for 2D character animation.',
+          'Listen directly to voice acoustics as well as words: detect genuine tone (e.g., sarcastic praise -> "ironic", raised voice -> "shout" or "angry", deadpan -> "bored" or "ok_resigned", trembling/soft -> "sad", excited -> "happy" or "playful", rapid chatter -> pace_hint "fast").',
+          'Never invent speech if silent. Output strictly valid JSON matching the schema.',
+        ].join(' '),
         generation_config: { thinking_level: 'low' },
         response_format: {
           type: 'text',
@@ -845,6 +876,19 @@ async function startServer(): Promise<void> {
                     text: { type: 'string' },
                     start_time: { type: 'number' },
                     end_time: { type: 'number' },
+                    emotion_hint: {
+                      type: 'string',
+                      enum: [
+                        'calm', 'happy', 'playful', 'curious', 'surprise', 'shock',
+                        'angry', 'cold_angry', 'shout', 'tense', 'disgust', 'sad',
+                        'skeptical', 'ironic', 'smirk', 'bored', 'ok_resigned',
+                        'relieved', 'effort', 'cringe',
+                      ],
+                    },
+                    pace_hint: {
+                      type: 'string',
+                      enum: ['slow', 'normal', 'fast'],
+                    },
                     words: {
                       type: 'array',
                       items: {

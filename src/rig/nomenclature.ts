@@ -626,9 +626,8 @@ export function isClosedEyeStateName(stateName: string): boolean {
 }
 
 /**
- * Resolves a child layer inside an Eye state folder under both Aren names
- * (Base, Eyelids, Pupils, Thin-Pupils, Thin-Pupils-2) and standardized names
- * (Sclera, Lids, Pupil), plus custom pupil shapes (e.g. Heart-Pupils).
+ * Resolves a child layer inside an Eye state folder under standardized names
+ * (Sclera/Base, Lids/Eyelids, Pupil/Pupils, Narrow-Pupils, Wide-Pupils), plus custom pupil shapes.
  */
 export function classifyEyeChildRole(
   leafName: string
@@ -641,8 +640,6 @@ export function classifyEyeChildRole(
     n === 'pupil' ||
     n === 'iris' ||
     n === 'pupila' ||
-    n === 'thin-pupils' ||
-    n === 'thin-pupils-2' ||
     n.includes('pupil') ||
     n.includes('pupila')
   ) {

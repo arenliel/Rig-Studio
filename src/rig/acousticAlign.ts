@@ -6,6 +6,7 @@ import {
 } from './audioLipSyncProbe';
 import {
   distributeUnitsInSpan,
+  segmentTranscriptByPhrases,
   spanishWordToPhonemeUnitsWithRanges,
   type ParsedTranscript,
   type ParsedWord,
@@ -510,9 +511,9 @@ export function snapWordsToAudio(
     prevEndSec = nextEnd;
   }
 
-  // Update segment spans cleanly to match adjusted words
+  // Update segment spans cleanly to match adjusted words, then auto-segment monolithic spans
   const wordMap = new Map(newWords.map((w) => [w.index, w]));
-  const newSegments: TranscriptSegment[] = transcript.segments.map((seg) => {
+  const updatedSegments: TranscriptSegment[] = transcript.segments.map((seg) => {
     const segWords = seg.wordIndices
       .map((idx) => wordMap.get(idx))
       .filter((w): w is ParsedWord => Boolean(w));
@@ -523,6 +524,7 @@ export function snapWordsToAudio(
       endSec: segWords[segWords.length - 1].endSec,
     };
   });
+  const newSegments = segmentTranscriptByPhrases(newWords, updatedSegments);
 
   return {
     transcript: {
@@ -679,19 +681,26 @@ export function recoverAiWordsOntoAcousticBursts(
     });
   }
 
+  const rawSegments: TranscriptSegment[] = [
+    {
+      id: 'seg_0',
+      text: remappedWords.map((w) => w.text).join(' '),
+      startSec: remappedWords[0].startSec,
+      endSec: remappedWords[remappedWords.length - 1].endSec,
+      speakerName: aiTranscript.segments[0]?.speakerName || 'Hablante',
+      wordIndices: remappedWords.map((w) => w.index),
+      ...(aiTranscript.segments[0]?.emotionHint
+        ? { emotionHint: aiTranscript.segments[0].emotionHint }
+        : {}),
+      ...(aiTranscript.segments[0]?.paceHint
+        ? { paceHint: aiTranscript.segments[0].paceHint }
+        : {}),
+    },
+  ];
   const recovered: ParsedTranscript = {
     ...aiTranscript,
     durationSec: Math.max(aiTranscript.durationSec, offlineTranscript.durationSec),
-    segments: [
-      {
-        id: 'seg_0',
-        text: remappedWords.map((w) => w.text).join(' '),
-        startSec: remappedWords[0].startSec,
-        endSec: remappedWords[remappedWords.length - 1].endSec,
-        speakerName: aiTranscript.segments[0]?.speakerName || 'Hablante',
-        wordIndices: remappedWords.map((w) => w.index),
-      },
-    ],
+    segments: segmentTranscriptByPhrases(remappedWords, rawSegments),
     words: remappedWords,
     phonemes: remappedPhonemes,
   };
@@ -815,6 +824,12 @@ export function mergeChunkedAiTranscripts(
   const languageCode = chunks[0].transcript.languageCode || 'spa';
   const mergedWords: ParsedWord[] = [];
   const mergedPhonemes: TimedPhoneme[] = [];
+  const wordMeta: Array<{
+    speakerName: string;
+    emotionHint?: string;
+    paceHint?: 'slow' | 'normal' | 'fast';
+    srcSegKey: string;
+  }> = [];
 
   for (let c = 0; c < chunks.length; c++) {
     const ch = chunks[c];
@@ -822,6 +837,14 @@ export function mergeChunkedAiTranscripts(
     const isLast = c === chunks.length - 1;
     const leftBound = isFirst ? -Infinity : ch.coreStartSec;
     const rightBound = isLast ? Infinity : ch.coreEndSec;
+
+    // Build lookup from local word index -> local source segment metadata
+    const segByWordIdx = new Map<number, { seg: TranscriptSegment; segPos: number }>();
+    ch.transcript.segments.forEach((seg, segPos) => {
+      for (const wi of seg.wordIndices) {
+        segByWordIdx.set(wi, { seg, segPos });
+      }
+    });
 
     for (const w of ch.transcript.words) {
       if (w.isWhitespace) continue;
@@ -877,6 +900,15 @@ export function mergeChunkedAiTranscripts(
       };
       mergedWords.push(clonedWord);
       mergedPhonemes.push(...shiftedPhonemes);
+
+      const segInfo = segByWordIdx.get(w.index);
+      const srcSeg = segInfo?.seg ?? ch.transcript.segments[0];
+      wordMeta.push({
+        speakerName: srcSeg?.speakerName || 'Hablante',
+        emotionHint: srcSeg?.emotionHint,
+        paceHint: srcSeg?.paceHint,
+        srcSegKey: `${c}:${segInfo?.segPos ?? 0}`,
+      });
     }
   }
 
@@ -889,19 +921,38 @@ export function mergeChunkedAiTranscripts(
     round3(Math.max(totalDurationSec ?? 0, maxEnd + 0.25))
   );
 
-  const segments: TranscriptSegment[] =
-    mergedWords.length > 0
-      ? [
-          {
-            id: 'seg_0',
-            text: mergedWords.map((w) => w.text).join(' '),
-            startSec: mergedWords[0].startSec,
-            endSec: mergedWords[mergedWords.length - 1].endSec,
-            speakerName: chunks[0].transcript.segments[0]?.speakerName || 'Hablante',
-            wordIndices: mergedWords.map((w) => w.index),
-          },
-        ]
-      : [];
+  const groupedSegments: TranscriptSegment[] = [];
+  for (let i = 0; i < mergedWords.length; i++) {
+    const m = wordMeta[i];
+    const w = mergedWords[i];
+    const prevSeg = groupedSegments[groupedSegments.length - 1];
+    const prevMeta = i > 0 ? wordMeta[i - 1] : null;
+    const sameGroup =
+      prevSeg &&
+      prevMeta &&
+      prevMeta.srcSegKey === m.srcSegKey &&
+      prevMeta.emotionHint === m.emotionHint &&
+      prevMeta.paceHint === m.paceHint &&
+      w.startSec - prevSeg.endSec < LIP_SYNC_CONFIG.autoSegmentPauseSec;
+    if (sameGroup) {
+      prevSeg.wordIndices.push(w.index);
+      prevSeg.endSec = w.endSec;
+      prevSeg.text = `${prevSeg.text} ${w.text}`.trim();
+    } else {
+      groupedSegments.push({
+        id: `seg_${groupedSegments.length}`,
+        text: w.text,
+        startSec: w.startSec,
+        endSec: w.endSec,
+        speakerName: m.speakerName,
+        wordIndices: [w.index],
+        ...(m.emotionHint ? { emotionHint: m.emotionHint } : {}),
+        ...(m.paceHint ? { paceHint: m.paceHint } : {}),
+      });
+    }
+  }
+
+  const segments = segmentTranscriptByPhrases(mergedWords, groupedSegments);
 
   return {
     sourceFormat: chunks[0].transcript.sourceFormat,

@@ -10,10 +10,13 @@ import {
   Eye,
   ImagePlus,
   Layers,
+  MoreHorizontal,
   Plus,
   RotateCcw,
   Wand2,
+  WifiOff,
 } from 'lucide-react';
+import { useOnlineStatus } from '../hooks/usePWA';
 import { InfoTip } from './InfoTip';
 import {
   ARM_INTENT_LABELS,
@@ -514,8 +517,10 @@ export function PoseInspector({
   const [noteOpen, setNoteOpen] = useState(false);
   const [cervicalFineOpen, setCervicalFineOpen] = useState(false);
   const [confirmResetProfile, setConfirmResetProfile] = useState(false);
+  const [mobileControlsOpen, setMobileControlsOpen] = useState(false);
   const [localArmEditTarget, setLocalArmEditTarget] = useState<'upper' | 'forearm'>('upper');
   const layerPngInputRef = useRef<HTMLInputElement | null>(null);
+  const isOnline = useOnlineStatus();
   const activeArmEditTarget = armEditTarget ?? localArmEditTarget;
   const setActiveArmEditTarget = (t: 'upper' | 'forearm') => {
     if (onArmEditTargetChange) onArmEditTargetChange(t);
@@ -586,9 +591,85 @@ export function PoseInspector({
       : 0;
 
   return (
-    <div className="space-y-4">
-      {/* Unified Axis, Key Extreme, Preview Scope & Auto-rig Bar */}
-      <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
+    <div className="space-y-2.5 lg:space-y-4">
+      {/* Compact single-row mobile header: Yaw/Pitch · -1/0/+1 · ⋯ */}
+      <div className="lg:hidden flex items-center gap-1.5">
+        {(() => {
+          const displayAxis = liveAxis ?? studioAxis;
+          return (
+            <div className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0">
+              {(['yaw', 'pitch'] as const).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => {
+                    if (onStudioAxisChange) {
+                      onStudioAxisChange(id);
+                    } else {
+                      onAxisChange(isBodyAxis ? (id === 'pitch' ? 'bodyPitch' : 'body') : id);
+                    }
+                  }}
+                  className={`px-2 py-1.5 text-[11px] font-medium rounded-md cursor-pointer ${
+                    displayAxis === id
+                      ? 'bg-md-primary text-md-on-primary'
+                      : 'text-md-on-surface-variant'
+                  }`}
+                >
+                  {id === 'yaw' ? 'Yaw' : 'Pitch'}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
+
+        {(() => {
+          const displayExtreme = liveExtreme ?? extreme;
+          return (
+            <div className="flex-1 grid grid-cols-3 gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg font-mono tabular-nums">
+              {(['minus1', 'zero', 'plus1'] as const).map((ext) => (
+                <button
+                  key={ext}
+                  type="button"
+                  onClick={() =>
+                    onStudioExtremeChange ? onStudioExtremeChange(ext) : onExtremeChange(ext)
+                  }
+                  className={`py-1.5 text-[11px] font-medium rounded-md cursor-pointer ${
+                    displayExtreme === ext
+                      ? ext === 'minus1'
+                        ? 'bg-amber-600/90 text-white'
+                        : ext === 'zero'
+                          ? 'bg-emerald-600/90 text-white'
+                          : 'bg-md-primary text-md-on-primary'
+                      : 'text-md-on-surface-variant'
+                  }`}
+                >
+                  {ext === 'minus1' ? '−1' : ext === 'zero' ? '0' : '+1'}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
+
+        <button
+          type="button"
+          onClick={() => setMobileControlsOpen((v) => !v)}
+          aria-label="Más opciones de pose y auto-rig"
+          className={`p-2 rounded-lg border shrink-0 cursor-pointer ${
+            mobileControlsOpen
+              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
+              : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant'
+          }`}
+        >
+          <MoreHorizontal className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Unified Axis, Key Extreme, Preview Scope & Auto-rig Bar (full on lg+, collapsible options on mobile) */}
+      <div
+        className={`${
+          mobileControlsOpen ? 'block' : 'hidden lg:block'
+        } space-y-2.5 pb-2.5 lg:pb-3 border-b border-md-outline-variant`}
+      >
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs font-medium text-md-on-surface truncate">
             {isUnifiedGroupsView
@@ -631,11 +712,11 @@ export function PoseInspector({
           )}
         </div>
 
-        {/* 2-Way Unified Axis Switch: Yaw vs Pitch */}
+        {/* 2-Way Unified Axis Switch: Yaw vs Pitch (desktop only; mobile uses compact 1-row bar above) */}
         {(() => {
           const displayAxis = liveAxis ?? studioAxis;
           return (
-            <div className="grid grid-cols-2 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
+            <div className="hidden lg:grid grid-cols-2 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
               {(
                 [
                   ['yaw', 'Yaw (Horizontal)'],
@@ -665,11 +746,11 @@ export function PoseInspector({
           );
         })()}
 
-        {/* Pose -1 / 0 / +1 Selector */}
+        {/* Pose -1 / 0 / +1 Selector (desktop only; mobile uses compact 1-row bar above) */}
         {(() => {
           const displayExtreme = liveExtreme ?? extreme;
           return (
-            <div className="grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
+            <div className="hidden lg:grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
               <button
                 type="button"
                 onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('minus1') : onExtremeChange('minus1'))}
@@ -926,60 +1007,60 @@ export function PoseInspector({
                 <p className="text-[10px] text-md-on-surface leading-snug">
                   Ajuste relativo conjunto en {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} (cada capa usa su propio pivote):
                 </p>
-                <div className="grid grid-cols-4 gap-1">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-1">
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dx: -2 })}
-                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     ΔX −2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dx: 2 })}
-                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     ΔX +2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dy: -2 })}
-                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     ΔY −2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dy: 2 })}
-                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     ΔY +2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ scaleDelta: -0.02 })}
-                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     Esc −2%
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ scaleDelta: 0.02 })}
-                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     Esc +2%
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1 })}
-                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     Rot −1°
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ rotDelta: 1 })}
-                    className="py-1 text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
                   >
                     Rot +1°
                   </button>
@@ -1000,11 +1081,11 @@ export function PoseInspector({
                         </label>
                       )}
                     </div>
-                    <div className="grid grid-cols-4 gap-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-1">
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ dx: 2, mirrorArms: true })}
-                        className="py-1 text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
+                        className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
                         title="Abrir ambos brazos hacia afuera de forma simétrica"
                       >
                         Abrir
@@ -1012,7 +1093,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ dx: -2, mirrorArms: true })}
-                        className="py-1 text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
+                        className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
                         title="Cerrar ambos brazos hacia el centro de forma simétrica"
                       >
                         Cerrar
@@ -1020,7 +1101,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1, mirrorArms: true })}
-                        className="py-1 text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
+                        className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
                         title="Rotación opuesta (-1° / +1°)"
                       >
                         ∠ −/+
@@ -2508,7 +2589,7 @@ export function PoseInspector({
 
                       {socketMode === 'manual' && (
                         <div className="space-y-1.5">
-                          <div className="grid grid-cols-5 gap-1">
+                          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
                             {(
                               [
                                 ['Sup', 0.5, 0.1],
@@ -3612,13 +3693,27 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={handleProposeTurnCalibWithAi}
-                        disabled={turnCalibAiBusy}
-                        className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-[10px] font-medium rounded bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-50 text-violet-800 dark:text-violet-100 border border-violet-600/35 dark:border-violet-500/40 cursor-pointer whitespace-nowrap"
+                        disabled={turnCalibAiBusy || !isOnline}
+                        title={
+                          !isOnline
+                            ? 'Requiere conexión a internet'
+                            : 'Proponer multiplicadores con IA según las medidas del personaje'
+                        }
+                        className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 sm:py-1 text-[10px] font-medium rounded bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-50 disabled:cursor-not-allowed text-violet-800 dark:text-violet-100 border border-violet-600/35 dark:border-violet-500/40 cursor-pointer whitespace-nowrap"
                       >
-                        <Wand2 className="w-3 h-3 shrink-0" />
-                        <span>
-                          {turnCalibAiBusy ? 'Calculando...' : 'Proponer con IA'}
-                        </span>
+                        {!isOnline ? (
+                          <>
+                            <WifiOff className="w-3 h-3 shrink-0" />
+                            <span>Sin conexión</span>
+                          </>
+                        ) : (
+                          <>
+                            <Wand2 className="w-3 h-3 shrink-0" />
+                            <span>
+                              {turnCalibAiBusy ? 'Calculando...' : 'Proponer con IA'}
+                            </span>
+                          </>
+                        )}
                       </button>
                       <button
                         type="button"

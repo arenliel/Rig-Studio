@@ -1429,8 +1429,8 @@ test('Task 6: AI direction schema, validator and normalizer expose and clamp bro
           label: 'Pose',
           durationFrames: 4,
           transition: 'hold',
-          pupR: 'Thin-Pupils',
-          pupL: 'Thin-Pupils-2',
+          pupR: 'Wide-Pupils',
+          pupL: 'Narrow-Pupils',
           browRyDelta: -10,
           browRrDelta: 25,
           bodySquashX: 1.08,
@@ -1442,8 +1442,8 @@ test('Task 6: AI direction schema, validator and normalizer expose and clamp bro
   );
   assert.equal(agNorm.ok, true);
   if (!agNorm.ok) return;
-  assert.equal(agNorm.preset.keyframes[0].pupR, 'Thin-Pupils');
-  assert.equal(agNorm.preset.keyframes[0].pupL, 'Thin-Pupils-2');
+  assert.equal(agNorm.preset.keyframes[0].pupR, 'Wide-Pupils');
+  assert.equal(agNorm.preset.keyframes[0].pupL, 'Narrow-Pupils');
   assert.equal(agNorm.preset.keyframes[0].browRrDelta, 25);
   assert.equal(agNorm.preset.keyframes[0].bodySquashX, 1.08);
   assert.equal(agNorm.preset.keyframes[0].camShake, 4);

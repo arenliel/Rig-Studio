@@ -8,8 +8,10 @@ import {
   Sparkles,
   Trash2,
   Wand2,
+  WifiOff,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useOnlineStatus } from '../hooks/usePWA';
 import {
   ANIMATED_GESTURE_CATEGORIES,
   ANIMATED_GESTURE_CHANNEL_LABELS,
@@ -142,6 +144,7 @@ export function GestureWorkshopCreator({
   const [captureDurationFrames, setCaptureDurationFrames] = useState(6);
   const [captureTransition, setCaptureTransition] = useState<AnimatedGestureTransition>('smear');
   const [captureNotice, setCaptureNotice] = useState<string | null>(null);
+  const isOnline = useOnlineStatus();
 
   useEffect(() => {
     if (subModeSignal && subModeSignal.seq > 0) {
@@ -461,13 +464,27 @@ export function GestureWorkshopCreator({
           </div>
           <button
             type="button"
-            disabled={aiBusy || !aiPrompt.trim()}
+            disabled={aiBusy || !aiPrompt.trim() || !isOnline}
             onClick={handleGenerateWithAi}
-            className="w-full py-2 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-50 text-md-on-primary flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+            className="w-full py-2 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-md-on-primary flex items-center justify-center gap-1.5 cursor-pointer transition-all"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            {aiBusy ? 'Generando propuesta…' : 'Proponer con IA'}
+            {!isOnline ? (
+              <>
+                <WifiOff className="w-3.5 h-3.5" />
+                Proponer con IA (Requiere conexión)
+              </>
+            ) : (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                {aiBusy ? 'Generando propuesta…' : 'Proponer con IA'}
+              </>
+            )}
           </button>
+          {!isOnline && (
+            <div className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/35 rounded-lg px-2.5 py-1.5">
+              Sin conexión: usa «Por poses clave» arriba para crear gestos animados 100 % en local.
+            </div>
+          )}
           {aiError && (
             <div className="text-[11px] text-rose-700 dark:text-rose-200 bg-rose-500/12 border border-rose-600/35 dark:border-rose-500/35 rounded-lg px-2.5 py-1.5">
               {aiError}
@@ -992,7 +1009,7 @@ export function GestureWorkshopCreator({
                                 <option value="auto">Automática</option>
                                 {(caps.pupilTypes && caps.pupilTypes.length > 0
                                   ? caps.pupilTypes
-                                  : ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2']
+                                  : ['Pupils', 'Narrow-Pupils', 'Wide-Pupils']
                                 ).map((pt) => (
                                   <option key={pt} value={pt}>
                                     {pt}
@@ -1013,7 +1030,7 @@ export function GestureWorkshopCreator({
                                 <option value="auto">Automática</option>
                                 {(caps.pupilTypes && caps.pupilTypes.length > 0
                                   ? caps.pupilTypes
-                                  : ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2']
+                                  : ['Pupils', 'Narrow-Pupils', 'Wide-Pupils']
                                 ).map((pt) => (
                                   <option key={pt} value={pt}>
                                     {pt}

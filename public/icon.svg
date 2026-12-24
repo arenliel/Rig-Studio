@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0F141C"/>
+  <rect x="24" y="24" width="464" height="464" rx="92" stroke="#2E3746" stroke-width="6"/>
+  <!-- Rigging bounding frame -->
+  <rect x="116" y="106" width="280" height="300" rx="28" stroke="#7EB6FF" stroke-opacity="0.35" stroke-width="8" stroke-dasharray="22 14"/>
+  <!-- 3D Cylindrical turn orbit -->
+  <ellipse cx="256" cy="256" rx="146" ry="54" stroke="#7EB6FF" stroke-width="14"/>
+  <!-- Stylized rig head silhouette -->
+  <circle cx="256" cy="228" r="76" fill="#1D63B8" stroke="#E6EBF2" stroke-width="12"/>
+  <!-- Rig eyes / expression line -->
+  <circle cx="230" cy="222" r="10" fill="#E6EBF2"/>
+  <circle cx="282" cy="222" r="10" fill="#E6EBF2"/>
+  <path d="M234 256C244 268 268 268 278 256" stroke="#E6EBF2" stroke-width="11" stroke-linecap="round"/>
+  <!-- Pivot anchor corner handles -->
+  <circle cx="116" cy="106" r="16" fill="#7EB6FF" stroke="#0F141C" stroke-width="6"/>
+  <circle cx="396" cy="106" r="16" fill="#7EB6FF" stroke="#0F141C" stroke-width="6"/>
+  <circle cx="116" cy="406" r="16" fill="#7EB6FF" stroke="#0F141C" stroke-width="6"/>
+  <circle cx="396" cy="406" r="16" fill="#7EB6FF" stroke="#0F141C" stroke-width="6"/>
+  <!-- Center pivot diamond -->
+  <rect x="242" y="316" width="28" height="28" rx="6" transform="rotate(45 256 330)" fill="#7EB6FF" stroke="#0F141C" stroke-width="6"/>
+</svg>

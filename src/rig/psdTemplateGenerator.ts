@@ -1,5 +1,61 @@
 import { writePsd, type Layer, type Psd } from 'ag-psd';
 
+export const OFFICIAL_PSD_CANVAS_SIZE = 2048;
+
+export const OFFICIAL_MOUTH_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const;
+
+export const OFFICIAL_MOUTH_CHARTS = [
+  'Neutral',
+  'Smirk',
+  'Teeth',
+  'Wide-Open',
+  'Downward',
+] as const;
+
+export const OFFICIAL_RESTING_MOUTHS = [
+  'Neutral',
+  'Smirk',
+  'Pouting',
+  'Downturn-Pouting',
+  'Nervous-Lips',
+  'Downturned-Lips',
+  'Smile-Teeth',
+  'Downward-Smile',
+  'Closed-Lower-Lip',
+  'Open-Jaw-Drop',
+  'Wide-Open-Jaw-Drop',
+  'Tongue-Out',
+] as const;
+
+export const OFFICIAL_EYE_STATES = [
+  'Open',
+  'Neutral',
+  'Lower-Lifted',
+  'Narrowed',
+  'Wide-Open',
+  'Softly-Closed',
+  'Closed',
+] as const;
+
+export const OFFICIAL_CLOSED_EYE_STATES = new Set(['Softly-Closed', 'Closed', 'Tight-Closed']);
+
+export const OFFICIAL_BROW_STATES = [
+  'Neutral',
+  'Raised',
+  'Upward',
+  'Downward',
+  'Furrowed',
+  'Furrowed-Frown',
+] as const;
+
+export const OFFICIAL_VIEW_FOLDERS = [
+  'View-Front',
+  'View-3Q',
+  'View-Side',
+  'View-Back-3Q',
+  'View-Back-0',
+] as const;
+
 function folder(name: string, children: Layer[], opened = false): Layer {
   return {
     name,
@@ -33,21 +89,53 @@ function eyeStateFolder(name: string, closed = false): Layer {
   if (closed) {
     return folder(name, [emptyLayer('Lids')]);
   }
-  return folder(name, [emptyLayer('Sclera'), emptyLayer('Pupil'), emptyLayer('Lids')]);
-}
-
-function browFolder(name: string): Layer {
   return folder(name, [
-    emptyLayer('Neutral'),
-    emptyLayer('Raised'),
-    emptyLayer('Upward'),
-    emptyLayer('Downward'),
-    emptyLayer('Furrowed'),
-    emptyLayer('Furrowed-Frown'),
+    emptyLayer('Sclera'),
+    emptyLayer('Pupil'),
+    emptyLayer('Narrow-Pupils'),
+    emptyLayer('Wide-Pupils'),
+    emptyLayer('Lids'),
   ]);
 }
 
-export function buildOfficialPsdTemplateDocument(): Psd {
+function eyeGroupFolder(name: string, states: readonly string[] = OFFICIAL_EYE_STATES): Layer {
+  return folder(
+    name,
+    states.map((st) => eyeStateFolder(st, OFFICIAL_CLOSED_EYE_STATES.has(st)))
+  );
+}
+
+function browFolder(name: string): Layer {
+  return folder(
+    name,
+    OFFICIAL_BROW_STATES.map((st) => emptyLayer(st))
+  );
+}
+
+function fullMouthChartFolder(chartName: string): Layer {
+  return folder(
+    chartName,
+    OFFICIAL_MOUTH_LETTERS.map((letter) => emptyLayer(letter))
+  );
+}
+
+function mouthSystemFolder(name: string, includeExpressiveCharts = true): Layer {
+  const resting = folder('Resting', [
+    emptyLayer('Neutral'),
+    emptyLayer('Smirk'),
+    emptyLayer('Smile-Teeth'),
+    emptyLayer('Downward-Smile'),
+    emptyLayer('Downturned-Lips'),
+    emptyLayer('Open-Jaw-Drop'),
+    emptyLayer('Wide-Open-Jaw-Drop'),
+  ]);
+  const charts = includeExpressiveCharts ? OFFICIAL_MOUTH_CHARTS : (['Neutral'] as const);
+  return folder(name, [resting, ...charts.map((chart) => fullMouthChartFolder(chart))]);
+}
+
+export function buildOfficialPsdTemplateDocument(
+  canvasSize: number = OFFICIAL_PSD_CANVAS_SIZE
+): Psd {
   // Bottom-to-top PSD order (in ag-psd children[0] is bottom-most layer, children[n-1] is top-most)
   const sharedFolder = folder(
     'Shared',
@@ -69,47 +157,9 @@ export function buildOfficialPsdTemplateDocument(): Psd {
         emptyLayer('Line'),
         emptyLayer('Shirt-Over'),
       ]),
-      folder('Mouth', [
-        folder('Resting', [
-          emptyLayer('Neutral'),
-          emptyLayer('Smirk'),
-          emptyLayer('Downward-Smile'),
-          emptyLayer('Downturned-Lips'),
-          emptyLayer('Open-Jaw-Drop'),
-        ]),
-        folder('Neutral', [
-          emptyLayer('A'),
-          emptyLayer('B'),
-          emptyLayer('C'),
-          emptyLayer('D'),
-          emptyLayer('E'),
-          emptyLayer('F'),
-          emptyLayer('G'),
-          emptyLayer('H'),
-        ]),
-        folder('Smirk', [emptyLayer('A'), emptyLayer('B'), emptyLayer('C'), emptyLayer('D')]),
-        folder('Teeth', [emptyLayer('A'), emptyLayer('B'), emptyLayer('C'), emptyLayer('D')]),
-        folder('Wide-Open', [emptyLayer('A'), emptyLayer('B'), emptyLayer('C'), emptyLayer('D')]),
-        folder('Downward', [emptyLayer('A'), emptyLayer('B'), emptyLayer('C'), emptyLayer('D')]),
-      ]),
-      folder('Eye-Left', [
-        eyeStateFolder('Open'),
-        eyeStateFolder('Neutral'),
-        eyeStateFolder('Lower-Lifted'),
-        eyeStateFolder('Narrowed'),
-        eyeStateFolder('Wide-Open'),
-        eyeStateFolder('Softly-Closed', true),
-        eyeStateFolder('Closed', true),
-      ]),
-      folder('Eye-Right', [
-        eyeStateFolder('Open'),
-        eyeStateFolder('Neutral'),
-        eyeStateFolder('Lower-Lifted'),
-        eyeStateFolder('Narrowed'),
-        eyeStateFolder('Wide-Open'),
-        eyeStateFolder('Softly-Closed', true),
-        eyeStateFolder('Closed', true),
-      ]),
+      mouthSystemFolder('Mouth', true),
+      eyeGroupFolder('Eye-Left'),
+      eyeGroupFolder('Eye-Right'),
       browFolder('Brow-Left'),
       browFolder('Brow-Right'),
       folder('Facial-Features', [
@@ -153,31 +203,24 @@ export function buildOfficialPsdTemplateDocument(): Psd {
       emptyLayer('Hair-Over'),
       emptyLayer('Middle-Lock'),
       emptyLayer('Ear-Near'),
-      folder('Eye-Near', [
-        eyeStateFolder('Open'),
-        eyeStateFolder('Neutral'),
-        eyeStateFolder('Narrowed'),
-        eyeStateFolder('Closed', true),
-      ]),
-      folder('Eye-Far', [
-        eyeStateFolder('Open'),
-        eyeStateFolder('Closed', true),
-      ]),
+      eyeGroupFolder('Eye-Near', ['Open', 'Neutral', 'Narrowed', 'Wide-Open', 'Softly-Closed', 'Closed']),
+      eyeGroupFolder('Eye-Far', ['Open', 'Neutral', 'Narrowed', 'Softly-Closed', 'Closed']),
       browFolder('Brow-Near'),
       browFolder('Brow-Far'),
     ],
     true
   );
 
+  // View-Side completo: carpetas de estado para ojo y ceja + charts A-H para boca lateral
   const viewSideFolder = folder('View-Side', [
     tripletFolder('Legs-Side'),
     emptyLayer('Hair-Under'),
     tripletFolder('Head-Base'),
     emptyLayer('Ear-Side'),
     emptyLayer('Nose-Side'),
-    emptyLayer('Eye-Side'),
-    emptyLayer('Brow-Side'),
-    emptyLayer('Mouth-Side'),
+    eyeGroupFolder('Eye-Side', ['Open', 'Neutral', 'Narrowed', 'Wide-Open', 'Softly-Closed', 'Closed']),
+    browFolder('Brow-Side'),
+    mouthSystemFolder('Mouth-Side', false),
     emptyLayer('Hair-Over'),
     emptyLayer('Middle-Lock'),
   ]);
@@ -198,8 +241,8 @@ export function buildOfficialPsdTemplateDocument(): Psd {
   ]);
 
   return {
-    width: 1274,
-    height: 1274,
+    width: canvasSize,
+    height: canvasSize,
     channels: 4,
     bitsPerChannel: 8,
     children: [
@@ -214,7 +257,7 @@ export function buildOfficialPsdTemplateDocument(): Psd {
 }
 
 export function downloadOfficialPsdTemplate(): void {
-  const psd = buildOfficialPsdTemplateDocument();
+  const psd = buildOfficialPsdTemplateDocument(OFFICIAL_PSD_CANVAS_SIZE);
   const buffer = writePsd(psd, {
     generateThumbnail: false,
     noBackground: true,
@@ -223,7 +266,7 @@ export function downloadOfficialPsdTemplate(): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'Personaje_Plantilla_Oficial.psd';
+  a.download = `Personaje_Plantilla_Oficial_${OFFICIAL_PSD_CANVAS_SIZE}px.psd`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

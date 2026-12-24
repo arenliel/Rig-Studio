@@ -294,7 +294,7 @@ export function buildAiDirectionJsonSchema(
       'auto',
       ...(caps.pupilTypes && caps.pupilTypes.length > 0
         ? caps.pupilTypes
-        : ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2']),
+        : ['Pupils', 'Narrow-Pupils', 'Wide-Pupils']),
     ])
   );
   if (caps.hasSeparatePupils || (caps.pupilTypes && caps.pupilTypes.length > 0)) {
@@ -565,7 +565,7 @@ export interface AiSceneContextPackage {
   rigSource: string;
   sceneName: string;
   durationSec: number;
-  fps: 12 | 24;
+  fps: 12 | 24 | 25 | 30;
   animationStyle: AnimationStyle;
   channelCadence: AnimationCadenceTable;
   bridgePoses: ReturnType<typeof buildBridgePosesSummaryForAi>;
@@ -953,6 +953,18 @@ export function buildAiContextPackage(
           ? { emphasis: 'soft' as const }
           : {}),
     })),
+    ...((scene.transcript?.segments?.length ?? 0) > 0
+      ? {
+          transcriptSegments: (scene.transcript?.segments || []).map((s) => ({
+            id: s.id,
+            text: s.text,
+            startSec: Number(s.startSec.toFixed(3)),
+            endSec: Number(s.endSec.toFixed(3)),
+            ...(s.emotionHint ? { emotionHint: s.emotionHint } : {}),
+            ...(s.paceHint ? { paceHint: s.paceHint } : {}),
+          })),
+        }
+      : {}),
     ...(audioDynamics && (audioDynamics.peaks.length > 0 || audioDynamics.quietSpans.length > 0)
       ? { audioDynamics }
       : {}),
@@ -1071,7 +1083,7 @@ export function validateSceneAgainstRig(
   const handRSet = new Set(caps.handsRight);
   const handLSet = new Set(caps.handsLeft);
   const reactionSet = new Set<string>(caps.reactions);
-  const pupilOptions = ['auto', 'Pupils', 'Thin-Pupils', 'Thin-Pupils-2', ...(caps.pupilTypes || [])];
+  const pupilOptions = ['auto', 'Pupils', 'Narrow-Pupils', 'Wide-Pupils', ...(caps.pupilTypes || [])];
   const dur =
     typeof expectedDurationSec === 'number' && expectedDurationSec > 0
       ? expectedDurationSec
@@ -1556,7 +1568,7 @@ export function normalizeDirectionForRig(
   const handRSet = new Set(caps.handsRight);
   const handLSet = new Set(caps.handsLeft);
   const reactionSet = new Set<string>(caps.reactions);
-  const pupilOptions = ['auto', 'Pupils', 'Thin-Pupils', 'Thin-Pupils-2', ...(caps.pupilTypes || [])];
+  const pupilOptions = ['auto', 'Pupils', 'Narrow-Pupils', 'Wide-Pupils', ...(caps.pupilTypes || [])];
   const maxDur = Math.max(0.5, durationSec);
   const safeViewBeats: ViewBeat[] = Array.isArray(raw.viewBeats)
     ? raw.viewBeats

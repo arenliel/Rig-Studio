@@ -22,9 +22,9 @@ import { DEFAULT_GESTURES, type GestureAction, type SceneProject } from './scene
 export const PROJECT_ARCHIVE_FORMAT = 'rig-studio-2d-project';
 export const PROJECT_ARCHIVE_VERSION = '1.0.0';
 export const PROJECT_ARCHIVE_EXTENSION = '.rigproj.zip';
-export const MAX_EMBEDDED_AUDIO_BYTES = 64 * 1024 * 1024;
-export const MAX_ARCHIVE_INPUT_BYTES = 300 * 1024 * 1024;
-export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 450 * 1024 * 1024;
+export const MAX_EMBEDDED_AUDIO_BYTES = 256 * 1024 * 1024;
+export const MAX_ARCHIVE_INPUT_BYTES = 350 * 1024 * 1024;
+export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
 export const MAX_ARCHIVE_SPRITE_COUNT = 2500;
 const MAX_MANIFEST_JSON_BYTES = 10 * 1024 * 1024;
 const MAX_MANIFEST_DEPTH = 24;
@@ -63,6 +63,37 @@ function hasUnsafeObjectStructure(value: unknown, maxDepth: number, depth = 0): 
   return false;
 }
 
+function sanitizeStudioGuides(
+  raw: unknown
+): ProjectArchiveStudioGuides | undefined {
+  if (!isPlainObject(raw)) return undefined;
+  const visible = typeof raw.visible === 'boolean' ? raw.visible : undefined;
+  const overridesByView: Record<string, Record<string, number>> = {};
+
+  if (isPlainObject(raw.overridesByView)) {
+    for (const [viewKey, guideMap] of Object.entries(raw.overridesByView)) {
+      if (!isSafeObjectKey(viewKey) || !isPlainObject(guideMap)) continue;
+      const cleanedMap: Record<string, number> = {};
+      for (const [guideId, val] of Object.entries(guideMap)) {
+        if (!isSafeObjectKey(guideId)) continue;
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          cleanedMap[guideId] = val;
+        }
+      }
+      if (Object.keys(cleanedMap).length > 0) {
+        overridesByView[viewKey] = cleanedMap;
+      }
+    }
+  }
+
+  const hasOverrides = Object.keys(overridesByView).length > 0;
+  if (visible === undefined && !hasOverrides) return undefined;
+  return {
+    ...(visible !== undefined ? { visible } : {}),
+    ...(hasOverrides ? { overridesByView } : {}),
+  };
+}
+
 export interface ProjectArchiveCharacterManifest {
   id: string;
   name: string;
@@ -89,6 +120,11 @@ export interface ProjectArchiveMediaManifest {
   audioOmittedReason?: string | null;
 }
 
+export interface ProjectArchiveStudioGuides {
+  visible?: boolean;
+  overridesByView?: Record<string, Record<string, number>>;
+}
+
 export interface ProjectArchiveManifest {
   format: typeof PROJECT_ARCHIVE_FORMAT;
   version: typeof PROJECT_ARCHIVE_VERSION;
@@ -97,6 +133,7 @@ export interface ProjectArchiveManifest {
   scene: SceneProject;
   expressionLibrary: GestureAction[];
   customAnimatedGestures?: AnimatedGesturePreset[];
+  studioGuides?: ProjectArchiveStudioGuides;
   media?: ProjectArchiveMediaManifest;
 }
 
@@ -122,6 +159,7 @@ export interface BuildProjectArchiveInput {
   scene: SceneProject;
   expressionLibrary: GestureAction[];
   customAnimatedGestures?: AnimatedGesturePreset[];
+  studioGuides?: ProjectArchiveStudioGuides;
   backgroundImage?: ProjectArchiveBinaryEntry | null;
   cubemapFaces?: Partial<Record<CubemapFaceId, ProjectArchiveBinaryEntry | null>>;
   audio?: ProjectArchiveBinaryEntry | null;
@@ -133,6 +171,7 @@ export interface BuiltProjectArchiveResult {
   spriteCount: number;
   includesBackground: boolean;
   includesAudio: boolean;
+  includesCustomGuides: boolean;
   audioOmittedReason?: string;
 }
 
@@ -152,8 +191,10 @@ export interface ParsedProjectArchiveSummary {
   libraryCount: number;
   customExpressionCount: number;
   customAnimatedGestureCount: number;
+  hasCustomGuides: boolean;
   hasBackgroundImage: boolean;
   hasAudio: boolean;
+  audioOmittedReason?: string | null;
 }
 
 export interface ParsedProjectArchive {
@@ -328,7 +369,8 @@ export async function buildProjectArchiveBytes(
       mediaManifest.audioMime = mime;
       includesAudio = true;
     } else {
-      audioOmittedReason = 'El audio superaba 64 MB y se omitió del paquete portátil.';
+      const maxMb = Math.round(MAX_EMBEDDED_AUDIO_BYTES / (1024 * 1024));
+      audioOmittedReason = `El audio superaba ${maxMb} MB y se omitió del paquete portátil.`;
       mediaManifest.audioName = input.scene.audioName || null;
       mediaManifest.audioOmittedReason = audioOmittedReason;
     }
@@ -336,6 +378,12 @@ export async function buildProjectArchiveBytes(
 
   const customAnimatedGestures = (input.customAnimatedGestures || []).filter(
     (g) => !g.isBuiltIn
+  );
+
+  const sanitizedGuides = sanitizeStudioGuides(input.studioGuides);
+  const includesCustomGuides = Boolean(
+    sanitizedGuides?.overridesByView &&
+      Object.keys(sanitizedGuides.overridesByView).length > 0
   );
 
   const manifest: ProjectArchiveManifest = {
@@ -346,6 +394,7 @@ export async function buildProjectArchiveBytes(
     scene: input.scene,
     expressionLibrary: input.expressionLibrary,
     customAnimatedGestures,
+    ...(sanitizedGuides ? { studioGuides: sanitizedGuides } : {}),
     media: mediaManifest,
   };
 
@@ -363,6 +412,7 @@ export async function buildProjectArchiveBytes(
     spriteCount,
     includesBackground,
     includesAudio,
+    includesCustomGuides,
     audioOmittedReason,
   };
 }
@@ -375,6 +425,7 @@ export async function exportProjectToZipBlob(params: {
   scene: SceneProject;
   expressionLibrary: GestureAction[];
   customAnimatedGestures?: AnimatedGesturePreset[];
+  studioGuides?: ProjectArchiveStudioGuides;
   backgroundImageBlob?: Blob | null;
   cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   audioBlob?: Blob | null;
@@ -384,6 +435,7 @@ export async function exportProjectToZipBlob(params: {
   spriteCount: number;
   includesBackground: boolean;
   includesAudio: boolean;
+  includesCustomGuides: boolean;
   audioOmittedReason?: string;
 }> {
   let characterPayload: BuildProjectArchiveInput['character'] = null;
@@ -429,6 +481,7 @@ export async function exportProjectToZipBlob(params: {
     scene: params.scene,
     expressionLibrary: params.expressionLibrary,
     customAnimatedGestures: params.customAnimatedGestures,
+    studioGuides: params.studioGuides,
     backgroundImage: params.backgroundImageBlob
       ? { data: params.backgroundImageBlob, mimeType: params.backgroundImageBlob.type }
       : null,
@@ -449,6 +502,7 @@ export async function exportProjectToZipBlob(params: {
     spriteCount: built.spriteCount,
     includesBackground: built.includesBackground,
     includesAudio: built.includesAudio,
+    includesCustomGuides: built.includesCustomGuides,
     audioOmittedReason: built.audioOmittedReason,
   };
 }
@@ -623,6 +677,11 @@ export async function parseProjectArchiveInput(
       )
     : [];
 
+  const studioGuides = sanitizeStudioGuides(manifest.studioGuides);
+  const hasCustomGuides = Boolean(
+    studioGuides?.overridesByView && Object.keys(studioGuides.overridesByView).length > 0
+  );
+
   const summary: ParsedProjectArchiveSummary = {
     exportedAt: manifest.exportedAt || new Date().toISOString(),
     characterName: manifest.character?.name || null,
@@ -639,9 +698,11 @@ export async function parseProjectArchiveInput(
     libraryCount: expressionLibrary.length,
     customExpressionCount: expressionLibrary.filter((g) => !g.isBuiltIn).length,
     customAnimatedGestureCount: customAnimatedGestures.length,
+    hasCustomGuides,
     hasBackgroundImage:
       Boolean(backgroundImageData) || Object.keys(cubemapFaceData).length > 0,
     hasAudio: Boolean(audioData),
+    audioOmittedReason: manifest.media?.audioOmittedReason || null,
   };
 
   return {
@@ -649,6 +710,7 @@ export async function parseProjectArchiveInput(
       ...manifest,
       expressionLibrary,
       ...(Array.isArray(manifest.customAnimatedGestures) ? { customAnimatedGestures } : {}),
+      ...(studioGuides ? { studioGuides } : {}),
     },
     spriteData,
     backgroundImageData,
@@ -931,6 +993,7 @@ export interface HydratedProjectImportResult {
   scene: SceneProject;
   expressionLibrary: GestureAction[];
   animatedGestures: AnimatedGesturePreset[];
+  studioGuides?: ProjectArchiveStudioGuides;
   backgroundImageBlob: Blob | null;
   cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   audioBlob: Blob | null;
@@ -1071,6 +1134,7 @@ export async function applyParsedProjectArchive(params: {
     scene: nextScene,
     expressionLibrary: nextLibrary,
     animatedGestures: nextAnimatedLibrary,
+    ...(manifest.studioGuides ? { studioGuides: manifest.studioGuides } : {}),
     backgroundImageBlob,
     ...(Object.keys(cubemapFaceBlobs).length > 0 ? { cubemapFaceBlobs } : {}),
     audioBlob,

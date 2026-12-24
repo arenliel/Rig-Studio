@@ -11,7 +11,13 @@ import { computeFullClipRmsEnvelope } from '../audioLipSyncProbe';
 import { parseElevenLabsJson, type TimedPhoneme } from '../elevenLabsParser';
 import { BASE_SCENE_FPS, normalizePhonemesForLimited } from '../limitedAnimation';
 import { extractOfflineLipSync } from '../offlineLipSync';
-import { createDefaultSceneProject, DEFAULT_GESTURES, evaluateSceneFrame } from '../sceneDirector';
+import {
+  autoDirectSceneFromTranscript,
+  createDefaultSceneProject,
+  DEFAULT_GESTURES,
+  evaluateSceneFrame,
+} from '../sceneDirector';
+import type { RigCapabilities } from '../../types/rig';
 
 function fillTone(
   pcm: Float32Array,
@@ -386,3 +392,92 @@ test('compatibility: fluida, limitada (default 1s mouth), and audioSpeechRate re
   });
   assert.ok(fastReduced.some((p: TimedPhoneme) => p.v === 'A'), 'Critical closure A preserved with audioSpeechRate');
 });
+
+test('monolithic AI/TTS transcripts auto-segment at pauses, punctuation, and vocal tags while honoring emotion_hint & pace_hint', () => {
+  // Single monolithic AI segment containing 3 distinct phrases + [risa] tag + sarcastic emotion_hint
+  const rawAi = parseElevenLabsJson({
+    language_code: 'spa',
+    segments: [
+      {
+        text: 'Qué bien te quedó esto... [risa] ¡No me digas que fue fácil!',
+        start_time: 0.1,
+        end_time: 6.2,
+        emotion_hint: 'ironic',
+        pace_hint: 'normal',
+        words: [
+          { text: 'Qué', start_time: 0.1, end_time: 0.35 },
+          { text: 'bien', start_time: 0.36, end_time: 0.65 },
+          { text: 'te', start_time: 0.66, end_time: 0.85 },
+          { text: 'quedó', start_time: 0.86, end_time: 1.2 },
+          { text: 'esto...', start_time: 1.21, end_time: 1.65 },
+          { text: '[risa]', start_time: 2.0, end_time: 2.75 },
+          { text: '¡No', start_time: 3.15, end_time: 3.4 },
+          { text: 'me', start_time: 3.41, end_time: 3.6 },
+          { text: 'digas', start_time: 3.61, end_time: 4.05 },
+          { text: 'que', start_time: 4.06, end_time: 4.25 },
+          { text: 'fue', start_time: 4.26, end_time: 4.55 },
+          { text: 'fácil!', start_time: 4.56, end_time: 5.2 },
+        ],
+      },
+    ],
+  });
+
+  assert.ok(rawAi.segments.length >= 3, `Expected monolithic AI segment to split into >=3 phrases, got ${rawAi.segments.length}`);
+  assert.equal(rawAi.segments[0].emotionHint, 'ironic');
+  assert.ok(rawAi.segments.some((s) => s.text.includes('[risa]')));
+
+  const caps: RigCapabilities = {
+    hasFront: true,
+    hasQ3: true,
+    hasProfile: false,
+    hasBack34: false,
+    hasBack0: false,
+    availableHeadSlots: [],
+    availableBodySlots: [],
+    eyeStates: ['Open', 'Lower-Lifted', 'Wide-Open', 'Narrowed', 'Closed', 'Tightly-Closed', 'Softly-Closed'],
+    closedEyeStates: ['Closed', 'Tightly-Closed', 'Softly-Closed'],
+    browStates: ['Neutral', 'Upward', 'Raised', 'Furrowed', 'Downward'],
+    restingMouths: ['Neutral', 'Smirk', 'Downturn-Pouting', 'Wide-Open'],
+    mouthCharts: ['Neutral', 'Smirk', 'Downward', 'Wide-open', 'teeth'],
+    mouthLetters: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'],
+    pupilTypes: ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2'],
+    hasSeparatePupils: false,
+    hasSmallTears: true,
+    hasBigTears: true,
+    armPosesRight: [],
+    armPosesLeft: [],
+    hasSplitArmsRight: false,
+    hasSplitArmsLeft: false,
+    handsRight: [],
+    handsLeft: [],
+    reactions: [],
+    hasBrows: true,
+    hasNose: true,
+    hasEars: true,
+    hasSideHair: true,
+    hasCloak: false,
+    hasLegsFront: true,
+    hasLegsQ3: true,
+    hasLegsSide: false,
+    customSlots: [],
+  };
+
+  // Mark one loud peak word as audio emphasis +1
+  rawAi.words[rawAi.words.length - 1].emphasis = 1;
+
+  const directed = autoDirectSceneFromTranscript(rawAi, caps, DEFAULT_GESTURES);
+  assert.ok(directed.gestureBeats.length >= 3, `Expected >=3 expressive gesture beats, got ${directed.gestureBeats.length}`);
+  assert.ok(
+    directed.gestureBeats.some((gb) => gb.gestureId === 'smirk_confiado' || gb.overrides?.browR === 'Upward'),
+    'First beat should capture ironic vocal emotion_hint even without explicit sarcastic text'
+  );
+  assert.ok(
+    directed.accents.some((a) => a.kind === 'animated_gesture' && a.gesturePresetId === 'risa'),
+    'Ambient [risa] tag should schedule a Workshop risa animated gesture'
+  );
+  assert.ok(
+    directed.viewBeats.length >= 2,
+    `Expected dynamic camera/view cuts across expressive phrases, got ${directed.viewBeats.length}`
+  );
+});
+

@@ -6,6 +6,7 @@ import {
   duplicateAccentInList,
   duplicateGestureBeatInList,
   duplicateViewBeatInList,
+  findContiguousBeatAtTime,
   MAX_SCENE_HISTORY_STEPS,
   pushSceneHistory,
   reconcileSceneSelections,
@@ -158,4 +159,15 @@ test('duplicateAccentInList clamps inside duration and reconcileSceneSelections 
   assert.equal(rec.viewBeatId, scene.viewBeats[0].id);
   assert.equal(rec.gestureBeatId, scene.gestureBeats[0].id);
   assert.equal(rec.accentId, null);
+
+  const timelineBeats = [
+    { id: 'gb_0', startSec: 0, endSec: 2.5 },
+    { id: 'gb_1', startSec: 2.5, endSec: 5.0 },
+    { id: 'gb_2', startSec: 5.0, endSec: 8.0 },
+  ];
+  assert.equal(findContiguousBeatAtTime(timelineBeats, 0)?.id, 'gb_0');
+  assert.equal(findContiguousBeatAtTime(timelineBeats, 1.4)?.id, 'gb_0');
+  assert.equal(findContiguousBeatAtTime(timelineBeats, 2.5)?.id, 'gb_1');
+  assert.equal(findContiguousBeatAtTime(timelineBeats, 6.2)?.id, 'gb_2');
+  assert.equal(findContiguousBeatAtTime(timelineBeats, 8.0)?.id, 'gb_2');
 });

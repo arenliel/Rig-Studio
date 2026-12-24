@@ -10,7 +10,9 @@ import {
   SearchCheck,
   Sparkles,
   Wand2,
+  WifiOff,
 } from 'lucide-react';
+import { useOnlineStatus } from '../hooks/usePWA';
 import {
   auditStandardArmIntents,
   detectArmPoseIntent,
@@ -120,6 +122,7 @@ export function StudioAiAssistant({
   const [auditResult, setAuditResult] = useState<AuditResult | null>(null);
   const [genResult, setGenResult] = useState<GeneratedExpressionsResult | null>(null);
   const [savedNames, setSavedNames] = useState<Record<string, boolean>>({});
+  const isOnline = useOnlineStatus();
 
   const caps = bundle.capabilities;
 
@@ -449,16 +452,28 @@ export function StudioAiAssistant({
             />
           </label>
 
+          {!isOnline && (
+            <div className="p-2 rounded-lg border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/12 text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>Sin conexión: la auditoría con IA requiere internet.</span>
+            </div>
+          )}
+
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || !isOnline}
             onClick={handleRunAudit}
-            className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-60 text-md-on-primary transition-all cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-55 disabled:cursor-not-allowed text-md-on-primary transition-all cursor-pointer"
           >
             {loading ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 Analizando assets y reglas…
+              </>
+            ) : !isOnline ? (
+              <>
+                <WifiOff className="w-3.5 h-3.5" />
+                Requiere conexión
               </>
             ) : (
               <>
@@ -551,16 +566,28 @@ export function StudioAiAssistant({
             />
           </label>
 
+          {!isOnline && (
+            <div className="p-2 rounded-lg border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/12 text-[11px] text-amber-800 dark:text-amber-200 flex items-center gap-2">
+              <WifiOff className="w-3.5 h-3.5 shrink-0" />
+              <span>Sin conexión: la generación de expresiones requiere internet.</span>
+            </div>
+          )}
+
           <button
             type="button"
-            disabled={loading}
+            disabled={loading || !isOnline}
             onClick={handleGenerateExpressions}
-            className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-60 text-md-on-primary transition-all cursor-pointer"
+            className="w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-55 disabled:cursor-not-allowed text-md-on-primary transition-all cursor-pointer"
           >
             {loading ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 Creando variantes…
+              </>
+            ) : !isOnline ? (
+              <>
+                <WifiOff className="w-3.5 h-3.5" />
+                Requiere conexión
               </>
             ) : (
               <>

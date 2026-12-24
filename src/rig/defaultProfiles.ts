@@ -324,7 +324,6 @@ export const RIG_CONSTANTS = {
     'Downturned-Lips',
     'Smile-Teeth',
     'Downward-Smile',
-    'Paint Layer 25',
     'Closed-Lower-Lip',
     'Open-Jaw-Drop',
     'Wide-Open-Jaw-Drop',
@@ -332,25 +331,25 @@ export const RIG_CONSTANTS = {
   ] as const,
   letters: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] as const,
   sounds: {
-    A: 'm b p v',
+    A: 'm b p (labios cerrados)',
     B: 'd t s z c k g n r j ch y ñ ll i',
     C: 'e',
     D: 'a',
     E: 'o',
     F: 'u',
-    G: 'f',
+    G: 'f v (labio inferior bajo dientes)',
     H: 'l',
   } as Record<string, string>,
   pupilOptions: [
     ['auto', 'Propia del párpado'],
     ['Pupils', 'Normal'],
-    ['Thin-Pupils-2', 'Thin 2'],
-    ['Thin-Pupils', 'Thin (Wide-Open)'],
+    ['Narrow-Pupils', 'Estrecha (tensión / impacto)'],
+    ['Wide-Pupils', 'Amplia (sorpresa)'],
   ] as const,
   pupilSrc: {
     Pupils: 'Open',
-    'Thin-Pupils-2': 'Thin-Narrowed',
-    'Thin-Pupils': 'Wide-Open',
+    'Narrow-Pupils': 'Narrowed',
+    'Wide-Pupils': 'Wide-Open',
   } as Record<string, string>,
   armOptions: [
     ['B.rest', 'Detrás · Descanso'],
@@ -361,13 +360,13 @@ export const RIG_CONSTANTS = {
     ['F.waist', 'Delante · En cintura 75°'],
   ] as const,
   views: {
-    full: { x: -40, y: 60, w: 1000, h: 1270, label: 'Completo' },
-    bust: { x: -10, y: 90, w: 940, h: 840, label: 'Busto' },
-    face: { x: 340, y: 120, w: 360, h: 360, label: 'Cara' },
-    head: { x: 320, y: 100, w: 400, h: 400, label: 'Cabeza' },
+    full: { x: 0, y: 80, w: 2048, h: 1968, label: 'Completo' },
+    bust: { x: 205, y: 120, w: 1638, h: 1350, label: 'Busto' },
+    face: { x: 700, y: 205, w: 648, h: 648, label: 'Cara' },
+    head: { x: 640, y: 145, w: 768, h: 768, label: 'Cabeza' },
   },
-  headPivot: { x: 555, y: 445 },
-  neckPivot: { x: 555, y: 505 },
+  headPivot: { x: 1024, y: 696 },
+  neckPivot: { x: 1024, y: 860 },
 };
 
 export const EXPRESSION_PRESETS: Array<{
@@ -389,7 +388,51 @@ export const EXPRESSION_PRESETS: Array<{
 ];
 
 export function formatMouthLabel(name: string): string {
-  return name === 'Paint Layer 25' ? 'Wide-Teeth-Smile' : name;
+  return name;
+}
+
+export const STANDARD_CANVAS_SIZE = 2048;
+
+export function computeProportionalPivots(canvasWidth: number, canvasHeight: number) {
+  const cx = Math.round(canvasWidth / 2);
+  return {
+    headPivot: { x: cx, y: Math.round(canvasHeight * 0.34) },
+    neckPivot: { x: cx, y: Math.round(canvasHeight * 0.42) },
+    bodySquashPivot: { x: cx, y: Math.round(canvasHeight * 0.9) },
+  };
+}
+
+export function computeProportionalViews(canvasWidth: number, canvasHeight: number) {
+  return {
+    full: {
+      x: 0,
+      y: Math.round(canvasHeight * 0.04),
+      w: canvasWidth,
+      h: Math.round(canvasHeight * 0.96),
+      label: 'Completo',
+    },
+    bust: {
+      x: Math.round(canvasWidth * 0.1),
+      y: Math.round(canvasHeight * 0.06),
+      w: Math.round(canvasWidth * 0.8),
+      h: Math.round(canvasHeight * 0.66),
+      label: 'Busto',
+    },
+    face: {
+      x: Math.round(canvasWidth * 0.34),
+      y: Math.round(canvasHeight * 0.1),
+      w: Math.round(canvasWidth * 0.32),
+      h: Math.round(canvasHeight * 0.32),
+      label: 'Cara',
+    },
+    head: {
+      x: Math.round(canvasWidth * 0.31),
+      y: Math.round(canvasHeight * 0.07),
+      w: Math.round(canvasWidth * 0.38),
+      h: Math.round(canvasHeight * 0.38),
+      label: 'Cabeza',
+    },
+  };
 }
 
 export function getHeadAxisKeys(

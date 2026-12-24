@@ -430,3 +430,85 @@ test('Gestos animados propios: persistencia en .rigproj.zip, .scene.json, paquet
   void profile;
 });
 
+test('Proyecto portátil (.rigproj.zip): conserva guías personalizadas, poses de ficha, notas IA y audio', async () => {
+  const rigDef = createFlexibleRigDefinition('char_guides_test', 'Aren Guías', {}, []);
+  rigDef.bodyPoses = [
+    {
+      id: 'bp_custom_hero',
+      name: 'Postura Heroica',
+      category: 'open',
+      armR: '01_Down',
+      armL: '02_Hip',
+      allowedViews: ['fr', 'q3'],
+      aiUsageHint: 'Postura confiada para escena',
+    },
+  ];
+  rigDef.variantAiNotes = {
+    mouthCharts: {
+      Smirk: 'Solo para ironía leve.',
+    },
+  };
+  const profile = createNeutralPoseProfile('Aren Guías');
+  const fakePng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
+  const fakeWav = new Uint8Array([82, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69]);
+  const scene: SceneProject = {
+    ...createDefaultSceneProject(),
+    name: 'Escena Completa',
+    durationSec: 6,
+    audioName: 'dialogo_largo.wav',
+  };
+
+  const built = await buildProjectArchiveBytes({
+    character: {
+      id: 'char_guides_test',
+      name: 'Aren Guías',
+      sourceName: 'aren_guias.psd',
+      updatedAt: '2026-12-24T10:00:00.000Z',
+      canvasWidth: 1200,
+      canvasHeight: 1600,
+      rawLayers: {
+        'View-Front/Head-Base': makeLayer('View-Front/Head-Base', 100, 80, 200, 220, 1),
+      },
+      layerBlobs: {
+        'View-Front/Head-Base': fakePng,
+      },
+      slotMap: {
+        'Frt/Head-Base': 'View-Front/Head-Base',
+      },
+      rigDefinition: rigDef,
+      profile,
+    },
+    scene,
+    expressionLibrary: DEFAULT_GESTURES,
+    customAnimatedGestures: [],
+    studioGuides: {
+      visible: true,
+      overridesByView: {
+        q3: { crown: 112.5, eyes: 245, chin: 390 },
+        fr: { crown: 110 },
+      },
+    },
+    audio: { data: fakeWav, mimeType: 'audio/wav' },
+  });
+
+  assert.equal(built.includesAudio, true);
+  assert.equal(built.includesCustomGuides, true);
+
+  const parsed = await parseProjectArchiveInput(built.bytes);
+  assert.equal(parsed.summary.hasAudio, true);
+  assert.equal(parsed.summary.hasCustomGuides, true);
+  assert.equal(parsed.manifest.studioGuides?.visible, true);
+  assert.deepEqual(parsed.manifest.studioGuides?.overridesByView, {
+    q3: { crown: 112.5, eyes: 245, chin: 390 },
+    fr: { crown: 110 },
+  });
+  assert.equal(parsed.manifest.character?.rigDefinition.bodyPoses?.[0]?.id, 'bp_custom_hero');
+  assert.equal(
+    parsed.manifest.character?.rigDefinition.variantAiNotes?.mouthCharts?.Smirk,
+    'Solo para ironía leve.'
+  );
+  assert.deepEqual(parsed.audioData, fakeWav);
+  assert.equal(parsed.manifest.media?.audioName, 'dialogo_largo.wav');
+});
+
+

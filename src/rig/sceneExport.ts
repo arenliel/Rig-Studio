@@ -18,6 +18,7 @@ import {
 } from './sceneSchema';
 import { loadAnimatedGestureLibrary } from './animatedGestures';
 import type { CubemapFaceId } from './scene360';
+import { mixAudioBlobsToWav } from './sceneAudioMix';
 import type {
   AnimatedGesturePreset,
   CameraViewId,
@@ -28,6 +29,15 @@ import type {
 export type ExportFramingMode = 'auto' | CameraViewId;
 
 export const MAX_EXPORT_FRAMES = 7200;
+
+export const VALID_EXPORT_FPS = [12, 24, 25, 30] as const;
+export type ValidExportFps = (typeof VALID_EXPORT_FPS)[number];
+
+export function resolveSceneFps(scene?: { fps?: number } | null): ValidExportFps {
+  const raw = scene?.fps;
+  if (raw === 12 || raw === 24 || raw === 25 || raw === 30) return raw;
+  return 24;
+}
 
 export function assertExportFrameLimit(totalFrames: number, fps: number): void {
   if (!Number.isFinite(totalFrames) || totalFrames > MAX_EXPORT_FRAMES) {
@@ -119,6 +129,7 @@ export function buildAiSceneRecipeMarkdown(
     enableHeadBob: true,
     enableHairLag: true,
     enableSquashStretch: true,
+    enableAudioPeakMouthScale: false,
   };
   const effectiveAnimated = resolveEffectiveAnimatedGestures(
     animatedGestures ?? loadAnimatedGestureLibrary(),
@@ -144,7 +155,7 @@ export function buildSceneExportJson(
   gestures: GestureAction[],
   animatedGestures: AnimatedGesturePreset[] = loadAnimatedGestureLibrary()
 ) {
-  const fps = 24;
+  const fps = resolveSceneFps(scene);
   const effectiveAnimated = resolveEffectiveAnimatedGestures(animatedGestures, scene);
   const customAnimated = effectiveAnimated.filter((ag) => !ag.isBuiltIn);
   return {
@@ -170,6 +181,7 @@ export function buildSceneExportJson(
       enableHeadBob: scene.enableHeadBob,
       enableHairLag: scene.enableHairLag,
       enableSquashStretch: scene.enableSquashStretch,
+      enableAudioPeakMouthScale: Boolean(scene.enableAudioPeakMouthScale),
       viewBeats: scene.viewBeats,
       gestureBeats: scene.gestureBeats,
       sceneGestures: scene.sceneGestures || [],
@@ -192,7 +204,7 @@ export function buildBakedSceneExportJson(
   gestures: GestureAction[],
   animatedGestures: AnimatedGesturePreset[] = loadAnimatedGestureLibrary()
 ) {
-  const fps = 24;
+  const fps = resolveSceneFps(scene);
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   assertExportFrameLimit(totalFrames, fps);
   const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
@@ -389,7 +401,7 @@ export async function exportLosslessPngZip(params: {
     signal,
   } = params;
 
-  const fps = 24;
+  const fps = resolveSceneFps(scene);
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   assertExportFrameLimit(totalFrames, fps);
   const effectiveGestures = resolveEffectiveSceneGestures(gestures, scene);
@@ -470,6 +482,7 @@ export async function exportWebmAlphaVideo(params: {
   backgroundImage?: HTMLImageElement | null;
   backgroundCubemapFaces?: Partial<Record<CubemapFaceId, HTMLImageElement | null>>;
   audioBlob?: Blob | null;
+  secondaryAudioBlob?: Blob | null;
   onProgress?: (done: number, total: number) => void;
   signal?: AbortSignal;
 }): Promise<Blob> {
@@ -484,10 +497,11 @@ export async function exportWebmAlphaVideo(params: {
     backgroundImage,
     backgroundCubemapFaces,
     audioBlob,
+    secondaryAudioBlob,
     onProgress,
     signal,
   } = params;
-  const fps = 24;
+  const fps = resolveSceneFps(scene);
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   assertExportFrameLimit(totalFrames, fps);
   const { outW, outH } = getScaledEvenDims(scene, scale);
@@ -507,10 +521,20 @@ export async function exportWebmAlphaVideo(params: {
   let audioSource: AudioBufferSourceNode | null = null;
   const combinedTracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
 
-  if (audioBlob) {
+  const effectiveAudioBlob =
+    audioBlob || secondaryAudioBlob
+      ? await mixAudioBlobsToWav({
+          primaryBlob: audioBlob,
+          secondaryBlob: secondaryAudioBlob,
+          secondaryConfig: scene.secondaryAudio,
+          durationSec: scene.durationSec,
+        }).catch(() => audioBlob ?? secondaryAudioBlob ?? null)
+      : null;
+
+  if (effectiveAudioBlob) {
     try {
       audioCtx = new AudioContext();
-      const buf = await audioBlob.arrayBuffer();
+      const buf = await effectiveAudioBlob.arrayBuffer();
       const decoded = await audioCtx.decodeAudioData(buf);
       const dest = audioCtx.createMediaStreamDestination();
       audioSource = audioCtx.createBufferSource();
@@ -645,6 +669,7 @@ export async function exportMp4WithAudio(params: {
   backgroundImage?: HTMLImageElement | null;
   backgroundCubemapFaces?: Partial<Record<CubemapFaceId, HTMLImageElement | null>>;
   audioBlob?: Blob | null;
+  secondaryAudioBlob?: Blob | null;
   onProgress?: (done: number, total: number, label: string) => void;
   signal?: AbortSignal;
 }): Promise<Blob> {
@@ -659,11 +684,12 @@ export async function exportMp4WithAudio(params: {
     backgroundImage,
     backgroundCubemapFaces,
     audioBlob,
+    secondaryAudioBlob,
     onProgress,
     signal,
   } = params;
 
-  const fps = 24;
+  const fps = resolveSceneFps(scene);
   const totalFrames = Math.max(1, Math.ceil(scene.durationSec * fps));
   assertExportFrameLimit(totalFrames, fps);
   const outConfig = resolveSceneOutput(scene);
@@ -699,15 +725,29 @@ export async function exportMp4WithAudio(params: {
   };
 
   try {
-    if (audioBlob) {
+    const mixedAudioBlob =
+      audioBlob || secondaryAudioBlob
+        ? await mixAudioBlobsToWav({
+            primaryBlob: audioBlob,
+            secondaryBlob: secondaryAudioBlob,
+            secondaryConfig: scene.secondaryAudio,
+            durationSec: scene.durationSec,
+          }).catch(() => audioBlob ?? secondaryAudioBlob ?? null)
+        : null;
+
+    if (mixedAudioBlob) {
+      const uploadAudioName =
+        secondaryAudioBlob && scene.secondaryAudio && !scene.secondaryAudio.muted
+          ? 'mixed_audio.wav'
+          : scene.audioName || 'audio.mp3';
       onProgress?.(0, totalFrames, 'Subiendo pista de audio…');
       const audioRes = await fetch(`/api/export/mp4/session/${sessionId}/audio`, {
         method: 'POST',
         headers: {
-          'Content-Type': audioBlob.type || 'application/octet-stream',
-          'X-Audio-Filename': scene.audioName || 'audio.mp3',
+          'Content-Type': mixedAudioBlob.type || 'application/octet-stream',
+          'X-Audio-Filename': uploadAudioName,
         },
-        body: audioBlob,
+        body: mixedAudioBlob,
         signal,
       });
       if (!audioRes.ok) {
@@ -787,6 +827,237 @@ export async function exportMp4WithAudio(params: {
     return await finalizeRes.blob();
   } catch (err) {
     cleanupSession();
+    throw err;
+  }
+}
+
+export interface SequenceExportSegment {
+  scene: SceneProject;
+  audioBlob?: Blob | null;
+  secondaryAudioBlob?: Blob | null;
+  backgroundImage?: HTMLImageElement | null;
+  backgroundCubemapFaces?: Partial<Record<CubemapFaceId, HTMLImageElement | null>>;
+}
+
+/**
+ * Renders multiple complete scenes sequentially into one stitched WebM video
+ * with each scene's own background, beats, and mixed voice + BGM/SFX audio.
+ */
+export async function exportStitchedSequenceWebm(params: {
+  segments: SequenceExportSegment[];
+  bundle: RigAssetBundle;
+  profile: RigPoseProfile;
+  gestures: GestureAction[];
+  animatedGestures?: AnimatedGesturePreset[];
+  framing: ExportFramingMode;
+  scale?: number;
+  onProgress?: (done: number, total: number, label: string) => void;
+  signal?: AbortSignal;
+}): Promise<Blob> {
+  const {
+    segments,
+    bundle,
+    profile,
+    gestures,
+    animatedGestures,
+    framing,
+    scale = 0.75,
+    onProgress,
+    signal,
+  } = params;
+  if (segments.length === 0) {
+    throw new Error('No hay escenas en la secuencia para exportar.');
+  }
+
+  const refScene = segments[0].scene;
+  const fps = resolveSceneFps(refScene);
+  const { outW, outH } = getScaledEvenDims(refScene, scale);
+  const totalFrames = segments.reduce(
+    (sum, seg) => sum + Math.max(1, Math.ceil(seg.scene.durationSec * fps)),
+    0
+  );
+  assertExportFrameLimit(totalFrames, fps);
+
+  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+    ? 'video/webm;codecs=vp9,opus'
+    : MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+      ? 'video/webm;codecs=vp9'
+      : 'video/webm';
+
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const videoStream = canvas.captureStream(fps);
+  const combinedTracks: MediaStreamTrack[] = [...videoStream.getVideoTracks()];
+
+  // Mix each scene's audio onto a single stitched AudioBuffer
+  let audioCtx: AudioContext | null = null;
+  let audioSource: AudioBufferSourceNode | null = null;
+  const hasAnyAudio = segments.some((s) => s.audioBlob || s.secondaryAudioBlob);
+
+  if (hasAnyAudio && typeof AudioContext !== 'undefined') {
+    try {
+      audioCtx = new AudioContext();
+      const sampleRate = audioCtx.sampleRate || 48000;
+      const totalSec = segments.reduce((sum, s) => sum + Math.max(0.1, s.scene.durationSec), 0);
+      const stitched = audioCtx.createBuffer(2, Math.max(1, Math.ceil(totalSec * sampleRate)), sampleRate);
+      let cursorSamples = 0;
+
+      for (const seg of segments) {
+        const segDur = Math.max(0.1, seg.scene.durationSec);
+        const segSamples = Math.max(1, Math.ceil(segDur * sampleRate));
+        if (seg.audioBlob || seg.secondaryAudioBlob) {
+          const mixed = await mixAudioBlobsToWav({
+            primaryBlob: seg.audioBlob,
+            secondaryBlob: seg.secondaryAudioBlob,
+            secondaryConfig: seg.scene.secondaryAudio,
+            durationSec: segDur,
+            sampleRate,
+          }).catch(() => null);
+          if (mixed) {
+            const decoded = await audioCtx.decodeAudioData(await mixed.arrayBuffer()).catch(() => null);
+            if (decoded) {
+              for (let ch = 0; ch < 2; ch++) {
+                const src = decoded.getChannelData(Math.min(ch, decoded.numberOfChannels - 1));
+                const dst = stitched.getChannelData(ch);
+                const copyLen = Math.min(src.length, segSamples, dst.length - cursorSamples);
+                for (let i = 0; i < copyLen; i++) {
+                  dst[cursorSamples + i] = src[i];
+                }
+              }
+            }
+          }
+        }
+        cursorSamples += segSamples;
+      }
+
+      const dest = audioCtx.createMediaStreamDestination();
+      audioSource = audioCtx.createBufferSource();
+      audioSource.buffer = stitched;
+      audioSource.connect(dest);
+      const track = dest.stream.getAudioTracks()[0];
+      if (track) combinedTracks.push(track);
+    } catch {
+      if (audioCtx) {
+        audioCtx.close().catch(() => {});
+        audioCtx = null;
+      }
+      audioSource = null;
+    }
+  }
+
+  const stream = new MediaStream(combinedTracks);
+  const recorder = new MediaRecorder(stream, {
+    mimeType: mime,
+    videoBitsPerSecond: 10_000_000,
+  });
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      audioSource?.stop();
+    } catch {
+      // ignore
+    }
+    audioCtx?.close().catch(() => {});
+    for (const tr of combinedTracks) {
+      try {
+        tr.stop();
+      } catch {
+        // ignore
+      }
+    }
+    for (const tr of videoStream.getTracks()) {
+      try {
+        tr.stop();
+      } catch {
+        // ignore
+      }
+    }
+    releaseCanvas(canvas);
+  };
+
+  const stopped = new Promise<Blob>((resolve, reject) => {
+    recorder.onstop = () => {
+      cleanup();
+      resolve(new Blob(chunks, { type: mime }));
+    };
+    recorder.onerror = () => {
+      cleanup();
+      reject(new Error('Error grabando la secuencia de escenas en WebM.'));
+    };
+  });
+
+  try {
+    recorder.start();
+    if (audioSource && audioCtx) {
+      if (audioCtx.state === 'suspended') await audioCtx.resume().catch(() => {});
+      audioSource.start(0);
+    }
+
+    const frameMs = 1000 / fps;
+    let rendered = 0;
+
+    for (let sIdx = 0; sIdx < segments.length; sIdx++) {
+      const seg = segments[sIdx];
+      const segFrames = Math.max(1, Math.ceil(seg.scene.durationSec * fps));
+      const effGestures = resolveEffectiveSceneGestures(gestures, seg.scene);
+      const effAnimated = resolveEffectiveAnimatedGestures(
+        animatedGestures ?? loadAnimatedGestureLibrary(),
+        seg.scene
+      );
+
+      for (let i = 0; i < segFrames; i++) {
+        if (signal?.aborted) {
+          if (recorder.state !== 'inactive') recorder.stop();
+          cleanup();
+          throw new Error('Exportación de secuencia cancelada.');
+        }
+        const t = i / fps;
+        const ev = evaluateSceneFrame(
+          seg.scene,
+          t,
+          effGestures,
+          bundle.capabilities,
+          bundle.rigDefinition,
+          effAnimated
+        );
+        const compOpts = buildCompositionOpts(
+          seg.scene,
+          ev.expr.view,
+          framing,
+          seg.backgroundImage,
+          undefined,
+          seg.backgroundCubemapFaces
+        );
+        paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
+        rendered += 1;
+        onProgress?.(
+          rendered,
+          totalFrames,
+          `Escena ${sIdx + 1}/${segments.length}: ${seg.scene.name}`
+        );
+        await new Promise((r) => setTimeout(r, frameMs));
+      }
+    }
+
+    if (recorder.state !== 'inactive') recorder.stop();
+    return await stopped;
+  } catch (err) {
+    if (recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // ignore
+      }
+    }
+    cleanup();
     throw err;
   }
 }

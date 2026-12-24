@@ -40,6 +40,10 @@ export interface TranscriptSegment {
   endSec: number;
   speakerName: string;
   wordIndices: number[];
+  /** Optional dramatic emotion cue inferred directly from vocal acoustics (AI audio mode). */
+  emotionHint?: string;
+  /** Optional vocal speed cue ('slow' | 'normal' | 'fast'). */
+  paceHint?: 'slow' | 'normal' | 'fast';
 }
 
 export interface ParsedTranscript {
@@ -483,6 +487,36 @@ export function distributeUnitsInSpan(
     }
   }
 
+  // In dense fast words (>=4 viseme units and tight per-unit budget), protect separating
+  // consonants between vowels (especially identical open vowels like a-d-a, e-t-e)
+  // so consonants are not compressed below 24fps visibility and jaw never locks open.
+  const isDenseFastWord = units.length >= 4 && dur / units.length < 0.055;
+  if (isDenseFastWord && dur >= 0.12) {
+    const consFloor = Math.min(LIP_SYNC_CONFIG.fastSpeechConsonantFloorSec, dur * 0.16);
+    let adjusted = false;
+    for (let i = 1; i < units.length - 1; i++) {
+      const prevV = units[i - 1].v;
+      const cur = units[i];
+      const nextV = units[i + 1].v;
+      const separatesVowels = units[i - 1].role === 'vowel' && units[i + 1].role === 'vowel';
+      if (
+        (cur.role === 'consonant' || cur.role === 'critical') &&
+        (separatesVowels || prevV === nextV) &&
+        rawDurs[i] < consFloor
+      ) {
+        rawDurs[i] = consFloor;
+        adjusted = true;
+      }
+    }
+    if (adjusted) {
+      const sumD = rawDurs.reduce((a, b) => a + b, 0);
+      if (sumD > 0) {
+        const scale = dur / sumD;
+        for (let i = 0; i < rawDurs.length; i++) rawDurs[i] *= scale;
+      }
+    }
+  }
+
   const out: TimedPhoneme[] = [];
   let cur = startSec;
   for (let i = 0; i < units.length; i++) {
@@ -538,6 +572,8 @@ interface RawScribeSegment {
   start_time?: number;
   end_time?: number;
   speaker?: { id?: string; name?: string };
+  emotion_hint?: string;
+  pace_hint?: string;
   words?: RawScribeWord[];
 }
 
@@ -547,15 +583,282 @@ interface RawTtsAlignment {
   character_end_times_seconds?: number[];
 }
 
+function normalizePaceHint(raw: unknown): 'slow' | 'normal' | 'fast' | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === 'slow' || v === 'normal' || v === 'fast') return v;
+  return undefined;
+}
+
+function normalizeEmotionHint(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const v = raw.trim().toLowerCase();
+  return v || undefined;
+}
+
+/**
+ * Estimates whether a moment `tSec` sits inside a rapid-speech burst from local phoneme
+ * transition density, word phoneme packing, or segment pace metadata.
+ */
+export function detectFastSpeechAtTime(
+  phonemes: TimedPhoneme[],
+  words: ParsedWord[],
+  tSec: number,
+  segments?: TranscriptSegment[]
+): { isFast: boolean; localChangesPerSec: number; wordPhonemesPerSec: number } {
+  if (phonemes.length === 0) {
+    return { isFast: false, localChangesPerSec: 0, wordPhonemesPerSec: 0 };
+  }
+  const half = LIP_SYNC_CONFIG.rateWindowSec * 0.5;
+  const winStart = Math.max(0, tSec - half);
+  const winEnd = tSec + half;
+  const winSpan = Math.max(0.15, winEnd - winStart);
+
+  let changes = 0;
+  let prevCode = '';
+  for (let i = 0; i < phonemes.length; i++) {
+    const p = phonemes[i];
+    if (p.endSec < winStart) continue;
+    if (p.startSec > winEnd) break;
+    const code = p.customOverride ?? p.v;
+    if (code !== prevCode) {
+      changes++;
+      prevCode = code;
+    }
+  }
+  const localChangesPerSec = changes / winSpan;
+
+  const activeWord = words.find((w) => tSec >= w.startSec - 0.02 && tSec <= w.endSec + 0.02);
+  let wordPhonemesPerSec = 0;
+  if (activeWord && !activeWord.isAmbientTag && activeWord.phonemes.length >= 3) {
+    const wDur = Math.max(0.06, activeWord.endSec - activeWord.startSec);
+    wordPhonemesPerSec = activeWord.phonemes.length / wDur;
+  }
+
+  const activeSeg = segments?.find((s) => tSec >= s.startSec && tSec <= s.endSec);
+  const segPaceFast = activeSeg?.paceHint === 'fast';
+
+  const isFast =
+    segPaceFast ||
+    localChangesPerSec >= LIP_SYNC_CONFIG.fastSpeechWindowChangesPerSec ||
+    wordPhonemesPerSec >= 12.5;
+
+  return { isFast, localChangesPerSec, wordPhonemesPerSec };
+}
+
+function splitWordRangeIntoPhraseSegments(
+  words: ParsedWord[],
+  indices: number[],
+  speakerName: string,
+  parentEmotionHint?: string,
+  parentPaceHint?: 'slow' | 'normal' | 'fast',
+  idPrefix = 'seg'
+): TranscriptSegment[] {
+  if (indices.length === 0) return [];
+
+  const nonAmbientCount = indices.filter((idx) => words[idx] && !words[idx].isAmbientTag).length;
+  const firstW = words[indices[0]];
+  const lastW = words[indices[indices.length - 1]];
+  const totalSpan = Math.max(0, (lastW?.endSec ?? 0) - (firstW?.startSec ?? 0));
+
+  // Keep already-concise segments untouched so existing tests & deliberate short segments stay 1:1
+  if (nonAmbientCount < 8 && totalSpan <= LIP_SYNC_CONFIG.autoSegmentMaxSpanSec) {
+    const phCount = indices.reduce((acc, idx) => acc + (words[idx]?.phonemes.length ?? 0), 0);
+    const derivedPace: 'slow' | 'normal' | 'fast' | undefined =
+      parentPaceHint ??
+      (totalSpan >= 0.4 && nonAmbientCount >= 3 && phCount / Math.max(0.2, totalSpan) >= 10.5
+        ? 'fast'
+        : undefined);
+    return [
+      {
+        id: `${idPrefix}_0`,
+        text: indices.map((idx) => words[idx].text).join(' ').trim(),
+        startSec: firstW.startSec,
+        endSec: Math.max(firstW.startSec, lastW.endSec),
+        speakerName,
+        wordIndices: [...indices],
+        ...(parentEmotionHint ? { emotionHint: parentEmotionHint } : {}),
+        ...(derivedPace ? { paceHint: derivedPace } : {}),
+      },
+    ];
+  }
+
+  const chunks: number[][] = [];
+  let cur: number[] = [];
+
+  const flush = () => {
+    if (cur.length > 0) {
+      chunks.push(cur);
+      cur = [];
+    }
+  };
+
+  for (let i = 0; i < indices.length; i++) {
+    const wi = indices[i];
+    const w = words[wi];
+    if (!w) continue;
+
+    if (cur.length > 0) {
+      const prevW = words[cur[cur.length - 1]];
+      const pause = prevW ? w.startSec - prevW.endSec : 0;
+      const curStart = words[cur[0]].startSec;
+      const curSpan = prevW ? prevW.endSec - curStart : 0;
+
+      // Split before a standalone vocal ambient tag ([risa], [suspiro], etc.)
+      if (w.isAmbientTag) {
+        flush();
+        cur.push(wi);
+        flush();
+        continue;
+      }
+
+      // Split at natural pause >= 0.34 s when current clause already has >= 2 words
+      if (pause >= LIP_SYNC_CONFIG.autoSegmentPauseSec && cur.length >= 2) {
+        flush();
+      } else if (curSpan >= 3.8 && cur.length >= 6 && pause >= 0.12) {
+        flush();
+      } else if (cur.length >= 10 && curSpan >= 4.2) {
+        flush();
+      }
+    } else if (w.isAmbientTag) {
+      cur.push(wi);
+      flush();
+      continue;
+    }
+
+    cur.push(wi);
+
+    const curStart = words[cur[0]].startSec;
+    const curSpan = w.endSec - curStart;
+    const hasTerminalPunct = /[.!?…]$/.test(w.text.trim()) || /[!?…]/.test(w.punctuation);
+    const hasClausePunct = /[,;:]$/.test(w.text.trim()) || /[,;:]/.test(w.punctuation);
+
+    if (hasTerminalPunct && (cur.length >= 2 || curSpan >= 0.8)) {
+      flush();
+    } else if (hasClausePunct && (cur.length >= 5 || curSpan >= 2.3)) {
+      flush();
+    }
+  }
+  flush();
+
+  // Merge tiny non-ambient 1-word trailing/orphan shards when they have no punctuation and no pause
+  const compacted: number[][] = [];
+  for (const ch of chunks) {
+    const isAmb = ch.length === 1 && words[ch[0]]?.isAmbientTag;
+    const prev = compacted[compacted.length - 1];
+    const prevIsAmb = prev && prev.length === 1 && words[prev[0]]?.isAmbientTag;
+    if (
+      !isAmb &&
+      prev &&
+      !prevIsAmb &&
+      ch.length === 1 &&
+      !/[.!?…]/.test(words[ch[0]].text) &&
+      words[ch[0]].startSec - words[prev[prev.length - 1]].endSec < 0.2 &&
+      prev.length <= 7
+    ) {
+      prev.push(...ch);
+    } else {
+      compacted.push([...ch]);
+    }
+  }
+
+  return compacted.map((wordIndices, sIdx) => {
+    const sW = words[wordIndices[0]];
+    const eW = words[wordIndices[wordIndices.length - 1]];
+    const span = Math.max(0.05, eW.endSec - sW.startSec);
+    const phCount = wordIndices.reduce((acc, idx) => acc + (words[idx]?.phonemes.length ?? 0), 0);
+    const spokenInSeg = wordIndices.filter((idx) => !words[idx]?.isAmbientTag).length;
+    const derivedPace: 'slow' | 'normal' | 'fast' | undefined =
+      parentPaceHint ??
+      (span >= 0.35 && spokenInSeg >= 3 && phCount / span >= 10.5 ? 'fast' : undefined);
+    return {
+      id: `${idPrefix}_${sIdx}`,
+      text: wordIndices.map((idx) => words[idx].text).join(' ').trim(),
+      startSec: sW.startSec,
+      endSec: Math.max(sW.startSec, eW.endSec),
+      speakerName,
+      wordIndices,
+      ...(parentEmotionHint ? { emotionHint: parentEmotionHint } : {}),
+      ...(derivedPace ? { paceHint: derivedPace } : {}),
+    };
+  });
+}
+
+/**
+ * Splits any monolithic or overlong transcript segments into natural expressive phrase beats
+ * at pauses (>= 0.34 s), sentence punctuation (. ! ? ...), and vocal ambient tags,
+ * while preserving acoustic `emotionHint` and `paceHint` metadata.
+ */
+export function segmentTranscriptByPhrases(
+  words: ParsedWord[],
+  existingSegments?: TranscriptSegment[]
+): TranscriptSegment[] {
+  if (words.length === 0) return [];
+  const validWords = words.filter((w) => !w.isWhitespace);
+  if (validWords.length === 0) return [];
+
+  if (!existingSegments || existingSegments.length === 0) {
+    return splitWordRangeIntoPhraseSegments(
+      words,
+      validWords.map((w) => w.index),
+      'Hablante',
+      undefined,
+      undefined,
+      'seg'
+    );
+  }
+
+  const out: TranscriptSegment[] = [];
+  for (let s = 0; s < existingSegments.length; s++) {
+    const seg = existingSegments[s];
+    const indices = seg.wordIndices.filter((wi) => Boolean(words[wi]) && !words[wi].isWhitespace);
+    if (indices.length === 0) continue;
+    const splitSegs = splitWordRangeIntoPhraseSegments(
+      words,
+      indices,
+      seg.speakerName || 'Hablante',
+      seg.emotionHint,
+      seg.paceHint,
+      `seg_${s}`
+    );
+    for (const part of splitSegs) {
+      out.push({
+        ...part,
+        id: `seg_${out.length}`,
+      });
+    }
+  }
+
+  if (out.length === 0) {
+    return splitWordRangeIntoPhraseSegments(
+      words,
+      validWords.map((w) => w.index),
+      existingSegments[0]?.speakerName || 'Hablante',
+      existingSegments[0]?.emotionHint,
+      existingSegments[0]?.paceHint,
+      'seg'
+    );
+  }
+  return out;
+}
+
+export function ensureRichPhraseSegments(transcript: ParsedTranscript): ParsedTranscript {
+  const segmented = segmentTranscriptByPhrases(transcript.words, transcript.segments);
+  return {
+    ...transcript,
+    segments: segmented,
+  };
+}
+
 export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
   const data = rawInput as Record<string, unknown>;
 
-  // Case 1: ElevenLabs Scribe STT JSON (segments[].words[])
+  // Case 1: ElevenLabs Scribe STT JSON or AI /api/audio/lipsync JSON (segments[].words[])
   if (Array.isArray(data?.segments)) {
     const langCode = String(data.language_code ?? 'spa');
     const rawSegs = data.segments as RawScribeSegment[];
     const words: ParsedWord[] = [];
-    const segments: TranscriptSegment[] = [];
+    const rawSegments: TranscriptSegment[] = [];
     const phonemes: TimedPhoneme[] = [];
     let maxEnd = 0;
 
@@ -602,15 +905,21 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
         wordIndices.push(wIndex);
       }
 
-      segments.push({
+      const emotionHint = normalizeEmotionHint(seg.emotion_hint);
+      const paceHint = normalizePaceHint(seg.pace_hint);
+      rawSegments.push({
         id: `seg_${sIdx}`,
         text: String(seg.text ?? '').trim(),
         startSec: segStart,
         endSec: segEnd,
         speakerName: seg.speaker?.name || 'Hablante',
         wordIndices,
+        ...(emotionHint ? { emotionHint } : {}),
+        ...(paceHint ? { paceHint } : {}),
       });
     });
+
+    const segments = segmentTranscriptByPhrases(words, rawSegments);
 
     return {
       sourceFormat: 'elevenlabs_scribe',
@@ -690,20 +999,21 @@ export function parseElevenLabsJson(rawInput: unknown): ParsedTranscript {
     flushWord();
 
     const maxEnd = ends.length > 0 ? Math.max(...ends.map(Number)) : 1;
+    const baseTtsSegs: TranscriptSegment[] = [
+      {
+        id: 'seg_0',
+        text: words.map((w) => w.text).join(' '),
+        startSec: words[0]?.startSec ?? 0,
+        endSec: maxEnd,
+        speakerName: 'Voz TTS',
+        wordIndices: words.map((w) => w.index),
+      },
+    ];
     return {
       sourceFormat: 'elevenlabs_tts_alignment',
       languageCode: langCode,
       durationSec: Math.max(1, Number((maxEnd + 0.35).toFixed(3))),
-      segments: [
-        {
-          id: 'seg_0',
-          text: words.map((w) => w.text).join(' '),
-          startSec: words[0]?.startSec ?? 0,
-          endSec: maxEnd,
-          speakerName: 'Voz TTS',
-          wordIndices: words.map((w) => w.index),
-        },
-      ],
+      segments: segmentTranscriptByPhrases(words, baseTtsSegs),
       words,
       phonemes,
     };

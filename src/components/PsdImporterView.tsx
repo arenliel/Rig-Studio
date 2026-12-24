@@ -5,17 +5,21 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Contrast,
   Copy,
   Download,
   Eye,
   FileImage,
   FileUp,
+  FlipHorizontal2,
   Folder,
   FolderOpen,
   Layers,
+  Pencil,
   Plus,
   Save,
   Search,
+  Share2,
   Sliders,
   Sparkles,
   Trash2,
@@ -50,6 +54,15 @@ import {
   isBlueprintItemDetected,
   PSD_BLUEPRINT_TIERS,
 } from '../rig/psdBlueprint';
+import {
+  applyRawPathRename,
+  applySilhouetteFilterToCanvas,
+  downloadNormalizedPsd,
+  evaluatePsdStandardAudit,
+  evaluateStrictOfficialPath,
+  findMirrorPairSlot,
+  findSharedTargetSlot,
+} from '../rig/psdStandardTools';
 import { downloadOfficialPsdTemplate } from '../rig/psdTemplateGenerator';
 import {
   buildPsdTreeFromRawLayers,
@@ -338,6 +351,15 @@ export function PsdImporterView({
   const [previewBlink, setPreviewBlink] = useState(false);
   const [previewOpenMouth, setPreviewOpenMouth] = useState(false);
   const [previewFlipX, setPreviewFlipX] = useState(false);
+  const [previewSilhouette, setPreviewSilhouette] = useState(false);
+  const [renameDraft, setRenameDraft] = useState<{
+    path: string;
+    isFolder: boolean;
+    value: string;
+  } | null>(null);
+  const [renameCount, setRenameCount] = useState(0);
+  const [psdStandardNotice, setPsdStandardNotice] = useState<string | null>(null);
+  const [showAllPathIssues, setShowAllPathIssues] = useState(false);
 
   useEffect(() => {
     setCharacterNameInput(bundle?.rigDefinition.name || 'Nuevo Personaje');
@@ -494,7 +516,52 @@ export function PsdImporterView({
       view: previewCam,
       showGizmo: false,
     });
-  }, [bundle, profile, previewAng, previewCam, previewBlink, previewOpenMouth, previewFlipX]);
+    if (previewSilhouette) {
+      applySilhouetteFilterToCanvas(canvas);
+    }
+  }, [bundle, profile, previewAng, previewCam, previewBlink, previewOpenMouth, previewFlipX, previewSilhouette]);
+
+  const standardAudit = useMemo(
+    () => (bundle ? evaluatePsdStandardAudit(bundle) : null),
+    [bundle]
+  );
+
+  const handleApplyNodeRename = (oldPath: string, newPath: string, isFolder: boolean) => {
+    if (!bundle) return;
+    const clean = newPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!clean || clean === oldPath) {
+      setRenameDraft(null);
+      return;
+    }
+    const nextBundle = applyRawPathRename(bundle, oldPath, clean, isFolder);
+    onUpdateBundleAndDef(nextBundle);
+    setRenameCount((c) => c + 1);
+    setRenameDraft(null);
+    setSelectedTreeNode({
+      type: isFolder ? 'folder' : 'layer',
+      path: clean,
+      name: clean.split('/').pop() || clean,
+    });
+    setPsdStandardNotice(`Renombrado a "${clean}". Puedes descargar el .PSD normalizado cuando termines.`);
+  };
+
+  const handleMirrorSlotToPair = (internalPath: string, rawPath: string) => {
+    if (!bundle || !rawPath) return;
+    const pairSlot = findMirrorPairSlot(internalPath);
+    if (!pairSlot) return;
+    const nextMap = { ...bundle.slotMap, [pairSlot]: rawPath };
+    applyDefinitionUpdate(bundle.rigDefinition, nextMap);
+    setPsdStandardNotice(`Pieza espejada/copiada al par simétrico: ${pairSlot}.`);
+  };
+
+  const handleShareSlotAcrossViews = (internalPath: string, rawPath: string) => {
+    if (!bundle || !rawPath) return;
+    const sharedSlot = findSharedTargetSlot(internalPath);
+    if (!sharedSlot) return;
+    const nextMap = { ...bundle.slotMap, [sharedSlot]: rawPath };
+    applyDefinitionUpdate(bundle.rigDefinition, nextMap);
+    setPsdStandardNotice(`Pieza compartida en base común: ${sharedSlot}.`);
+  };
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
@@ -1338,7 +1405,7 @@ export function PsdImporterView({
       {/* Main 3-Column Visual Studio Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
         {/* LEFT COLUMN: PSD Tree with Thumbnails */}
-        <div className="lg:col-span-3 bg-md-surface-low border border-md-outline-variant rounded-xl flex flex-col max-h-[780px]">
+        <div className="order-3 lg:order-1 lg:col-span-3 bg-md-surface-low border border-md-outline-variant rounded-xl flex flex-col max-h-[420px] lg:max-h-[780px]">
           <div className="p-3 border-b border-md-outline-variant space-y-2">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-md-on-surface">
@@ -1387,6 +1454,99 @@ export function PsdImporterView({
             <LayerLegendStrip variant="psd" className="pt-0.5 border-t border-md-outline-variant/70" />
           </div>
 
+          {selectedTreeNode && bundle && (
+            <div className="px-2.5 py-2 border-t border-md-outline-variant bg-md-surface-lowest space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[10px]">
+                <span className="font-mono text-md-on-surface truncate" title={selectedTreeNode.path}>
+                  {selectedTreeNode.type === 'folder' ? 'Carpeta' : 'Capa'}: {selectedTreeNode.path}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRenameDraft({
+                      path: selectedTreeNode.path,
+                      isFolder: selectedTreeNode.type === 'folder',
+                      value: selectedTreeNode.path,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-md-outline-variant text-md-primary hover:bg-md-surface-container cursor-pointer shrink-0"
+                >
+                  <Pencil className="w-2.5 h-2.5" />
+                  Renombrar
+                </button>
+              </div>
+              {renameDraft && renameDraft.path === selectedTreeNode.path ? (
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={renameDraft.value}
+                    onChange={(e) => setRenameDraft({ ...renameDraft, value: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        handleApplyNodeRename(renameDraft.path, renameDraft.value, renameDraft.isFolder);
+                      } else if (e.key === 'Escape') {
+                        setRenameDraft(null);
+                      }
+                    }}
+                    className="flex-1 min-w-0 px-2 py-1 text-[10px] font-mono bg-md-surface-low border border-md-primary rounded text-md-on-surface focus:outline-none"
+                    placeholder="Shared/... o View-Front/..."
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApplyNodeRename(renameDraft.path, renameDraft.value, renameDraft.isFolder)
+                    }
+                    className="px-2 py-1 text-[10px] rounded bg-md-primary text-md-on-primary cursor-pointer shrink-0"
+                  >
+                    OK
+                  </button>
+                </div>
+              ) : (() => {
+                const check = evaluateStrictOfficialPath(selectedTreeNode.path);
+                if (check.ok || !check.suggestedPath) return null;
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleApplyNodeRename(
+                        selectedTreeNode.path,
+                        check.suggestedPath!,
+                        selectedTreeNode.type === 'folder'
+                      )
+                    }
+                    className="w-full text-left px-2 py-1 rounded border border-amber-600/35 bg-amber-500/12 text-[10px] font-mono text-amber-800 dark:text-amber-300 hover:brightness-95 cursor-pointer truncate"
+                    title={`Aplicar ruta oficial: ${check.suggestedPath}`}
+                  >
+                    Corregir a: {check.suggestedPath}
+                  </button>
+                );
+              })()}
+              {renameCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => downloadNormalizedPsd(bundle)}
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1 rounded border border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container text-[10px] font-medium hover:brightness-95 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  Descargar .PSD normalizado ({renameCount} cambio{renameCount === 1 ? '' : 's'})
+                </button>
+              )}
+            </div>
+          )}
+
+          {psdStandardNotice && (
+            <div className="px-2.5 py-1.5 border-t border-emerald-600/30 bg-emerald-500/10 text-[10px] text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+              <span className="truncate">{psdStandardNotice}</span>
+              <button
+                type="button"
+                onClick={() => setPsdStandardNotice(null)}
+                className="text-[10px] underline shrink-0 cursor-pointer"
+              >
+                OK
+              </button>
+            </div>
+          )}
+
           <div className="p-2 overflow-y-auto studio-scroll flex-1 space-y-0.5">
             {visibleTree.length > 0 ? (
               renderTreeNodes(visibleTree)
@@ -1399,7 +1559,7 @@ export function PsdImporterView({
         </div>
 
         {/* CENTER COLUMN: Readiness + Base Slots / Variant Folders / Custom Slots */}
-        <div className="lg:col-span-5 space-y-4">
+        <div className="order-2 lg:order-2 lg:col-span-5 space-y-4">
           {/* Minimum Viable Rig Readiness Strip */}
           <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -1570,15 +1730,15 @@ export function PsdImporterView({
               {(
                 [
                   ['base', 'Partes Base'],
-                  ['variants', 'Carpetas de Variantes'],
-                  ['custom', `Custom Rig Slots (${bundle.rigDefinition.customSlots.length})`],
+                  ['variants', 'Variantes'],
+                  ['custom', `Custom (${bundle.rigDefinition.customSlots.length})`],
                 ] as const
               ).map(([id, lbl]) => (
                 <button
                   key={id}
                   type="button"
                   onClick={() => setCenterTab(id)}
-                  className={`px-3 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
+                  className={`px-1.5 sm:px-3 py-2.5 text-[11px] sm:text-xs font-medium border-b-2 transition-colors cursor-pointer truncate ${
                     centerTab === id
                       ? 'border-md-primary text-md-on-surface bg-md-surface-low'
                       : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
@@ -1825,6 +1985,28 @@ export function PsdImporterView({
                             <Upload className="w-3 h-3" />
                             PNG
                           </button>
+
+                          {mapped && findMirrorPairSlot(slot.internalPath) && (
+                            <button
+                              type="button"
+                              onClick={() => handleMirrorSlotToPair(slot.internalPath, mapped)}
+                              title={`Espejar/copiar esta capa al lado opuesto (${findMirrorPairSlot(slot.internalPath)})`}
+                              className="p-1 rounded bg-md-surface-lowest border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container cursor-pointer shrink-0"
+                            >
+                              <FlipHorizontal2 className="w-3 h-3" />
+                            </button>
+                          )}
+
+                          {mapped && findSharedTargetSlot(slot.internalPath) && (
+                            <button
+                              type="button"
+                              onClick={() => handleShareSlotAcrossViews(slot.internalPath, mapped)}
+                              title={`Compartir esta pieza entre vistas (${findSharedTargetSlot(slot.internalPath)})`}
+                              className="p-1 rounded bg-md-surface-lowest border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container cursor-pointer shrink-0"
+                            >
+                              <Share2 className="w-3 h-3" />
+                            </button>
+                          )}
 
                           {selectedTreeNode?.type === 'layer' && (
                             <button
@@ -2337,7 +2519,7 @@ export function PsdImporterView({
         </div>
 
         {/* RIGHT COLUMN: Assembled Live Preview & View Readiness Matrix */}
-        <div className="lg:col-span-4 space-y-4">
+        <div className="order-1 lg:order-3 lg:col-span-4 space-y-4">
           <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
             <div className="px-3.5 py-2.5 border-b border-md-outline-variant flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-md-on-surface">
@@ -2428,8 +2610,184 @@ export function PsdImporterView({
               >
                 Espejo X
               </button>
+              <button
+                type="button"
+                onClick={() => setPreviewSilhouette((v) => !v)}
+                title="Convierte la vista en silueta sólida B/N para evaluar legibilidad de pose y diseño"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
+                  previewSilhouette
+                    ? 'border-md-primary/60 bg-md-on-surface text-md-surface font-medium'
+                    : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
+                }`}
+              >
+                <Contrast className="w-3 h-3" />
+                Silueta
+              </button>
             </div>
           </div>
+
+          {/* Checklist Visual de Estándar Oficial & Dirección de Arte */}
+          {standardAudit && (
+            <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-md-on-surface">
+                  Checklist de Estándar y Arte
+                </div>
+                <button
+                  type="button"
+                  onClick={() => downloadNormalizedPsd(bundle)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                  title="Exporta un archivo .PSD respetando los cambios y nombres actuales"
+                >
+                  <Download className="w-2.5 h-2.5" />
+                  .PSD normalizado
+                </button>
+              </div>
+
+              <div className="space-y-1.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-md-on-surface-variant">Lienzo estándar (2048×2048)</span>
+                  <span
+                    className={`font-mono ${
+                      standardAudit.isStandardCanvas
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {standardAudit.canvasWidth}×{standardAudit.canvasHeight}
+                  </span>
+                </div>
+
+                <div className="pt-1.5 border-t border-md-outline-variant/60 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-md-on-surface">Paridad de bocas A–H</span>
+                    <span
+                      className={`font-mono text-[10px] ${
+                        standardAudit.allMouthChartsComplete
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {standardAudit.mouthChartParity.length === 0
+                        ? 'Sin charts'
+                        : standardAudit.allMouthChartsComplete
+                          ? 'Completa'
+                          : 'Incompleta'}
+                    </span>
+                  </div>
+                  {standardAudit.mouthChartParity.length > 0 && (
+                    <div className="space-y-1">
+                      {standardAudit.mouthChartParity.map((item) => (
+                        <div
+                          key={item.chart}
+                          className="flex items-center justify-between gap-2 text-[10px] px-2 py-0.5 rounded bg-md-surface-lowest border border-md-outline-variant/70"
+                        >
+                          <span className="font-mono text-md-on-surface truncate">{item.chart}</span>
+                          <span
+                            className={`font-mono shrink-0 ${
+                              item.isComplete
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-amber-700 dark:text-amber-300'
+                            }`}
+                          >
+                            {item.isComplete
+                              ? '8/8 (A–H)'
+                              : `Falta: ${item.missingLetters.join(',')}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-1.5 border-t border-md-outline-variant/60 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-md-on-surface">View-Side completo</span>
+                    <span
+                      className={`font-mono text-[10px] ${
+                        standardAudit.viewSide.isComplete
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {!standardAudit.viewSide.present
+                        ? 'Inactiva'
+                        : standardAudit.viewSide.isComplete
+                          ? 'Completo'
+                          : `Parcial (A–H: ${standardAudit.viewSide.mouthChartLetters.length}/8)`}
+                    </span>
+                  </div>
+                  {standardAudit.viewSide.present && !standardAudit.viewSide.isComplete && (
+                    <div className="text-[10px] text-md-on-surface-variant leading-snug">
+                      Ojo: {standardAudit.viewSide.eyeStateCount} est. · Ceja:{' '}
+                      {standardAudit.viewSide.browStateCount} est. · Boca:{' '}
+                      {standardAudit.viewSide.hasRestingMouth ? 'Reposo OK' : 'Sin Reposo'}
+                      {standardAudit.viewSide.missingMouthLetters.length > 0
+                        ? ` · Falta ${standardAudit.viewSide.missingMouthLetters.join(',')}`
+                        : ''}
+                    </div>
+                  )}
+                </div>
+
+                <div className="pt-1.5 border-t border-md-outline-variant/60 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-md-on-surface">Rutas no oficiales</span>
+                    <span
+                      className={`font-mono text-[10px] ${
+                        standardAudit.nonStandardCount === 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {standardAudit.nonStandardCount === 0
+                        ? '0 (estándar estricto)'
+                        : `${standardAudit.nonStandardCount} por ajustar`}
+                    </span>
+                  </div>
+                  {standardAudit.nonStandardCount > 0 && (
+                    <div className="space-y-1">
+                      {(showAllPathIssues
+                        ? standardAudit.strictPathIssues
+                        : standardAudit.strictPathIssues.slice(0, 4)
+                      ).map((issue) => (
+                        <div
+                          key={issue.rawPath}
+                          className="text-[10px] px-2 py-1 rounded bg-md-surface-lowest border border-amber-600/30 space-y-0.5"
+                        >
+                          <div className="font-mono text-md-on-surface truncate" title={issue.rawPath}>
+                            {issue.rawPath}
+                          </div>
+                          <div className="text-md-on-surface-variant">{issue.issue}</div>
+                          {issue.suggestedPath && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleApplyNodeRename(issue.rawPath, issue.suggestedPath!, false)
+                              }
+                              className="text-[10px] font-mono text-md-primary hover:underline cursor-pointer truncate block max-w-full"
+                            >
+                              → Renombrar a {issue.suggestedPath}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {standardAudit.strictPathIssues.length > 4 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllPathIssues((v) => !v)}
+                          className="text-[10px] text-md-primary hover:underline cursor-pointer"
+                        >
+                          {showAllPathIssues
+                            ? 'Ver menos'
+                            : `Ver las ${standardAudit.strictPathIssues.length} rutas`}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Per-View Readiness Matrix */}
           <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 space-y-2.5">

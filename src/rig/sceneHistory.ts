@@ -208,6 +208,21 @@ export function duplicateAccentInList(
   };
 }
 
+export function findContiguousBeatAtTime<
+  T extends { id: string; startSec: number; endSec: number },
+>(beats: readonly T[], timeSec: number): T | undefined {
+  if (beats.length === 0) return undefined;
+  const eps = 1e-4;
+  for (let i = 0; i < beats.length; i++) {
+    const b = beats[i];
+    const isLast = i === beats.length - 1;
+    if (timeSec >= b.startSec - eps && (isLast ? timeSec <= b.endSec + eps : timeSec < b.endSec - eps)) {
+      return b;
+    }
+  }
+  return timeSec >= beats[beats.length - 1].startSec - eps ? beats[beats.length - 1] : beats[0];
+}
+
 /**
  * Reconciles selection IDs after undo/redo so inspectors never point to removed blocks.
  */

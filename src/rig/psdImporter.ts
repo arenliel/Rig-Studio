@@ -659,8 +659,8 @@ export async function importPsdFile(
     throw new Error(classifyEmptyPsdError(psd?.children));
   }
 
-  const canvasWidth = psd.width || 1274;
-  const canvasHeight = psd.height || 1274;
+  const canvasWidth = psd.width || 2048;
+  const canvasHeight = psd.height || 2048;
   if (
     canvasWidth <= 0 ||
     canvasHeight <= 0 ||

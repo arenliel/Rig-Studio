@@ -6,7 +6,11 @@ import {
   resolveRestMouthForBundle,
 } from '../armResolver';
 import type { ParsedTranscript } from '../elevenLabsParser';
-import { buildMorphologyGuidanceForAi } from '../morphologySemantics';
+import {
+  buildMorphologyGuidanceForAi,
+  pickContextualMouthChart,
+} from '../morphologySemantics';
+import { resolveMouthChartNodePath } from '../renderer';
 import {
   buildRigBundleFromRaw,
   createFlexibleRigDefinition,
@@ -18,6 +22,7 @@ import {
   DEFAULT_GESTURES,
   evaluateSceneFrame,
   resolveAvailableMouthChart,
+  resolveMatchingRestMouthForChart,
   type SceneProject,
 } from '../sceneDirector';
 import {
@@ -550,3 +555,51 @@ test('evaluateSceneFrame interpolates gaze, applies blinkEyeState, and keeps Wid
   );
   assert.equal(limitedBlink.expr.eyeR, 'Tightly-Closed');
 });
+
+test('Smirk audit: calm/curious stay Neutral, Smirk never cross-rotates into Teeth, and 4-letter Smirk stays inside Smirk', () => {
+  const bundle = makeMorphologyBundle();
+  const caps = bundle.capabilities;
+  const charts = caps.mouthCharts;
+  const used = new Set<string>(['Smirk', 'Neutral']);
+
+  // Consecutive calm/curious beats stay on Neutral without flipping to Smirk
+  assert.equal(pickContextualMouthChart(charts, 'calm', 'Neutral', used, 'Neutral'), 'Neutral');
+  assert.equal(pickContextualMouthChart(charts, 'curious', 'Neutral', used, 'Neutral'), 'Neutral');
+  // Playful/ironic never jump into Teeth
+  assert.notEqual(pickContextualMouthChart(charts, 'playful', 'Neutral', used, 'Smirk'), 'teeth');
+  assert.notEqual(pickContextualMouthChart(charts, 'ironic', 'Neutral', used, 'Smirk'), 'teeth');
+
+  // Rest-mouth pairing keeps Smirk on Smirk and never pairs teeth with Smile-Teeth
+  assert.equal(resolveMatchingRestMouthForChart('Smirk', caps, 'Smile-Teeth'), 'Smirk');
+  assert.notEqual(resolveMatchingRestMouthForChart('teeth', caps, 'Smile-Teeth'), 'Smile-Teeth');
+
+  // 4-letter Smirk chart (only A/D in bundle) resolves E/F/G/H within Mouth-Smirk instead of dropping to Neutral
+  assert.equal(resolveMouthChartNodePath(bundle, 'Aren', 'Smirk', 'E'), 'Aren/Face/Mouth-Smirk/D');
+  assert.equal(resolveMouthChartNodePath(bundle, 'Aren', 'Smirk', 'G'), 'Aren/Face/Mouth-Smirk/A');
+
+  // Calm monologue starting at idx=0 must not force Beat 0 into Smirk
+  const calmWords = [
+    { id: 'w0', index: 0, text: 'Ayer', cleanText: 'ayer', isAmbientTag: false, isWhitespace: false, startSec: 0.1, endSec: 0.4, punctuation: '', phonemes: [] },
+    { id: 'w1', index: 1, text: 'salí', cleanText: 'salí', isAmbientTag: false, isWhitespace: false, startSec: 0.4, endSec: 0.8, punctuation: '', phonemes: [] },
+    { id: 'w2', index: 2, text: 'temprano.', cleanText: 'temprano', isAmbientTag: false, isWhitespace: false, startSec: 0.8, endSec: 1.3, punctuation: '.', phonemes: [] },
+    { id: 'w3', index: 3, text: 'Luego', cleanText: 'luego', isAmbientTag: false, isWhitespace: false, startSec: 2.0, endSec: 2.4, punctuation: '', phonemes: [] },
+    { id: 'w4', index: 4, text: 'volví.', cleanText: 'volví', isAmbientTag: false, isWhitespace: false, startSec: 2.4, endSec: 2.9, punctuation: '.', phonemes: [] },
+  ];
+  const calmTranscript: ParsedTranscript = {
+    sourceFormat: 'elevenlabs_scribe',
+    languageCode: 'es',
+    durationSec: 3.2,
+    words: calmWords,
+    segments: [
+      { id: 's0', speakerName: 'A', text: 'Ayer salí temprano.', startSec: 0.1, endSec: 1.3, wordIndices: [0, 1, 2] },
+      { id: 's1', speakerName: 'A', text: 'Luego volví.', startSec: 2.0, endSec: 2.9, wordIndices: [3, 4] },
+    ],
+    phonemes: [],
+  };
+  const directedCalm = autoDirectSceneFromTranscript(calmTranscript, caps, DEFAULT_GESTURES);
+  assert.ok(
+    directedCalm.gestureBeats.every((gb) => (gb.overrides?.mouthChart ?? 'Neutral') !== 'Smirk'),
+    `Expected calm monologue not to inject Smirk, got: ${directedCalm.gestureBeats.map((b) => b.overrides?.mouthChart).join(', ')}`
+  );
+});
+

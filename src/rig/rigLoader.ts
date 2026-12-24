@@ -94,25 +94,25 @@ const STANDARD_HAND_SHAPES: Array<{ key: string; label: string }> = [
 ];
 
 export function createDefaultArenRigDefinition(
-  canvasWidth = 1274,
+  canvasWidth = 2048,
   overrides?: Partial<RigDefinition>
 ): RigDefinition {
-  const centerOffsetX = Math.round(555 - canvasWidth / 2);
+  const cx = Math.round(canvasWidth / 2);
   return {
-    id: overrides?.id || 'aren-base',
-    name: overrides?.name || 'Aren (Base)',
+    id: overrides?.id || 'character-base',
+    name: overrides?.name || 'Personaje (Base)',
     isSystemDefault: overrides?.isSystemDefault ?? true,
     rigMode: 'aren_legacy',
     viewAnchors: {
-      centerOffsetX,
-      q3MouthOffsetX: centerOffsetX - 82,
-      q3NearEyeOffsetX: centerOffsetX - 85,
-      q3FarEarOffsetX: centerOffsetX - 8,
+      centerOffsetX: 0,
+      q3MouthOffsetX: Math.round(-canvasWidth * 0.04),
+      q3NearEyeOffsetX: Math.round(-canvasWidth * 0.042),
+      q3FarEarOffsetX: Math.round(-canvasWidth * 0.004),
       ...(overrides?.viewAnchors || {}),
     },
-    headPivot: overrides?.headPivot || { x: 555, y: 445 },
-    neckPivot: overrides?.neckPivot || { x: 555, y: 505 },
-    bodySquashPivot: overrides?.bodySquashPivot || { x: 555, y: 1120 },
+    headPivot: overrides?.headPivot || { x: cx, y: Math.round(canvasWidth * 0.34) },
+    neckPivot: overrides?.neckPivot || { x: cx, y: Math.round(canvasWidth * 0.42) },
+    bodySquashPivot: overrides?.bodySquashPivot || { x: cx, y: Math.round(canvasWidth * 0.9) },
     variantFolders: {
       mouthFolder: 'Front-View/Mouth',
       eyesLeftFolder: 'Front-View/Left-Side/Eye',
@@ -163,9 +163,9 @@ export function createFlexibleRigDefinition(
       q3FarEarOffsetX: 0,
       ...(overrides?.viewAnchors || {}),
     },
-    headPivot: overrides?.headPivot || { x: 640, y: 420 },
-    neckPivot: overrides?.neckPivot || { x: 640, y: 480 },
-    bodySquashPivot: overrides?.bodySquashPivot || { x: 640, y: 1100 },
+    headPivot: overrides?.headPivot || { x: 1024, y: 696 },
+    neckPivot: overrides?.neckPivot || { x: 1024, y: 860 },
+    bodySquashPivot: overrides?.bodySquashPivot || { x: 1024, y: 1843 },
     variantFolders,
     customSlots,
     ...(overrides?.viewVariantFolders ? { viewVariantFolders: overrides.viewVariantFolders } : {}),
@@ -1929,7 +1929,7 @@ export function buildRigBundleFromRaw(
     }
     pupilTypeSet.add(leaf);
   }
-  const canonicalPupilOrder = ['Pupils', 'Thin-Pupils', 'Thin-Pupils-2'];
+  const canonicalPupilOrder = ['Pupils', 'Narrow-Pupils', 'Wide-Pupils'];
   const pupilTypes = Array.from(pupilTypeSet).sort((a, b) => {
     const ia = canonicalPupilOrder.indexOf(a);
     const ib = canonicalPupilOrder.indexOf(b);
@@ -2078,8 +2078,8 @@ export async function loadDefaultArenRig(
  */
 export function createEmptyPngRigBundle(
   name = 'Nuevo Personaje PNG',
-  canvasWidth = 1274,
-  canvasHeight = 1274
+  canvasWidth = 2048,
+  canvasHeight = 2048
 ): RigAssetBundle {
   const id = `png_${Date.now()}`;
   const rigDef = createFlexibleRigDefinition(id, name.trim() || 'Nuevo Personaje PNG', {}, [], {

@@ -11,6 +11,7 @@ import {
   FileUp,
   FlipHorizontal2,
   ImagePlus,
+  Keyboard,
   Layers,
   Link2,
   Lock,
@@ -27,18 +28,23 @@ import {
   RotateCcw,
   Ruler,
   SlidersHorizontal,
+  Smile,
   Sparkles,
   Sun,
   Trash2,
   Undo2,
   Unlock,
   Upload,
+  User,
   Users,
+  WifiOff,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useOnlineStatus } from './hooks/usePWA';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { ExpressionControls } from './components/ExpressionControls';
 import { InfoTip } from './components/InfoTip';
 import {
@@ -51,6 +57,13 @@ import { PoseInspector } from './components/PoseInspector';
 import { ProjectImportModal } from './components/ProjectImportModal';
 import { StudioAiAssistant } from './components/StudioAiAssistant';
 import { StudioMobileProbeDock } from './components/StudioMobileProbeDock';
+import {
+  loadStudioWorkMode,
+  saveStudioWorkMode,
+  StudioModeToggle,
+  StudioShortcutsModal,
+  type StudioWorkMode,
+} from './components/StudioModeToggleAndShortcuts';
 import { ReferenceCompareProvider } from './components/ReferenceCompareContext';
 import {
   getGuideLineColor,
@@ -181,6 +194,10 @@ import {
   type GestureCategory,
   type GestureEntryDynamic,
 } from './rig/sceneDirector';
+import {
+  loadActiveSceneMedia,
+  replaceAllActiveSceneMedia,
+} from './rig/sceneMediaStorage';
 import {
   detectFrontBackPairs,
   findFrontBackPairForSelection,
@@ -584,6 +601,18 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<'canvas' | 'layers' | 'inspector'>('canvas');
   const [mobileSheetExpanded, setMobileSheetExpanded] = useState(false);
+  const [mobileInspectorMenuOpen, setMobileInspectorMenuOpen] = useState(false);
+  const [studioWorkMode, setStudioWorkMode] = useState<StudioWorkMode>(loadStudioWorkMode);
+  const [showStudioShortcuts, setShowStudioShortcuts] = useState(false);
+  const isOnline = useOnlineStatus();
+
+  const handleChangeStudioWorkMode = useCallback((next: StudioWorkMode) => {
+    setStudioWorkMode(next);
+    saveStudioWorkMode(next);
+    if (next === 'acting') {
+      setInspectorTab((curr) => (curr === 'poses' ? 'expressions' : curr));
+    }
+  }, []);
   const touchGestureRef = useRef<{
     mode: 'none' | 'drag_layer' | 'pinch_pan';
     startDist: number;
@@ -831,18 +860,73 @@ export default function App() {
     if (projectExportBusy) return;
     setProjectExportBusy(true);
     try {
-      const liveSnapshot = sceneSnapshotGetterRef.current
+      let liveSnapshot = sceneSnapshotGetterRef.current
         ? sceneSnapshotGetterRef.current()
         : {
             scene: loadStoredSceneProject(),
             backgroundImageBlob: null,
+            cubemapFaceBlobs: undefined,
             audioBlob: null,
           };
+
+      const needsAudioFallback =
+        !liveSnapshot.audioBlob && Boolean(liveSnapshot.scene.audioName);
+      const needsBgFallback =
+        !liveSnapshot.backgroundImageBlob &&
+        Boolean(liveSnapshot.scene.background?.imageName);
+      const needsCubemapFallback =
+        (!liveSnapshot.cubemapFaceBlobs ||
+          !Object.values(liveSnapshot.cubemapFaceBlobs).some(Boolean)) &&
+        Boolean(
+          liveSnapshot.scene.background?.bg360?.cubemapFaceNames &&
+            Object.values(liveSnapshot.scene.background.bg360.cubemapFaceNames).some(Boolean)
+        );
+
+      if (needsAudioFallback || needsBgFallback || needsCubemapFallback) {
+        const persisted = await loadActiveSceneMedia();
+        if (persisted) {
+          liveSnapshot = {
+            ...liveSnapshot,
+            audioBlob:
+              liveSnapshot.audioBlob ||
+              (persisted.audioBlob &&
+              (!persisted.audioName || persisted.audioName === liveSnapshot.scene.audioName)
+                ? persisted.audioBlob
+                : null),
+            backgroundImageBlob:
+              liveSnapshot.backgroundImageBlob ||
+              (persisted.backgroundImageBlob &&
+              (!persisted.backgroundImageName ||
+                persisted.backgroundImageName === liveSnapshot.scene.background?.imageName)
+                ? persisted.backgroundImageBlob
+                : null),
+            cubemapFaceBlobs:
+              liveSnapshot.cubemapFaceBlobs &&
+              Object.values(liveSnapshot.cubemapFaceBlobs).some(Boolean)
+                ? liveSnapshot.cubemapFaceBlobs
+                : persisted.cubemapFaceBlobs,
+          };
+        }
+      }
 
       const charName =
         characterList.find((c) => c.id === activeCharacterId)?.name ||
         bundle?.rigDefinition.name ||
         'Personaje';
+
+      const guidePrefix = `${activeCharacterId}:`;
+      const overridesByView: Record<string, Record<string, number>> = {};
+      for (const [scopeKey, map] of Object.entries(guideWorldOverrides)) {
+        if (!scopeKey.startsWith(guidePrefix) || !map) continue;
+        const viewKey = scopeKey.slice(guidePrefix.length);
+        if (viewKey && Object.keys(map).length > 0) {
+          overridesByView[viewKey] = { ...map };
+        }
+      }
+      const studioGuides = {
+        visible: showRefGuides,
+        ...(Object.keys(overridesByView).length > 0 ? { overridesByView } : {}),
+      };
 
       const customAnimated = animatedGestures.filter((g) => !g.isBuiltIn);
       const res = await exportProjectToZipBlob({
@@ -853,6 +937,7 @@ export default function App() {
         scene: liveSnapshot.scene,
         expressionLibrary,
         customAnimatedGestures: customAnimated,
+        studioGuides,
         backgroundImageBlob: liveSnapshot.backgroundImageBlob,
         cubemapFaceBlobs: liveSnapshot.cubemapFaceBlobs,
         audioBlob: liveSnapshot.audioBlob,
@@ -867,6 +952,7 @@ export default function App() {
 
       const extras = [
         res.spriteCount > 0 ? `${res.spriteCount} capas` : 'sin personaje',
+        res.includesCustomGuides ? 'guías' : null,
         `escena "${liveSnapshot.scene.name}"`,
         `${expressionLibrary.length} expresiones`,
         customAnimated.length > 0 ? `${customAnimated.length} acciones propias` : null,
@@ -876,9 +962,14 @@ export default function App() {
         .filter(Boolean)
         .join(' · ');
 
+      const missingAudioWarn =
+        liveSnapshot.scene.audioName && !res.includesAudio && !res.audioOmittedReason
+          ? ` Aviso: la escena recuerda el audio "${liveSnapshot.scene.audioName}", pero el archivo no estaba cargado; súbelo en Escenas para incluirlo.`
+          : '';
+
       setProjectNotice({
-        kind: 'ok',
-        text: `Proyecto exportado (${res.filename}): ${extras}.${res.audioOmittedReason ? ` ${res.audioOmittedReason}` : ''}`,
+        kind: missingAudioWarn || res.audioOmittedReason ? 'err' : 'ok',
+        text: `Proyecto exportado (${res.filename}): ${extras}.${res.audioOmittedReason ? ` ${res.audioOmittedReason}` : ''}${missingAudioWarn}`,
       });
     } catch (err) {
       setProjectNotice({
@@ -899,6 +990,8 @@ export default function App() {
     profile,
     expressionLibrary,
     animatedGestures,
+    guideWorldOverrides,
+    showRefGuides,
   ]);
 
   const handleSelectProjectImportFile = useCallback(
@@ -941,6 +1034,14 @@ export default function App() {
         });
 
         saveStoredSceneProject(hydrated.scene);
+        void replaceAllActiveSceneMedia({
+          audioBlob: hydrated.audioBlob,
+          audioName: hydrated.scene.audioName || null,
+          backgroundImageBlob: hydrated.backgroundImageBlob,
+          backgroundImageName: hydrated.scene.background?.imageName || null,
+          cubemapFaceBlobs: hydrated.cubemapFaceBlobs,
+          cubemapFaceNames: hydrated.scene.background?.bg360?.cubemapFaceNames,
+        });
         saveGestureLibrary(hydrated.expressionLibrary);
         saveAnimatedGestureLibrary(hydrated.animatedGestures);
         setExpressionLibrary(hydrated.expressionLibrary);
@@ -950,6 +1051,36 @@ export default function App() {
         setHistoryFuture([]);
         setLastPsdImport(null);
         setSceneGestureSession(null);
+
+        if (hydrated.studioGuides) {
+          if (typeof hydrated.studioGuides.visible === 'boolean') {
+            setShowRefGuides(hydrated.studioGuides.visible);
+            try {
+              localStorage.setItem(
+                'studio_ref_guides_on',
+                hydrated.studioGuides.visible ? '1' : '0'
+              );
+            } catch {
+              // ignore storage errors
+            }
+          }
+          if (hydrated.studioGuides.overridesByView) {
+            setGuideWorldOverrides((prev) => {
+              const next = { ...prev };
+              for (const [viewKey, guideMap] of Object.entries(
+                hydrated.studioGuides!.overridesByView!
+              )) {
+                next[`${hydrated.characterId}:${viewKey}`] = { ...guideMap };
+              }
+              try {
+                localStorage.setItem('studio_ref_guide_world_v2', JSON.stringify(next));
+              } catch {
+                // ignore storage errors
+              }
+              return next;
+            });
+          }
+        }
 
         if (hydrated.bundle && hydrated.profile) {
           setActiveCharIdState(hydrated.characterId);
@@ -3945,7 +4076,11 @@ export default function App() {
   return (
     <div className="min-h-dvh h-dvh lg:h-screen flex flex-col bg-md-surface text-md-on-surface overflow-hidden">
       {/* Top Navigation Bar — Compact on Mobile (< lg), Full 3-Zone M3 Header on Desktop */}
-      <header className="h-[52px] lg:h-14 shrink-0 px-3 lg:px-5 pt-safe border-b border-md-outline-variant bg-md-surface-low flex items-center justify-between gap-2 lg:gap-4">
+      <header
+        className={`${
+          section === 'studio' && mobilePanel !== 'canvas' ? 'hidden lg:flex' : 'flex'
+        } h-[52px] lg:h-14 shrink-0 px-3 lg:px-5 pt-safe border-b border-md-outline-variant bg-md-surface-low items-center justify-between gap-2 lg:gap-4`}
+      >
         <div className="flex items-center gap-2 lg:gap-2.5 min-w-0 shrink">
           <button
             type="button"
@@ -4037,7 +4172,7 @@ export default function App() {
               type="button"
               disabled={projectExportBusy || (!bundle && characterList.length === 0)}
               onClick={handleExportProject}
-              title="Exportar proyecto completo (.rigproj.zip): personaje activo, escena, transcripción y biblioteca"
+              title="Exportar proyecto completo (.rigproj.zip): personaje, guías, actuaciones/fichas, escena completa y audio"
               className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -4105,6 +4240,20 @@ export default function App() {
         </nav>
 
         <div className="flex items-center gap-1.5 lg:gap-2 shrink-0">
+          <div className="hidden sm:flex">
+            <PWAInstallButton variant="header" />
+          </div>
+          {section === 'studio' && (
+            <button
+              type="button"
+              onClick={() => setShowStudioShortcuts(true)}
+              title="Atajos y modos de Estudio"
+              aria-label="Atajos de Estudio"
+              className="hidden lg:inline-flex items-center justify-center p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
+            >
+              <Keyboard className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleThemeMode}
@@ -4235,6 +4384,10 @@ export default function App() {
                   <span>Importar</span>
                 </button>
               </div>
+              <PWAInstallButton
+                variant="drawer"
+                onActionComplete={() => setMobileNavOpen(false)}
+              />
               <button
                 type="button"
                 onClick={() => {
@@ -4250,15 +4403,27 @@ export default function App() {
         </div>
       )}
 
+      {!isOnline && (
+        <div
+          role="status"
+          className="px-3 sm:px-5 py-1.5 text-[11px] sm:text-xs border-b bg-amber-500/15 border-amber-600/35 dark:border-amber-500/40 text-amber-950 dark:text-amber-100 flex items-center gap-2 shrink-0"
+        >
+          <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
+          <span className="leading-snug">
+            Modo sin conexión: Estudio, Montaje PSD, Lip-Sync local y exportaciones PNG/WebM siguen funcionando. Solo la IA y el MP4 de servidor requieren red.
+          </span>
+        </div>
+      )}
+
       {projectNotice && (
         <div
-          className={`px-5 py-1.5 text-xs border-b flex items-center justify-between gap-3 ${
+          className={`px-3 sm:px-5 py-1.5 text-xs border-b flex items-start sm:items-center justify-between gap-3 shrink-0 ${
             projectNotice.kind === 'ok'
               ? 'bg-emerald-500/15 border-emerald-600/30 dark:border-emerald-500/40 text-emerald-900 dark:text-emerald-200'
               : 'bg-red-500/15 border-red-600/30 dark:border-red-500/40 text-red-900 dark:text-red-200'
           }`}
         >
-          <span className="truncate">{projectNotice.text}</span>
+          <span className="line-clamp-2 sm:line-clamp-none leading-snug">{projectNotice.text}</span>
           <button
             type="button"
             onClick={() => setProjectNotice(null)}
@@ -4463,22 +4628,46 @@ export default function App() {
             } lg:order-1 lg:w-[272px] lg:rounded-none lg:border-t-0 lg:border-r lg:border-md-outline-variant shrink-0 bg-md-surface-low flex-col min-h-0`}
           >
             <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-md-on-surface">Capas del Rig</span>
-              <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-md-on-surface truncate">Capas</span>
+              <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center rounded-lg border border-md-outline-variant bg-md-surface-container overflow-hidden mr-0.5">
+                  <button
+                    type="button"
+                    disabled={historyPast.length === 0}
+                    onClick={handleUndo}
+                    title="Deshacer"
+                    aria-label="Deshacer"
+                    className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer border-r border-md-outline-variant"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={historyFuture.length === 0}
+                    onClick={handleRedo}
+                    title="Rehacer"
+                    aria-label="Rehacer"
+                    className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                  >
+                    <Redo2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => setMobileSheetExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                  title={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
+                  aria-label={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
+                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
                 >
                   {mobileSheetExpanded ? (
                     <>
                       <Minimize2 className="w-3.5 h-3.5" />
-                      Ver personaje
+                      <span className="hidden sm:inline">Ver personaje</span>
                     </>
                   ) : (
                     <>
                       <Maximize2 className="w-3.5 h-3.5" />
-                      Expandir
+                      <span className="hidden sm:inline">Expandir</span>
                     </>
                   )}
                 </button>
@@ -4488,9 +4677,21 @@ export default function App() {
                     setMobileSheetExpanded(false);
                     setMobilePanel('inspector');
                   }}
-                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer"
+                  title="Ir a Ajustes"
+                  aria-label="Ir a Ajustes"
+                  className="p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
                 >
-                  Ajustes →
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileSheetExpanded(false);
+                    setMobilePanel('canvas');
+                  }}
+                  className="px-2 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer"
+                >
+                  Lienzo
                 </button>
               </div>
             </div>
@@ -7182,24 +7383,24 @@ export default function App() {
                 ? 'flex flex-1'
                 : mobileSheetExpanded
                   ? 'hidden'
-                  : 'flex h-[38dvh] shrink-0'
-            } lg:flex lg:flex-1 lg:h-auto order-1 lg:order-2 flex-col min-w-0 min-h-0 bg-md-surface-lowest`}
+                  : 'flex h-[42dvh] min-h-[210px] shrink-0'
+            } lg:flex lg:flex-1 lg:h-auto lg:min-h-0 order-1 lg:order-2 flex-col min-w-0 min-h-0 bg-md-surface-lowest`}
           >
             {sceneGestureSession && (
-              <div className="px-4 py-2 border-b border-md-primary/35 bg-md-primary-container/35 flex flex-wrap items-center justify-between gap-3">
+              <div className="px-3 sm:px-4 py-1.5 sm:py-2 border-b border-md-primary/35 bg-md-primary-container/35 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
                 <div className="min-w-0">
                   <div className="text-xs font-semibold text-md-on-surface truncate">
                     Actuación de Escena: {sceneGestureSession.gesture.name || 'Sin título'}
                   </div>
-                  <div className="text-[11px] text-md-primary truncate">
+                  <div className="hidden sm:block text-[11px] text-md-primary truncate">
                     Editando solo para «{sceneGestureSession.sceneName}» · Las poses clave ±1 del Estudio no se alteran
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={handleCancelSceneGestureEdit}
-                    className="px-2.5 py-1.5 text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    className="px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
                     <X className="w-3.5 h-3.5" />
                     Cancelar
@@ -7207,26 +7408,29 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => handleCommitSceneGestureEdit('save_library')}
-                    className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-emerald-600/35 dark:border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-100 flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border border-emerald-600/35 dark:border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
                     <BookmarkPlus className="w-3.5 h-3.5" />
-                    Guardar en Biblioteca y Volver
+                    <span className="sm:hidden">Biblioteca</span>
+                    <span className="hidden sm:inline">Guardar en Biblioteca y Volver</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleCommitSceneGestureEdit('save_scene')}
-                    className="px-3 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    Guardar en Escena y Volver
+                    <span className="sm:hidden">Guardar</span>
+                    <span className="hidden sm:inline">Guardar en Escena y Volver</span>
                   </button>
                 </div>
               </div>
             )}
 
             {/* Unified Workspace Stage Toolbar (Capas · Vista · Encuadre · Comparar · Ayudas · Zoom) */}
-            <div className="px-2.5 lg:px-4 py-1.5 lg:py-2 border-b border-md-outline-variant bg-md-surface-low flex items-center justify-between gap-2 lg:gap-3 flex-nowrap shrink-0">
-              <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar">
+            <div className="flex px-2 lg:px-4 py-1.5 lg:py-2 border-b border-md-outline-variant bg-md-surface-low items-center justify-between gap-2 lg:gap-3 flex-nowrap shrink-0">
+              <div className="relative flex-1 min-w-0 flex items-center">
+              <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar pr-5 lg:pr-0">
                 {/* Desktop Outliner Toggle */}
                 <button
                   type="button"
@@ -7296,6 +7500,11 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+              </div>
+              <div
+                aria-hidden="true"
+                className="pointer-events-none lg:hidden absolute right-0 top-0 bottom-0 w-6 bg-gradient-to-l from-md-surface-low to-transparent"
+              />
               </div>
 
               {/* Right Toolbar Cluster: Compare · Aids Popover · Undo/Redo · Zoom */}
@@ -7493,7 +7702,7 @@ export default function App() {
                   })()}
                 </div>
 
-                <div className="flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
+                <div className="hidden lg:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
                   <button
                     type="button"
                     disabled={historyPast.length === 0}
@@ -7515,6 +7724,22 @@ export default function App() {
                     <Redo2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
+
+                {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setZoom(1);
+                      setPan({ x: 0, y: 0 });
+                    }}
+                    title="Centrar y restablecer zoom (100%)"
+                    aria-label="Restablecer cámara al 100%"
+                    className="md:hidden inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono tabular-nums rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>{Math.round(zoom * 100)}%</span>
+                  </button>
+                )}
 
                 <div className="hidden md:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
                   <button
@@ -8257,11 +8482,144 @@ export default function App() {
             } lg:flex lg:order-3 lg:w-[356px] lg:rounded-none lg:border-t-0 lg:border-l lg:border-md-outline-variant shrink-0 bg-md-surface-low flex-col min-h-0`}
           >
             <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-md-on-surface truncate">
-                {inspectorMode === 'groups'
-                  ? `Ajustes · Grupos (${studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})`
-                  : `Ajustes · ${activeSlotInfo.label.split(' (')[0]}`}
-              </span>
+              {/* Material 3 Dropdown Menu for Studio Modules & Work Mode */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMobileInspectorMenuOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg bg-md-surface-container border border-md-outline-variant text-md-on-surface cursor-pointer hover:bg-md-surface-high active:scale-95 transition-transform"
+                  aria-label="Seleccionar módulo de Ajustes"
+                >
+                  <Menu className="w-3.5 h-3.5 text-md-primary shrink-0" />
+                  <span className="truncate max-w-[110px] sm:max-w-[150px]">
+                    {inspectorTab === 'poses'
+                      ? 'Poses Clave'
+                      : inspectorTab === 'expressions'
+                        ? 'Expresiones'
+                        : inspectorTab === 'bodyPhysics'
+                          ? 'Posturas'
+                          : 'IA Estudio'}
+                  </span>
+                  <ChevronDown className="w-3 h-3 text-md-on-surface-variant opacity-70 shrink-0" />
+                </button>
+
+                {mobileInspectorMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px]"
+                      onClick={() => setMobileInspectorMenuOpen(false)}
+                    />
+                    <div
+                      className="absolute top-10 left-0 z-50 w-64 rounded-2xl border border-md-outline-variant bg-md-surface-container shadow-2xl p-2 space-y-2 animate-in fade-in zoom-in-95 duration-100"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="px-2 py-0.5 text-[10px] font-semibold tracking-wider text-md-on-surface-variant uppercase">
+                        Módulos de Estudio
+                      </div>
+                      <div className="space-y-0.5">
+                        {(
+                          [
+                            ['poses', 'Poses Clave', SlidersHorizontal, 'text-md-primary'],
+                            ['expressions', 'Expresiones', Smile, 'text-amber-500'],
+                            ['bodyPhysics', 'Posturas', User, 'text-teal-500'],
+                            ['ai', 'IA Estudio', Sparkles, 'text-purple-500'],
+                          ] as const
+                        )
+                          .filter(([id]) =>
+                            sceneGestureSession
+                              ? id === 'expressions' || id === 'bodyPhysics'
+                              : studioWorkMode === 'acting'
+                                ? id !== 'poses'
+                                : true
+                          )
+                          .map(([id, lbl, Icon, colorClass]) => {
+                            const active = inspectorTab === id;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                onClick={() => {
+                                  setInspectorTab(id);
+                                  setMobileInspectorMenuOpen(false);
+                                }}
+                                className={`w-full flex items-center justify-between px-2.5 py-2 text-xs rounded-xl cursor-pointer transition-colors ${
+                                  active
+                                    ? 'bg-md-secondary-container text-md-on-secondary-container font-semibold'
+                                    : 'text-md-on-surface hover:bg-md-surface-high'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2">
+                                  <Icon className={`w-4 h-4 ${colorClass}`} />
+                                  <span>{lbl}</span>
+                                </div>
+                                {active && <Check className="w-3.5 h-3.5 text-md-primary" />}
+                              </button>
+                            );
+                          })}
+                      </div>
+
+                      {!sceneGestureSession && (
+                        <>
+                          <div className="border-t border-md-outline-variant/60 my-1" />
+                          <div className="px-2 py-0.5 text-[10px] font-semibold tracking-wider text-md-on-surface-variant uppercase">
+                            Modo de Trabajo
+                          </div>
+                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-xl">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleChangeStudioWorkMode('acting');
+                                setMobileInspectorMenuOpen(false);
+                              }}
+                              className={`py-1.5 px-2 text-[11px] rounded-lg cursor-pointer transition-colors text-center ${
+                                studioWorkMode === 'acting'
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container font-semibold shadow-xs'
+                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
+                              }`}
+                            >
+                              Actuación
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleChangeStudioWorkMode('rigging');
+                                setMobileInspectorMenuOpen(false);
+                              }}
+                              className={`py-1.5 px-2 text-[11px] rounded-lg cursor-pointer transition-colors text-center ${
+                                studioWorkMode === 'rigging'
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container font-semibold shadow-xs'
+                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
+                              }`}
+                            >
+                              Rigging
+                            </button>
+                          </div>
+                          <div className="px-2 text-[10px] text-md-on-surface-variant leading-tight">
+                            {studioWorkMode === 'acting'
+                              ? 'Actuación simplifica la interfaz para animar emociones y posturas.'
+                              : 'Rigging habilita calibración anatómica y todos los ejes técnicos.'}
+                          </div>
+                        </>
+                      )}
+
+                      <div className="border-t border-md-outline-variant/60 my-1" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMobileInspectorMenuOpen(false);
+                          setShowStudioShortcuts(true);
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high rounded-lg cursor-pointer"
+                      >
+                        <Keyboard className="w-3.5 h-3.5" />
+                        <span>Atajos de teclado</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Right tools cluster: Undo/Redo · Expand · Capas · Lienzo */}
               <div className="flex items-center gap-1 shrink-0">
                 <div className="flex items-center rounded-lg border border-md-outline-variant bg-md-surface-container overflow-hidden mr-0.5">
                   <button
@@ -8306,26 +8664,91 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setMobileSheetExpanded(false);
+                    setMobilePanel('layers');
+                  }}
+                  title="Ir a Capas"
+                  aria-label="Ir a Capas"
+                  className="p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileSheetExpanded(false);
                     setMobilePanel('canvas');
                   }}
-                  className="px-2 py-1.5 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                  className="px-2 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer"
                 >
                   Lienzo
                 </button>
               </div>
             </div>
+            {/* Compact inline turn probe kept reachable on Poses tab while Ajustes sheet is open */}
+            {inspectorTab === 'poses' && !mobileSheetExpanded && !sceneGestureSession && (
+              <div className="lg:hidden px-3 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest/70 flex items-center gap-2 text-[10px]">
+                <span className="font-mono text-md-on-surface-variant shrink-0">
+                  {studioAxis === 'pitch' ? 'Pitch' : 'Yaw'}
+                </span>
+                <input
+                  type="range"
+                  min={-1}
+                  max={1}
+                  step={0.05}
+                  value={
+                    inspectorMode === 'groups'
+                      ? getCurrentUnifiedMagnitude(studioAxis, previewScope)
+                      : getCurrentAxisMagnitude(editAxis)
+                  }
+                  aria-label="Prueba rápida de giro"
+                  onChange={(e) => {
+                    setTurntablePlaying(false);
+                    const v = parseFloat(e.target.value);
+                    if (inspectorMode === 'groups') {
+                      updateExpr(buildUnifiedAxisPreviewPatch(studioAxis, v, previewScope, false));
+                    } else {
+                      updateExpr(buildAxisPreviewPatch(editAxis, v, false));
+                    }
+                  }}
+                  className="studio-slider flex-1"
+                />
+                <div className="flex items-center gap-0.5 shrink-0 font-mono tabular-nums">
+                  {(['minus1', 'zero', 'plus1'] as const).map((ext) => (
+                    <button
+                      key={ext}
+                      type="button"
+                      onClick={() =>
+                        inspectorMode === 'groups'
+                          ? handleStudioExtremeChange(ext)
+                          : snapToKeyExtreme(editAxis, ext)
+                      }
+                      className="min-w-[26px] min-h-[26px] rounded bg-md-surface-high text-md-on-surface cursor-pointer"
+                    >
+                      {ext === 'minus1' ? '−1' : ext === 'zero' ? '0' : '+1'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {/* Desktop Tabs & StudioModeToggle (on mobile, accessible via M3 Dropdown in header!) */}
             {(() => {
               const visibleInspectorTabs: Array<[InspectorTab, string]> = sceneGestureSession
                 ? [
                     ['expressions', 'Expresiones'],
                     ['bodyPhysics', 'Posturas y Física'],
                   ]
-                : [
-                    ['poses', 'Poses Clave'],
-                    ['expressions', 'Expresiones'],
-                    ['bodyPhysics', 'Posturas'],
-                    ['ai', 'IA Estudio'],
-                  ];
+                : studioWorkMode === 'acting'
+                  ? [
+                      ['expressions', 'Expresiones'],
+                      ['bodyPhysics', 'Posturas'],
+                      ['ai', 'IA Estudio'],
+                    ]
+                  : [
+                      ['poses', 'Poses Clave'],
+                      ['expressions', 'Expresiones'],
+                      ['bodyPhysics', 'Posturas'],
+                      ['ai', 'IA Estudio'],
+                    ];
               const gridColsClass =
                 visibleInspectorTabs.length >= 4
                   ? 'grid-cols-4'
@@ -8333,7 +8756,19 @@ export default function App() {
                     ? 'grid-cols-3'
                     : 'grid-cols-2';
               return (
-                <div className="p-2.5 border-b border-md-outline-variant">
+                <div className="hidden lg:block p-2.5 border-b border-md-outline-variant space-y-2">
+                  {!sceneGestureSession && (
+                    <div className="flex items-center justify-between gap-2">
+                      <StudioModeToggle
+                        mode={studioWorkMode}
+                        onChange={handleChangeStudioWorkMode}
+                        compact
+                      />
+                      <span className="text-[10px] text-md-on-surface-variant truncate">
+                        {studioWorkMode === 'acting' ? 'Vista simple' : 'Ajustes técnicos'}
+                      </span>
+                    </div>
+                  )}
                   <div className={`grid gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg ${gridColsClass}`}>
                     {visibleInspectorTabs.map(([id, lbl]) => (
                       <button
@@ -8363,7 +8798,7 @@ export default function App() {
               );
             })()}
 
-            <div className="flex-1 overflow-y-auto studio-scroll p-4">
+            <div className="flex-1 overflow-y-auto studio-scroll p-3 lg:p-4">
               {inspectorTab === 'ai' && !sceneGestureSession ? (
                 <StudioAiAssistant
                   bundle={bundle}
@@ -8496,10 +8931,12 @@ export default function App() {
             </div>
           </aside>
 
-          {/* Fixed Bottom M3 Navigation Bar (Mobile < lg) */}
+          {/* Fixed Bottom M3 Navigation Bar (Mobile < lg) — visible on Lienzo, hidden during immersive Capas/Ajustes editing */}
           <nav
             aria-label="Navegación del Estudio"
-            className="lg:hidden order-4 shrink-0 bg-md-surface-container/95 backdrop-blur-md border-t border-md-outline-variant pb-safe z-30"
+            className={`${
+              mobilePanel === 'canvas' ? 'block' : 'hidden'
+            } lg:hidden order-4 shrink-0 bg-md-surface-container/95 backdrop-blur-md border-t border-md-outline-variant pb-safe z-30`}
           >
             <div className="grid grid-cols-3 h-15">
               {(
@@ -8540,6 +8977,10 @@ export default function App() {
             </div>
           </nav>
         </div>
+        <StudioShortcutsModal
+          isOpen={showStudioShortcuts}
+          onClose={() => setShowStudioShortcuts(false)}
+        />
         </ReferenceCompareProvider>
       )}
 

@@ -15,13 +15,23 @@ import {
 } from './armResolver';
 import { DEFAULT_EXPRESSION } from './defaultProfiles';
 import { applyMouthEmphasis } from './audioEmphasis';
-import type { ParsedTranscript, ParsedWord, TimedPhoneme } from './elevenLabsParser';
+import { applyEasing, type EasingPreset, type SceneTrackLocks } from './sceneLocksAndEasing';
+import type { SecondaryAudioConfig } from './sceneAudioMix';
+import {
+  detectFastSpeechAtTime,
+  ensureRichPhraseSegments,
+  type ParsedTranscript,
+  type ParsedWord,
+  type TimedPhoneme,
+} from './elevenLabsParser';
 import {
   findMatchingVariantToken,
+  pickContextualBrowForBeat,
   pickContextualClosedEyeForBlink,
   pickContextualEyeState,
   pickContextualGazeForBeat,
   pickContextualMouthChart,
+  pickContextualPupilForBeat,
   pickContextualTearsForBeat,
   type DramaticContext,
 } from './morphologySemantics';
@@ -304,6 +314,10 @@ export interface ViewBeat {
   pipShape?: PipShape;
   /** Optional 360° floor target and camera framing configuration when background.mode === 'bg360'. */
   bg360?: Beat360Config;
+  /** Optional visual easing curve for camera/zoom/stage transitions in this shot. */
+  easing?: EasingPreset;
+  /** When true, AI Director and local rules cannot overwrite or delete this shot. */
+  locked?: boolean;
 }
 
 /**
@@ -316,10 +330,14 @@ export interface GestureBeat {
   gestureId: string;
   bodyPoseId?: string;
   entryDynamic?: GestureEntryDynamic;
+  /** Optional visual easing curve for gesture blend entry. */
+  easing?: EasingPreset;
   /** Optional per-beat cadence override (3=reposo, 2=gesto, 1=golpe) in limitada/personalizada modes. */
   cadence?: 1 | 2 | 3;
   overrides?: Partial<GestureRigPatch>;
   note?: string;
+  /** When true, AI Director and local rules cannot overwrite or delete this beat. */
+  locked?: boolean;
 }
 
 export interface SceneAccentMarker {
@@ -341,6 +359,8 @@ export interface SceneAccentMarker {
   /** Used when kind === 'animated_gesture' (references Taller de gestos preset id). */
   gesturePresetId?: string;
   repeatCount?: number;
+  /** When true, AI Director and local rules cannot overwrite or delete this accent. */
+  locked?: boolean;
 }
 
 export type SceneOutputPresetId = '16:9' | '9:16' | '1:1' | '4:5' | 'custom';
@@ -541,8 +561,8 @@ export function resolveSceneBackground(
 export interface SceneProject {
   version: '1.0.0';
   name: string;
-  /** Legacy field kept for read compatibility; export always renders at 24 fps. */
-  fps: 12 | 24;
+  /** Export and playback frame rate (default 24 fps). */
+  fps: 12 | 24 | 25 | 30;
   /** Animation style for playback/export. Legacy saved scenes without this field resolve as 'fluida'. */
   animationStyle?: AnimationStyle;
   /** Optional per-channel cadence & phase overrides used when animationStyle === 'personalizada'. */
@@ -562,10 +582,19 @@ export interface SceneProject {
   pinnedCastIds?: string[];
   output?: SceneOutputConfig;
   background?: SceneBackgroundConfig;
+  /** Optional track-level locks preventing AI or local rules from overwriting a track. */
+  trackLocks?: SceneTrackLocks;
+  /** Optional secondary BGM/SFX audio track settings (audio blob stored in IndexedDB). */
+  secondaryAudio?: SecondaryAudioConfig;
   enableAutoBlink: boolean;
   enableHeadBob: boolean;
   enableHairLag: boolean;
   enableSquashStretch: boolean;
+  /**
+   * Optional dynamic mouth scaling when audio peaks or volume emphasis are detected.
+   * Disabled (false) by default so mouth charts and rest mouth maintain constant natural 1:1 scale.
+   */
+  enableAudioPeakMouthScale?: boolean;
 }
 
 export const SCENE_STORAGE_KEY = 'aren-rig-studio-scene-v1';
@@ -607,6 +636,7 @@ export function createDefaultSceneProject(): SceneProject {
     enableHeadBob: true,
     enableHairLag: true,
     enableSquashStretch: true,
+    enableAudioPeakMouthScale: false,
     output: { ...DEFAULT_SCENE_OUTPUT },
     background: { ...DEFAULT_SCENE_BACKGROUND },
   };
@@ -709,7 +739,7 @@ export const DEFAULT_GESTURES: GestureAction[] = [
       browRr: 0,
       browLr: 0,
       mouthChart: 'Smirk',
-      restMouth: 'Smile-Teeth',
+      restMouth: 'Smirk',
       tears: 'none',
       armR: 'B.palm',
       armL: 'F.palm',
@@ -834,8 +864,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Lower-Lifted',
       eyeL: 'Narrowed',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Furrowed-Frown',
@@ -870,8 +900,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Wide-Open',
       eyeL: 'Wide-Open',
-      pupR: 'Thin-Pupils',
-      pupL: 'Thin-Pupils',
+      pupR: 'Wide-Pupils',
+      pupL: 'Wide-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Downward',
@@ -1071,8 +1101,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Wide-Open',
       eyeL: 'Wide-Open',
-      pupR: 'Thin-Pupils',
-      pupL: 'Thin-Pupils',
+      pupR: 'Wide-Pupils',
+      pupL: 'Wide-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Raised',
@@ -1282,7 +1312,7 @@ export const DEFAULT_GESTURES: GestureAction[] = [
       browRr: 0,
       browLr: 0,
       mouthChart: 'Smirk',
-      restMouth: 'Paint Layer 25',
+      restMouth: 'Smile-Teeth',
       tears: 'none',
       armR: 'B.palm',
       armL: 'F.palm',
@@ -1383,7 +1413,7 @@ export const DEFAULT_GESTURES: GestureAction[] = [
       browRr: 0,
       browLr: 0,
       mouthChart: 'Smirk',
-      restMouth: 'Paint Layer 25',
+      restMouth: 'Smile-Teeth',
       tears: 'none',
       armR: 'B.palm',
       armL: 'F.palm',
@@ -1416,7 +1446,7 @@ export const DEFAULT_GESTURES: GestureAction[] = [
       browRr: 0,
       browLr: 0,
       mouthChart: 'Smirk',
-      restMouth: 'Smile-Teeth',
+      restMouth: 'Smirk',
       tears: 'none',
       armR: 'B.rest',
       armL: 'F.waist',
@@ -1472,8 +1502,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Wide-Open',
       eyeL: 'Wide-Open',
-      pupR: 'Thin-Pupils',
-      pupL: 'Thin-Pupils',
+      pupR: 'Wide-Pupils',
+      pupL: 'Wide-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Furrowed-Frown',
@@ -1506,8 +1536,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Thin-Narrowed',
       eyeL: 'Thin-Narrowed',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Furrowed-Frown',
@@ -1540,8 +1570,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Narrowed',
       eyeL: 'Lower-Lifted',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 4,
       gy: 0,
       browR: 'Furrowed',
@@ -1574,8 +1604,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Upper-Closed',
       eyeL: 'Upper-Closed',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 0,
       gy: 2,
       browR: 'Furrowed-Frown',
@@ -1609,8 +1639,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Wide-Open',
       eyeL: 'Narrowed',
-      pupR: 'Thin-Pupils',
-      pupL: 'Thin-Pupils',
+      pupR: 'Wide-Pupils',
+      pupL: 'Wide-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Downward',
@@ -1643,8 +1673,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Lower-Lifted',
       eyeL: 'Lower-Lifted',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Downward',
@@ -1676,8 +1706,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Tight-Closed',
       eyeL: 'Narrowed',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Furrowed-Frown',
@@ -1710,8 +1740,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Thin-Narrowed',
       eyeL: 'Thin-Narrowed',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 0,
       gy: 1,
       browR: 'Furrowed-Frown',
@@ -1745,8 +1775,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Thin-Narrowed',
       eyeL: 'Thin-Narrowed',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Furrowed-Frown',
@@ -1756,7 +1786,7 @@ export const DEFAULT_GESTURES: GestureAction[] = [
       browRr: 7,
       browLr: 7,
       mouthChart: 'Clenched',
-      restMouth: 'Smile-Teeth',
+      restMouth: 'Nervous-Lips',
       tears: 'none',
       armR: 'B.rest',
       armL: 'F.waist',
@@ -1779,8 +1809,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Lower-Lifted',
       eyeL: 'Upper-Closed',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: -4,
       gy: 1,
       browR: 'Furrowed',
@@ -1812,8 +1842,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Wide-Open',
       eyeL: 'Wide-Open',
-      pupR: 'Thin-Pupils',
-      pupL: 'Thin-Pupils',
+      pupR: 'Wide-Pupils',
+      pupL: 'Wide-Pupils',
       gx: 5,
       gy: 1,
       browR: 'Upward',
@@ -1846,8 +1876,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Narrowed',
       eyeL: 'Narrowed',
-      pupR: 'Thin-Pupils',
-      pupL: 'Thin-Pupils',
+      pupR: 'Wide-Pupils',
+      pupL: 'Wide-Pupils',
       gx: 0,
       gy: -2,
       browR: 'Furrowed-Frown',
@@ -1914,8 +1944,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Thin-Narrowed',
       eyeL: 'Open',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 3,
       gy: 0,
       browR: 'Furrowed',
@@ -1980,8 +2010,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Lower-Lifted',
       eyeL: 'Wide-Open',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Furrowed-Frown',
@@ -2048,8 +2078,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Upper-Closed',
       eyeL: 'Thin-Narrowed',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: -5,
       gy: 3,
       browR: 'Downward',
@@ -2281,8 +2311,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Wide-Open',
       eyeL: 'Wide-Open',
-      pupR: 'Thin-Pupils',
-      pupL: 'Thin-Pupils',
+      pupR: 'Wide-Pupils',
+      pupL: 'Wide-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Raised',
@@ -2326,7 +2356,7 @@ export const DEFAULT_GESTURES: GestureAction[] = [
       browRr: 0,
       browLr: 0,
       mouthChart: 'Smirk',
-      restMouth: 'Paint Layer 25',
+      restMouth: 'Smile-Teeth',
       tears: 'none',
       armR: 'B.palm',
       armL: 'F.palm',
@@ -2349,8 +2379,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Wide-Open',
       eyeL: 'Wide-Open',
-      pupR: 'Thin-Pupils',
-      pupL: 'Thin-Pupils',
+      pupR: 'Wide-Pupils',
+      pupL: 'Wide-Pupils',
       gx: -3,
       gy: -1,
       browR: 'Upward',
@@ -2383,8 +2413,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Open',
       eyeL: 'Wide-Open',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 2,
       gy: 0,
       browR: 'Raised',
@@ -2417,8 +2447,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Wide-Open',
       eyeL: 'Wide-Open',
-      pupR: 'Thin-Pupils',
-      pupL: 'Thin-Pupils',
+      pupR: 'Wide-Pupils',
+      pupL: 'Wide-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Furrowed-Frown',
@@ -2484,8 +2514,8 @@ export const DEFAULT_GESTURES: GestureAction[] = [
     patch: {
       eyeR: 'Lower-Lifted',
       eyeL: 'Open',
-      pupR: 'Thin-Pupils-2',
-      pupL: 'Thin-Pupils-2',
+      pupR: 'Narrow-Pupils',
+      pupL: 'Narrow-Pupils',
       gx: 0,
       gy: 0,
       browR: 'Downward',
@@ -2933,7 +2963,6 @@ const CHART_REST_PREFERENCES: Array<{ rx: RegExp; candidates: string[] }> = [
       'Closed-Lower-Lip',
       'Downturn-Pouting',
       'Pouting',
-      'Smile-Teeth',
       'Downturned-Lips',
       'Neutral',
     ],
@@ -2956,7 +2985,6 @@ const CHART_REST_PREFERENCES: Array<{ rx: RegExp; candidates: string[] }> = [
     candidates: [
       'Smirk',
       'Smile-Teeth',
-      'Paint Layer 25',
       'Tongue-Out',
       'Downward-Smile',
       'Neutral',
@@ -2990,17 +3018,32 @@ export function resolveMatchingRestMouthForChart(
   const findCaseInsensitive = (cand: string) =>
     available.find((r) => r.toLowerCase() === cand.toLowerCase());
 
-  // 1. Direct token match between custom chart name and resting mouth name
+  const chartIsTense = /angry|clench|disgust|sad|rage|frown|downward|downturn|teeth/i.test(mouthChart);
+  const chartIsHappy = /smirk|smile|happy|joy/i.test(mouthChart);
+  const isMoodCompatible = (restName: string): boolean => {
+    const restIsHappy = /smirk|smile|tongue|paint layer 25/i.test(restName);
+    const restIsAngry = /downturn|pout|nervous|downward/i.test(restName);
+    if (chartIsTense && restIsHappy) return false;
+    if (chartIsHappy && restIsAngry) return false;
+    return true;
+  };
+
+  // 1. Direct token match between custom chart name and resting mouth name (mood-compatible only)
   const chartTokens = mouthChart
     .toLowerCase()
     .split(/[-_\s]+/)
     .filter((t) => t.length >= 3 && t !== 'chart');
   if (chartTokens.length > 0 && mouthChart !== 'Neutral') {
-    const tokenHit = available.find((r) => {
-      const rl = r.toLowerCase();
-      return chartTokens.some((tok) => rl.includes(tok));
-    });
-    if (tokenHit) return tokenHit;
+    const exactOrCompatible =
+      available.find(
+        (r) => r.toLowerCase() === mouthChart.toLowerCase() && isMoodCompatible(r)
+      ) ||
+      available.find((r) => {
+        if (!isMoodCompatible(r)) return false;
+        const rl = r.toLowerCase();
+        return chartTokens.some((tok) => rl.includes(tok));
+      });
+    if (exactOrCompatible) return exactOrCompatible;
   }
 
   // 2. Semantic mood table
@@ -3008,21 +3051,14 @@ export function resolveMatchingRestMouthForChart(
     if (group.rx.test(mouthChart)) {
       for (const cand of group.candidates) {
         const hit = findCaseInsensitive(cand);
-        if (hit) return hit;
+        if (hit && isMoodCompatible(hit)) return hit;
       }
     }
   }
 
   // 3. Neutral default or fallback
-  if (fallbackRest && available.includes(fallbackRest)) {
-    // Avoid keeping clearly happy rest with tense/angry/downward chart, or vice versa
-    const chartIsTense = /angry|clench|disgust|sad|rage|frown|downward|downturn|teeth/i.test(mouthChart);
-    const restIsHappy = /smirk|smile|tongue|paint layer 25/i.test(fallbackRest);
-    const chartIsHappy = /smirk|smile|happy|joy/i.test(mouthChart);
-    const restIsAngry = /downturn|pout|nervous|downward/i.test(fallbackRest);
-    if (!(chartIsTense && restIsHappy) && !(chartIsHappy && restIsAngry)) {
-      return fallbackRest;
-    }
+  if (fallbackRest && available.includes(fallbackRest) && isMoodCompatible(fallbackRest)) {
+    return fallbackRest;
   }
 
   return (
@@ -3137,17 +3173,23 @@ function pickContextualAnimatedGesturePresetId(
     order = ['inclinacion_saludo', 'asentir_34', 'asentir'];
   } else if (context === 'curious') {
     order = beatIndex % 2 === 0 ? ['duda_ladeo', 'curiosidad_acercarse'] : ['curiosidad_acercarse', 'duda_ladeo'];
-  } else if (context === 'skeptical' || context === 'ironic') {
+  } else if (context === 'skeptical' || context === 'ironic' || context === 'smirk') {
     order = ['duda_ladeo', 'giro_ojos'];
   } else if (context === 'shock') {
     order = ['sobresalto_atras', 'impacto_pop'];
   } else if (context === 'surprise') {
     order = ['sobresalto_atras', 'curiosidad_acercarse'];
-  } else if (context === 'sad' || context === 'ok_resigned' || context === 'bored') {
+  } else if (context === 'shout' || context === 'angry') {
+    order = beatIndex % 2 === 0 ? ['impacto_pop', 'alzar_brazo_smear', 'asentir'] : ['negar', 'impacto_pop'];
+  } else if (context === 'tense' || context === 'effort' || context === 'cringe') {
+    order = ['negar', 'duda_ladeo'];
+  } else if (context === 'sad' || context === 'ok_resigned' || context === 'bored' || context === 'relieved') {
     order = ['suspiro_desanimo', 'asentir'];
   } else if (context === 'disgust' || context === 'cold_angry') {
     order = ['negar', 'duda_ladeo'];
-  } else if (context === 'happy' || context === 'playful') {
+  } else if (context === 'playful') {
+    order = ['risa', 'balanceo_alegre', 'asentir_34'];
+  } else if (context === 'happy') {
     order = ['balanceo_alegre', 'asentir_34'];
   } else if (hasQuestion) {
     order = ['duda_ladeo', 'asentir_34'];
@@ -3161,8 +3203,44 @@ function pickContextualAnimatedGesturePresetId(
   return undefined;
 }
 
+const KNOWN_DRAMATIC_CONTEXTS = new Set<DramaticContext>([
+  'shout', 'surprise', 'shock', 'angry', 'cold_angry', 'tense', 'effort',
+  'disgust', 'ok_resigned', 'bored', 'indifferent', 'sad', 'skeptical',
+  'ironic', 'smirk', 'happy', 'playful', 'curious', 'calm', 'relieved', 'cringe',
+]);
+
+function resolveSegmentEmotionHint(raw?: string): DramaticContext | undefined {
+  if (!raw) return undefined;
+  const norm = raw.trim().toLowerCase() as DramaticContext;
+  return KNOWN_DRAMATIC_CONTEXTS.has(norm) ? norm : undefined;
+}
+
+function classifyAmbientVocalTag(text: string): {
+  context: DramaticContext;
+  gestureId: string;
+  presetId?: string;
+} | null {
+  const lower = text.toLowerCase();
+  if (/(risa|carcajada|laugh|chuckle|haha|jaja)/i.test(lower)) {
+    return { context: 'playful', gestureId: 'sonrisa_abierta', presetId: 'risa' };
+  }
+  if (/(suspiro|sigh|resopl)/i.test(lower)) {
+    return { context: 'relieved', gestureId: 'tristeza_decepcion', presetId: 'suspiro_desanimo' };
+  }
+  if (/(jadeo|gasp|ahogo)/i.test(lower)) {
+    return { context: 'shock', gestureId: 'grito_enfasis', presetId: 'sobresalto_atras' };
+  }
+  if (/(llanto|sollozo|cry|sob)/i.test(lower)) {
+    return { context: 'sad', gestureId: 'tristeza_decepcion', presetId: 'suspiro_desanimo' };
+  }
+  if (/(grito|scream|gruñ|growl|groan)/i.test(lower)) {
+    return { context: 'angry', gestureId: 'rabia_contenida', presetId: 'impacto_pop' };
+  }
+  return null;
+}
+
 export function autoDirectSceneFromTranscript(
-  transcript: ParsedTranscript,
+  rawTranscript: ParsedTranscript,
   capabilities: RigCapabilities | undefined,
   gestures: GestureAction[],
   animatedGestures: AnimatedGesturePreset[] = DEFAULT_ANIMATED_GESTURES
@@ -3171,6 +3249,7 @@ export function autoDirectSceneFromTranscript(
   gestureBeats: GestureBeat[];
   accents: SceneAccentMarker[];
 } {
+  const transcript = ensureRichPhraseSegments(rawTranscript);
   const duration = Math.max(1, transcript.durationSec);
   const words = transcript.words;
   const segments = transcript.segments;
@@ -3256,24 +3335,39 @@ export function autoDirectSceneFromTranscript(
     const seg = segments[idx];
     const segWords = seg.wordIndices.map((wi) => words[wi]).filter(Boolean);
     const spokenWords = segWords.filter((w) => !w.isAmbientTag);
-    if (spokenWords.length === 0) continue;
+    const ambientTags = segWords.filter((w) => w.isAmbientTag);
+    const firstAmbient = ambientTags[0];
+    const ambientCue = firstAmbient ? classifyAmbientVocalTag(firstAmbient.text) : null;
 
-    const start = Math.max(cursorSec, spokenWords[0].startSec);
+    if (spokenWords.length === 0 && !ambientCue) continue;
+
+    const activeWords = spokenWords.length > 0 ? spokenWords : ambientTags;
+    const start = Math.max(cursorSec, activeWords[0].startSec);
     const end =
       idx === segments.length - 1
         ? duration
-        : Math.max(start + 0.25, spokenWords[spokenWords.length - 1].endSec);
+        : Math.max(start + 0.25, activeWords[activeWords.length - 1].endSec);
 
     const lower = seg.text.toLowerCase();
     const hasExclamation = seg.text.includes('!');
     const hasQuestion = seg.text.includes('?');
+    const loudWordCount = spokenWords.filter((w) => w.emphasis === 1).length;
+    const softWordCount = spokenWords.filter((w) => w.emphasis === -1).length;
+    const segSpan = Math.max(0.15, end - start);
+    const segPhonemeCount = spokenWords.reduce((acc, w) => acc + w.phonemes.length, 0);
+    const isFastSeg =
+      seg.paceHint === 'fast' ||
+      (spokenWords.length >= 3 && segPhonemeCount / segSpan >= 10.5) ||
+      (transcript.audioSyllableRatePerSec ?? 0) >= 4.8;
+    const aiEmotionHint = resolveSegmentEmotionHint(seg.emotionHint);
+
     const surpriseKeywords = /(no puede ser|qué\?|que\?|en serio\?|dios mío|dios mio|increíble|increible|wtf|espera qué|imposible|oh por dios)/i.test(
       lower
     );
     const angryKeywords = /(malparid|hijueput|perra|careverga|robaste|bloqueaste|mondá|verga|odio|idiota|imbécil|imbecil|calla|muere|basta ya|harto|furios)/i.test(
       lower
     );
-    const disgustKeywords = /(asco|guácala|guacala|repugnant|qué horror|que horror|horrible|qué asco|puaj|fúchila)/i.test(
+    const disgustKeywords = /(asco|guácala|guacala|repugnant|qué horror|que horror|horrible|qué asco|puaj|fúchila|\bugh\b)/i.test(
       lower
     );
     const boredKeywords = /(aburr|qué pereza|que pereza|flojera|qué fastidio|que fastidio|meh|bah\b|da igual|me da igual|lo mismo)/i.test(
@@ -3303,7 +3397,52 @@ export function autoDirectSceneFromTranscript(
     let entryDynamic: GestureEntryDynamic | undefined;
     let beatContext: DramaticContext = 'calm';
 
-    if (surpriseKeywords && (hasExclamation || hasQuestion)) {
+    const mapContextToGesture = (ctx: DramaticContext): { gId: string; dyn?: GestureEntryDynamic } => {
+      switch (ctx) {
+        case 'shock':
+          return { gId: pickGesture('grito_enfasis', 'pregunta_confrontacion'), dyn: 'impact_shake' };
+        case 'shout':
+          return { gId: pickGesture('grito_enfasis', 'reclamo_senalando'), dyn: 'impact_shake' };
+        case 'surprise':
+          return { gId: pickGesture('grito_enfasis', 'pregunta_duda'), dyn: 'impact_shake' };
+        case 'angry':
+          return { gId: pickGesture('reclamo_senalando', 'rabia_contenida'), dyn: 'snap_squash' };
+        case 'cold_angry':
+          return { gId: pickGesture('rabia_contenida', 'reclamo_senalando'), dyn: 'snap_squash' };
+        case 'disgust':
+        case 'cringe':
+          return { gId: pickGesture('rabia_contenida', 'tristeza_decepcion'), dyn: 'snap_squash' };
+        case 'bored':
+        case 'indifferent':
+          return { gId: pickGesture('escucha_neutro', 'pensar'), dyn: 'smooth' };
+        case 'ok_resigned':
+        case 'relieved':
+          return { gId: pickGesture('escucha_neutro', 'pensar'), dyn: 'nod_accent' };
+        case 'ironic':
+        case 'smirk':
+          return { gId: pickGesture('smirk_confiado', 'pregunta_duda'), dyn: idx % 2 === 1 ? 'lean_in' : 'tilt_curious' };
+        case 'skeptical':
+          return { gId: pickGesture('pregunta_confrontacion', 'pregunta_duda'), dyn: 'tilt_curious' };
+        case 'curious':
+          return { gId: pickGesture('pregunta_duda', 'pensar'), dyn: leanInKeywords ? 'lean_in' : 'tilt_curious' };
+        case 'sad':
+          return { gId: pickGesture('tristeza_decepcion', 'pensar'), dyn: 'smooth' };
+        case 'tense':
+        case 'effort':
+          return { gId: pickGesture('rabia_contenida', 'pensar'), dyn: leanInKeywords ? 'lean_in' : 'nod_accent' };
+        case 'playful':
+        case 'happy':
+          return { gId: pickGesture('sonrisa_abierta', 'smirk_confiado'), dyn: leanInKeywords ? 'lean_in' : 'smooth' };
+        default:
+          return { gId: pickGesture('pensar', 'escucha_neutro'), dyn: leanInKeywords ? 'lean_in' : undefined };
+      }
+    };
+
+    if (spokenWords.length === 0 && ambientCue) {
+      gId = pickGesture(ambientCue.gestureId, 'escucha_neutro');
+      beatContext = ambientCue.context;
+      entryDynamic = beatContext === 'shock' ? 'impact_shake' : beatContext === 'playful' ? 'nod_accent' : 'smooth';
+    } else if (surpriseKeywords && (hasExclamation || hasQuestion)) {
       gId = pickGesture('grito_enfasis', 'pregunta_confrontacion');
       entryDynamic = 'impact_shake';
       beatContext = 'shock';
@@ -3314,13 +3453,20 @@ export function autoDirectSceneFromTranscript(
         durationSec: 0.22,
       });
     } else if (hasExclamation) {
-      gId = angryKeywords
+      const hintShoutOrAngry = aiEmotionHint === 'angry' || aiEmotionHint === 'shout' || aiEmotionHint === 'cold_angry';
+      gId = angryKeywords || hintShoutOrAngry
         ? pickGesture('grito_enfasis', 'reclamo_senalando')
-        : happyKeywords
+        : happyKeywords || aiEmotionHint === 'happy' || aiEmotionHint === 'playful'
           ? pickGesture('sonrisa_abierta', 'grito_enfasis')
           : pickGesture('grito_enfasis', 'reclamo_senalando');
       entryDynamic = 'impact_shake';
-      beatContext = angryKeywords ? 'shout' : happyKeywords ? 'happy' : 'surprise';
+      beatContext = angryKeywords || hintShoutOrAngry
+        ? 'shout'
+        : happyKeywords || aiEmotionHint === 'happy'
+          ? 'happy'
+          : aiEmotionHint === 'shock'
+            ? 'shock'
+            : 'surprise';
       accents.push({
         id: `ac_pop_${idx}`,
         timeSec: Number(start.toFixed(3)),
@@ -3343,33 +3489,63 @@ export function autoDirectSceneFromTranscript(
       gId = pickGesture('smirk_confiado', 'pregunta_duda');
       entryDynamic = idx % 2 === 1 ? 'lean_in' : 'tilt_curious';
       beatContext = 'ironic';
-    } else if (hasQuestion) {
-      gId = angryKeywords || tenseKeywords
-        ? pickGesture('pregunta_confrontacion', 'pregunta_duda')
-        : pickGesture('pregunta_duda', 'pensar');
-      entryDynamic = leanInKeywords ? 'lean_in' : 'tilt_curious';
-      beatContext = angryKeywords ? 'skeptical' : 'curious';
     } else if (angryKeywords) {
       gId =
         idx % 2 === 0
           ? pickGesture('reclamo_senalando', 'rabia_contenida')
           : pickGesture('rabia_contenida', 'reclamo_senalando');
       entryDynamic = 'snap_squash';
-      beatContext = idx % 2 === 0 ? 'angry' : 'cold_angry';
+      beatContext = loudWordCount > 0 ? 'shout' : idx % 2 === 0 ? 'angry' : 'cold_angry';
     } else if (sadKeywords) {
       gId = pickGesture('tristeza_decepcion', 'pensar');
       entryDynamic = 'smooth';
       beatContext = 'sad';
+    } else if (aiEmotionHint && aiEmotionHint !== 'calm') {
+      // Genuine vocal tone from AI audio analysis overrides generic text heuristics
+      beatContext = aiEmotionHint;
+      const mapped = mapContextToGesture(beatContext);
+      gId = mapped.gId;
+      entryDynamic = mapped.dyn;
+      if (beatContext === 'shock' || beatContext === 'shout') {
+        accents.push({
+          id: `ac_pop_${idx}`,
+          timeSec: Number(start.toFixed(3)),
+          kind: 'squash_pop',
+          durationSec: 0.22,
+        });
+      }
+    } else if (hasQuestion) {
+      gId = angryKeywords || tenseKeywords
+        ? pickGesture('pregunta_confrontacion', 'pregunta_duda')
+        : pickGesture('pregunta_duda', 'pensar');
+      entryDynamic = leanInKeywords ? 'lean_in' : 'tilt_curious';
+      beatContext = angryKeywords ? 'skeptical' : 'curious';
     } else if (tenseKeywords) {
       gId = pickGesture('rabia_contenida', 'pensar');
       entryDynamic = leanInKeywords ? 'lean_in' : 'nod_accent';
       beatContext = 'tense';
-    } else if (happyKeywords || idx === 0) {
+    } else if (ambientCue) {
+      beatContext = ambientCue.context;
+      const mapped = mapContextToGesture(beatContext);
+      gId = mapped.gId;
+      entryDynamic = mapped.dyn;
+    } else if (happyKeywords) {
       gId = idx === 0
         ? pickGesture('saludar', 'smirk_confiado')
         : pickGesture('sonrisa_abierta', 'smirk_confiado');
       entryDynamic = idx === 0 ? 'nod_accent' : leanInKeywords ? 'lean_in' : 'smooth';
       beatContext = 'happy';
+    } else if (loudWordCount > 0) {
+      // Audio energy peak on otherwise neutral wording adds genuine intensity
+      beatContext = loudWordCount >= 2 ? 'angry' : 'tense';
+      const mapped = mapContextToGesture(beatContext);
+      gId = mapped.gId;
+      entryDynamic = mapped.dyn;
+    } else if (softWordCount >= 2 && spokenWords.length >= 3) {
+      beatContext = 'relieved';
+      const mapped = mapContextToGesture(beatContext);
+      gId = mapped.gId;
+      entryDynamic = 'lean_in';
     } else {
       gId = pickGesture('pensar', 'escucha_neutro');
       if (leanInKeywords) entryDynamic = 'lean_in';
@@ -3377,9 +3553,14 @@ export function autoDirectSceneFromTranscript(
     }
 
     const baseGesture = findGestureObj(gId);
+    // Avoid parking long rapid-chatter sentences on Wide-Open unless truly shouting/shocked
+    const chartContext: DramaticContext =
+      isFastSeg && beatContext === 'surprise' && loudWordCount === 0 && !hasExclamation
+        ? 'tense'
+        : beatContext;
     const pair = selectContextualMouthPairForBeat(
       capabilities,
-      beatContext,
+      chartContext,
       baseGesture,
       usedCharts,
       recentChart
@@ -3394,14 +3575,21 @@ export function autoDirectSceneFromTranscript(
       usedEyes.add(chosenEye);
       recentEye = chosenEye;
     }
+    const chosenPupil = pickContextualPupilForBeat(capabilities?.pupilTypes, beatContext);
+    const chosenBrow = pickContextualBrowForBeat(capabilities?.browStates, beatContext);
     const gazeDecision = pickContextualGazeForBeat(beatContext, idx, {
-      isPunchline: hasExclamation || beatContext === 'angry' || beatContext === 'shout',
+      isPunchline:
+        hasExclamation ||
+        loudWordCount > 0 ||
+        beatContext === 'angry' ||
+        beatContext === 'shout' ||
+        beatContext === 'shock',
       isQuestion: hasQuestion,
     });
     const tearDecision = pickContextualTearsForBeat(
       capabilities,
       beatContext,
-      hasExclamation ? 0.85 : 0.65
+      hasExclamation || loudWordCount > 0 ? 0.85 : 0.65
     );
     const bodyMotion = pickContextualBodyMotion(beatContext, idx);
 
@@ -3417,6 +3605,14 @@ export function autoDirectSceneFromTranscript(
     if (chosenEye && (chosenEye !== baseGesture.patch.eyeR || chosenEye !== baseGesture.patch.eyeL)) {
       beatOverrides.eyeR = chosenEye;
       beatOverrides.eyeL = chosenEye;
+    }
+    if (chosenPupil && (chosenPupil !== baseGesture.patch.pupR || chosenPupil !== baseGesture.patch.pupL)) {
+      beatOverrides.pupR = chosenPupil;
+      beatOverrides.pupL = chosenPupil;
+    }
+    if (chosenBrow && (chosenBrow !== baseGesture.patch.browR || chosenBrow !== baseGesture.patch.browL)) {
+      beatOverrides.browR = chosenBrow as BrowState;
+      beatOverrides.browL = chosenBrow as BrowState;
     }
     if (gazeDecision.gx !== baseGesture.patch.gx || gazeDecision.gy !== baseGesture.patch.gy) {
       beatOverrides.gx = gazeDecision.gx;
@@ -3447,7 +3643,7 @@ export function autoDirectSceneFromTranscript(
       !currentArmPair.armR && !currentArmPair.armL
         ? true
         : armEnergy !== currentArmEnergy ||
-          start - lastArmChangeSec >= 2.8 ||
+          start - lastArmChangeSec >= 2.4 ||
           beatContext === 'shout' ||
           beatContext === 'shock';
 
@@ -3469,7 +3665,7 @@ export function autoDirectSceneFromTranscript(
                       ? ['crossed', 'think', 'waist', 'rest']
                       : beatContext === 'sad' || beatContext === 'bored'
                         ? ['behind', 'pocket', 'rest']
-                        : beatContext === 'happy'
+                        : beatContext === 'happy' || beatContext === 'playful'
                           ? ['palm', 'wave', 'rest']
                           : ['rest', 'pocket', 'behind'];
       currentArmPair = pickContextualBodyArmPair({
@@ -3488,18 +3684,29 @@ export function autoDirectSceneFromTranscript(
 
     const hasOverrides = Object.keys(beatOverrides).length > 0;
 
-    // Trigger non-overlapping Workshop animated gestures on meaningful beats
-    if (start >= lastAnimatedGestureEnd + 1.4 && end - start >= 0.7) {
-      const chosenAg = pickContextualAnimatedGesturePresetId(
-        beatContext,
-        idx,
-        idx === 0,
-        hasQuestion,
-        animatedGestures,
-        capabilities
-      );
-      if (chosenAg && chosenAg.id !== lastAnimatedGestureId) {
-        const agDur = Math.min(Math.max(0.4, end - start), getAnimatedGestureDurationSec(chosenAg));
+    // Trigger non-overlapping Workshop animated gestures on meaningful beats & ambient vocal tags
+    const explicitAmbientPreset = ambientCue?.presetId
+      ? animatedGestures.find(
+          (p) =>
+            p.id === ambientCue.presetId &&
+            (spokenWords.length === 0 || p.mouthMode !== 'override') &&
+            isAnimatedGestureSupportedByRig(p, capabilities)
+        )
+      : undefined;
+    const minAgGap = explicitAmbientPreset ? 0.0 : 1.2;
+    if (start >= lastAnimatedGestureEnd + minAgGap && end - start >= 0.45) {
+      const chosenAg =
+        explicitAmbientPreset ??
+        pickContextualAnimatedGesturePresetId(
+          beatContext,
+          idx,
+          idx === 0,
+          hasQuestion,
+          animatedGestures,
+          capabilities
+        );
+      if (chosenAg && (explicitAmbientPreset || chosenAg.id !== lastAnimatedGestureId)) {
+        const agDur = Math.min(Math.max(0.35, end - start), getAnimatedGestureDurationSec(chosenAg));
         accents.push({
           id: `ac_ag_${idx}`,
           timeSec: Number(start.toFixed(3)),
@@ -3531,7 +3738,9 @@ export function autoDirectSceneFromTranscript(
       sameEyeOverride &&
       sameGazeOverride &&
       !hasExclamation &&
-      !hasQuestion
+      !hasQuestion &&
+      !ambientCue &&
+      loudWordCount === 0
     ) {
       prevGb.endSec = end;
       if (beatContexts.length > 0) {
@@ -3560,33 +3769,45 @@ export function autoDirectSceneFromTranscript(
       beatContext === 'shout' ||
       beatContext === 'shock' ||
       beatContext === 'surprise' ||
-      beatContext === 'cold_angry';
+      beatContext === 'cold_angry' ||
+      loudWordCount >= 2;
+    const isIntimateBeat = beatContext === 'sad' || beatContext === 'cringe' || entryDynamic === 'lean_in';
     const isSubtleZoomBeat =
       beatContext === 'skeptical' ||
       beatContext === 'ironic' ||
       beatContext === 'tense' ||
-      beatContext === 'disgust';
+      beatContext === 'disgust' ||
+      beatContext === 'relieved';
 
     const wantsFront = hasQuestion || hasExclamation || isPeakBeat;
     const targetAng: HeadAngle = wantsFront ? 'fr' : 'q3';
     const targetFlipX: boolean =
-      !wantsFront && idx > 2 && idx % 5 === 0 ? !currentFlipX : wantsFront ? false : currentFlipX;
+      !wantsFront && idx > 1 && idx % 4 === 0 ? !currentFlipX : wantsFront ? false : currentFlipX;
 
-    // Occasional face close-ups on dramatic beats (spaced out so it feels cinematic)
+    // Occasional face close-ups on dramatic or intimate beats (spaced out so it feels cinematic)
     const allowCloseUp = idx - lastCloseUpIdx >= 2;
-    const targetFraming: CameraViewId = isPeakBeat && allowCloseUp ? 'face' : 'bust';
+    const targetFraming: CameraViewId = (isPeakBeat || isIntimateBeat) && allowCloseUp ? 'face' : 'bust';
     const targetZoomMode: CameraZoomMode = isPeakBeat
       ? 'punch_in'
-      : isSubtleZoomBeat && idx % 2 === 1
+      : (isSubtleZoomBeat || isIntimateBeat) && idx % 2 === 1
         ? 'slow_zoom_in'
         : 'none';
     const targetZoomAmount = targetZoomMode === 'punch_in' ? 1.16 : 1.12;
     const targetCamMotion: CameraMotionMode =
       beatContext === 'shout' || beatContext === 'shock'
         ? 'handheld_intense'
-        : isSubtleZoomBeat || beatContext === 'angry' || beatContext === 'surprise' || idx % 4 === 2
+        : isSubtleZoomBeat || beatContext === 'angry' || beatContext === 'surprise' || idx % 3 === 2
           ? 'handheld'
           : 'static';
+
+    if ((beatContext === 'shock' || (beatContext === 'shout' && hasExclamation)) && loudWordCount > 0) {
+      accents.push({
+        id: `ac_zpop_${idx}`,
+        timeSec: Number(start.toFixed(3)),
+        kind: 'cam_zoom_pop',
+        durationSec: 0.28,
+      });
+    }
 
     const changed =
       targetAng !== currentViewAng ||
@@ -3595,7 +3816,8 @@ export function autoDirectSceneFromTranscript(
       targetCamMotion !== currentCamMotion ||
       targetZoomMode !== currentZoomMode;
 
-    if (changed && start - viewStart >= 2.0) {
+    const minViewHoldSec = isPeakBeat || hasExclamation ? 1.5 : 1.9;
+    if (changed && start - viewStart >= minViewHoldSec) {
       viewBeats.push({
         id: `vb_${viewBeats.length}`,
         startSec: Number(viewStart.toFixed(3)),
@@ -3693,12 +3915,17 @@ export function autoDirectSceneFromTranscript(
     }
   }
 
-  // Head bob accents on start of stressed/exclamation words
+  // Head bob accents on start of stressed/exclamation/loud-emphasis words
   let lastBob = -1;
   words.forEach((w: ParsedWord, i: number) => {
     if (w.isAmbientTag) return;
-    const isStrong = w.punctuation.includes('!') || w.punctuation.includes('?') || w.text.length >= 7;
-    if (isStrong && w.startSec - lastBob >= 0.85) {
+    const isStrong =
+      w.emphasis === 1 ||
+      w.punctuation.includes('!') ||
+      w.punctuation.includes('?') ||
+      w.text.length >= 7;
+    const minSpacing = w.emphasis === 1 ? 0.55 : 0.85;
+    if (isStrong && w.startSec - lastBob >= minSpacing) {
       accents.push({
         id: `ac_bob_${i}`,
         timeSec: Number(w.startSec.toFixed(3)),
@@ -4123,8 +4350,16 @@ export function evaluateSceneFrame(
   const gEntryDur = Math.max(0.04, (activeGesture.entryFrames || 4) / BASE_SCENE_FPS);
   const gProgressHead = clamp01(gElapsedHead / gEntryDur);
   const gProgressBody = clamp01(gElapsedBody / gEntryDur);
-  const gEaseHead = isLimited ? easeOutCubic(gProgressHead) : easeOutBackSubtle(gProgressHead);
-  const gEaseBody = isLimited ? easeOutCubic(gProgressBody) : easeOutBackSubtle(gProgressBody);
+  const gEaseHead = activeGestureBeat?.easing
+    ? applyEasing(gProgressHead, activeGestureBeat.easing)
+    : isLimited
+      ? easeOutCubic(gProgressHead)
+      : easeOutBackSubtle(gProgressHead);
+  const gEaseBody = activeGestureBeat?.easing
+    ? applyEasing(gProgressBody, activeGestureBeat.easing)
+    : isLimited
+      ? easeOutCubic(gProgressBody)
+      : easeOutBackSubtle(gProgressBody);
   const gDynamic = activeGestureBeat?.entryDynamic ?? activeGesture.entryDynamic;
 
   // Interpolate continuous rig values from previous gesture into current gesture
@@ -4343,13 +4578,15 @@ export function evaluateSceneFrame(
     const vbU = clamp01((tOptic - activeViewBeat.startSec) / vbDur);
     const zTarget = Math.max(1.04, Math.min(1.35, activeViewBeat.zoomAmount ?? 1.14));
     const zm = activeViewBeat.zoomMode ?? 'none';
+    const easeShot = (u: number) =>
+      activeViewBeat.easing ? applyEasing(u, activeViewBeat.easing) : easeOutCubic(u);
     if (zm === 'slow_zoom_in') {
-      camZoom = 1 + (zTarget - 1) * easeOutCubic(vbU);
+      camZoom = 1 + (zTarget - 1) * easeShot(vbU);
     } else if (zm === 'punch_in') {
       const punchU = clamp01((tOptic - activeViewBeat.startSec) / 0.28);
-      camZoom = 1 + (zTarget - 1) * easeOutCubic(punchU);
+      camZoom = 1 + (zTarget - 1) * easeShot(punchU);
     } else if (zm === 'slow_zoom_out') {
-      camZoom = zTarget - (zTarget - 1) * easeOutCubic(vbU);
+      camZoom = zTarget - (zTarget - 1) * easeShot(vbU);
     }
 
     const cm = activeViewBeat.cameraMotion ?? 'static';
@@ -4576,9 +4813,84 @@ export function evaluateSceneFrame(
   const activePhoneme = phonemes.find((p) => tMouth >= p.startSec && tMouth < p.endSec) ?? null;
 
   const mouthChart = resolveAvailableMouthChart(curPatch.mouthChart, capabilities);
-  const rawChosenLetter = activePhoneme
+
+  // Fast-speech universal anti-stuck-open-mouth articulator (applies cleanly to BOTH fluida & limitada across ALL mouth charts):
+  // Rescues sub-frame critical closures (A/G) and breaks consecutive identical open-vowel plateaus
+  // when multiple letters/phonemes are being spoken rapidly.
+  const isOpenMouthShape = (code: string) => code === 'C' || code === 'D' || code === 'E' || code === 'F';
+  const stepDownOpenShape = (code: string): string => {
+    if (code === 'D') return 'C';
+    if (code === 'C') return 'B';
+    if (code === 'E') return 'B';
+    if (code === 'F') return 'C';
+    return code;
+  };
+  let rawChosenLetter: string = activePhoneme
     ? activePhoneme.customOverride ?? activePhoneme.v
     : 'X';
+  let fastSpeechScale = 1;
+
+  if (activePhoneme && !activePhoneme.customOverride) {
+    const fastCheck = detectFastSpeechAtTime(
+      rawPhonemes,
+      words,
+      tMouth,
+      scene.transcript?.segments
+    );
+    if (fastCheck.isFast) {
+      const frameIdx = Math.max(0, Math.floor(tMouth * BASE_SCENE_FPS + 1e-6));
+      const frameStart = frameIdx / BASE_SCENE_FPS;
+      const frameEnd = (frameIdx + 1) / BASE_SCENE_FPS;
+      const prevSampleT = Math.max(0, tMouth - 1 / BASE_SCENE_FPS);
+      const prevPh = phonemes.find((p) => prevSampleT >= p.startSec && prevSampleT < p.endSec) ?? null;
+      const prevCode = prevPh ? prevPh.customOverride ?? prevPh.v : 'X';
+
+      // 1. Never step over a sub-frame critical closure (A or G) at 24 fps
+      if (rawChosenLetter !== 'A' && rawChosenLetter !== 'G') {
+        const subFrameCrit = phonemes.find(
+          (p) =>
+            !p.customOverride &&
+            (p.v === 'A' || p.v === 'G') &&
+            p.endSec > frameStart + 1e-4 &&
+            p.startSec < frameEnd - 1e-4 &&
+            p.v !== prevCode
+        );
+        if (subFrameCrit) {
+          rawChosenLetter = subFrameCrit.v;
+        }
+      }
+
+      // 2. If still on the same open vowel across consecutive frames during fast speech, articulate!
+      if (isOpenMouthShape(rawChosenLetter) && prevCode === rawChosenLetter) {
+        const subFrameCons = phonemes.find(
+          (p) =>
+            !p.customOverride &&
+            (p.v === 'B' || p.v === 'H' || p.v === 'A' || p.v === 'G') &&
+            p.endSec > Math.max(0, frameStart - 0.012) &&
+            p.startSec < frameEnd - 1e-4 &&
+            p.id !== prevPh?.id
+        );
+        if (subFrameCons) {
+          rawChosenLetter = subFrameCons.v;
+          fastSpeechScale = 0.94;
+        } else {
+          // Check raw phonemes underlying this fast stretch for multi-letter speech activity
+          const overlappingRaw = rawPhonemes.filter(
+            (rp) =>
+              rp.endSec > Math.max(0, frameStart - 1 / BASE_SCENE_FPS) &&
+              rp.startSec < frameEnd + 0.02
+          );
+          const wordIsDense = Boolean(activeWord && activeWord.phonemes.length >= 3);
+          const openSpanDur = activePhoneme.endSec - activePhoneme.startSec;
+          if ((overlappingRaw.length >= 2 || wordIsDense || openSpanDur >= 0.09) && frameIdx % 2 === 1) {
+            rawChosenLetter = stepDownOpenShape(rawChosenLetter);
+            fastSpeechScale = 0.94;
+          }
+        }
+      }
+    }
+  }
+
   const emphasisWord =
     (activePhoneme && words[activePhoneme.wordIndex]) || activeWord;
   const emphasisApplied = applyMouthEmphasis(
@@ -4588,7 +4900,12 @@ export function evaluateSceneFrame(
     rawChosenLetter !== 'X'
   );
   const chosenLetter = emphasisApplied.letter;
-  const effectiveMouthScale = emphasisApplied.mouthScale;
+  const allowAudioPeakScale = Boolean(scene.enableAudioPeakMouthScale);
+  const effectiveMouthScale = allowAudioPeakScale
+    ? (rawChosenLetter === 'X' || rawChosenLetter === 'A' || rawChosenLetter === 'G'
+        ? emphasisApplied.mouthScale
+        : Number((emphasisApplied.mouthScale * fastSpeechScale).toFixed(3)))
+    : 1;
   const mouthOverrideChangedChart =
     Boolean(activeGestureBeat?.overrides?.mouthChart) &&
     !activeGestureBeat?.overrides?.restMouth &&
