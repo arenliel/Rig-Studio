@@ -8,6 +8,15 @@ import {
 import { resolveArmLayerPaths } from '../rig/renderer';
 import { getBodyPitchKeys, getBodyPoseKeys, getSlotMeta, HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
 import {
+  buildGroupSliderComparison,
+  buildSlotSliderComparison,
+  formatComparisonDelta,
+  formatComparisonValue,
+  formatShortViewLabel,
+  type SliderComparisonConfig,
+} from '../rig/referenceComparison';
+import { RefGhostTick, RefMobileChip, useReferenceCompare } from './ReferenceCompareContext';
+import {
   computeGroupSummary,
   getVisibleControlsForAxis,
   readSlotTransformFromProfile,
@@ -39,6 +48,7 @@ interface GroupSliderProps {
   unit: string;
   displayValue?: string;
   onChange: (nextVal: number) => void;
+  comparison?: SliderComparisonConfig;
 }
 
 function GroupSlider({
@@ -50,8 +60,50 @@ function GroupSlider({
   unit,
   displayValue,
   onChange,
+  comparison,
 }: GroupSliderProps) {
+  const { compareEnabled, activeComparison, reportComparison, scheduleClearComparison } =
+    useReferenceCompare();
   const clamped = Math.max(min, Math.min(max, value));
+  const isActive = Boolean(comparison && activeComparison?.id === comparison.id);
+  const showCompare = Boolean(compareEnabled && comparison);
+
+  const emitComparison = (keepOpen: boolean) => {
+    if (!comparison || !compareEnabled) return;
+    reportComparison(
+      {
+        id: comparison.id,
+        label: comparison.label,
+        extremeLabel: comparison.extremeLabel,
+        unit: comparison.unit,
+        decimals: comparison.decimals,
+        currentDisplayVal: comparison.currentDisplayVal,
+        refAng: comparison.refAng,
+        comparable: comparison.comparable,
+        refDisplayVal: comparison.refDisplayVal,
+        refTickFraction: comparison.refTickFraction,
+        note: comparison.note,
+        onMatch: comparison.onMatch,
+      },
+      keepOpen
+    );
+  };
+
+  const refFormatted =
+    comparison && comparison.comparable && comparison.refDisplayVal !== null
+      ? formatComparisonValue(comparison.refDisplayVal, comparison.unit, comparison.decimals)
+      : '';
+  const deltaFormatted =
+    comparison && comparison.comparable && comparison.refDisplayVal !== null
+      ? formatComparisonDelta(
+          comparison.currentDisplayVal,
+          comparison.refDisplayVal,
+          comparison.unit,
+          comparison.decimals
+        )
+      : '';
+  const isMatched = deltaFormatted === 'Igual';
+
   return (
     <div className="space-y-1.5">
       <div className="flex items-start lg:items-center justify-between gap-2 text-xs">
@@ -63,15 +115,46 @@ function GroupSlider({
           <span className="text-[11px] text-md-on-surface-variant font-mono w-5">{unit}</span>
         </div>
       </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={clamped}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="studio-slider"
-      />
+
+      {showCompare && isActive && comparison && (
+        <RefMobileChip
+          refShortLabel={formatShortViewLabel(comparison.refAng)}
+          comparable={comparison.comparable}
+          refFormatted={refFormatted}
+          deltaFormatted={deltaFormatted}
+          note={comparison.note}
+          onMatch={comparison.onMatch}
+          isMatched={isMatched}
+        />
+      )}
+
+      <div className="relative flex items-center">
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={clamped}
+          onPointerDown={() => emitComparison(true)}
+          onFocus={() => emitComparison(true)}
+          onPointerUp={() => comparison && scheduleClearComparison(comparison.id)}
+          onPointerCancel={() => comparison && scheduleClearComparison(comparison.id)}
+          onBlur={() => comparison && scheduleClearComparison(comparison.id)}
+          onChange={(e) => {
+            const nextVal = parseFloat(e.target.value);
+            emitComparison(true);
+            onChange(nextVal);
+          }}
+          className="studio-slider"
+        />
+        {showCompare && comparison && comparison.comparable && (
+          <RefGhostTick
+            fraction={comparison.refTickFraction}
+            active={isActive}
+            title={`${HEAD_ANGLE_LABELS[comparison.refAng]}: ${refFormatted}`}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -123,10 +206,12 @@ export function UnifiedGroupsInspector({
   onEnterPieceMode,
   onExtremeChange,
 }: UnifiedGroupsInspectorProps) {
+  const { compareEnabled, referenceAng } = useReferenceCompare();
   const groups = resolveStudioGroups(capabilities, ang);
   const filter = getVisibleControlsForAxis(studioAxis, extreme);
   const customSlots = capabilities?.customSlots || [];
   const [showNeckFineTune, setShowNeckFineTune] = useState(false);
+  const [propagateHeadChildren, setPropagateHeadChildren] = useState(true);
 
   const [expandedGroups, setExpandedGroups] = useState<Partial<Record<StudioGroupId, boolean>>>(() => ({
     headBase: true,
@@ -318,6 +403,28 @@ export function UnifiedGroupsInspector({
                             step={0.5}
                             unit="px"
                             onChange={(dx) => onUpdateNeckHeadTransform({ dx })}
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'grp:neck:dx',
+                                    label: 'Cuello (ΔX)',
+                                    slot: 'neck',
+                                    field: 'dx',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: neckHeadT.dx,
+                                    min: -60,
+                                    max: 60,
+                                    unit: 'px',
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (dx) => onUpdateNeckHeadTransform({ dx }),
+                                  })
+                                : undefined
+                            }
                           />
                           <GroupSlider
                             label="Compresión / anchura (W%)"
@@ -328,6 +435,29 @@ export function UnifiedGroupsInspector({
                             unit="%"
                             displayValue={(neckHeadT.scaleX * 100).toFixed(0)}
                             onChange={(scaleX) => onUpdateNeckHeadTransform({ scaleX })}
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'grp:neck:sx',
+                                    label: 'Cuello (W%)',
+                                    slot: 'neck',
+                                    field: 'scaleX',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: neckHeadT.scaleX * 100,
+                                    min: 0.65,
+                                    max: 1.35,
+                                    unit: '%',
+                                    decimals: 0,
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (scaleX) => onUpdateNeckHeadTransform({ scaleX }),
+                                  })
+                                : undefined
+                            }
                           />
                         </>
                       )}
@@ -341,6 +471,28 @@ export function UnifiedGroupsInspector({
                             step={0.5}
                             unit="px"
                             onChange={(dy) => onUpdateNeckHeadTransform({ dy })}
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'grp:neck:dy',
+                                    label: 'Cuello (ΔY)',
+                                    slot: 'neck',
+                                    field: 'dy',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: neckHeadT.dy,
+                                    min: -60,
+                                    max: 60,
+                                    unit: 'px',
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (dy) => onUpdateNeckHeadTransform({ dy }),
+                                  })
+                                : undefined
+                            }
                           />
                           <GroupSlider
                             label="Altura / escorzo (H%)"
@@ -351,6 +503,29 @@ export function UnifiedGroupsInspector({
                             unit="%"
                             displayValue={(neckHeadT.scaleY * 100).toFixed(0)}
                             onChange={(scaleY) => onUpdateNeckHeadTransform({ scaleY })}
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'grp:neck:sy',
+                                    label: 'Cuello (H%)',
+                                    slot: 'neck',
+                                    field: 'scaleY',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: neckHeadT.scaleY * 100,
+                                    min: 0.7,
+                                    max: 1.3,
+                                    unit: '%',
+                                    decimals: 0,
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (scaleY) => onUpdateNeckHeadTransform({ scaleY }),
+                                  })
+                                : undefined
+                            }
                           />
                           {bodyPitchCerv && (
                             <GroupSlider
@@ -409,6 +584,32 @@ export function UnifiedGroupsInspector({
                                         onChange={(dx) =>
                                           onUpdateSlotTransform(collarSlot, { dx, editedManually: true })
                                         }
+                                        comparison={
+                                          compareEnabled
+                                            ? buildSlotSliderComparison({
+                                                id: `grp:${collarSlot}:dx`,
+                                                label: `${cLabel} (ΔX)`,
+                                                slot: collarSlot,
+                                                field: 'dx',
+                                                activeAng: ang,
+                                                refAng: referenceAng,
+                                                studioAxis,
+                                                extreme,
+                                                profile,
+                                                currentDisplayVal: ct.dx,
+                                                min: -60,
+                                                max: 60,
+                                                unit: 'px',
+                                                capabilities,
+                                                bundle,
+                                                onApplyRaw: (dx) =>
+                                                  onUpdateSlotTransform(collarSlot, {
+                                                    dx,
+                                                    editedManually: true,
+                                                  }),
+                                              })
+                                            : undefined
+                                        }
                                       />
                                       <GroupSlider
                                         label={`${cLabel} (W%)`}
@@ -420,6 +621,33 @@ export function UnifiedGroupsInspector({
                                         displayValue={(ct.scaleX * 100).toFixed(0)}
                                         onChange={(scaleX) =>
                                           onUpdateSlotTransform(collarSlot, { scaleX, editedManually: true })
+                                        }
+                                        comparison={
+                                          compareEnabled
+                                            ? buildSlotSliderComparison({
+                                                id: `grp:${collarSlot}:sx`,
+                                                label: `${cLabel} (W%)`,
+                                                slot: collarSlot,
+                                                field: 'scaleX',
+                                                activeAng: ang,
+                                                refAng: referenceAng,
+                                                studioAxis,
+                                                extreme,
+                                                profile,
+                                                currentDisplayVal: ct.scaleX * 100,
+                                                min: 0.65,
+                                                max: 1.35,
+                                                unit: '%',
+                                                decimals: 0,
+                                                capabilities,
+                                                bundle,
+                                                onApplyRaw: (scaleX) =>
+                                                  onUpdateSlotTransform(collarSlot, {
+                                                    scaleX,
+                                                    editedManually: true,
+                                                  }),
+                                              })
+                                            : undefined
                                         }
                                       />
                                     </>
@@ -436,6 +664,32 @@ export function UnifiedGroupsInspector({
                                         onChange={(dy) =>
                                           onUpdateSlotTransform(collarSlot, { dy, editedManually: true })
                                         }
+                                        comparison={
+                                          compareEnabled
+                                            ? buildSlotSliderComparison({
+                                                id: `grp:${collarSlot}:dy`,
+                                                label: `${cLabel} (ΔY)`,
+                                                slot: collarSlot,
+                                                field: 'dy',
+                                                activeAng: ang,
+                                                refAng: referenceAng,
+                                                studioAxis,
+                                                extreme,
+                                                profile,
+                                                currentDisplayVal: ct.dy,
+                                                min: -60,
+                                                max: 60,
+                                                unit: 'px',
+                                                capabilities,
+                                                bundle,
+                                                onApplyRaw: (dy) =>
+                                                  onUpdateSlotTransform(collarSlot, {
+                                                    dy,
+                                                    editedManually: true,
+                                                  }),
+                                              })
+                                            : undefined
+                                        }
                                       />
                                       <GroupSlider
                                         label={`${cLabel} (H%)`}
@@ -447,6 +701,33 @@ export function UnifiedGroupsInspector({
                                         displayValue={(ct.scaleY * 100).toFixed(0)}
                                         onChange={(scaleY) =>
                                           onUpdateSlotTransform(collarSlot, { scaleY, editedManually: true })
+                                        }
+                                        comparison={
+                                          compareEnabled
+                                            ? buildSlotSliderComparison({
+                                                id: `grp:${collarSlot}:sy`,
+                                                label: `${cLabel} (H%)`,
+                                                slot: collarSlot,
+                                                field: 'scaleY',
+                                                activeAng: ang,
+                                                refAng: referenceAng,
+                                                studioAxis,
+                                                extreme,
+                                                profile,
+                                                currentDisplayVal: ct.scaleY * 100,
+                                                min: 0.65,
+                                                max: 1.3,
+                                                unit: '%',
+                                                decimals: 0,
+                                                capabilities,
+                                                bundle,
+                                                onApplyRaw: (scaleY) =>
+                                                  onUpdateSlotTransform(collarSlot, {
+                                                    scaleY,
+                                                    editedManually: true,
+                                                  }),
+                                              })
+                                            : undefined
                                         }
                                       />
                                     </>
@@ -573,6 +854,32 @@ export function UnifiedGroupsInspector({
                                 onChange={(dx) =>
                                   onUpdateSlotTransform(shSlot, { dx, editedManually: true })
                                 }
+                                comparison={
+                                  compareEnabled
+                                    ? buildSlotSliderComparison({
+                                        id: `grp:${shSlot}:dx`,
+                                        label: `${shLabel} (ΔX)`,
+                                        slot: shSlot,
+                                        field: 'dx',
+                                        activeAng: ang,
+                                        refAng: referenceAng,
+                                        studioAxis,
+                                        extreme,
+                                        profile,
+                                        currentDisplayVal: shT.dx,
+                                        min: -60,
+                                        max: 60,
+                                        unit: 'px',
+                                        capabilities,
+                                        bundle,
+                                        onApplyRaw: (dx) =>
+                                          onUpdateSlotTransform(shSlot, {
+                                            dx,
+                                            editedManually: true,
+                                          }),
+                                      })
+                                    : undefined
+                                }
                               />
                               <GroupSlider
                                 label="Escala horizontal (W%)"
@@ -584,6 +891,33 @@ export function UnifiedGroupsInspector({
                                 displayValue={(shT.scaleX * 100).toFixed(0)}
                                 onChange={(scaleX) =>
                                   onUpdateSlotTransform(shSlot, { scaleX, editedManually: true })
+                                }
+                                comparison={
+                                  compareEnabled
+                                    ? buildSlotSliderComparison({
+                                        id: `grp:${shSlot}:sx`,
+                                        label: `${shLabel} (W%)`,
+                                        slot: shSlot,
+                                        field: 'scaleX',
+                                        activeAng: ang,
+                                        refAng: referenceAng,
+                                        studioAxis,
+                                        extreme,
+                                        profile,
+                                        currentDisplayVal: shT.scaleX * 100,
+                                        min: 0.65,
+                                        max: 1.35,
+                                        unit: '%',
+                                        decimals: 0,
+                                        capabilities,
+                                        bundle,
+                                        onApplyRaw: (scaleX) =>
+                                          onUpdateSlotTransform(shSlot, {
+                                            scaleX,
+                                            editedManually: true,
+                                          }),
+                                      })
+                                    : undefined
                                 }
                               />
                             </>
@@ -601,6 +935,32 @@ export function UnifiedGroupsInspector({
                                 onChange={(dy) =>
                                   onUpdateSlotTransform(shSlot, { dy, editedManually: true })
                                 }
+                                comparison={
+                                  compareEnabled
+                                    ? buildSlotSliderComparison({
+                                        id: `grp:${shSlot}:dy`,
+                                        label: `${shLabel} (ΔY)`,
+                                        slot: shSlot,
+                                        field: 'dy',
+                                        activeAng: ang,
+                                        refAng: referenceAng,
+                                        studioAxis,
+                                        extreme,
+                                        profile,
+                                        currentDisplayVal: shT.dy,
+                                        min: -60,
+                                        max: 60,
+                                        unit: 'px',
+                                        capabilities,
+                                        bundle,
+                                        onApplyRaw: (dy) =>
+                                          onUpdateSlotTransform(shSlot, {
+                                            dy,
+                                            editedManually: true,
+                                          }),
+                                      })
+                                    : undefined
+                                }
                               />
                               <GroupSlider
                                 label="Escala vertical (H%)"
@@ -612,6 +972,33 @@ export function UnifiedGroupsInspector({
                                 displayValue={(shT.scaleY * 100).toFixed(0)}
                                 onChange={(scaleY) =>
                                   onUpdateSlotTransform(shSlot, { scaleY, editedManually: true })
+                                }
+                                comparison={
+                                  compareEnabled
+                                    ? buildSlotSliderComparison({
+                                        id: `grp:${shSlot}:sy`,
+                                        label: `${shLabel} (H%)`,
+                                        slot: shSlot,
+                                        field: 'scaleY',
+                                        activeAng: ang,
+                                        refAng: referenceAng,
+                                        studioAxis,
+                                        extreme,
+                                        profile,
+                                        currentDisplayVal: shT.scaleY * 100,
+                                        min: 0.7,
+                                        max: 1.3,
+                                        unit: '%',
+                                        decimals: 0,
+                                        capabilities,
+                                        bundle,
+                                        onApplyRaw: (scaleY) =>
+                                          onUpdateSlotTransform(shSlot, {
+                                            scaleY,
+                                            editedManually: true,
+                                          }),
+                                      })
+                                    : undefined
                                 }
                               />
                             </>
@@ -653,6 +1040,30 @@ export function UnifiedGroupsInspector({
                               dispDelta: nextDisp - summary.avgDisplacement,
                             })
                           }
+                          comparison={
+                            compareEnabled
+                              ? buildGroupSliderComparison({
+                                  id: `grp:${group.id}:dispX`,
+                                  label: `${group.label} · Recorrido (ΔX)`,
+                                  group,
+                                  field: 'avgDisplacement',
+                                  activeAng: ang,
+                                  refAng: referenceAng,
+                                  studioAxis,
+                                  extreme,
+                                  profile,
+                                  currentDisplayVal: summary.avgDisplacement,
+                                  min: -80,
+                                  max: 80,
+                                  unit: 'px',
+                                  capabilities,
+                                  onApplyVal: (refVal) =>
+                                    onApplyGroupDelta(group, {
+                                      dispDelta: refVal - summary.avgDisplacement,
+                                    }),
+                                })
+                              : undefined
+                          }
                         />
 
                         {group.id === 'arms' && (
@@ -669,6 +1080,30 @@ export function UnifiedGroupsInspector({
                                   armDepthSpreadDelta: nextSpread - summary.armDepthSpread,
                                 })
                               }
+                              comparison={
+                                compareEnabled
+                                  ? buildGroupSliderComparison({
+                                      id: `grp:${group.id}:spreadX`,
+                                      label: 'Brazos · Avance vs. Retroceso (X)',
+                                      group,
+                                      field: 'armDepthSpread',
+                                      activeAng: ang,
+                                      refAng: referenceAng,
+                                      studioAxis,
+                                      extreme,
+                                      profile,
+                                      currentDisplayVal: summary.armDepthSpread,
+                                      min: -60,
+                                      max: 60,
+                                      unit: 'px',
+                                      capabilities,
+                                      onApplyVal: (refVal) =>
+                                        onApplyGroupDelta(group, {
+                                          armDepthSpreadDelta: refVal - summary.armDepthSpread,
+                                        }),
+                                    })
+                                  : undefined
+                              }
                             />
                             {filter.showArmForeshorten && (
                               <div className="space-y-1">
@@ -684,6 +1119,31 @@ export function UnifiedGroupsInspector({
                                     onApplyGroupDelta(group, {
                                       armForeshortenDelta: nextFs - summary.armForeshorten,
                                     })
+                                  }
+                                  comparison={
+                                    compareEnabled
+                                      ? buildGroupSliderComparison({
+                                          id: `grp:${group.id}:foreshorten`,
+                                          label: 'Brazos · Escorzo relativo',
+                                          group,
+                                          field: 'armForeshorten',
+                                          activeAng: ang,
+                                          refAng: referenceAng,
+                                          studioAxis,
+                                          extreme,
+                                          profile,
+                                          currentDisplayVal: summary.armForeshorten * 100,
+                                          min: -0.5,
+                                          max: 0.5,
+                                          unit: '%',
+                                          decimals: 0,
+                                          capabilities,
+                                          onApplyVal: (refVal) =>
+                                            onApplyGroupDelta(group, {
+                                              armForeshortenDelta: refVal - summary.armForeshorten,
+                                            }),
+                                        })
+                                      : undefined
                                   }
                                 />
                                 <div className="flex justify-between text-[10px] font-mono text-md-on-surface-variant px-0.5">
@@ -708,6 +1168,31 @@ export function UnifiedGroupsInspector({
                             const nextFrac = Math.max(0.55, Math.min(1.45, nextPct / 100));
                             onApplyGroupDelta(group, { scaleFactor: nextFrac / curFrac });
                           }}
+                          comparison={
+                            compareEnabled
+                              ? buildGroupSliderComparison({
+                                  id: `grp:${group.id}:scaleX`,
+                                  label: `${group.label} · Compresión (W%)`,
+                                  group,
+                                  field: 'avgScalePct',
+                                  activeAng: ang,
+                                  refAng: referenceAng,
+                                  studioAxis,
+                                  extreme,
+                                  profile,
+                                  currentDisplayVal: summary.avgScalePct,
+                                  min: 65,
+                                  max: 135,
+                                  unit: '%',
+                                  capabilities,
+                                  onApplyVal: (refPct) => {
+                                    const curFrac = Math.max(0.1, summary.avgScalePct / 100);
+                                    const nextFrac = Math.max(0.55, Math.min(1.45, refPct / 100));
+                                    onApplyGroupDelta(group, { scaleFactor: nextFrac / curFrac });
+                                  },
+                                })
+                              : undefined
+                          }
                         />
 
                         {filter.showParallaxX && group.hasParallax && (
@@ -722,6 +1207,30 @@ export function UnifiedGroupsInspector({
                               onApplyGroupDelta(group, {
                                 parallaxDelta: nextPx - summary.parallaxPx,
                               })
+                            }
+                            comparison={
+                              compareEnabled
+                                ? buildGroupSliderComparison({
+                                    id: `grp:${group.id}:parallaxX`,
+                                    label: `${group.label} · Paralaje (X)`,
+                                    group,
+                                    field: 'parallaxPx',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: summary.parallaxPx,
+                                    min: -60,
+                                    max: 60,
+                                    unit: 'px',
+                                    capabilities,
+                                    onApplyVal: (refPx) =>
+                                      onApplyGroupDelta(group, {
+                                        parallaxDelta: refPx - summary.parallaxPx,
+                                      }),
+                                  })
+                                : undefined
                             }
                           />
                         )}
@@ -746,12 +1255,36 @@ export function UnifiedGroupsInspector({
                               dispDelta: nextDisp - summary.avgDisplacement,
                             })
                           }
+                          comparison={
+                            compareEnabled
+                              ? buildGroupSliderComparison({
+                                  id: `grp:${group.id}:dispY`,
+                                  label: `${group.label} · Recorrido (ΔY)`,
+                                  group,
+                                  field: 'avgDisplacement',
+                                  activeAng: ang,
+                                  refAng: referenceAng,
+                                  studioAxis,
+                                  extreme,
+                                  profile,
+                                  currentDisplayVal: summary.avgDisplacement,
+                                  min: -80,
+                                  max: 80,
+                                  unit: 'px',
+                                  capabilities,
+                                  onApplyVal: (refVal) =>
+                                    onApplyGroupDelta(group, {
+                                      dispDelta: refVal - summary.avgDisplacement,
+                                    }),
+                                })
+                              : undefined
+                          }
                         />
 
                         <GroupSlider
                           label={
                             group.id === 'headBase'
-                              ? 'Escorzo vertical cabeza (H%)'
+                              ? 'Escorzo vertical cabeza (H% · cuello)'
                               : 'Escorzo / compresión vertical (H%)'
                           }
                           value={summary.avgScalePct}
@@ -763,9 +1296,66 @@ export function UnifiedGroupsInspector({
                           onChange={(nextPct) => {
                             const curFrac = Math.max(0.1, summary.avgScalePct / 100);
                             const nextFrac = Math.max(0.65, Math.min(1.35, nextPct / 100));
-                            onApplyGroupDelta(group, { scaleFactor: nextFrac / curFrac });
+                            onApplyGroupDelta(group, {
+                              scaleFactor: nextFrac / curFrac,
+                              ...(group.id === 'headBase'
+                                ? { propagateHeadChildren }
+                                : {}),
+                            });
                           }}
+                          comparison={
+                            compareEnabled
+                              ? buildGroupSliderComparison({
+                                  id: `grp:${group.id}:scaleY`,
+                                  label: `${group.label} · Escorzo (H%)`,
+                                  group,
+                                  field: 'avgScalePct',
+                                  activeAng: ang,
+                                  refAng: referenceAng,
+                                  studioAxis,
+                                  extreme,
+                                  profile,
+                                  currentDisplayVal: summary.avgScalePct,
+                                  min: 70,
+                                  max: 130,
+                                  unit: '%',
+                                  capabilities,
+                                  onApplyVal: (refPct) => {
+                                    const curFrac = Math.max(0.1, summary.avgScalePct / 100);
+                                    const nextFrac = Math.max(0.65, Math.min(1.35, refPct / 100));
+                                    onApplyGroupDelta(group, {
+                                      scaleFactor: nextFrac / curFrac,
+                                      ...(group.id === 'headBase'
+                                        ? { propagateHeadChildren }
+                                        : {}),
+                                    });
+                                  },
+                                })
+                              : undefined
+                          }
                         />
+                        {group.id === 'headBase' && (
+                          <div className="space-y-1 -mt-1">
+                            {bundle?.rigDefinition?.hierarchyCompensation !== 'additive_from_bind' && (
+                              <label className="flex items-center gap-1.5 text-[11px] text-md-on-surface cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={propagateHeadChildren}
+                                  onChange={(e) => setPropagateHeadChildren(e.target.checked)}
+                                  className="accent-md-primary w-3.5 h-3.5"
+                                />
+                                <span>Aplicar también a piezas hijas (cabello, rostro, orejas)</span>
+                              </label>
+                            )}
+                            <p className="text-[10px] text-md-on-surface-variant leading-snug">
+                              {bundle?.rigDefinition?.hierarchyCompensation === 'additive_from_bind'
+                                ? 'Actúa sobre Cabeza base con pivote en el cuello; cabello, rostro y orejas lo heredan automáticamente.'
+                                : propagateHeadChildren
+                                  ? 'Actualiza Cabeza base (pivote cuello) y propaga el escorzo real a sus hijas conservando sus ajustes individuales.'
+                                  : 'Solo modifica Cabeza base (pivote cuello) sin tocar sus piezas hijas.'}
+                            </p>
+                          </div>
+                        )}
 
                         {group.id === 'arms' && filter.showArmFollowRot && (
                           <GroupSlider
@@ -779,6 +1369,30 @@ export function UnifiedGroupsInspector({
                               onApplyGroupDelta(group, {
                                 armFollowRotDelta: nextRot - summary.armAvgRotDeg,
                               })
+                            }
+                            comparison={
+                              compareEnabled
+                                ? buildGroupSliderComparison({
+                                    id: `grp:${group.id}:rot`,
+                                    label: 'Brazos · Follow-through (°)',
+                                    group,
+                                    field: 'armAvgRotDeg',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: summary.armAvgRotDeg,
+                                    min: -20,
+                                    max: 20,
+                                    unit: '°',
+                                    capabilities,
+                                    onApplyVal: (refRot) =>
+                                      onApplyGroupDelta(group, {
+                                        armFollowRotDelta: refRot - summary.armAvgRotDeg,
+                                      }),
+                                  })
+                                : undefined
                             }
                           />
                         )}

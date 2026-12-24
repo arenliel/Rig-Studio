@@ -1,7 +1,14 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { ArrowLeftRight, Maximize2, Minimize2, X } from 'lucide-react';
+import { ArrowLeftRight, Check, Equal, Maximize2, Minimize2, Ruler, X } from 'lucide-react';
 import { HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
+import {
+  formatComparisonDelta,
+  formatComparisonValue,
+  formatShortViewLabel,
+} from '../rig/referenceComparison';
 import { paintRigStage } from '../rig/renderer';
+import { useReferenceCompare } from './ReferenceCompareContext';
+import { StudioGuideOverlay, type StudioGuideLine } from './StudioGuideOverlay';
 import type {
   ExpressionState,
   HeadAngle,
@@ -26,6 +33,11 @@ interface StudioReferenceViewportProps {
   variant: 'side' | 'pip';
   pipExpanded?: boolean;
   onTogglePipExpand?: () => void;
+  showGuides?: boolean;
+  guidesEditable?: boolean;
+  guideLines?: StudioGuideLine[];
+  onToggleGuides?: () => void;
+  onChangeGuideWorldY?: (id: string, nextYWorld: number) => void;
 }
 
 /**
@@ -49,14 +61,20 @@ export function StudioReferenceViewport({
   variant,
   pipExpanded = false,
   onTogglePipExpand,
+  showGuides = false,
+  guidesEditable = false,
+  guideLines = [],
+  onToggleGuides,
+  onChangeGuideWorldY,
 }: StudioReferenceViewportProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { activeComparison } = useReferenceCompare();
   const angleAvailable = availableAngles.includes(referenceAng);
+  const safeAng = angleAvailable ? referenceAng : availableAngles[0] || expr.ang;
 
   const syncedRefExpr = useMemo<ExpressionState>(() => {
-    const safeAng = angleAvailable ? referenceAng : availableAngles[0] || expr.ang;
     return clampForAngle({ ...expr, ang: safeAng, flipX: false }, safeAng);
-  }, [expr, referenceAng, angleAvailable, availableAngles, clampForAngle]);
+  }, [expr, safeAng, clampForAngle]);
 
   useEffect(() => {
     const cv = canvasRef.current;
@@ -100,12 +118,30 @@ export function StudioReferenceViewport({
 
   const selectableAngles = availableAngles.filter((a) => a !== expr.ang);
   const optionsToShow = selectableAngles.length > 0 ? selectableAngles : availableAngles;
+  const activeCmp = activeComparison && activeComparison.refAng === safeAng ? activeComparison : null;
+  const refFormatted =
+    activeCmp && activeCmp.comparable && activeCmp.refDisplayVal !== null
+      ? formatComparisonValue(activeCmp.refDisplayVal, activeCmp.unit, activeCmp.decimals)
+      : '';
+  const curFormatted = activeCmp
+    ? formatComparisonValue(activeCmp.currentDisplayVal, activeCmp.unit, activeCmp.decimals)
+    : '';
+  const deltaFormatted =
+    activeCmp && activeCmp.comparable && activeCmp.refDisplayVal !== null
+      ? formatComparisonDelta(
+          activeCmp.currentDisplayVal,
+          activeCmp.refDisplayVal,
+          activeCmp.unit,
+          activeCmp.decimals
+        )
+      : '';
+  const isMatched = deltaFormatted === 'Igual';
 
   if (variant === 'pip') {
     return (
       <div
         className={`absolute top-2.5 right-2.5 z-20 flex flex-col rounded-xl border border-md-outline-variant bg-md-surface-low/95 backdrop-blur-sm shadow-lg overflow-hidden transition-[transform,opacity] duration-150 ${
-          pipExpanded ? 'w-[208px] h-[252px]' : 'w-[122px] h-[152px]'
+          pipExpanded ? 'w-[216px] h-[260px]' : 'w-[128px] h-[158px]'
         }`}
         aria-label="Vista de referencia sincronizada"
       >
@@ -169,9 +205,67 @@ export function StudioReferenceViewport({
               Vista no disponible
             </div>
           )}
-          <span className="pointer-events-none absolute bottom-1 left-1.5 text-[9px] text-md-on-surface-variant font-medium">
-            Ref
-          </span>
+
+          <StudioGuideOverlay
+            visible={showGuides}
+            guides={guideLines}
+            bundle={bundle}
+            view={syncedRefExpr.view}
+            zoom={zoom}
+            pan={pan}
+            editable={false}
+            compact
+          />
+
+          {activeCmp ? (
+            <div className="absolute inset-x-0 bottom-0 bg-md-surface-low/96 backdrop-blur-md border-t border-md-outline px-1.5 py-1 text-[10px] text-md-on-surface shadow-sm space-y-0.5">
+              {pipExpanded && (
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[9px] text-md-on-surface-variant truncate">
+                    {activeCmp.label}
+                  </span>
+                  <span className="text-[9px] font-mono text-md-on-surface-variant shrink-0">
+                    {activeCmp.extremeLabel}
+                  </span>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-1">
+                {activeCmp.comparable ? (
+                  <>
+                    <span className="font-medium text-amber-700 dark:text-amber-300 font-mono tabular-nums truncate">
+                      {formatShortViewLabel(safeAng)}: {refFormatted}
+                    </span>
+                    <span
+                      className={`font-mono tabular-nums shrink-0 text-[9px] ${
+                        isMatched
+                          ? 'text-emerald-700 dark:text-emerald-300 font-semibold'
+                          : 'text-md-on-surface-variant'
+                      }`}
+                    >
+                      {deltaFormatted}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-[9px] text-md-on-surface-variant truncate">
+                    {activeCmp.note || `No aplica`}
+                  </span>
+                )}
+              </div>
+              {pipExpanded && activeCmp.comparable && activeCmp.onMatch && !isMatched && (
+                <button
+                  type="button"
+                  onClick={activeCmp.onMatch}
+                  className="w-full py-0.5 rounded bg-md-primary text-md-on-primary text-[9px] font-medium cursor-pointer hover:brightness-110"
+                >
+                  Igualar a {HEAD_ANGLE_LABELS[safeAng]}
+                </button>
+              )}
+            </div>
+          ) : (
+            <span className="pointer-events-none absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded border border-md-outline-variant/85 bg-md-surface-low/92 backdrop-blur-sm text-[9px] text-md-on-surface font-medium shadow-sm">
+              Ref · {formatShortViewLabel(safeAng)}
+            </span>
+          )}
         </div>
       </div>
     );
@@ -179,11 +273,43 @@ export function StudioReferenceViewport({
 
   return (
     <div
-      className="relative flex-1 min-w-0 min-h-0 flex flex-col border-l border-md-outline-variant stage-checker overflow-hidden"
+      className="relative flex-1 min-w-0 min-h-0 border-l border-md-outline-variant stage-checker overflow-hidden"
       aria-label="Panel de referencia sincronizada"
     >
-      <div className="shrink-0 z-10 flex items-center justify-between gap-2 px-3 py-1.5 border-b border-md-outline-variant bg-md-surface-container/95">
-        <div className="flex items-center gap-2 min-w-0 text-[11px]">
+      {/* Full-height canvas so character vertical height matches the editable stage pixel-for-pixel */}
+      {angleAvailable ? (
+        <canvas
+          ref={canvasRef}
+          className="absolute inset-0 w-full h-full block pointer-events-none"
+        />
+      ) : (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center text-xs text-md-on-surface-variant">
+          <span>Esta vista no está disponible en el personaje actual.</span>
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-2.5 py-1 rounded-md border border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high cursor-pointer"
+          >
+            Cerrar comparador
+          </button>
+        </div>
+      )}
+
+      <StudioGuideOverlay
+        visible={showGuides}
+        guides={guideLines}
+        bundle={bundle}
+        view={syncedRefExpr.view}
+        zoom={zoom}
+        pan={pan}
+        editable={guidesEditable}
+        labelSide="right"
+        onChangeGuideWorldY={onChangeGuideWorldY}
+      />
+
+      {/* Floating header overlay (never shifts the character vertically) */}
+      <div className="absolute top-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-md-outline-variant/95 bg-md-surface-low/92 backdrop-blur-md shadow-sm">
+        <div className="flex items-center gap-1.5 min-w-0 text-[11px]">
           <span className="text-md-on-surface-variant whitespace-nowrap shrink-0">Referencia</span>
           <span aria-hidden="true" className="text-md-outline">
             ·
@@ -203,6 +329,22 @@ export function StudioReferenceViewport({
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {onToggleGuides && (
+            <button
+              type="button"
+              onClick={onToggleGuides}
+              aria-pressed={showGuides}
+              title="Mostrar u ocultar líneas guía horizontales en ambos lienzos"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                showGuides
+                  ? 'border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                  : 'border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface'
+              }`}
+            >
+              <Ruler className="w-3 h-3" />
+              Guías
+            </button>
+          )}
           <button
             type="button"
             onClick={onSwapWithActive}
@@ -224,28 +366,73 @@ export function StudioReferenceViewport({
         </div>
       </div>
 
-      <div className="relative flex-1 min-h-0">
-        {angleAvailable ? (
-          <canvas
-            ref={canvasRef}
-            className="w-full h-full block pointer-events-none"
-          />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-start p-2.5">
+        {activeCmp ? (
+          <div className="pointer-events-auto w-full max-w-[420px] rounded-lg border border-md-outline bg-md-surface-low/95 backdrop-blur-md shadow-lg px-3 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-semibold text-md-on-surface truncate">
+                {activeCmp.label}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-md-surface-container border border-md-outline-variant font-mono text-[10px] text-md-on-surface-variant shrink-0">
+                {activeCmp.extremeLabel}
+              </span>
+            </div>
+
+            {activeCmp.comparable ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-600/40 dark:border-amber-400/40 text-amber-900 dark:text-amber-200 font-medium text-[11px] whitespace-nowrap">
+                    <span>{HEAD_ANGLE_LABELS[safeAng]}:</span>
+                    <span className="font-mono tabular-nums font-semibold">{refFormatted}</span>
+                  </span>
+                  <span className="text-[11px] text-md-on-surface-variant font-mono tabular-nums whitespace-nowrap">
+                    Actual: <strong className="text-md-on-surface">{curFormatted}</strong>
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums whitespace-nowrap ${
+                      isMatched
+                        ? 'text-emerald-700 dark:text-emerald-300 font-semibold'
+                        : 'text-md-on-surface-variant'
+                    }`}
+                  >
+                    {isMatched && <Check className="w-3 h-3" />}
+                    {deltaFormatted}
+                  </span>
+                </div>
+
+                {activeCmp.onMatch && !isMatched && (
+                  <button
+                    type="button"
+                    onClick={activeCmp.onMatch}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-md-primary hover:brightness-110 text-md-on-primary text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0"
+                    title={`Igualar este ajuste al valor de ${HEAD_ANGLE_LABELS[safeAng]}`}
+                  >
+                    <Equal className="w-3 h-3" />
+                    Igualar
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="text-[11px] text-md-on-surface-variant">
+                {activeCmp.note || `Este parámetro no aplica en ${HEAD_ANGLE_LABELS[safeAng]}.`}
+              </div>
+            )}
+
+            {activeCmp.comparable && activeCmp.note && (
+              <div className="text-[10px] text-amber-800 dark:text-amber-300/90">
+                Nota: {activeCmp.note} — verifica el signo visualmente.
+              </div>
+            )}
+          </div>
         ) : (
-          <div className="h-full flex flex-col items-center justify-center gap-2 p-6 text-center text-xs text-md-on-surface-variant">
-            <span>Esta vista no está disponible en el personaje actual.</span>
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-2.5 py-1 rounded-md border border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high cursor-pointer"
-            >
-              Cerrar comparador
-            </button>
+          <div className="pointer-events-none inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-md-outline-variant/90 bg-md-surface-low/92 backdrop-blur-sm shadow-sm text-[11px] text-md-on-surface font-medium">
+            <span className="text-md-on-surface-variant font-normal">Solo lectura</span>
+            <span aria-hidden="true" className="text-md-outline">·</span>
+            <span className="font-mono">{HEAD_ANGLE_LABELS[safeAng]}</span>
           </div>
         )}
-        <div className="pointer-events-none absolute bottom-2.5 left-3 text-[11px] text-md-on-surface-variant font-mono tabular-nums">
-          Solo lectura · {HEAD_ANGLE_LABELS[angleAvailable ? referenceAng : optionsToShow[0]]}
-        </div>
       </div>
     </div>
   );
 }
+

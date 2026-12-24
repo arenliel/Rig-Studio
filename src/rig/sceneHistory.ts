@@ -231,3 +231,202 @@ export function reconcileSceneSelections(
     accentId: hasAccent ? selectedAccentId : null,
   };
 }
+
+export function snapTimeToFrame(timeSec: number, fps = 24): number {
+  const safeFps = Math.max(1, fps);
+  return roundSec(Math.round(timeSec * safeFps) / safeFps);
+}
+
+/**
+ * Resizes the shared boundary between two adjacent contiguous beats (Track 1 or Track 2),
+ * enforcing MIN_BEAT_DURATION_SEC on both neighbors and snapping cleanly to the frame grid.
+ */
+export function resizeAdjacentBeatBoundary<
+  T extends { id: string; startSec: number; endSec: number },
+>(
+  beats: T[],
+  leftBeatId: string,
+  desiredTimeSec: number,
+  minDur = MIN_BEAT_DURATION_SEC,
+  fps = 24
+): T[] {
+  const idx = beats.findIndex((b) => b.id === leftBeatId);
+  if (idx < 0 || idx >= beats.length - 1) return beats;
+  const left = beats[idx];
+  const right = beats[idx + 1];
+  const minAllowed = left.startSec + minDur;
+  const maxAllowed = right.endSec - minDur;
+  if (maxAllowed < minAllowed) return beats;
+
+  const clamped = Math.max(minAllowed, Math.min(maxAllowed, desiredTimeSec));
+  const snapped = snapTimeToFrame(clamped, fps);
+  const nextBoundary =
+    snapped >= minAllowed - 1e-6 && snapped <= maxAllowed + 1e-6
+      ? roundSec(Math.max(minAllowed, Math.min(maxAllowed, snapped)))
+      : roundSec(clamped);
+
+  if (
+    Math.abs(nextBoundary - left.endSec) < 1e-4 &&
+    Math.abs(nextBoundary - right.startSec) < 1e-4
+  ) {
+    return beats;
+  }
+
+  return beats.map((b, i) => {
+    if (i === idx) return { ...b, endSec: nextBoundary };
+    if (i === idx + 1) return { ...b, startSec: nextBoundary };
+    return b;
+  });
+}
+
+/**
+ * Moves a Track 3 accent/action marker horizontally across the timeline,
+ * clamped to the scene bounds and snapped to the 24 fps grid.
+ */
+export function moveAccentMarkerTime(
+  accents: SceneAccentMarker[],
+  targetId: string,
+  desiredTimeSec: number,
+  maxDurationSec: number,
+  fps = 24
+): SceneAccentMarker[] {
+  const safeMax = Math.max(0, maxDurationSec - 0.04);
+  const clamped = Math.max(0, Math.min(safeMax, desiredTimeSec));
+  const snapped = snapTimeToFrame(clamped, fps);
+  const nextTime = roundSec(Math.max(0, Math.min(safeMax, snapped)));
+  let changed = false;
+  const next = accents.map((ac) => {
+    if (ac.id !== targetId) return ac;
+    if (Math.abs(ac.timeSec - nextTime) < 1e-4) return ac;
+    changed = true;
+    return { ...ac, timeSec: nextTime };
+  });
+  return changed ? next : accents;
+}
+
+/**
+ * Resizes an editable Track 3 accent marker's duration cleanly within bounds.
+ */
+export function resizeAccentMarkerDuration(
+  accents: SceneAccentMarker[],
+  targetId: string,
+  desiredDurationSec: number,
+  minDur = 0.08,
+  maxDur = 2.0,
+  fps = 24
+): SceneAccentMarker[] {
+  const clamped = Math.max(minDur, Math.min(maxDur, desiredDurationSec));
+  const snapped = snapTimeToFrame(clamped, fps);
+  const nextDur = roundSec(Math.max(minDur, Math.min(maxDur, snapped)));
+  let changed = false;
+  const next = accents.map((ac) => {
+    if (ac.id !== targetId) return ac;
+    if (Math.abs(ac.durationSec - nextDur) < 1e-4) return ac;
+    changed = true;
+    return { ...ac, durationSec: nextDur };
+  });
+  return changed ? next : accents;
+}
+
+export interface TimelineRulerTick {
+  timeSec: number;
+  isMajor: boolean;
+  label: string;
+}
+
+/**
+ * Computes zoom-adaptive time ruler ticks for the scene timeline.
+ */
+export function computeTimelineRulerTicks(
+  durationSec: number,
+  zoom = 1
+): {
+  majorStepSec: number;
+  minorStepSec: number;
+  ticks: TimelineRulerTick[];
+} {
+  const dur = Math.max(0.2, durationSec);
+  const visibleSec = Math.max(0.4, dur / Math.max(1, zoom));
+  let majorStepSec = 5;
+  let minorStepSec = 1;
+  if (visibleSec <= 3.5) {
+    majorStepSec = 0.5;
+    minorStepSec = 0.1;
+  } else if (visibleSec <= 8) {
+    majorStepSec = 1;
+    minorStepSec = 0.2;
+  } else if (visibleSec <= 18) {
+    majorStepSec = 2;
+    minorStepSec = 0.5;
+  } else if (visibleSec <= 40) {
+    majorStepSec = 5;
+    minorStepSec = 1;
+  } else if (visibleSec <= 90) {
+    majorStepSec = 10;
+    minorStepSec = 2;
+  } else {
+    majorStepSec = 15;
+    minorStepSec = 5;
+  }
+
+  const ticks: TimelineRulerTick[] = [];
+  const totalSteps = Math.floor((dur + 1e-6) / minorStepSec);
+  for (let i = 0; i <= totalSteps; i += 1) {
+    const t = roundSec(i * minorStepSec);
+    if (t > dur + 1e-4) break;
+    const majorRatio = t / majorStepSec;
+    const isMajor = Math.abs(majorRatio - Math.round(majorRatio)) < 1e-3;
+    const isInt = Math.abs(t - Math.round(t)) < 1e-3;
+    const label = isMajor ? (isInt ? `${Math.round(t)}s` : `${t.toFixed(1)}s`) : '';
+    ticks.push({ timeSec: t, isMajor, label });
+  }
+  return { majorStepSec, minorStepSec, ticks };
+}
+
+export type PlaybackLoopMode = 'off' | 'scene' | 'beat';
+
+/**
+ * Resolves the active [startSec, endSec] playback bounds based on loop mode.
+ * For 'beat' mode, constrains playback to the selected/active beat if >= 0.1s wide.
+ */
+export function resolvePlaybackLoopBounds(
+  loopMode: PlaybackLoopMode,
+  sceneDurationSec: number,
+  activeBeat?: { startSec: number; endSec: number } | null
+): { startSec: number; endSec: number; isLooped: boolean } {
+  const safeDur = Math.max(0.1, sceneDurationSec);
+  if (loopMode === 'beat' && activeBeat) {
+    const startSec = Math.max(0, Math.min(safeDur - 0.1, activeBeat.startSec));
+    const endSec = Math.max(startSec + 0.1, Math.min(safeDur, activeBeat.endSec));
+    if (endSec - startSec >= 0.1) {
+      return { startSec: roundSec(startSec), endSec: roundSec(endSec), isLooped: true };
+    }
+  }
+  if (loopMode === 'scene') {
+    return { startSec: 0, endSec: roundSec(safeDur), isLooped: true };
+  }
+  return { startSec: 0, endSec: roundSec(safeDur), isLooped: false };
+}
+
+/**
+ * Computes horizontal scrollLeft to keep the playhead smoothly inside the visible timeline viewport.
+ * Returns null if the playhead is already comfortably inside [15%, 82%] of the viewport.
+ */
+export function computeTimelineFollowScrollLeft(
+  playheadFrac: number,
+  scrollWidth: number,
+  viewportWidth: number,
+  currentScrollLeft: number
+): number | null {
+  if (scrollWidth <= viewportWidth + 4 || viewportWidth <= 0) return null;
+  const maxScroll = Math.max(0, scrollWidth - viewportWidth);
+  const clampedFrac = Math.max(0, Math.min(1, playheadFrac));
+  const playPx = clampedFrac * scrollWidth;
+  const leftSafe = currentScrollLeft + viewportWidth * 0.12;
+  const rightSafe = currentScrollLeft + viewportWidth * 0.85;
+  if (playPx >= leftSafe && playPx <= rightSafe) {
+    return null;
+  }
+  const desired = playPx - viewportWidth * 0.25;
+  return Math.max(0, Math.min(maxScroll, Math.round(desired)));
+}

@@ -144,6 +144,182 @@ export function analyzeAudioRmsEnvelope(
   };
 }
 
+export interface FullClipRmsEnvelope {
+  stepSec: number;
+  durationSec: number;
+  frameRms: Float32Array;
+  p05: number;
+  p10: number;
+  p25: number;
+  p50: number;
+  p90: number;
+  p95: number;
+  silenceFloor: number;
+  onsetFloor: number;
+  syllableRatePerSec: number;
+  syllablePeakTimesSec: number[];
+}
+
+/**
+ * Computes a fine (default 10 ms) RMS envelope across the ENTIRE clip (including true silence),
+ * robust onset/silence floors, and smoothed vocal syllable peaks per second.
+ */
+export function computeFullClipRmsEnvelope(
+  pcm: ArrayLike<number>,
+  sampleRate: number,
+  stepSec: number = LIP_SYNC_CONFIG.alignStepSec
+): FullClipRmsEnvelope {
+  const safeRate = Math.max(1, sampleRate);
+  const safeStep = Math.max(0.004, stepSec);
+  const len = pcm.length;
+  const durationSec = len / safeRate;
+  const frameCount = Math.max(1, Math.ceil(durationSec / safeStep));
+  const frameRms = new Float32Array(frameCount);
+
+  if (len === 0) {
+    return {
+      stepSec: safeStep,
+      durationSec: 0,
+      frameRms,
+      p05: 0,
+      p10: 0,
+      p25: 0,
+      p50: 0,
+      p90: 0,
+      p95: 0,
+      silenceFloor: 0.01,
+      onsetFloor: 0.015,
+      syllableRatePerSec: 0,
+      syllablePeakTimesSec: [],
+    };
+  }
+
+  for (let f = 0; f < frameCount; f++) {
+    const start = Math.floor(f * safeStep * safeRate);
+    const end = Math.min(len, Math.max(start + 1, Math.ceil((f + 1) * safeStep * safeRate)));
+    let sumSq = 0;
+    for (let i = start; i < end; i++) {
+      const v = pcm[i] || 0;
+      sumSq += v * v;
+    }
+    frameRms[f] = Math.sqrt(sumSq / (end - start));
+  }
+
+  const allSorted = Array.from(frameRms).sort((a, b) => a - b);
+  const p05 = quantile(allSorted, 0.05);
+  const p10 = quantile(allSorted, 0.1);
+  const p25 = quantile(allSorted, 0.25);
+  const p50 = quantile(allSorted, 0.5);
+  const p90 = quantile(allSorted, 0.9);
+  const p95 = quantile(allSorted, 0.95);
+
+  const nonZero = allSorted.filter((v) => v > 0.004);
+  const speechP50 = quantile(nonZero, 0.5);
+  const speechP90 = quantile(nonZero, 0.9);
+
+  // Adaptive silence floor that works whether the clip is mostly silent or mostly continuous speech:
+  // If p10 is near noise floor (p95 / max(p10, 1e-5) >= 4), anchor above p10 noise;
+  // otherwise (dense speech with few gaps), anchor well below median speech so soft consonants aren't clipped.
+  const hasRealSilencePockets = p95 / Math.max(p10, 1e-5) >= 4;
+  const silenceFloor = hasRealSilencePockets
+    ? Math.max(0.006, Math.min(speechP50 * 0.28, p10 * 2.1 + 0.003))
+    : Math.max(0.006, Math.min(p05 * 1.4 + 0.003, speechP50 * 0.18));
+  const onsetFloor = Math.max(silenceFloor * 1.35, Math.min(speechP90 * 0.22, silenceFloor + 0.015));
+
+  // Smooth over ~30 ms window for vocal syllable peak counting (prevents micro-ripples / fricative jitter)
+  const smoothHalf = Math.max(1, Math.round(0.015 / safeStep));
+  const smoothed = new Float32Array(frameCount);
+  for (let f = 0; f < frameCount; f++) {
+    let acc = 0;
+    let cnt = 0;
+    const s = Math.max(0, f - smoothHalf);
+    const e = Math.min(frameCount - 1, f + smoothHalf);
+    for (let k = s; k <= e; k++) {
+      acc += frameRms[k];
+      cnt++;
+    }
+    smoothed[f] = acc / Math.max(1, cnt);
+  }
+
+  const minPeakGapFrames = Math.max(1, Math.round(0.085 / safeStep)); // >= 85 ms between syllable nuclei
+  const minPeakHeight = Math.max(onsetFloor, speechP50 * 0.25);
+  const syllablePeakTimesSec: number[] = [];
+  let lastPeakF = -minPeakGapFrames * 2;
+  let activeSpeechFrames = 0;
+  for (let f = 0; f < frameCount; f++) {
+    if (smoothed[f] >= silenceFloor) activeSpeechFrames++;
+    if (f <= 0 || f >= frameCount - 1) continue;
+    if (
+      smoothed[f] >= minPeakHeight &&
+      smoothed[f] >= smoothed[f - 1] &&
+      smoothed[f] > smoothed[f + 1]
+    ) {
+      if (f - lastPeakF >= minPeakGapFrames) {
+        syllablePeakTimesSec.push(Number(((f + 0.5) * safeStep).toFixed(3)));
+        lastPeakF = f;
+      } else if (
+        syllablePeakTimesSec.length > 0 &&
+        smoothed[f] > smoothed[lastPeakF]
+      ) {
+        syllablePeakTimesSec[syllablePeakTimesSec.length - 1] = Number(
+          ((f + 0.5) * safeStep).toFixed(3)
+        );
+        lastPeakF = f;
+      }
+    }
+  }
+
+  const activeSpeechSec = activeSpeechFrames * safeStep;
+  const syllableRatePerSec =
+    activeSpeechSec >= 0.15 ? syllablePeakTimesSec.length / activeSpeechSec : 0;
+
+  return {
+    stepSec: safeStep,
+    durationSec,
+    frameRms,
+    p05,
+    p10,
+    p25,
+    p50,
+    p90,
+    p95,
+    silenceFloor,
+    onsetFloor,
+    syllableRatePerSec,
+    syllablePeakTimesSec,
+  };
+}
+
+/**
+ * Downsamples mono Float32 PCM to `targetRate` (e.g. 16 kHz) via linear interpolation.
+ */
+export function downsampleMonoPcm(
+  pcm: ArrayLike<number>,
+  srcRate: number,
+  targetRate = LIP_SYNC_CONFIG.aiChunkSampleRate
+): Float32Array {
+  const safeSrc = Math.max(1, srcRate);
+  const safeDst = Math.max(4000, targetRate);
+  if (pcm.length === 0) return new Float32Array(0);
+  if (safeSrc === safeDst) {
+    const out = new Float32Array(pcm.length);
+    for (let i = 0; i < pcm.length; i++) out[i] = pcm[i] || 0;
+    return out;
+  }
+  const ratio = safeSrc / safeDst;
+  const outLen = Math.max(1, Math.round(pcm.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const a = pcm[idx] || 0;
+    const b = pcm[Math.min(pcm.length - 1, idx + 1)] ?? a;
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
 /**
  * Pure energy-to-viseme mapper for testing mouth openness directly from audio volume.
  */
@@ -418,7 +594,7 @@ export function analyzeAudioDynamicsForAi(
 /**
  * Encodes mono Float32 PCM [-1, 1] into a 16-bit PCM WAV Blob.
  */
-function encodeMonoWav(pcm: Float32Array, sampleRate: number): Blob {
+export function encodeMonoWav(pcm: Float32Array, sampleRate: number): Blob {
   const dataLen = pcm.length * 2;
   const buffer = new ArrayBuffer(44 + dataLen);
   const view = new DataView(buffer);

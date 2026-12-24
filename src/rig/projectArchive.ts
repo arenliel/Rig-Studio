@@ -16,6 +16,7 @@ import {
   type StoredCharacterRecord,
 } from './characterStorage';
 import { buildRigBundleFromRaw, type RawLayerEntry } from './rigLoader';
+import { CUBEMAP_FACE_ORDER, type CubemapFaceId } from './scene360';
 import { DEFAULT_GESTURES, type GestureAction, type SceneProject } from './sceneDirector';
 
 export const PROJECT_ARCHIVE_FORMAT = 'rig-studio-2d-project';
@@ -80,6 +81,8 @@ export interface ProjectArchiveMediaManifest {
   backgroundImageFile?: string | null;
   backgroundImageName?: string | null;
   backgroundImageMime?: string | null;
+  cubemapFaceFiles?: Partial<Record<CubemapFaceId, string | null>>;
+  cubemapFaceMimes?: Partial<Record<CubemapFaceId, string | null>>;
   audioFile?: string | null;
   audioName?: string | null;
   audioMime?: string | null;
@@ -120,6 +123,7 @@ export interface BuildProjectArchiveInput {
   expressionLibrary: GestureAction[];
   customAnimatedGestures?: AnimatedGesturePreset[];
   backgroundImage?: ProjectArchiveBinaryEntry | null;
+  cubemapFaces?: Partial<Record<CubemapFaceId, ProjectArchiveBinaryEntry | null>>;
   audio?: ProjectArchiveBinaryEntry | null;
 }
 
@@ -156,6 +160,7 @@ export interface ParsedProjectArchive {
   manifest: ProjectArchiveManifest;
   spriteData: Record<string, Uint8Array>;
   backgroundImageData: Uint8Array | null;
+  cubemapFaceData?: Partial<Record<CubemapFaceId, Uint8Array>>;
   audioData: Uint8Array | null;
   summary: ParsedProjectArchiveSummary;
 }
@@ -163,6 +168,7 @@ export interface ParsedProjectArchive {
 export interface LiveSceneMediaSnapshot {
   scene: SceneProject;
   backgroundImageBlob: Blob | null;
+  cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   audioBlob: Blob | null;
 }
 
@@ -288,6 +294,27 @@ export async function buildProjectArchiveBytes(
     includesBackground = true;
   }
 
+  if (input.cubemapFaces) {
+    const faceFiles: Partial<Record<CubemapFaceId, string | null>> = {};
+    const faceMimes: Partial<Record<CubemapFaceId, string | null>> = {};
+    for (const face of CUBEMAP_FACE_ORDER) {
+      const entry = input.cubemapFaces[face];
+      if (!entry) continue;
+      const storedName = input.scene.background?.bg360?.cubemapFaceNames?.[face];
+      const mime = entry.mimeType || mimeForFilename(storedName, 'image/png');
+      const ext = extensionForMime(mime, 'png');
+      const facePath = `media/cubemap_${face}.${ext}`;
+      zip.file(facePath, await toZipInput(entry.data));
+      faceFiles[face] = facePath;
+      faceMimes[face] = mime;
+      includesBackground = true;
+    }
+    if (Object.keys(faceFiles).length > 0) {
+      mediaManifest.cubemapFaceFiles = faceFiles;
+      mediaManifest.cubemapFaceMimes = faceMimes;
+    }
+  }
+
   if (input.audio) {
     const size = toByteSize(input.audio.data);
     if (size <= MAX_EMBEDDED_AUDIO_BYTES) {
@@ -349,6 +376,7 @@ export async function exportProjectToZipBlob(params: {
   expressionLibrary: GestureAction[];
   customAnimatedGestures?: AnimatedGesturePreset[];
   backgroundImageBlob?: Blob | null;
+  cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   audioBlob?: Blob | null;
 }): Promise<{
   blob: Blob;
@@ -386,6 +414,16 @@ export async function exportProjectToZipBlob(params: {
     };
   }
 
+  const cubemapFacesPayload: Partial<Record<CubemapFaceId, ProjectArchiveBinaryEntry | null>> = {};
+  if (params.cubemapFaceBlobs) {
+    for (const face of CUBEMAP_FACE_ORDER) {
+      const b = params.cubemapFaceBlobs[face];
+      if (b) {
+        cubemapFacesPayload[face] = { data: b, mimeType: b.type };
+      }
+    }
+  }
+
   const built = await buildProjectArchiveBytes({
     character: characterPayload,
     scene: params.scene,
@@ -394,6 +432,9 @@ export async function exportProjectToZipBlob(params: {
     backgroundImage: params.backgroundImageBlob
       ? { data: params.backgroundImageBlob, mimeType: params.backgroundImageBlob.type }
       : null,
+    ...(Object.keys(cubemapFacesPayload).length > 0
+      ? { cubemapFaces: cubemapFacesPayload }
+      : {}),
     audio: params.audioBlob
       ? { data: params.audioBlob, mimeType: params.audioBlob.type }
       : null,
@@ -535,6 +576,23 @@ export async function parseProjectArchiveInput(
     }
   }
 
+  const cubemapFaceData: Partial<Record<CubemapFaceId, Uint8Array>> = {};
+  if (manifest.media?.cubemapFaceFiles && isPlainObject(manifest.media.cubemapFaceFiles)) {
+    for (const face of CUBEMAP_FACE_ORDER) {
+      const facePath = manifest.media.cubemapFaceFiles[face];
+      if (!facePath) continue;
+      if (typeof facePath !== 'string' || !isSafeZipPath(facePath, 'media/')) {
+        throw new Error(`La ruta de cara cubemap "${face}" dentro del proyecto no es válida.`);
+      }
+      const faceEntry = zip.file(facePath);
+      if (faceEntry) {
+        const data = await faceEntry.async('uint8array');
+        addExtractedBytes(data.byteLength);
+        cubemapFaceData[face] = data;
+      }
+    }
+  }
+
   let audioData: Uint8Array | null = null;
   if (manifest.media?.audioFile) {
     const audioPath = manifest.media.audioFile;
@@ -581,7 +639,8 @@ export async function parseProjectArchiveInput(
     libraryCount: expressionLibrary.length,
     customExpressionCount: expressionLibrary.filter((g) => !g.isBuiltIn).length,
     customAnimatedGestureCount: customAnimatedGestures.length,
-    hasBackgroundImage: Boolean(backgroundImageData),
+    hasBackgroundImage:
+      Boolean(backgroundImageData) || Object.keys(cubemapFaceData).length > 0,
     hasAudio: Boolean(audioData),
   };
 
@@ -593,6 +652,7 @@ export async function parseProjectArchiveInput(
     },
     spriteData,
     backgroundImageData,
+    ...(Object.keys(cubemapFaceData).length > 0 ? { cubemapFaceData } : {}),
     audioData,
     summary,
   };
@@ -872,6 +932,7 @@ export interface HydratedProjectImportResult {
   expressionLibrary: GestureAction[];
   animatedGestures: AnimatedGesturePreset[];
   backgroundImageBlob: Blob | null;
+  cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   audioBlob: Blob | null;
 }
 
@@ -988,6 +1049,16 @@ export async function applyParsedProjectArchive(params: {
       )
     : null;
 
+  const cubemapFaceBlobs: Partial<Record<CubemapFaceId, Blob | null>> = {};
+  if (parsed.cubemapFaceData) {
+    for (const face of CUBEMAP_FACE_ORDER) {
+      const bytes = parsed.cubemapFaceData[face];
+      if (!bytes) continue;
+      const mime = manifest.media?.cubemapFaceMimes?.[face] || detectImageMime(bytes);
+      cubemapFaceBlobs[face] = uint8ToBlob(bytes, mime);
+    }
+  }
+
   const audioBlob = audioData
     ? uint8ToBlob(audioData, manifest.media?.audioMime || 'audio/mpeg')
     : null;
@@ -1001,6 +1072,7 @@ export async function applyParsedProjectArchive(params: {
     expressionLibrary: nextLibrary,
     animatedGestures: nextAnimatedLibrary,
     backgroundImageBlob,
+    ...(Object.keys(cubemapFaceBlobs).length > 0 ? { cubemapFaceBlobs } : {}),
     audioBlob,
   };
 }

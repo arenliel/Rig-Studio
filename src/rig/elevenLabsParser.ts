@@ -29,6 +29,8 @@ export interface ParsedWord {
   phonemes: TimedPhoneme[];
   /** Optional audio-driven emphasis computed once on audio load (-1 soft, 0 normal, +1 loud). */
   emphasis?: -1 | 0 | 1;
+  /** True when acoustic alignment detected almost no vocal energy inside the word span. */
+  lowConfidence?: boolean;
 }
 
 export interface TranscriptSegment {
@@ -47,6 +49,8 @@ export interface ParsedTranscript {
   segments: TranscriptSegment[];
   words: ParsedWord[];
   phonemes: TimedPhoneme[];
+  /** Optional syllable rate (nuclei/sec) measured directly from decoded audio PCM. */
+  audioSyllableRatePerSec?: number;
 }
 
 const PHONEME_MAP: Record<string, MouthLetter> = {
@@ -452,7 +456,7 @@ export function spanishWordToPhonemeUnits(
   }));
 }
 
-function distributeUnitsInSpan(
+export function distributeUnitsInSpan(
   wordIndex: number,
   units: PhonemeUnitWithRange[],
   startSec: number,

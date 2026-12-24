@@ -31,15 +31,18 @@ import {
   computeArmSmearOverride,
   computeChannelTimes,
   computeMouthEvaluationTimeSec,
+  evaluateAutomaticEyeSaccade,
+  evaluateAutomaticViewTurnFrame,
   evaluateDiscreteBlinkState,
+  evaluateIdlePostureFidget,
   evaluateSteppedBreathing,
   findIntermediateArmPose,
   normalizePhonemesForLimited,
-  resolveBridgePoseForTransition,
+  resolveAutomaticViewTurnTotalFrames,
   resolveChannelCadenceTable,
   resolveSceneAnimationStyle,
-  resolveViewTransitionTiming,
   type HairSecondaryEventInput,
+  type IdlePostureSilenceInfo,
 } from './limitedAnimation';
 import { LIP_SYNC_CONFIG } from './lipSyncConfig';
 import {
@@ -48,6 +51,14 @@ import {
   getAnimatedGestureDurationSec,
   isAnimatedGestureSupportedByRig,
 } from './animatedGestures';
+import {
+  DEFAULT_SCENE_360_CONFIG,
+  evaluate360TrajectoryAtTime,
+  resolveAutoCharacterView360,
+  resolveScene360Config,
+  type Beat360Config,
+  type Scene360Config,
+} from './scene360';
 import type {
   AnimatedGesturePreset,
   AnimationChannelId,
@@ -107,7 +118,8 @@ export type GestureEntryDynamic =
   | 'snap_squash'
   | 'nod_accent'
   | 'tilt_curious'
-  | 'impact_shake';
+  | 'impact_shake'
+  | 'lean_in';
 
 export type ViewTransitionDynamic =
   | 'cut'
@@ -190,6 +202,8 @@ export type StagePositionPreset =
   | 'right'
   | 'corner_bl'
   | 'corner_br'
+  | 'peek_left'
+  | 'peek_right'
   | 'offscreen_l'
   | 'offscreen_r'
   | 'offscreen_t'
@@ -207,6 +221,8 @@ export const STAGE_POSITION_COORDS: Record<
   right: { x: 0.38, y: 0, scale: 1 },
   corner_bl: { x: -0.58, y: 0.24, scale: 0.86 },
   corner_br: { x: 0.58, y: 0.24, scale: 0.86 },
+  peek_left: { x: -0.78, y: 0.08, scale: 0.94 },
+  peek_right: { x: 0.78, y: 0.08, scale: 0.94 },
   offscreen_l: { x: -2.6, y: 0, scale: 1 },
   offscreen_r: { x: 2.6, y: 0, scale: 1 },
   offscreen_t: { x: 0, y: -2.6, scale: 1 },
@@ -220,6 +236,8 @@ export const STAGE_POSITION_LABELS: Record<StagePositionPreset, string> = {
   right: 'Derecha',
   corner_bl: 'Esquina inf. izq.',
   corner_br: 'Esquina inf. der.',
+  peek_left: 'Asomarse izq.',
+  peek_right: 'Asomarse der.',
   offscreen_l: 'Fuera izq.',
   offscreen_r: 'Fuera der.',
   offscreen_t: 'Fuera arriba',
@@ -284,6 +302,8 @@ export interface ViewBeat {
   pipMode?: PipMode;
   /** Optional Picture-in-Picture frame shape (rounded card or circular webcam bubble). */
   pipShape?: PipShape;
+  /** Optional 360° floor target and camera framing configuration when background.mode === 'bg360'. */
+  bg360?: Beat360Config;
 }
 
 /**
@@ -393,7 +413,7 @@ export interface SceneOutputConfig {
   mp4FallbackColor: string;
 }
 
-export type SceneBackgroundMode = 'transparent' | 'color' | 'image';
+export type SceneBackgroundMode = 'transparent' | 'color' | 'image' | 'bg360';
 
 export interface SceneBackgroundConfig {
   mode: SceneBackgroundMode;
@@ -407,6 +427,8 @@ export interface SceneBackgroundConfig {
   imageOffsetY: number;
   /** Subtle counter-parallax strength relative to camera/stage motion (0..1). */
   parallaxStrength?: number;
+  /** 360° panoramic environment configuration when mode === 'bg360'. */
+  bg360?: Scene360Config;
 }
 
 export const DEFAULT_SCENE_OUTPUT: SceneOutputConfig = {
@@ -474,11 +496,12 @@ export function resolveSceneBackground(
 ): SceneBackgroundConfig {
   const raw = scene.background;
   if (!raw) return { ...DEFAULT_SCENE_BACKGROUND };
+  const mode: SceneBackgroundMode =
+    raw.mode === 'color' || raw.mode === 'image' || raw.mode === 'transparent' || raw.mode === 'bg360'
+      ? raw.mode
+      : 'transparent';
   return {
-    mode:
-      raw.mode === 'color' || raw.mode === 'image' || raw.mode === 'transparent'
-        ? raw.mode
-        : 'transparent',
+    mode,
     color:
       typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.color)
         ? raw.color
@@ -509,6 +532,9 @@ export function resolveSceneBackground(
       typeof raw.parallaxStrength === 'number' && Number.isFinite(raw.parallaxStrength)
         ? Math.max(0, Math.min(1, raw.parallaxStrength))
         : 0,
+    ...(mode === 'bg360' || raw.bg360
+      ? { bg360: resolveScene360Config(raw.bg360 ?? DEFAULT_SCENE_360_CONFIG) }
+      : {}),
   };
 }
 
@@ -563,7 +589,7 @@ export function createDefaultSceneProject(): SceneProject {
         flipX: false,
         framing: 'bust',
         transition: 'cut',
-        transitionFrames: 4,
+        transitionFrames: 6,
       },
     ],
     gestureBeats: [
@@ -624,6 +650,7 @@ export const GESTURE_DYNAMIC_LABELS: Record<GestureEntryDynamic, string> = {
   nod_accent: 'Asentimiento de énfasis',
   tilt_curious: 'Inclinación de duda',
   impact_shake: 'Impacto + Sacudida',
+  lean_in: 'Acercarse a cámara (Lean-in)',
 };
 
 export const DEFAULT_GESTURES: GestureAction[] = [
@@ -3177,7 +3204,7 @@ export function autoDirectSceneFromTranscript(
           flipX: false,
           framing: 'bust',
           transition: 'cut',
-          transitionFrames: 4,
+          transitionFrames: 6,
         },
       ],
       gestureBeats: [
@@ -3216,6 +3243,8 @@ export function autoDirectSceneFromTranscript(
   let currentCamMotion: CameraMotionMode = 'static';
   let currentZoomMode: CameraZoomMode = 'none';
   let currentZoomAmount = 1.14;
+  let currentTransition: ViewTransitionDynamic = 'cut';
+  let currentTransitionFrames = 6;
   let viewStart = 0;
   let lastCloseUpIdx = -3;
   // Track arm continuity (stickiness) so arms hold calmly across same-energy phrases
@@ -3266,6 +3295,10 @@ export function autoDirectSceneFromTranscript(
       lower
     );
 
+    const leanInKeywords = /(escúchame|escuchame|te digo|la verdad|en serio|secreto|sabes qué|sabes que|o sea|atención|atencion)/i.test(
+      lower
+    );
+
     let gId = pickGesture('escucha_neutro', 'escucha_neutro');
     let entryDynamic: GestureEntryDynamic | undefined;
     let beatContext: DramaticContext = 'calm';
@@ -3308,13 +3341,13 @@ export function autoDirectSceneFromTranscript(
       beatContext = 'ok_resigned';
     } else if (ironicKeywords) {
       gId = pickGesture('smirk_confiado', 'pregunta_duda');
-      entryDynamic = 'tilt_curious';
+      entryDynamic = idx % 2 === 1 ? 'lean_in' : 'tilt_curious';
       beatContext = 'ironic';
     } else if (hasQuestion) {
       gId = angryKeywords || tenseKeywords
         ? pickGesture('pregunta_confrontacion', 'pregunta_duda')
         : pickGesture('pregunta_duda', 'pensar');
-      entryDynamic = 'tilt_curious';
+      entryDynamic = leanInKeywords ? 'lean_in' : 'tilt_curious';
       beatContext = angryKeywords ? 'skeptical' : 'curious';
     } else if (angryKeywords) {
       gId =
@@ -3329,16 +3362,17 @@ export function autoDirectSceneFromTranscript(
       beatContext = 'sad';
     } else if (tenseKeywords) {
       gId = pickGesture('rabia_contenida', 'pensar');
-      entryDynamic = 'nod_accent';
+      entryDynamic = leanInKeywords ? 'lean_in' : 'nod_accent';
       beatContext = 'tense';
     } else if (happyKeywords || idx === 0) {
       gId = idx === 0
         ? pickGesture('saludar', 'smirk_confiado')
         : pickGesture('sonrisa_abierta', 'smirk_confiado');
-      entryDynamic = idx === 0 ? 'nod_accent' : 'smooth';
+      entryDynamic = idx === 0 ? 'nod_accent' : leanInKeywords ? 'lean_in' : 'smooth';
       beatContext = 'happy';
     } else {
       gId = pickGesture('pensar', 'escucha_neutro');
+      if (leanInKeywords) entryDynamic = 'lean_in';
       beatContext = 'calm';
     }
 
@@ -3569,13 +3603,25 @@ export function autoDirectSceneFromTranscript(
         ang: currentViewAng,
         flipX: currentFlipX,
         framing: currentFraming,
-        transition: viewBeats.length === 0 ? 'cut' : 'soft_ease',
-        transitionFrames: 4,
+        transition: viewBeats.length === 0 ? 'cut' : currentTransition,
+        transitionFrames: currentTransitionFrames,
         cameraMotion: currentCamMotion,
         zoomMode: currentZoomMode,
         ...(currentZoomMode !== 'none' ? { zoomAmount: currentZoomAmount } : {}),
       });
       if (targetFraming === 'face') lastCloseUpIdx = idx;
+      const angleOrFlipChanged = targetAng !== currentViewAng || targetFlipX !== currentFlipX;
+      const framingChanged = targetFraming !== currentFraming;
+      currentTransition = angleOrFlipChanged
+        ? targetFlipX !== currentFlipX
+          ? 'smear_turn'
+          : targetAng === 'fr'
+            ? 'anticipate_squash'
+            : 'soft_ease'
+        : framingChanged
+          ? 'cut'
+          : 'soft_ease';
+      currentTransitionFrames = targetFlipX !== currentFlipX ? 7 : 6;
       viewStart = start;
       currentViewAng = targetAng;
       currentFlipX = targetFlipX;
@@ -3599,13 +3645,8 @@ export function autoDirectSceneFromTranscript(
     ang: currentViewAng,
     flipX: currentFlipX,
     framing: currentFraming,
-    transition:
-      viewBeats.length === 0
-        ? 'cut'
-        : currentViewAng === 'fr'
-          ? 'anticipate_squash'
-          : 'smear_turn',
-    transitionFrames: 4,
+    transition: viewBeats.length === 0 ? 'cut' : currentTransition,
+    transitionFrames: currentTransitionFrames,
     cameraMotion: currentCamMotion,
     zoomMode: currentZoomMode,
     ...(currentZoomMode !== 'none' ? { zoomAmount: currentZoomAmount } : {}),
@@ -3970,11 +4011,11 @@ export function evaluateSceneFrame(
   if (isLimited && vIdxCont > 0 && vIdxCont !== vIdxQuant) {
     const candidateVb = scene.viewBeats[vIdxCont];
     if (candidateVb && candidateVb.transition !== 'cut') {
-      const candidateTiming = resolveViewTransitionTiming(
+      const candidateFrames = resolveAutomaticViewTurnTotalFrames(
         candidateVb.transition,
         candidateVb.transitionFrames
       );
-      const candidateDur = Math.max(0.06, candidateTiming.totalFrames / BASE_SCENE_FPS);
+      const candidateDur = Math.max(0.06, candidateFrames / BASE_SCENE_FPS);
       const elCont = clampedRaw - candidateVb.startSec;
       if (elCont >= 0 && elCont < candidateDur) {
         vIdx = vIdxCont;
@@ -4123,8 +4164,35 @@ export function evaluateSceneFrame(
     }
   };
 
+  let leanZoomBoost = 1;
+  let leanEyeCenterPull = 0;
+
   // Apply Gesture Entry Dynamics
-  if (gElapsedHead < gEntryDur + 0.14) {
+  if (gDynamic === 'lean_in') {
+    const leanDur = Math.max(0.16, gEntryDur);
+    if (gElapsedHead < 0.08) {
+      const antic = Math.sin(clamp01(gElapsedHead / 0.08) * Math.PI);
+      bodyPitch -= 0.08 * antic;
+    }
+    const inK = easeOutCubic(clamp01((gElapsedHead - 0.04) / leanDur));
+    const outK = activeGestureBeat ? clamp01((activeGestureBeat.endSec - t) / 0.22) : 1;
+    const leanEnv = inK * (0.25 + 0.75 * outK);
+    bodyPitch += 0.36 * leanEnv;
+    pitch -= 0.16 * leanEnv;
+    headDy += -4 * leanEnv;
+    leanZoomBoost = 1 + 0.055 * leanEnv;
+    leanEyeCenterPull = 0.6 * leanEnv;
+    if (gElapsedHead < gEntryDur + 0.14) {
+      const k = Math.sin(clamp01(gElapsedHead / (gEntryDur + 0.08)) * Math.PI);
+      if (scene.enableSquashStretch) {
+        headSquashX *= 1 + 0.04 * k;
+        headSquashY *= 1 - 0.03 * k;
+      }
+      if (isLimited) pushHairEvent(gElapsedHair, 0, -4);
+      else hairDy += -4 * k;
+    }
+    transitionNote = 'Acercamiento (Lean-in)';
+  } else if (gElapsedHead < gEntryDur + 0.14) {
     if (gDynamic === 'snap_squash' && scene.enableSquashStretch) {
       const k = Math.sin(clamp01(gElapsedHead / (gEntryDur + 0.08)) * Math.PI);
       headSquashX = 1 + 0.07 * k;
@@ -4177,195 +4245,60 @@ export function evaluateSceneFrame(
   let ang: HeadAngle = activeViewBeat?.ang ?? 'q3';
   let flipX = activeViewBeat?.flipX ?? false;
   const framing: CameraViewId = activeViewBeat?.framing ?? 'bust';
+  let inActiveViewTurn = false;
 
-  if (activeViewBeat && prevViewBeat && activeViewBeat.transition !== 'cut') {
-    const limTiming = isLimited
-      ? resolveViewTransitionTiming(activeViewBeat.transition, activeViewBeat.transitionFrames)
-      : null;
-    const vFrames = limTiming
-      ? limTiming.totalFrames
-      : Math.max(2, Math.min(12, activeViewBeat.transitionFrames || 6));
+  if (
+    activeViewBeat &&
+    prevViewBeat &&
+    activeViewBeat.transition !== 'cut' &&
+    (prevViewBeat.ang !== activeViewBeat.ang || prevViewBeat.flipX !== activeViewBeat.flipX)
+  ) {
+    const vFrames = resolveAutomaticViewTurnTotalFrames(
+      activeViewBeat.transition,
+      activeViewBeat.transitionFrames
+    );
     const vDur = Math.max(0.06, vFrames / BASE_SCENE_FPS);
     const vElapsedRaw = Math.max(0, (isLimited ? clampedRaw : t) - activeViewBeat.startSec);
 
     if (vElapsedRaw < vDur) {
-      const bridge = isLimited
-        ? resolveBridgePoseForTransition(
-            prevViewBeat.ang,
-            prevViewBeat.flipX,
-            activeViewBeat.ang,
-            activeViewBeat.flipX,
-            rigDefinition,
-            capabilities
-          )
-        : null;
+      inActiveViewTurn = true;
+      const turnRes = evaluateAutomaticViewTurnFrame({
+        style: isLimited ? 'limitada' : 'fluida',
+        from: { ang: prevViewBeat.ang, flipX: prevViewBeat.flipX },
+        to: { ang: activeViewBeat.ang, flipX: activeViewBeat.flipX },
+        transition: activeViewBeat.transition,
+        elapsedSec: vElapsedRaw,
+        requestedFrames: activeViewBeat.transitionFrames,
+        baseYaw: yaw,
+        baseBodyTurn: bodyTurn,
+        basePitch: pitch,
+        baseBodyPitch: bodyPitch,
+        rigDefinition,
+        capabilities,
+        enableSquashStretch: scene.enableSquashStretch,
+      });
 
-      if (isLimited && limTiming) {
-        const relF = Math.floor(vElapsedRaw * BASE_SCENE_FPS + 1e-6);
-        const vHairElapsed = Math.max(0, tHair - activeViewBeat.startSec);
+      ang = turnRes.ang;
+      flipX = turnRes.flipX;
+      yaw = turnRes.yaw;
+      bodyTurn = turnRes.bodyTurn;
+      pitch = turnRes.pitch;
+      bodyPitch = turnRes.bodyPitch;
+      headDy += turnRes.headDyOffset;
+      bodyDy += turnRes.bodyDyOffset;
+      headSquashX *= turnRes.headSquashX;
+      headSquashY *= turnRes.headSquashY;
+      bodySquashX *= turnRes.bodySquashX;
+      bodySquashY *= turnRes.bodySquashY;
+      transitionNote = turnRes.transitionNote;
 
-        if (limTiming.transition === 'anticipate_squash') {
-          const { anticipation, extreme, rebound } = limTiming.phases;
-          const p1 = anticipation;
-          const p2 = p1 + extreme;
-          const p3 = p2 + rebound;
-          if (relF < p1) {
-            ang = prevViewBeat.ang;
-            flipX = prevViewBeat.flipX;
-            if (scene.enableSquashStretch) {
-              bodySquashX = 1.06;
-              bodySquashY = 0.94;
-            }
-            bodyDy += 5;
-            yaw -= flipX ? -0.2 : 0.2;
-            transitionNote = 'Anticipación (tabla)';
-          } else if (relF < p2) {
-            if (bridge) {
-              ang = bridge.ang;
-              flipX = bridge.flipX;
-              yaw = bridge.yaw;
-              bodyTurn = bridge.bodyTurn;
-              pushHairEvent(vHairElapsed, bridge.flipX ? -0.35 : 0.35, 3);
-              transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
-            } else {
-              if (scene.enableSquashStretch) {
-                headSquashX = 1.07;
-                headSquashY = 0.93;
-              }
-              bodyDy += 2;
-              transitionNote = 'Extremo de vista';
-            }
-          } else if (relF < p3) {
-            if (scene.enableSquashStretch) {
-              headSquashX = 0.95;
-              headSquashY = 1.06;
-            }
-            yaw += ang === 'fr' ? 0.16 : -0.16;
-            pushHairEvent(vHairElapsed, flipX ? -0.28 : 0.28, 2);
-            transitionNote = 'Rebote de vista';
-          } else {
-            transitionNote = 'Hold asentado';
-          }
-        } else if (limTiming.transition === 'smear_turn') {
-          const { anticipation, bridgeOrSmear, overshoot } = limTiming.phases;
-          const p1 = anticipation;
-          const p2 = p1 + bridgeOrSmear;
-          const p3 = p2 + overshoot;
-          if (relF < p1) {
-            ang = prevViewBeat.ang;
-            flipX = prevViewBeat.flipX;
-            yaw -= flipX ? -0.22 : 0.22;
-            bodyTurn -= flipX ? -0.15 : 0.15;
-            transitionNote = 'Anticipación giro';
-          } else if (relF < p2) {
-            if (bridge) {
-              ang = bridge.ang;
-              flipX = bridge.flipX;
-              yaw = bridge.yaw;
-              bodyTurn = bridge.bodyTurn;
-              if (scene.enableSquashStretch) {
-                headSquashX = 1.1;
-                headSquashY = 0.92;
-              }
-              pushHairEvent(vHairElapsed, bridge.flipX ? -0.5 : 0.5, 4);
-              transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
-            } else {
-              if (scene.enableSquashStretch) {
-                headSquashX = 1.1;
-                headSquashY = 0.92;
-              }
-              yaw += flipX ? 0.35 : -0.35;
-              pushHairEvent(vHairElapsed, flipX ? -0.45 : 0.45, 3);
-              transitionNote = 'Smear giro';
-            }
-          } else if (relF < p3) {
-            yaw += ang === 'fr' ? -0.24 : 0.24;
-            bodyTurn += ang === 'fr' ? -0.14 : 0.14;
-            if (scene.enableSquashStretch) {
-              headSquashX = 0.96;
-              headSquashY = 1.05;
-            }
-            pushHairEvent(vHairElapsed, flipX ? -0.32 : 0.32, 2);
-            transitionNote = 'Overshoot giro';
-          } else {
-            yaw += ang === 'fr' ? -0.08 : 0.08;
-            transitionNote = 'Asentamiento giro';
-          }
-        } else if (limTiming.transition === 'soft_ease') {
-          const { lead, bridge: bridgeFrames } = limTiming.phases;
-          const p1 = lead;
-          const p2 = p1 + bridgeFrames;
-          if (relF < p1) {
-            ang = prevViewBeat.ang;
-            flipX = prevViewBeat.flipX;
-            yaw -= flipX ? -0.14 : 0.14;
-            bodyTurn -= flipX ? -0.08 : 0.08;
-            transitionNote = 'Inicio suave (lead)';
-          } else if (relF < p2) {
-            if (bridge) {
-              ang = bridge.ang;
-              flipX = bridge.flipX;
-              yaw = bridge.yaw;
-              bodyTurn = bridge.bodyTurn;
-              pushHairEvent(vHairElapsed, bridge.flipX ? -0.26 : 0.26, 2);
-              transitionNote = `Pose puente (${bridge.ang} ${bridge.yaw > 0 ? '+1' : '-1'})`;
-            } else {
-              yaw += ang === 'fr' ? 0.24 : -0.24;
-              bodyTurn += ang === 'fr' ? 0.12 : -0.12;
-              transitionNote = 'Puente suave';
-            }
-          } else {
-            yaw += ang === 'fr' ? 0.16 : -0.16;
-            bodyTurn += ang === 'fr' ? 0.08 : -0.08;
-            transitionNote = 'Asentamiento suave';
-          }
+      if (isLimited) {
+        if (Math.abs(turnRes.hairImpulseYaw) > 0 || Math.abs(turnRes.hairImpulseDy) > 0) {
+          const vHairElapsed = Math.max(0, tHair - activeViewBeat.startSec);
+          pushHairEvent(vHairElapsed, turnRes.hairImpulseYaw, turnRes.hairImpulseDy);
         }
-      } else {
-        // Fluida: smooth continuous curves on 1s
-        const u = vElapsedRaw / vDur;
-        if (activeViewBeat.transition === 'anticipate_squash') {
-          if (u < 0.35) {
-            ang = prevViewBeat.ang;
-            flipX = prevViewBeat.flipX;
-            const a = u / 0.35;
-            if (scene.enableSquashStretch) {
-              bodySquashX = 1 + 0.06 * a;
-              bodySquashY = 1 - 0.06 * a;
-            }
-            bodyDy += 5 * a;
-            yaw -= 0.22 * a;
-            transitionNote = 'Anticipación de vista';
-          } else {
-            const b = 1 - easeOutCubic((u - 0.35) / 0.65);
-            if (scene.enableSquashStretch) {
-              headSquashX = 1 - 0.06 * b;
-              headSquashY = 1 + 0.07 * b;
-            }
-            hairX += (flipX ? -0.45 : 0.45) * b;
-            yaw += (ang === 'fr' ? 0.2 : -0.2) * b;
-            transitionNote = 'Asentamiento de vista';
-          }
-        } else if (activeViewBeat.transition === 'smear_turn') {
-          const b = Math.sin(u * Math.PI);
-          if (u < 0.4) {
-            ang = prevViewBeat.ang;
-            flipX = prevViewBeat.flipX;
-          }
-          if (scene.enableSquashStretch) {
-            headSquashX = 1 + 0.14 * b;
-            headSquashY = 1 - 0.08 * b;
-          }
-          yaw += (u < 0.4 ? 0.65 : -0.45) * b;
-          bodyTurn += (u < 0.4 ? 0.35 : -0.25) * b;
-          hairX -= 0.55 * b;
-          transitionNote = 'Giro Smear entre vistas';
-        } else if (activeViewBeat.transition === 'soft_ease') {
-          const b = 1 - easeOutCubic(u);
-          yaw += (ang === 'fr' ? 0.28 : -0.28) * b;
-          bodyTurn += (ang === 'fr' ? 0.15 : -0.15) * b;
-          hairX += 0.3 * b;
-          transitionNote = 'Barrido suave';
-        }
+      } else if (scene.enableHairLag) {
+        hairX += turnRes.hairLagX;
       }
     }
   }
@@ -4548,15 +4481,83 @@ export function evaluateSceneFrame(
             bodySquashY *= 1 - 0.07 * landK;
           } else {
             bodySquashX *= 1 - 0.03 * arc;
-            bodySquashY *= 1 + 0.04 * arc;
+            bodySquashY *= 1 + 0.045 * arc;
           }
         }
       }
     }
+
+    // Edge peek inward lean & glance toward screen center
+    const fromPeekDir = stFromKey === 'peek_left' ? 1 : stFromKey === 'peek_right' ? -1 : 0;
+    const toPeekDir = stToKey === 'peek_left' ? 1 : stToKey === 'peek_right' ? -1 : 0;
+    let peekBlend = toPeekDir;
+    if (isMoving) {
+      const pDur = Math.max(0.18, Math.min(vbDur, activeViewBeat.stageMoveDurationSec ?? 0.65));
+      const pU = easeOutCubic(clamp01((tOptic - activeViewBeat.startSec) / pDur));
+      peekBlend = lerp(fromPeekDir, toPeekDir, pU);
+    }
+    if (Math.abs(peekBlend) > 0.01) {
+      bodyRoll += 0.2 * peekBlend;
+      headRoll += 0.15 * peekBlend;
+      gx += 3.0 * peekBlend;
+    }
+  }
+
+  if (leanZoomBoost > 1) {
+    camZoom *= leanZoomBoost;
+    stageScale *= 1 + (leanZoomBoost - 1) * 1.1;
   }
 
   // 4. Active Word & Phoneme Lip-Sync (on mouth clock; unreduced on 1s cadence for decoupled expressive lip-sync)
   const words = scene.transcript?.words ?? [];
+  const spokenWordsForSilence = words.filter((w) => !w.isAmbientTag);
+  const silenceInfo: IdlePostureSilenceInfo = (() => {
+    if (spokenWordsForSilence.length === 0) {
+      return {
+        inSilentPause: true,
+        gapEndSec: Math.max(scene.durationSec, clampedRaw + 2),
+        gapDurationSec: Math.max(scene.durationSec, 2),
+        silenceElapsedSec: clampedRaw,
+        spanIndex: 0,
+        hasTranscript: false,
+      };
+    }
+    for (let wi = 0; wi <= spokenWordsForSilence.length; wi++) {
+      const gapStart = wi === 0 ? 0 : spokenWordsForSilence[wi - 1].endSec;
+      const gapEnd =
+        wi === spokenWordsForSilence.length
+          ? Math.max(scene.durationSec, gapStart)
+          : spokenWordsForSilence[wi].startSec;
+      if (tRef >= gapStart && tRef < gapEnd) {
+        return {
+          inSilentPause: true,
+          gapEndSec: gapEnd,
+          gapDurationSec: Math.max(0, gapEnd - gapStart),
+          silenceElapsedSec: Math.max(0, tRef - gapStart),
+          spanIndex: wi,
+          hasTranscript: true,
+        };
+      }
+      if (tRef < gapEnd) {
+        return {
+          inSilentPause: false,
+          gapEndSec: gapEnd,
+          gapDurationSec: 0,
+          silenceElapsedSec: 0,
+          spanIndex: wi,
+          hasTranscript: true,
+        };
+      }
+    }
+    return {
+      inSilentPause: false,
+      gapEndSec: scene.durationSec,
+      gapDurationSec: 0,
+      silenceElapsedSec: 0,
+      spanIndex: spokenWordsForSilence.length,
+      hasTranscript: true,
+    };
+  })();
   const rawPhonemes = scene.transcript?.phonemes ?? [];
   const useLimitedPhonemeReduction = isLimited && cadenceTable.boca.cadence > 1;
   const phonemes = useLimitedPhonemeReduction
@@ -4567,6 +4568,7 @@ export function evaluateSceneFrame(
           cadence: cadenceTable.boca.cadence,
           phase: cadenceTable.boca.phase,
           applyMixedCadence: true,
+          audioSpeechRate: scene.transcript?.audioSyllableRatePerSec,
         }
       )
     : rawPhonemes;
@@ -4617,6 +4619,8 @@ export function evaluateSceneFrame(
   const missingAnimatedGestureIds: string[] = [];
   const unsupportedAnimatedGestureIds: string[] = [];
   const effectiveAnimatedGestures = resolveEffectiveAnimatedGestures(animatedGestures, scene);
+  let hasActiveAnimatedGesture = false;
+  let hasActiveAnimatedGaze = false;
 
   // Pass 5a: evaluate animated_gesture markers first so we know if eyes/mouth are claimed
   for (const ac of scene.accents) {
@@ -4671,6 +4675,10 @@ export function evaluateSceneFrame(
       clockPreQuantized: isLimited,
     });
     if (!agRes.active) continue;
+    hasActiveAnimatedGesture = true;
+    if (Math.abs(agRes.deltas.gx) > 0.01 || Math.abs(agRes.deltas.gy) > 0.01) {
+      hasActiveAnimatedGaze = true;
+    }
 
     if (agRes.suppressAutoBlink) suppressAutoBlink = true;
     yaw += agRes.deltas.headYaw;
@@ -4828,7 +4836,116 @@ export function evaluateSceneFrame(
     }
   }
 
-  // Layer automatic upper-body walk cycle while ViewBeat stageMoveStyle === 'walk'
+  // Pass 5c: Idle posture fidgets in sustained vocal silences + automatic ocular micro-saccades
+  const idleFidget = evaluateIdlePostureFidget({
+    style: animStyle,
+    rawTimeSec: clampedRaw,
+    frameCuerpo: channels.frameCuerpo,
+    frameCabeza: channels.frameCabeza,
+    beatElapsedSec: gElapsedHead,
+    inActiveViewTurn,
+    isWalking: stageWalkActive,
+    hasActiveAnimatedGesture,
+    silenceInfo,
+  });
+  if (idleFidget.active) {
+    headRoll += idleFidget.headRollDelta;
+    yaw += idleFidget.yawDelta;
+    bodyTurn += idleFidget.bodyTurnDelta;
+    bodyPitch += idleFidget.bodyPitchDelta;
+    bodyDy += idleFidget.bodyDyDelta;
+  }
+
+  if (leanEyeCenterPull > 0) {
+    gx *= 1 - leanEyeCenterPull;
+    gy *= 1 - leanEyeCenterPull;
+  }
+
+  const resolvedEyeRNow = resolveEyeForBundle(capabilities, eyeR);
+  const resolvedEyeLNow = resolveEyeForBundle(capabilities, eyeL);
+  const eyesClosedNow = /closed/i.test(String(resolvedEyeRNow)) && /closed/i.test(String(resolvedEyeLNow));
+  if (!eyesClosedNow && !hasActiveAnimatedGaze && leanEyeCenterPull < 0.25) {
+    const gBeatDur = activeGestureBeat
+      ? Math.max(0, activeGestureBeat.endSec - activeGestureBeat.startSec)
+      : Math.max(0, scene.durationSec);
+    const saccade = evaluateAutomaticEyeSaccade({
+      style: animStyle,
+      timeSec: clampedRaw,
+      eyeClockSec: tEyes,
+      beatStartSec: activeGestureBeat?.startSec ?? 0,
+      beatDurationSec: gBeatDur,
+      hasExplicitGazeOverride:
+        activeGestureBeat?.overrides?.gx !== undefined ||
+        activeGestureBeat?.overrides?.gy !== undefined,
+      pipMode: activeViewBeat?.pipMode,
+      inSilentPause: silenceInfo.inSilentPause && silenceInfo.gapDurationSec >= 0.45,
+      ang,
+    });
+    if (saccade.active) {
+      gx += saccade.dx;
+      gy += saccade.dy;
+    }
+  }
+
+  // Evaluate 360° scenario trajectory & auto-view / walk cycle when background.mode === 'bg360'
+  const resolvedBg = resolveSceneBackground(scene);
+  const resolvedOut = resolveSceneOutput(scene);
+  const is360Scene = resolvedBg.mode === 'bg360';
+  let bg360Eval: ExpressionState['bg360'];
+
+  if (is360Scene && resolvedBg.bg360) {
+    const traj = evaluate360TrajectoryAtTime({
+      beats: scene.viewBeats,
+      tSec: clampedRaw,
+      cfg: resolvedBg.bg360,
+      charScale: resolvedOut.charScale,
+      camZoom,
+      camRollDeg,
+      outWidth: resolvedOut.width,
+      outHeight: resolvedOut.height,
+    });
+
+    if (traj.isWalking && !stageWalkActive) {
+      stageWalkActive = true;
+      stageWalkElapsed = activeViewBeat ? Math.max(0, tOptic - activeViewBeat.startSec) : clampedRaw;
+    }
+
+    const shouldAutoResolveView =
+      traj.isWalking || activeViewBeat?.bg360?.facingMode === 'custom';
+    if (shouldAutoResolveView) {
+      const autoView = resolveAutoCharacterView360({
+        charX: traj.charX,
+        charZ: traj.charZ,
+        charFacingDeg: traj.charFacingDeg,
+        availableViews: getAvailableAnglesFromCapabilities(capabilities),
+      });
+      ang = autoView.ang;
+      flipX = autoView.flipX;
+    }
+
+    // Keep 2D stage offsets neutral in 360° mode so character stays anchored to floor Y = 0
+    const jumpLiftM = Math.max(0, -stageOffsetY * 1.35);
+    stageOffsetX = 0;
+    stageOffsetY = 0;
+    stageScale = 1;
+
+    const fovShakeRatio = Math.max(0.22, Math.min(1.4, traj.fovDeg / 62));
+    bg360Eval = {
+      active: true,
+      floorHeightM: traj.floorHeightM,
+      charX: traj.charX,
+      charZ: traj.charZ,
+      charFacingDeg: traj.charFacingDeg,
+      isWalking: traj.isWalking,
+      camYawDeg: traj.camYawDeg + camShakeX * 0.08 * fovShakeRatio,
+      camPitchDeg: traj.camPitchDeg - camShakeY * 0.08 * fovShakeRatio,
+      camRollDeg,
+      fovDeg: traj.fovDeg,
+      ...(jumpLiftM > 0.005 ? { jumpOffsetM: jumpLiftM } : {}),
+    };
+  }
+
+  // Layer automatic upper-body walk cycle while ViewBeat stageMoveStyle === 'walk' (or 360° walk)
   if (stageWalkActive) {
     const walkPreset = effectiveAnimatedGestures.find((p) => p.id === 'caminar_ciclo');
     if (walkPreset) {
@@ -5029,6 +5146,7 @@ export function evaluateSceneFrame(
         : Math.max(0, Math.min(1, scene.background?.parallaxStrength ?? 0)),
     pipMode: activeViewBeat?.pipMode && activeViewBeat.pipMode !== 'none' ? activeViewBeat.pipMode : 'none',
     pipShape: activeViewBeat?.pipShape === 'circle' ? 'circle' : 'rounded',
+    ...(bg360Eval ? { bg360: bg360Eval } : {}),
   };
 
   return {

@@ -170,6 +170,8 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
   const safeGestureIds = sanitizeIdList(pkg.gestureCatalog, 240, ['escucha_neutro']);
   const bodyPoseIds = sanitizeIdList(pkg.bodyPosesCatalog, 80);
   const animatedGestureIds = sanitizeIdList(pkg.animatedGesturesCatalog, 120);
+  const scene360Obj = isPlainObject(pkg.scene360) ? pkg.scene360 : null;
+  const waypointIds = scene360Obj ? sanitizeIdList(scene360Obj.waypoints, 64) : [];
 
   const overridesProps: Record<string, unknown> = {
     mouthChart: { type: 'string', enum: mouthCharts },
@@ -307,6 +309,23 @@ function buildServerDirectionSchema(pkg: Record<string, unknown>): Record<string
             bgParallax: { type: 'number' },
             pipMode: { type: 'string', enum: ['none', 'corner_bl', 'corner_br', 'corner_tl', 'corner_tr'] },
             pipShape: { type: 'string', enum: ['rounded', 'circle'] },
+            ...(waypointIds.length > 0
+              ? {
+                  bg360: {
+                    type: 'object',
+                    properties: {
+                      waypointFromId: { type: 'string', enum: waypointIds },
+                      waypointToId: { type: 'string', enum: waypointIds },
+                      cameraMode: { type: 'string', enum: ['follow', 'manual'] },
+                      facingMode: { type: 'string', enum: ['camera', 'walk_dir', 'custom'] },
+                      camYawDeg: { type: 'number' },
+                      camPitchDeg: { type: 'number' },
+                      fovDeg: { type: 'number' },
+                      followYawOffsetDeg: { type: 'number' },
+                    },
+                  },
+                }
+              : {}),
           },
           required: ['id', 'startSec', 'endSec', 'ang', 'flipX', 'framing', 'transition', 'transitionFrames'],
         },
@@ -611,6 +630,11 @@ async function startServer(): Promise<void> {
     max: 15,
     message: 'Demasiadas solicitudes de IA en poco tiempo. Espera un minuto antes de reintentar.',
   });
+  const audioLipsyncRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 45,
+    message: 'Demasiados tramos de audio enviados a IA en poco tiempo. Espera un momento antes de reintentar.',
+  });
   const exportSessionRateLimiter = createRateLimiter({
     windowMs: 60_000,
     max: 8,
@@ -657,7 +681,10 @@ async function startServer(): Promise<void> {
     return aliases[clean] ?? 'audio/mp3';
   }
 
-  function sanitizeAudioLipSyncPayload(raw: unknown): {
+  function sanitizeAudioLipSyncPayload(
+    raw: unknown,
+    maxDurationSec?: number
+  ): {
     language_code: string;
     segments: Array<{
       text: string;
@@ -670,13 +697,16 @@ async function startServer(): Promise<void> {
     const rawLang = typeof obj.language_code === 'string' ? obj.language_code.trim().toLowerCase() : 'spa';
     const language_code = /^en(g)?\b/.test(rawLang) ? 'eng' : 'spa';
     const rawSegs = Array.isArray(obj.segments) ? obj.segments : [];
+    const safeMaxDur =
+      typeof maxDurationSec === 'number' && Number.isFinite(maxDurationSec) && maxDurationSec > 0.1
+        ? maxDurationSec
+        : undefined;
     const segments: Array<{
       text: string;
       start_time: number;
       end_time: number;
       words: Array<{ text: string; start_time: number; end_time: number }>;
     }> = [];
-    let prevEnd = 0;
 
     for (const seg of rawSegs) {
       if (!isPlainObject(seg)) continue;
@@ -687,11 +717,35 @@ async function startServer(): Promise<void> {
         if (!isPlainObject(rw)) continue;
         const text = typeof rw.text === 'string' ? rw.text.trim() : '';
         if (!text) continue;
-        const rawStart = Number(rw.start_time);
-        const rawEnd = Number(rw.end_time);
-        const start_time = Number.isFinite(rawStart) ? Math.max(prevEnd, rawStart) : prevEnd;
-        const end_time = Number.isFinite(rawEnd) ? Math.max(start_time + 0.02, rawEnd) : start_time + 0.12;
-        prevEnd = end_time;
+        const rawStartNum = Number(rw.start_time);
+        const rawEndNum = Number(rw.end_time);
+        let start_time = Number.isFinite(rawStartNum) ? Math.max(0, rawStartNum) : 0;
+        let end_time = Number.isFinite(rawEndNum)
+          ? Math.max(start_time + 0.02, rawEndNum)
+          : start_time + 0.12;
+
+        if (safeMaxDur !== undefined) {
+          if (start_time >= safeMaxDur - 0.01) continue;
+          end_time = Math.min(safeMaxDur, end_time);
+          if (end_time <= start_time + 0.01) continue;
+        }
+
+        const prevWord = words[words.length - 1];
+        if (prevWord && start_time < prevWord.end_time) {
+          // Avoid letting one inflated previous word end_time push all following words forward:
+          // trim previous tail toward raw start_time when possible, keeping minimum 40 ms on prevWord.
+          const trimmedPrevEnd = Math.max(prevWord.start_time + 0.04, start_time);
+          if (trimmedPrevEnd < prevWord.end_time) {
+            prevWord.end_time = Number(trimmedPrevEnd.toFixed(3));
+          }
+          start_time = Math.max(start_time, prevWord.end_time);
+          end_time = Math.max(start_time + 0.02, end_time);
+          if (safeMaxDur !== undefined) {
+            end_time = Math.min(safeMaxDur, end_time);
+            if (end_time <= start_time + 0.01) continue;
+          }
+        }
+
         words.push({
           text,
           start_time: Number(start_time.toFixed(3)),
@@ -706,8 +760,8 @@ async function startServer(): Promise<void> {
         ? Math.max(0, Math.min(segStartRaw, words[0].start_time))
         : words[0].start_time;
       const lastWordEnd = words[words.length - 1].end_time;
-      const end_time = Number.isFinite(segEndRaw) ? Math.max(lastWordEnd, segEndRaw) : lastWordEnd;
-      prevEnd = Math.max(prevEnd, end_time);
+      let end_time = Number.isFinite(segEndRaw) ? Math.max(lastWordEnd, segEndRaw) : lastWordEnd;
+      if (safeMaxDur !== undefined) end_time = Math.min(safeMaxDur, Math.max(lastWordEnd, end_time));
       const text = typeof seg.text === 'string' && seg.text.trim() ? seg.text.trim() : words.map((w) => w.text).join(' ');
       segments.push({ text, start_time, end_time, words });
     }
@@ -715,7 +769,7 @@ async function startServer(): Promise<void> {
     return { language_code, segments };
   }
 
-  app.post('/api/audio/lipsync', aiRateLimiter, express.json({ limit: '32mb' }), async (req: Request, res: Response) => {
+  app.post('/api/audio/lipsync', audioLipsyncRateLimiter, express.json({ limit: '32mb' }), async (req: Request, res: Response) => {
     const apiKey = getGeminiApiKeyOrRespond(
       res,
       'No se encontró GEMINI_API_KEY en el servidor. Configúrala en Settings > Secrets para usar la sincronización por IA, o usa el modo Offline.'
@@ -725,6 +779,7 @@ async function startServer(): Promise<void> {
     const body = (isPlainObject(req.body) ? req.body : {}) as {
       audioBase64?: unknown;
       mimeType?: unknown;
+      durationSec?: unknown;
     };
 
     if (typeof body.audioBase64 !== 'string' || !body.audioBase64.trim()) {
@@ -828,7 +883,11 @@ async function startServer(): Promise<void> {
       } catch {
         throw new EmptyGeminiOutputError();
       }
-      const sanitized = sanitizeAudioLipSyncPayload(parsedRaw);
+      const clientDurationSec =
+        typeof body.durationSec === 'number' && Number.isFinite(body.durationSec) && body.durationSec > 0
+          ? body.durationSec
+          : undefined;
+      const sanitized = sanitizeAudioLipSyncPayload(parsedRaw, clientDurationSec);
       if (sanitized.segments.length === 0) {
         res.status(422).json({
           error: 'La IA no detectó diálogo hablado claro en este clip de audio. Prueba el modo Local (Offline) para sincronizar por energía acústica.',
@@ -903,9 +962,14 @@ async function startServer(): Promise<void> {
         : '10. Estás creando la PRIMERA VERSIÓN dirigida por IA de la escena para que el usuario luego la edite manualmente en la línea de tiempo.',
       '11. Animación limitada: puedes asignar cadence (3=reposo, 2=gesto normal, 1=golpe/impacto) en gestureBeats usando los presets y tablas del contexto (animationStyle, channelCadence, bridgePoses, armAngleLadder, actionTimingTables). NUNCA inventes fórmulas ni cadencias fuera de 1..3.',
       '12. Movimiento expresivo de torso, cabeza y gestos del Taller: aprovecha activamente según el subtexto los ejes continuos headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, ideal en dudas, énfasis y preguntas), bodyTurn (-1..1), bodyPitch (-1 atrás..0 neutro..+1 adelante/reverencia, útil en énfasis, sospecha, risa, sobresalto o desánimo) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura, manteniendo piernas fijas). Además dispara gestos de animatedGesturesCatalog (kind: "animated_gesture", gesturePresetId exacto, repeatCount 1..6) cuando el diálogo o la acción lo pidan.',
+      ...(isPlainObject(pkg.scene360)
+        ? [
+            '13. Escenario 360° activo (scene360): usa EXCLUSIVAMENTE los IDs reales de scene360.waypoints en viewBeats[].bg360.{ waypointFromId, waypointToId } guiándote por sus nombres (label) y coordenadas (x, z) sobre el suelo para mover o situar al personaje sin atravesar obstáculos. Usa cameraMode: "follow" para seguimiento suave o "manual" (camYawDeg, camPitchDeg, fovDeg) para planos abiertos, y stageMoveDurationSec cuando camine entre dos puntos distintos.',
+          ]
+        : []),
       ...(explicitDirectives.length > 0
         ? [
-            '13. Directivas explícitas (@comandos) del usuario: el arreglo explicitDirectives contiene comandos exactos seleccionados por el usuario (movimientos de Estudio, gestos del Taller, expresiones o variantes). Respétalos e intégralos fielmente en los beats o acentos correspondientes usando sus IDs/ejes indicados.',
+            '14. Directivas explícitas (@comandos) del usuario: el arreglo explicitDirectives contiene comandos exactos seleccionados por el usuario (movimientos de Estudio, gestos del Taller, expresiones o variantes). Respétalos e intégralos fielmente en los beats o acentos correspondientes usando sus IDs/ejes indicados.',
           ]
         : []),
     ].join('\n');

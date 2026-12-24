@@ -105,6 +105,14 @@ import type {
 } from '../types/rig';
 import { Pivot9Selector } from './Pivot9Selector';
 import { UnifiedGroupsInspector } from './UnifiedGroupsInspector';
+import {
+  buildSlotSliderComparison,
+  formatComparisonDelta,
+  formatComparisonValue,
+  formatShortViewLabel,
+  type SliderComparisonConfig,
+} from '../rig/referenceComparison';
+import { RefGhostTick, RefMobileChip, useReferenceCompare } from './ReferenceCompareContext';
 
 export interface InspectorLayerMappingInfo {
   overrideKey: string;
@@ -240,6 +248,7 @@ interface SliderRowProps {
   unit: string;
   displayValue?: string;
   onChange: (v: number) => void;
+  comparison?: SliderComparisonConfig;
 }
 
 function SliderRow({
@@ -251,7 +260,49 @@ function SliderRow({
   unit,
   displayValue,
   onChange,
+  comparison,
 }: SliderRowProps) {
+  const { compareEnabled, activeComparison, reportComparison, scheduleClearComparison } =
+    useReferenceCompare();
+  const isActive = Boolean(comparison && activeComparison?.id === comparison.id);
+  const showCompare = Boolean(compareEnabled && comparison);
+
+  const emitComparison = (keepOpen: boolean) => {
+    if (!comparison || !compareEnabled) return;
+    reportComparison(
+      {
+        id: comparison.id,
+        label: comparison.label,
+        extremeLabel: comparison.extremeLabel,
+        unit: comparison.unit,
+        decimals: comparison.decimals,
+        currentDisplayVal: comparison.currentDisplayVal,
+        refAng: comparison.refAng,
+        comparable: comparison.comparable,
+        refDisplayVal: comparison.refDisplayVal,
+        refTickFraction: comparison.refTickFraction,
+        note: comparison.note,
+        onMatch: comparison.onMatch,
+      },
+      keepOpen
+    );
+  };
+
+  const refFormatted =
+    comparison && comparison.comparable && comparison.refDisplayVal !== null
+      ? formatComparisonValue(comparison.refDisplayVal, comparison.unit, comparison.decimals)
+      : '';
+  const deltaFormatted =
+    comparison && comparison.comparable && comparison.refDisplayVal !== null
+      ? formatComparisonDelta(
+          comparison.currentDisplayVal,
+          comparison.refDisplayVal,
+          comparison.unit,
+          comparison.decimals
+        )
+      : '';
+  const isMatched = deltaFormatted === 'Igual';
+
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-xs">
@@ -261,9 +312,12 @@ function SliderRow({
             type="number"
             value={displayValue !== undefined ? Number(displayValue) : Number(value.toFixed(2))}
             step={unit === '%' ? 0.5 : step}
+            onFocus={() => emitComparison(true)}
+            onBlur={() => comparison && scheduleClearComparison(comparison.id)}
             onChange={(e) => {
               const parsed = parseFloat(e.target.value);
               if (!Number.isFinite(parsed)) return;
+              emitComparison(true);
               onChange(unit === '%' ? parsed / 100 : parsed);
             }}
             className="w-16 px-1.5 py-0.5 text-right font-mono tabular-nums text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
@@ -271,15 +325,46 @@ function SliderRow({
           <span className="text-[11px] text-md-on-surface-variant font-mono w-5">{unit}</span>
         </div>
       </div>
-      <input
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="studio-slider"
-      />
+
+      {showCompare && isActive && comparison && (
+        <RefMobileChip
+          refShortLabel={formatShortViewLabel(comparison.refAng)}
+          comparable={comparison.comparable}
+          refFormatted={refFormatted}
+          deltaFormatted={deltaFormatted}
+          note={comparison.note}
+          onMatch={comparison.onMatch}
+          isMatched={isMatched}
+        />
+      )}
+
+      <div className="relative flex items-center">
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onPointerDown={() => emitComparison(true)}
+          onFocus={() => emitComparison(true)}
+          onPointerUp={() => comparison && scheduleClearComparison(comparison.id)}
+          onPointerCancel={() => comparison && scheduleClearComparison(comparison.id)}
+          onBlur={() => comparison && scheduleClearComparison(comparison.id)}
+          onChange={(e) => {
+            const nextVal = parseFloat(e.target.value);
+            emitComparison(true);
+            onChange(nextVal);
+          }}
+          className="studio-slider"
+        />
+        {showCompare && comparison && comparison.comparable && (
+          <RefGhostTick
+            fraction={comparison.refTickFraction}
+            active={isActive}
+            title={`${HEAD_ANGLE_LABELS[comparison.refAng]}: ${refFormatted}`}
+          />
+        )}
+      </div>
     </div>
   );
 }
@@ -352,6 +437,7 @@ export function PoseInspector({
   liveAxis,
   onUpdateBodyPitchForearmOverlap,
 }: PoseInspectorProps) {
+  const { compareEnabled, referenceAng } = useReferenceCompare();
   const studioAxis: StudioAxis = mapStudioAxisFromPoseAxis(axis);
   const isUnifiedGroupsView =
     inspectorMode === 'groups' && Boolean(onApplyStudioGroupDelta && onMirrorStudioGroup && onResetStudioGroup);
@@ -2597,6 +2683,28 @@ export function PoseInspector({
                   step={0.5}
                   unit="px"
                   onChange={(dx) => update({ dx })}
+                  comparison={
+                    compareEnabled
+                      ? buildSlotSliderComparison({
+                          id: `pc:${effectiveSlot}:dx`,
+                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · ΔX`,
+                          slot: effectiveSlot,
+                          field: 'dx',
+                          activeAng: ang,
+                          refAng: referenceAng,
+                          studioAxis: axis === 'pitch' || axis === 'bodyPitch' ? 'pitch' : 'yaw',
+                          extreme,
+                          profile,
+                          currentDisplayVal: currentTransform.dx,
+                          min: -90,
+                          max: 90,
+                          unit: 'px',
+                          capabilities,
+                          bundle,
+                          onApplyRaw: (dx) => update({ dx }),
+                        })
+                      : undefined
+                  }
                 />
                 <SliderRow
                   label={
@@ -2615,6 +2723,28 @@ export function PoseInspector({
                   unit="%"
                   displayValue={(currentTransform.scaleX * 100).toFixed(1)}
                   onChange={(scaleX) => update({ scaleX })}
+                  comparison={
+                    compareEnabled
+                      ? buildSlotSliderComparison({
+                          id: `pc:${effectiveSlot}:sx`,
+                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · W%`,
+                          slot: effectiveSlot,
+                          field: 'scaleX',
+                          activeAng: ang,
+                          refAng: referenceAng,
+                          studioAxis: axis === 'pitch' || axis === 'bodyPitch' ? 'pitch' : 'yaw',
+                          extreme,
+                          profile,
+                          currentDisplayVal: currentTransform.scaleX * 100,
+                          min: 0.55,
+                          max: 1.45,
+                          unit: '%',
+                          capabilities,
+                          bundle,
+                          onApplyRaw: (scaleX) => update({ scaleX }),
+                        })
+                      : undefined
+                  }
                 />
               </>
             )}
@@ -2629,6 +2759,28 @@ export function PoseInspector({
                   step={0.5}
                   unit="px"
                   onChange={(dy) => update({ dy })}
+                  comparison={
+                    compareEnabled
+                      ? buildSlotSliderComparison({
+                          id: `pc:${effectiveSlot}:dy`,
+                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · ΔY`,
+                          slot: effectiveSlot,
+                          field: 'dy',
+                          activeAng: ang,
+                          refAng: referenceAng,
+                          studioAxis: axis === 'pitch' || axis === 'bodyPitch' ? 'pitch' : 'yaw',
+                          extreme,
+                          profile,
+                          currentDisplayVal: currentTransform.dy,
+                          min: -90,
+                          max: 90,
+                          unit: 'px',
+                          capabilities,
+                          bundle,
+                          onApplyRaw: (dy) => update({ dy }),
+                        })
+                      : undefined
+                  }
                 />
                 <SliderRow
                   label="Escala Vertical (H%)"
@@ -2639,6 +2791,28 @@ export function PoseInspector({
                   unit="%"
                   displayValue={(currentTransform.scaleY * 100).toFixed(1)}
                   onChange={(scaleY) => update({ scaleY })}
+                  comparison={
+                    compareEnabled
+                      ? buildSlotSliderComparison({
+                          id: `pc:${effectiveSlot}:sy`,
+                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · H%`,
+                          slot: effectiveSlot,
+                          field: 'scaleY',
+                          activeAng: ang,
+                          refAng: referenceAng,
+                          studioAxis: axis === 'pitch' || axis === 'bodyPitch' ? 'pitch' : 'yaw',
+                          extreme,
+                          profile,
+                          currentDisplayVal: currentTransform.scaleY * 100,
+                          min: 0.7,
+                          max: 1.3,
+                          unit: '%',
+                          capabilities,
+                          bundle,
+                          onApplyRaw: (scaleY) => update({ scaleY }),
+                        })
+                      : undefined
+                  }
                 />
               </>
             )}
@@ -2651,6 +2825,28 @@ export function PoseInspector({
               step={0.2}
               unit="°"
               onChange={(rotation) => update({ rotation })}
+              comparison={
+                compareEnabled
+                  ? buildSlotSliderComparison({
+                      id: `pc:${effectiveSlot}:rot`,
+                      label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · Rotación`,
+                      slot: effectiveSlot,
+                      field: 'rotation',
+                      activeAng: ang,
+                      refAng: referenceAng,
+                      studioAxis: axis === 'pitch' || axis === 'bodyPitch' ? 'pitch' : 'yaw',
+                      extreme,
+                      profile,
+                      currentDisplayVal: currentTransform.rotation,
+                      min: -25,
+                      max: 25,
+                      unit: '°',
+                      capabilities,
+                      bundle,
+                      onApplyRaw: (rotation) => update({ rotation }),
+                    })
+                  : undefined
+              }
             />
           </div>
         </>
@@ -2870,7 +3066,7 @@ export function PoseInspector({
             {bridgePosesOpen && (
               <div className="mt-2 space-y-2">
                 <p className="text-[10px] text-md-on-surface-variant leading-snug">
-                  Define el dibujo intermedio al cambiar entre 3/4, perfil o espalda y Frontal en <span className="text-md-on-surface font-medium">smear_turn</span> o <span className="text-md-on-surface font-medium">anticipate_squash</span>.
+                  Define el dibujo intermedio al cambiar entre Frontal, 3/4, Perfil o Espalda en <span className="text-md-on-surface font-medium">smear_turn</span>, <span className="text-md-on-surface font-medium">anticipate_squash</span> o <span className="text-md-on-surface font-medium">soft_ease</span>. Si el personaje viene inclinado en <span className="text-md-on-surface font-medium">Pitch</span>, <span className="text-md-on-surface font-medium">Automático</span> lo conserva en doble eje durante el giro.
                 </p>
 
                 <div className="space-y-2">
@@ -2889,6 +3085,8 @@ export function PoseInspector({
                     const customYaw = entry?.yaw ?? resolved?.yaw ?? (previewFlip ? 1 : -1);
                     const customBodyTurn =
                       entry?.bodyTurn ?? resolved?.bodyTurn ?? (previewFlip ? 1 : -1);
+                    const customPitch = entry?.pitch;
+                    const customBodyPitch = entry?.bodyPitch;
 
                     return (
                       <div
@@ -2909,6 +3107,12 @@ export function PoseInspector({
                                     flipX: resolved.flipX,
                                     yaw: resolved.yaw,
                                     bodyTurn: resolved.bodyTurn,
+                                    ...(typeof resolved.pitch === 'number'
+                                      ? { pitch: resolved.pitch }
+                                      : {}),
+                                    ...(typeof resolved.bodyPitch === 'number'
+                                      ? { bodyPitch: resolved.bodyPitch }
+                                      : {}),
                                   })
                                 }
                                 title="Previsualizar esta pose puente en el lienzo"
@@ -2942,6 +3146,10 @@ export function PoseInspector({
                                     mode: 'custom',
                                     yaw: customYaw,
                                     bodyTurn: customBodyTurn,
+                                    ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
+                                    ...(typeof customBodyPitch === 'number'
+                                      ? { bodyPitch: customBodyPitch }
+                                      : {}),
                                   });
                                 }
                               }}
@@ -2965,7 +3173,8 @@ export function PoseInspector({
                             · Body{' '}
                             {resolved.bodyTurn > 0
                               ? `+${resolved.bodyTurn.toFixed(2)}`
-                              : resolved.bodyTurn.toFixed(2)}
+                              : resolved.bodyTurn.toFixed(2)}{' '}
+                            · Pitch: escena
                           </div>
                         )}
 
@@ -2988,6 +3197,10 @@ export function PoseInspector({
                                         mode: 'custom',
                                         yaw: -1,
                                         bodyTurn: customBodyTurn,
+                                        ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
+                                        ...(typeof customBodyPitch === 'number'
+                                          ? { bodyPitch: customBodyPitch }
+                                          : {}),
                                       })
                                     }
                                     className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
@@ -3001,6 +3214,10 @@ export function PoseInspector({
                                         mode: 'custom',
                                         yaw: 1,
                                         bodyTurn: customBodyTurn,
+                                        ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
+                                        ...(typeof customBodyPitch === 'number'
+                                          ? { bodyPitch: customBodyPitch }
+                                          : {}),
                                       })
                                     }
                                     className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
@@ -3023,6 +3240,10 @@ export function PoseInspector({
                                     mode: 'custom',
                                     yaw: parseFloat(e.target.value),
                                     bodyTurn: customBodyTurn,
+                                    ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
+                                    ...(typeof customBodyPitch === 'number'
+                                      ? { bodyPitch: customBodyPitch }
+                                      : {}),
                                   })
                                 }
                                 className="studio-slider"
@@ -3040,6 +3261,10 @@ export function PoseInspector({
                                         mode: 'custom',
                                         yaw: customYaw,
                                         bodyTurn: -1,
+                                        ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
+                                        ...(typeof customBodyPitch === 'number'
+                                          ? { bodyPitch: customBodyPitch }
+                                          : {}),
                                       })
                                     }
                                     className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
@@ -3053,6 +3278,10 @@ export function PoseInspector({
                                         mode: 'custom',
                                         yaw: customYaw,
                                         bodyTurn: 1,
+                                        ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
+                                        ...(typeof customBodyPitch === 'number'
+                                          ? { bodyPitch: customBodyPitch }
+                                          : {}),
                                       })
                                     }
                                     className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
@@ -3077,10 +3306,96 @@ export function PoseInspector({
                                     mode: 'custom',
                                     yaw: customYaw,
                                     bodyTurn: parseFloat(e.target.value),
+                                    ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
+                                    ...(typeof customBodyPitch === 'number'
+                                      ? { bodyPitch: customBodyPitch }
+                                      : {}),
                                   })
                                 }
                                 className="studio-slider"
                               />
+                            </div>
+
+                            <div className="space-y-1 pt-1 border-t border-md-outline-variant/60">
+                              <div className="flex items-center justify-between text-[10px] gap-2">
+                                <span className="text-md-on-surface">Pitch cabeza en puente</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updatePairConfig(pairKey, {
+                                      mode: 'custom',
+                                      yaw: customYaw,
+                                      bodyTurn: customBodyTurn,
+                                      ...(typeof customPitch === 'number'
+                                        ? {}
+                                        : { pitch: Number((expr?.pitch ?? 0).toFixed(2)) }),
+                                      ...(typeof customBodyPitch === 'number'
+                                        ? { bodyPitch: customBodyPitch }
+                                        : {}),
+                                    })
+                                  }
+                                  className="px-1.5 py-px text-[9px] rounded border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer"
+                                >
+                                  {typeof customPitch === 'number' ? 'Usar de escena' : 'Fijar Pitch'}
+                                </button>
+                              </div>
+                              {typeof customPitch === 'number' ? (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between text-[10px]">
+                                    <span className="text-md-on-surface-variant">Arriba −1 / Abajo +1</span>
+                                    <div className="flex items-center gap-1">
+                                      {([-1, 0, 1] as const).map((pv) => (
+                                        <button
+                                          key={pv}
+                                          type="button"
+                                          onClick={() =>
+                                            updatePairConfig(pairKey, {
+                                              mode: 'custom',
+                                              yaw: customYaw,
+                                              bodyTurn: customBodyTurn,
+                                              pitch: pv,
+                                              ...(typeof customBodyPitch === 'number'
+                                                ? { bodyPitch: customBodyPitch }
+                                                : {}),
+                                            })
+                                          }
+                                          className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
+                                        >
+                                          {pv > 0 ? '+1' : pv}
+                                        </button>
+                                      ))}
+                                      <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300 w-10 text-right">
+                                        {customPitch > 0
+                                          ? `+${customPitch.toFixed(2)}`
+                                          : customPitch.toFixed(2)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    min={-1}
+                                    max={1}
+                                    step={0.05}
+                                    value={customPitch}
+                                    onChange={(e) =>
+                                      updatePairConfig(pairKey, {
+                                        mode: 'custom',
+                                        yaw: customYaw,
+                                        bodyTurn: customBodyTurn,
+                                        pitch: parseFloat(e.target.value),
+                                        ...(typeof customBodyPitch === 'number'
+                                          ? { bodyPitch: customBodyPitch }
+                                          : {}),
+                                      })
+                                    }
+                                    className="studio-slider"
+                                  />
+                                </div>
+                              ) : (
+                                <div className="text-[10px] text-md-on-surface-variant">
+                                  Conserva automáticamente el Pitch activo en la escena.
+                                </div>
+                              )}
                             </div>
                           </div>
                         )}

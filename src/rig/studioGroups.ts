@@ -8,7 +8,7 @@ import {
   neutralBodyMap,
   neutralHeadMap,
 } from './defaultProfiles';
-import { NEUTRAL_TRANSFORM } from './interpolation';
+import { getPivotPointPx, NEUTRAL_TRANSFORM } from './interpolation';
 import { detectFrontBackPairs } from './slotMapping';
 import { mirrorKeymapToOpposite, resetSlotsInKeymap } from './studioEditHelpers';
 import type {
@@ -19,8 +19,10 @@ import type {
   HeadAngle,
   HeadSlotId,
   KeyExtreme,
+  LayerBounds,
   LayerKeyTransform,
   PoseAxis,
+  RigAssetBundle,
   RigCapabilities,
   RigPoseProfile,
   RigSlotId,
@@ -983,11 +985,162 @@ export interface GroupAxisDeltaInput {
   armDepthSpreadDelta?: number;
   armForeshortenDelta?: number;
   armFollowRotDelta?: number;
+  /** When scaling headBase in Pitch, also propagate proportional scaleY + neck-anchored dy to head children (compat rigs) */
+  propagateHeadChildren?: boolean;
+  /** Optional bundle used to resolve source bounds & hierarchy mode when propagating headBase foreshortening */
+  bundle?: RigAssetBundle;
+  /** Optional live sourceBounds map from the latest render frame (exact active eye/brow/mouth bounds) */
+  slotSourceBounds?: Partial<Record<RigSlotId, LayerBounds>>;
+}
+
+const HEAD_CHILD_SLOTS_FOR_FORESHORTEN: readonly HeadSlotId[] = [
+  'backHair',
+  'frontHair',
+  'middleLock',
+  'sideHairRight',
+  'sideHairLeft',
+  'farEar',
+  'nearEar',
+  'faceGroup',
+  'nose',
+  'farEye',
+  'nearEye',
+  'farBrow',
+  'nearBrow',
+  'mole',
+  'faceHair',
+  'blush',
+  'foreheadShadow',
+  'sweatDrop',
+  'angerVein',
+];
+
+function getPrefixForHeadAngle(ang: HeadAngle): string {
+  if (ang === 'fr') return 'Front';
+  if (ang === 'profile') return 'Prof';
+  if (ang === 'back34') return 'Back34';
+  if (ang === 'back0') return 'Back0';
+  return 'q3';
+}
+
+function nodeToBounds(node?: { x: number; y: number; w: number; h: number }): LayerBounds | undefined {
+  if (!node || node.w <= 0 || node.h <= 0) return undefined;
+  return { x: node.x, y: node.y, w: node.w, h: node.h };
+}
+
+function findFirstMatchingNodeBounds(
+  bundle: RigAssetBundle,
+  predicate: (path: string) => boolean
+): LayerBounds | undefined {
+  for (const key of Object.keys(bundle.nodes)) {
+    if (key.endsWith('__Shadow') || key.endsWith('__Line')) continue;
+    if (predicate(key)) {
+      const b = nodeToBounds(bundle.nodes[key]);
+      if (b) return b;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Collects source bounding boxes for `headBase` and all head child layers in `ang`,
+ * preferring live rendered `sourceBounds` and falling back to `bundle.nodes` so
+ * inactive reaction layers or headless tests also stay accurately anchored.
+ */
+export function collectHeadSlotSourceBounds(
+  bundle: RigAssetBundle | undefined,
+  ang: HeadAngle,
+  renderedBounds?: Partial<Record<RigSlotId, LayerBounds>>
+): Partial<Record<RigSlotId, LayerBounds>> {
+  const out: Partial<Record<RigSlotId, LayerBounds>> = { ...(renderedBounds || {}) };
+  if (!bundle) return out;
+  const pfx = getPrefixForHeadAngle(ang);
+  const put = (slot: RigSlotId, b?: LayerBounds) => {
+    if (!out[slot] && b) out[slot] = b;
+  };
+
+  put('headBase', nodeToBounds(bundle.nodes[`${pfx}/Head-Base`]));
+  put('backHair', nodeToBounds(bundle.nodes[`${pfx}/Back-Hair`]));
+  put('frontHair', nodeToBounds(bundle.nodes[`${pfx}/Front-Hair`]));
+  put('middleLock', nodeToBounds(bundle.nodes[`${pfx}/Middle-Lock`]));
+  put('farEar', nodeToBounds(bundle.nodes[`${pfx}/Right-Ear`]));
+  put('nearEar', nodeToBounds(bundle.nodes[`${pfx}/Left-Ear`]));
+  put('nose', nodeToBounds(bundle.nodes[`${pfx}/Face/Nose`]));
+  put('mole', nodeToBounds(bundle.nodes[`${pfx}/Mole`]));
+  put('faceHair', nodeToBounds(bundle.nodes[`${pfx}/Face/Resting-Mouth/Face-Hair`]));
+  put('sideHairRight', nodeToBounds(bundle.nodes['Secondary/Side-Hair-Right']));
+  put('sideHairLeft', nodeToBounds(bundle.nodes['Secondary/Side-Hair-Left']));
+  put('blush', nodeToBounds(bundle.nodes['Reactions/Blush']));
+  put('foreheadShadow', nodeToBounds(bundle.nodes['Reactions/Forehead-Shadow']));
+  put('sweatDrop', nodeToBounds(bundle.nodes['Reactions/Sweat-Drop']));
+  put('angerVein', nodeToBounds(bundle.nodes['Reactions/Anger-Vein']));
+
+  if (!out.farEye) {
+    put(
+      'farEye',
+      findFirstMatchingNodeBounds(bundle, (p) => p.startsWith(`${pfx}/Face/Eyes/`) && p.endsWith('/Right'))
+    );
+  }
+  if (!out.nearEye) {
+    put(
+      'nearEye',
+      nodeToBounds(bundle.nodes['Prof/Face/Eye']) ||
+        findFirstMatchingNodeBounds(bundle, (p) => p.startsWith(`${pfx}/Face/Eyes/`) && p.endsWith('/Left'))
+    );
+  }
+  if (!out.farBrow) {
+    put(
+      'farBrow',
+      findFirstMatchingNodeBounds(bundle, (p) => p.startsWith(`${pfx}/Face/Eyebrows/`) && p.endsWith('/Right'))
+    );
+  }
+  if (!out.nearBrow) {
+    put(
+      'nearBrow',
+      nodeToBounds(bundle.nodes['Prof/Face/Eyebrow']) ||
+        findFirstMatchingNodeBounds(bundle, (p) => p.startsWith(`${pfx}/Face/Eyebrows/`) && p.endsWith('/Left'))
+    );
+  }
+  if (!out.faceGroup) {
+    const mouthB = findFirstMatchingNodeBounds(
+      bundle,
+      (p) =>
+        p.startsWith(`${pfx}/Face/Resting-Mouth/`) && !p.endsWith('/Face-Hair')
+    );
+    const parts = [mouthB, out.nose, out.farEye, out.nearEye].filter(
+      (b): b is LayerBounds => Boolean(b)
+    );
+    if (parts.length > 0) {
+      const minX = Math.min(...parts.map((b) => b.x));
+      const minY = Math.min(...parts.map((b) => b.y));
+      const maxX = Math.max(...parts.map((b) => b.x + b.w));
+      const maxY = Math.max(...parts.map((b) => b.y + b.h));
+      out.faceGroup = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+    }
+  }
+  for (const cs of bundle.capabilities.customSlots) {
+    if (cs.axisGroup === 'head' && (cs.views === 'all' || cs.views.includes(ang))) {
+      const parts = cs.sourcePaths
+        .map((sp) => nodeToBounds(bundle.nodes[sp]))
+        .filter((b): b is LayerBounds => Boolean(b));
+      if (parts.length > 0) {
+        const minX = Math.min(...parts.map((b) => b.x));
+        const minY = Math.min(...parts.map((b) => b.y));
+        const maxX = Math.max(...parts.map((b) => b.x + b.w));
+        const maxY = Math.max(...parts.map((b) => b.y + b.h));
+        put(cs.id, { x: minX, y: minY, w: maxX - minX, h: maxY - minY });
+      }
+    }
+  }
+  return out;
 }
 
 /**
  * Applies proportional group edits along ONLY `studioAxis` (leaving perpendicular axis
  * values intact and preserving each slot's individual `pivot9`).
+ * When scaling `headBase` in Pitch on compat rigs, optionally propagates proportional
+ * `scaleY` and neck-anchored `dy` deltas directly into real head child keyframes so
+ * the whole head foreshortens cohesively while individual child overrides stay intact.
  */
 export function applyGroupDeltaToProfile(
   profile: RigPoseProfile,
@@ -1007,6 +1160,12 @@ export function applyGroupDeltaToProfile(
   const frontSet = new Set<RigSlotId>(group.frontSlots);
   const backSet = new Set<RigSlotId>(group.backSlots);
 
+  const prevHeadBaseScaleY =
+    group.id === 'headBase' && studioAxis === 'pitch'
+      ? readSlotTransformFromProfile(profile, ang, 'pitch', extreme, 'headBase', capabilities).scaleY
+      : 1;
+  let nextHeadBaseScaleY = prevHeadBaseScaleY;
+
   for (const slot of editable) {
     const axis = getStorageAxisForSlot(slot, studioAxis, capabilities);
     next = updateSlotMapInProfile(next, ang, axis, extreme, slot, capabilities, (cur) => {
@@ -1025,6 +1184,12 @@ export function applyGroupDeltaToProfile(
           updated.scaleX = round3(clamp(cur.scaleX * input.scaleFactor, 0.55, 1.45));
         } else {
           updated.scaleY = round3(clamp(cur.scaleY * input.scaleFactor, 0.65, 1.35));
+          // Anchor head vertical foreshortening directly to the neck joint (bottom-center)
+          // so children inheriting headBase scale compress naturally onto the neck.
+          if (slot === 'headBase') {
+            updated.pivot9 = 'bottom-center';
+            nextHeadBaseScaleY = updated.scaleY;
+          }
         }
       }
 
@@ -1069,6 +1234,54 @@ export function applyGroupDeltaToProfile(
 
       return updated;
     });
+  }
+
+  // Propagate real headBase Pitch foreshortening to head children in compat rigs
+  // (additive_from_bind rigs already inherit headBase scale live in renderer.ts).
+  const isFullAdditiveMode =
+    input.bundle?.rigDefinition?.hierarchyCompensation === 'additive_from_bind';
+  const shouldPropagateHead =
+    group.id === 'headBase' &&
+    studioAxis === 'pitch' &&
+    input.scaleFactor !== undefined &&
+    Math.abs(input.scaleFactor - 1) > 1e-5 &&
+    input.propagateHeadChildren !== false &&
+    !isFullAdditiveMode;
+
+  if (shouldPropagateHead && prevHeadBaseScaleY > 1e-4) {
+    const actualFactor = nextHeadBaseScaleY / prevHeadBaseScaleY;
+    if (Math.abs(actualFactor - 1) > 1e-5) {
+      const boundsMap = collectHeadSlotSourceBounds(input.bundle, ang, input.slotSourceBounds);
+      const headBounds = boundsMap.headBase;
+      const neckPivotY = headBounds ? headBounds.y + headBounds.h : null;
+      const customHeadSlots = (capabilities?.customSlots || [])
+        .filter((cs) => cs.axisGroup === 'head' && (cs.views === 'all' || cs.views.includes(ang)))
+        .map((cs) => cs.id as RigSlotId);
+      const childSlots: RigSlotId[] = [
+        ...HEAD_CHILD_SLOTS_FOR_FORESHORTEN,
+        ...customHeadSlots,
+      ];
+
+      for (const childSlot of childSlots) {
+        const childBounds = boundsMap[childSlot];
+        if (!childBounds && input.bundle) continue;
+        next = updateSlotMapInProfile(next, ang, 'pitch', extreme, childSlot, capabilities, (cur) => {
+          const nextScaleY = round3(clamp(cur.scaleY * actualFactor, 0.55, 1.45));
+          let nextDy = cur.dy;
+          if (childBounds && neckPivotY !== null) {
+            const childPivotY = getPivotPointPx(childBounds, cur.pivot9).y + cur.dy;
+            const contractedPivotY = neckPivotY + (childPivotY - neckPivotY) * actualFactor;
+            nextDy = round2(clamp(cur.dy + (contractedPivotY - childPivotY), -120, 120));
+          }
+          return {
+            ...cur,
+            scaleY: nextScaleY,
+            dy: nextDy,
+            editedManually: true,
+          };
+        });
+      }
+    }
   }
 
   return next;

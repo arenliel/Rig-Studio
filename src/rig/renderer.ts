@@ -55,6 +55,8 @@ import {
   parseArmPassEntryId,
   resolveGlobalZStackOrder,
 } from './zStack';
+import { getSharedPanoramaRenderer360 } from './panoramaRenderer360';
+import { projectFloorPointToScreen, type CubemapFaceId } from './scene360';
 import type {
   BodySlotId,
   CameraViewId,
@@ -121,6 +123,39 @@ export function getLateralRollLimitsDeg(ang: HeadAngle): {
   };
 }
 
+const BASE_HEAD_ASSEMBLY_SLOTS: readonly string[] = [
+  'headBase',
+  'faceGroup',
+  'mole',
+  'faceHair',
+  'nose',
+  'farEye',
+  'nearEye',
+  'farBrow',
+  'nearBrow',
+  'farEar',
+  'nearEar',
+  'frontHair',
+  'middleLock',
+  'sideHairRight',
+  'sideHairLeft',
+  'blush',
+  'foreheadShadow',
+  'sweatDrop',
+  'angerVein',
+  'backHair',
+];
+
+function buildHeadAssemblySlotSet(
+  customSlots: Pick<CustomRigSlotDef, 'id' | 'axisGroup'>[] = []
+): Set<string> {
+  const set = new Set<string>(BASE_HEAD_ASSEMBLY_SLOTS);
+  for (const cs of customSlots) {
+    if (cs.axisGroup !== 'body') set.add(cs.id);
+  }
+  return set;
+}
+
 /**
  * Applies rigid lateral Z-roll (bodyRoll around waist with legs pinned; headRoll split 25% neck base / 75% skull
  * + -16% gravity counter-roll on hanging backHair) post-hierarchy so dual-axis matrices remain pivot-stable.
@@ -174,31 +209,9 @@ export function applyLateralRollToHierarchy(opts: {
     'shirtBack',
     'cloak',
   ]);
-  const HEAD_ROLL_SLOTS = new Set<string>([
-    'headBase',
-    'faceGroup',
-    'mole',
-    'faceHair',
-    'nose',
-    'farEye',
-    'nearEye',
-    'farBrow',
-    'nearBrow',
-    'farEar',
-    'nearEar',
-    'frontHair',
-    'middleLock',
-    'sideHairRight',
-    'sideHairLeft',
-    'blush',
-    'foreheadShadow',
-    'sweatDrop',
-    'angerVein',
-    'backHair',
-  ]);
+  const HEAD_ROLL_SLOTS = buildHeadAssemblySlotSet(customSlots);
   for (const cs of customSlots) {
     if (cs.axisGroup === 'body') BODY_ROLL_SLOTS.add(cs.id);
-    else HEAD_ROLL_SLOTS.add(cs.id);
   }
 
   // 1. Rotate upper body around waist (legs NEVER receive bodyRoll!)
@@ -1699,6 +1712,16 @@ function drawRigScene(
 
   const solvedHierarchy = evaluateHierarchyChain(hierarchyInputs, parentRules);
 
+  const neckJointLocal = neckColor
+    ? { x: neckColor.x + neckColor.w * 0.5, y: neckColor.y + neckColor.h * 0.9 }
+    : np;
+  const skullJointLocalFromNeck = neckColor
+    ? { x: neckColor.x + neckColor.w * 0.5, y: neckColor.y + neckColor.h * 0.12 }
+    : undefined;
+  const skullFallbackLocalFromHead = headBaseNode
+    ? { x: headBaseNode.x + headBaseNode.w * 0.5, y: headBaseNode.y + headBaseNode.h * 0.92 }
+    : undefined;
+
   const waistPivot = torsoBase
     ? { x: torsoBase.x + torsoBase.w * 0.5, y: torsoBase.y + torsoBase.h + P.bd }
     : legsNode
@@ -1711,15 +1734,9 @@ function drawRigScene(
     headRoll: s.headRoll ?? 0,
     shadowFollow: s.shadowFollow,
     waistPivot,
-    neckJointLocal: neckColor
-      ? { x: neckColor.x + neckColor.w * 0.5, y: neckColor.y + neckColor.h * 0.9 }
-      : np,
-    skullJointLocalFromNeck: neckColor
-      ? { x: neckColor.x + neckColor.w * 0.5, y: neckColor.y + neckColor.h * 0.12 }
-      : undefined,
-    skullFallbackLocalFromHead: headBaseNode
-      ? { x: headBaseNode.x + headBaseNode.w * 0.5, y: headBaseNode.y + headBaseNode.h * 0.92 }
-      : undefined,
+    neckJointLocal,
+    skullJointLocalFromNeck,
+    skullFallbackLocalFromHead,
     backHairBounds: backHairNode
       ? { x: backHairNode.x, y: backHairNode.y, w: backHairNode.w, h: backHairNode.h }
       : undefined,
@@ -3647,9 +3664,11 @@ export interface SceneCompositionOptions {
   /** Character vertical offset as fraction of output height (-1..1). */
   charOffsetY?: number;
   /** Background layer configuration. */
-  backgroundMode?: 'transparent' | 'color' | 'image';
+  backgroundMode?: 'transparent' | 'color' | 'image' | 'bg360';
   backgroundColor?: string;
   backgroundImage?: HTMLImageElement | null;
+  backgroundCubemapFaces?: Partial<Record<CubemapFaceId, HTMLImageElement | null>>;
+  background360Format?: 'equirectangular' | 'cubemap';
   backgroundFit?: 'cover' | 'contain';
   backgroundOpacity?: number;
   /** Blur in px normalized to a 1080px reference short edge so preview matches export. */
@@ -3663,6 +3682,15 @@ export interface SceneCompositionOptions {
   opaqueFallbackColor?: string;
   /** Preview-only Action Safe (90%), Title Safe (80%), and Reels/TikTok vertical UI guide overlay. */
   showSafeGuides?: boolean;
+  /** Preview-only 360° floor grid, horizon, and clickable waypoint overlay (never drawn in exports). */
+  bg360EditOverlay?: {
+    showFloorGrid: boolean;
+    floorHeightM: number;
+    waypoints: Array<{ id: string; label: string; x: number; z: number }>;
+    activeWaypointId?: string;
+    fromWaypointId?: string;
+    hoverHit?: { x: number; z: number } | null;
+  };
 }
 
 export interface BackgroundParallaxTransform {
@@ -3734,7 +3762,8 @@ function drawCompositionBackground(
   outWidth: number,
   outHeight: number,
   opts: SceneCompositionOptions,
-  bgTransform: BackgroundParallaxTransform
+  bgTransform: BackgroundParallaxTransform,
+  bg360State?: ExpressionState['bg360']
 ): void {
   const mode = opts.backgroundMode ?? 'transparent';
   const fallback = opts.opaqueFallbackColor;
@@ -3747,9 +3776,48 @@ function drawCompositionBackground(
     return;
   }
 
-  // Base fill (used for color mode, or behind contain/transparent images)
+  // Base fill (used for color mode, or behind contain/transparent/unloaded 360 backgrounds)
   ctx.fillStyle = opts.backgroundColor || fallback || '#0F172A';
   ctx.fillRect(0, 0, outWidth, outHeight);
+
+  if (mode === 'bg360' && bg360State?.active) {
+    const renderer360 = getSharedPanoramaRenderer360();
+    const panoCanvas =
+      opts.background360Format === 'cubemap'
+        ? renderer360.renderCubemap({
+            faces: opts.backgroundCubemapFaces || {},
+            outWidth,
+            outHeight,
+            yawDeg: bg360State.camYawDeg,
+            pitchDeg: bg360State.camPitchDeg,
+            rollDeg: bg360State.camRollDeg,
+            fovDeg: bg360State.fovDeg,
+          })
+        : opts.backgroundImage && opts.backgroundImage.complete && opts.backgroundImage.naturalWidth > 0
+          ? renderer360.renderEquirectangular({
+              image: opts.backgroundImage,
+              outWidth,
+              outHeight,
+              yawDeg: bg360State.camYawDeg,
+              pitchDeg: bg360State.camPitchDeg,
+              rollDeg: bg360State.camRollDeg,
+              fovDeg: bg360State.fovDeg,
+            })
+          : null;
+
+    if (panoCanvas) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.05, Math.min(1, opts.backgroundOpacity ?? 1));
+      const blurRef = opts.backgroundBlurPx ?? 0;
+      if (blurRef > 0.1) {
+        const scaledBlur = (blurRef * Math.min(outWidth, outHeight)) / 1080;
+        ctx.filter = `blur(${scaledBlur.toFixed(2)}px)`;
+      }
+      ctx.drawImage(panoCanvas, 0, 0, outWidth, outHeight);
+      ctx.restore();
+    }
+    return;
+  }
 
   if (mode === 'image' && opts.backgroundImage && opts.backgroundImage.complete && opts.backgroundImage.naturalWidth > 0) {
     const img = opts.backgroundImage;
@@ -3783,6 +3851,213 @@ function drawCompositionBackground(
     ctx.drawImage(img, dx - pad, dy - pad, dw + pad * 2, dh + pad * 2);
     ctx.restore();
   }
+}
+
+function getRigGroundPivot(bundle: RigAssetBundle): {
+  centerX: number;
+  feetY: number;
+  charHeightPx: number;
+} {
+  const centerX = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
+  const allNodes = Object.values(bundle.nodes);
+  if (allNodes.length === 0) {
+    const vFull = RIG_CONSTANTS.views.full;
+    return { centerX, feetY: vFull.y + vFull.h * 0.94, charHeightPx: vFull.h * 0.88 };
+  }
+  const minY = Math.min(...allNodes.map((n) => n.y));
+  const maxY = Math.max(...allNodes.map((n) => n.y + n.h));
+  const legNodes = allNodes.filter((n) => /legs/i.test(n.path));
+  const feetY =
+    legNodes.length > 0 ? Math.max(...legNodes.map((n) => n.y + n.h)) : maxY;
+  const charHeightPx = Math.max(80, feetY - minY);
+  return { centerX, feetY, charHeightPx };
+}
+
+function draw360FloorGuideOverlay(
+  ctx: CanvasRenderingContext2D,
+  outWidth: number,
+  outHeight: number,
+  bg360: NonNullable<ExpressionState['bg360']>,
+  overlay: NonNullable<SceneCompositionOptions['bg360EditOverlay']>,
+  charScale: number
+): void {
+  const proj = (x: number, z: number) =>
+    projectFloorPointToScreen({
+      x,
+      z,
+      floorHeightM: overlay.floorHeightM,
+      camYawDeg: bg360.camYawDeg,
+      camPitchDeg: bg360.camPitchDeg,
+      camRollDeg: bg360.camRollDeg,
+      fovDeg: bg360.fovDeg,
+      outWidth,
+      outHeight,
+      charScale,
+    });
+
+  const lw = Math.max(1, Math.round(Math.min(outWidth, outHeight) / 560));
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+
+  if (overlay.showFloorGrid) {
+    // Subtle perspective rings at 2m, 4m, 7m, 12m
+    ctx.lineWidth = lw;
+    for (const r of [2, 4, 7, 12]) {
+      ctx.strokeStyle = r === 4 ? 'rgba(126, 182, 255, 0.34)' : 'rgba(255, 255, 255, 0.16)';
+      ctx.setLineDash([lw * 3, lw * 4]);
+      ctx.beginPath();
+      let started = false;
+      for (let deg = 0; deg <= 360; deg += 10) {
+        const rad = (deg * Math.PI) / 180;
+        const p = proj(Math.sin(rad) * r, -Math.cos(rad) * r);
+        if (p.depthM > 0.35) {
+          if (!started) {
+            ctx.moveTo(p.screenX, p.screenY);
+            started = true;
+          } else {
+            ctx.lineTo(p.screenX, p.screenY);
+          }
+        } else {
+          started = false;
+        }
+      }
+      ctx.stroke();
+    }
+
+    // Subtle radial spokes
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.setLineDash([lw * 2, lw * 4]);
+    for (let deg = 0; deg < 360; deg += 45) {
+      const rad = (deg * Math.PI) / 180;
+      const p1 = proj(Math.sin(rad) * 1.2, -Math.cos(rad) * 1.2);
+      const p2 = proj(Math.sin(rad) * 12, -Math.cos(rad) * 12);
+      if (p1.depthM > 0.3 && p2.depthM > 0.3) {
+        ctx.beginPath();
+        ctx.moveTo(p1.screenX, p1.screenY);
+        ctx.lineTo(p2.screenX, p2.screenY);
+        ctx.stroke();
+      }
+    }
+
+    // Subtle horizon cue line (points at 28m distance)
+    ctx.strokeStyle = 'rgba(126, 182, 255, 0.45)';
+    ctx.setLineDash([lw * 6, lw * 4]);
+    ctx.beginPath();
+    let hStarted = false;
+    for (let deg = bg360.camYawDeg - 85; deg <= bg360.camYawDeg + 85; deg += 5) {
+      const rad = (deg * Math.PI) / 180;
+      const hp = proj(Math.sin(rad) * 28, -Math.cos(rad) * 28);
+      if (hp.depthM > 1) {
+        if (!hStarted) {
+          ctx.moveTo(hp.screenX, hp.screenY);
+          hStarted = true;
+        } else {
+          ctx.lineTo(hp.screenX, hp.screenY);
+        }
+      }
+    }
+    ctx.stroke();
+  }
+
+  // Draw active route arrow between fromWaypoint and activeWaypoint
+  if (overlay.fromWaypointId && overlay.activeWaypointId && overlay.fromWaypointId !== overlay.activeWaypointId) {
+    const wpFrom = overlay.waypoints.find((w) => w.id === overlay.fromWaypointId);
+    const wpTo = overlay.waypoints.find((w) => w.id === overlay.activeWaypointId);
+    if (wpFrom && wpTo) {
+      const pA = proj(wpFrom.x, wpFrom.z);
+      const pB = proj(wpTo.x, wpTo.z);
+      if (pA.depthM > 0.3 && pB.depthM > 0.3) {
+        ctx.setLineDash([lw * 5, lw * 4]);
+        ctx.strokeStyle = 'rgba(126, 182, 255, 0.85)';
+        ctx.lineWidth = lw * 1.8;
+        ctx.beginPath();
+        ctx.moveTo(pA.screenX, pA.screenY);
+        ctx.lineTo(pB.screenX, pB.screenY);
+        ctx.stroke();
+      }
+    }
+  }
+
+  // Draw all walkable floor waypoints
+  const fontPx = Math.max(10, Math.round(lw * 9.5));
+  ctx.font = `600 ${fontPx}px "DM Sans", system-ui, sans-serif`;
+  ctx.textBaseline = 'middle';
+  ctx.setLineDash([]);
+
+  for (const wp of overlay.waypoints) {
+    const p = proj(wp.x, wp.z);
+    if (p.depthM <= 0.35) continue;
+    if (p.screenX < -60 || p.screenX > outWidth + 60 || p.screenY < -60 || p.screenY > outHeight + 60) {
+      continue;
+    }
+    const isTarget = wp.id === overlay.activeWaypointId;
+    const isStart = wp.id === overlay.fromWaypointId;
+    const rx = Math.max(7, Math.min(26, p.charPixelHeight * 0.095));
+    const ry = Math.max(3.5, rx * 0.42 * p.shadowTiltFactor);
+
+    ctx.beginPath();
+    ctx.ellipse(p.screenX, p.screenY, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = isTarget
+      ? 'rgba(29, 99, 184, 0.48)'
+      : isStart
+        ? 'rgba(16, 185, 129, 0.4)'
+        : 'rgba(15, 23, 42, 0.55)';
+    ctx.fill();
+    ctx.lineWidth = lw * 1.6;
+    ctx.strokeStyle = isTarget
+      ? '#7EB6FF'
+      : isStart
+        ? '#34D399'
+        : 'rgba(255, 255, 255, 0.78)';
+    ctx.stroke();
+
+    // Label pill right beneath disc
+    const textW = ctx.measureText(wp.label).width;
+    const pillW = textW + fontPx * 0.9;
+    const pillH = fontPx * 1.45;
+    const px = p.screenX - pillW / 2;
+    const py = p.screenY + ry + lw * 3;
+    buildRoundedRectPath(ctx, px, py, pillW, pillH, pillH * 0.35);
+    ctx.fillStyle = isTarget ? 'rgba(29, 99, 184, 0.92)' : 'rgba(15, 23, 42, 0.84)';
+    ctx.fill();
+    ctx.strokeStyle = isTarget ? '#D6E4FF' : 'rgba(255, 255, 255, 0.28)';
+    ctx.lineWidth = Math.max(1, lw * 0.8);
+    ctx.stroke();
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.textAlign = 'center';
+    ctx.fillText(wp.label, p.screenX, py + pillH * 0.52);
+  }
+
+  // Hover ghost preview marker when placing a point on the floor
+  if (overlay.hoverHit) {
+    const hp = proj(overlay.hoverHit.x, overlay.hoverHit.z);
+    if (hp.depthM > 0.3) {
+      const rx = Math.max(8, Math.min(28, hp.charPixelHeight * 0.1));
+      const ry = Math.max(4, rx * 0.44 * hp.shadowTiltFactor);
+      ctx.beginPath();
+      ctx.ellipse(hp.screenX, hp.screenY, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(126, 182, 255, 0.26)';
+      ctx.fill();
+      ctx.lineWidth = lw * 1.5;
+      ctx.strokeStyle = '#7EB6FF';
+      ctx.stroke();
+
+      // Ghost character height indicator vertical stem
+      ctx.setLineDash([lw * 3, lw * 3]);
+      ctx.beginPath();
+      ctx.moveTo(hp.screenX, hp.screenY);
+      ctx.lineTo(hp.screenX, hp.screenY - hp.charPixelHeight);
+      ctx.strokeStyle = 'rgba(126, 182, 255, 0.55)';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(hp.screenX, hp.screenY - hp.charPixelHeight, lw * 3, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(126, 182, 255, 0.85)';
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
 }
 
 function drawSafeGuidesOverlay(
@@ -3875,9 +4150,9 @@ export function paintRigCompositionFrame(
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, safeW, safeH);
 
-  // 1. Background layer (transparent / solid / image) moves with camera shake/zoom/roll + optional counter-parallax
+  // 1. Background layer (transparent / solid / image / 360° WebGL) moves synchronously with camera
   const bgTransform = computeBackgroundCompositionTransform(s, opts.backgroundParallax ?? 0);
-  drawCompositionBackground(ctx, safeW, safeH, opts, bgTransform);
+  drawCompositionBackground(ctx, safeW, safeH, opts, bgTransform, s.bg360);
 
   const dynZoom = Math.max(0.75, Math.min(1.6, s.camZoom ?? 1));
   const rollDeg = Math.max(-5, Math.min(5, s.camRollDeg ?? 0));
@@ -3887,7 +4162,7 @@ export function paintRigCompositionFrame(
   const safetyScale = hasHandheldMotion ? 1.03 : 1;
   const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
 
-  // 2. Character rig layer — either full canvas or corner Picture-in-Picture reaction frame
+  // 2. Character rig layer — PiP corner frame, 360° virtual ground projection, or standard 2D frame
   const pipMode = s.pipMode && s.pipMode !== 'none' ? s.pipMode : 'none';
   if (pipMode !== 'none') {
     const isCircle = s.pipShape === 'circle';
@@ -3959,6 +4234,74 @@ export function paintRigCompositionFrame(
     ctx.strokeStyle = 'rgba(248, 250, 252, 0.6)';
     ctx.stroke();
     ctx.restore();
+  } else if (opts.backgroundMode === 'bg360' && s.bg360?.active) {
+    // 360° Virtual Ground Plane composition
+    if (opts.bg360EditOverlay) {
+      draw360FloorGuideOverlay(
+        ctx,
+        safeW,
+        safeH,
+        s.bg360,
+        opts.bg360EditOverlay,
+        opts.charScale ?? 1
+      );
+    }
+
+    const proj = projectFloorPointToScreen({
+      x: s.bg360.charX,
+      z: s.bg360.charZ,
+      floorHeightM: s.bg360.floorHeightM,
+      camYawDeg: s.bg360.camYawDeg,
+      camPitchDeg: s.bg360.camPitchDeg,
+      camRollDeg: s.bg360.camRollDeg,
+      fovDeg: s.bg360.fovDeg,
+      outWidth: safeW,
+      outHeight: safeH,
+      charScale: opts.charScale ?? 1,
+    });
+
+    if (proj.visible && proj.charPixelHeight > 4) {
+      const groundPivot = getRigGroundPivot(bundle);
+      const rigScale = proj.charPixelHeight / groundPivot.charHeightPx;
+      const jumpLiftPx = (s.bg360.jumpOffsetM ?? 0) * (proj.charPixelHeight / 1.65);
+
+      // Soft elliptical contact shadow on the 360° floor right under feet
+      const shadowAirShrink = Math.max(0.45, 1 - (s.bg360.jumpOffsetM ?? 0) * 1.1);
+      const shadowRx = Math.max(8, proj.charPixelHeight * 0.145 * shadowAirShrink);
+      const shadowRy = Math.max(3, proj.charPixelHeight * 0.038 * proj.shadowTiltFactor * shadowAirShrink);
+      ctx.save();
+      ctx.translate(proj.screenX, proj.screenY);
+      if (Math.abs(s.bg360.camRollDeg) > 0.01) {
+        ctx.rotate((s.bg360.camRollDeg * Math.PI) / 180);
+      }
+      const grad = ctx.createRadialGradient(0, 0, shadowRx * 0.12, 0, 0, shadowRx);
+      grad.addColorStop(0, `rgba(6, 10, 18, ${(0.42 * shadowAirShrink).toFixed(2)})`);
+      grad.addColorStop(0.55, `rgba(6, 10, 18, ${(0.2 * shadowAirShrink).toFixed(2)})`);
+      grad.addColorStop(1, 'rgba(6, 10, 18, 0)');
+      ctx.save();
+      ctx.scale(1, shadowRy / Math.max(1, shadowRx));
+      ctx.beginPath();
+      ctx.arc(0, 0, shadowRx, 0, Math.PI * 2);
+      ctx.fillStyle = grad;
+      ctx.fill();
+      ctx.restore();
+
+      // Anchor rig ground pivot strictly to projected floor coordinates (screenX, screenY)
+      ctx.translate(0, -jumpLiftPx);
+      ctx.scale(rigScale, rigScale);
+      ctx.translate(-groundPivot.centerX, -groundPivot.feetY);
+
+      if (s.impactInvert) {
+        ctx.filter = 'invert(1) contrast(1.85) grayscale(1)';
+      }
+      if (s.flipX) {
+        ctx.translate(flipCenter, 0);
+        ctx.scale(-1, 1);
+        ctx.translate(-flipCenter, 0);
+      }
+      drawRigScene(ctx, bundle, s, profile, {});
+      ctx.restore();
+    }
   } else {
     const rawStageScale = Math.max(0, Math.min(1.8, s.stageScale ?? 1));
     const isOffscreenRest =

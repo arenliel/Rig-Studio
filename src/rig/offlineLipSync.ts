@@ -102,7 +102,10 @@ export function extractOfflineLipSync(
   sampleRate: number,
   opts?: OfflineLipSyncOptions
 ): ParsedTranscript {
-  const fps = Math.max(12, opts?.fps ?? LIP_SYNC_CONFIG.fps);
+  const analysisRateHz = Math.max(
+    Math.round(1 / LIP_SYNC_CONFIG.offlineStepSec),
+    opts?.fps ? Math.round(opts.fps) : 100
+  );
   const safeRate = Math.max(1, sampleRate);
   const totalSamples = pcm.length;
   const durationSec = totalSamples / safeRate;
@@ -118,15 +121,15 @@ export function extractOfflineLipSync(
     };
   }
 
-  const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
+  const totalSteps = Math.max(1, Math.ceil(durationSec * analysisRateHz));
 
-  // Pass 1: Compute per-frame acoustic metrics
-  const frameMetrics: FrameAcousticMetrics[] = new Array(totalFrames);
+  // Pass 1: Compute per-step (10 ms) acoustic metrics
+  const frameMetrics: FrameAcousticMetrics[] = new Array(totalSteps);
   const nonZeroRms: number[] = [];
 
-  for (let f = 0; f < totalFrames; f++) {
-    const s = Math.floor((f / fps) * safeRate);
-    const e = Math.min(totalSamples, Math.ceil(((f + 1) / fps) * safeRate));
+  for (let f = 0; f < totalSteps; f++) {
+    const s = Math.floor((f / analysisRateHz) * safeRate);
+    const e = Math.min(totalSamples, Math.max(s + 1, Math.ceil(((f + 1) / analysisRateHz) * safeRate)));
     const { rms, highRatio, lowRatio } = computeSpectralBalance(pcm, s, e);
     const zcr = computeZcr(pcm, s, e);
     frameMetrics[f] = { rms, zcr, highRatio, lowRatio };
@@ -139,13 +142,40 @@ export function extractOfflineLipSync(
   const p95 = nonZeroRms[Math.floor(nonZeroRms.length * 0.95)] || 0.15;
   const silenceFloor = Math.max(0.006, opts?.silenceThreshold ?? p10 * 0.55);
 
-  // Pass 2: Assign raw viseme per frame
-  const rawVisemes: Array<MouthLetter | 'X'> = new Array(totalFrames);
+  // Energy gate for fricative 'G' prevents faint breaths with high ZCR from triggering G,
+  // while capping below p95 ensures uniform high-frequency test clips still trigger G cleanly.
+  const fricativeFloor = Math.min(
+    p95 * 0.65,
+    Math.max(
+      LIP_SYNC_CONFIG.offlineFricativeMinRmsAbs,
+      silenceFloor * 1.9,
+      p50 * LIP_SYNC_CONFIG.offlineFricativeMinRmsRatio
+    )
+  );
 
-  for (let f = 0; f < totalFrames; f++) {
+  // Neighbor window ~40 ms so bilabial dips (55 ms) are detected regardless of 10 ms step size
+  const dipLookSteps = Math.max(1, Math.round(0.04 * analysisRateHz));
+
+  const maxNeighborRms = (center: number, dir: -1 | 1): number => {
+    let best = 0;
+    for (let d = 1; d <= dipLookSteps; d++) {
+      const idx = center + dir * d;
+      if (idx >= 0 && idx < totalSteps && frameMetrics[idx].rms > best) {
+        best = frameMetrics[idx].rms;
+      }
+    }
+    return best;
+  };
+
+  // Pass 2: Assign raw viseme per 10 ms step
+  const rawVisemes: Array<MouthLetter | 'X'> = new Array(totalSteps);
+
+  for (let f = 0; f < totalSteps; f++) {
     const { rms, zcr, highRatio, lowRatio } = frameMetrics[f];
     const prevRms = f > 0 ? frameMetrics[f - 1].rms : 0;
-    const nextRms = f < totalFrames - 1 ? frameMetrics[f + 1].rms : 0;
+    const nextRms = f < totalSteps - 1 ? frameMetrics[f + 1].rms : 0;
+    const maxPrevWin = maxNeighborRms(f, -1);
+    const maxNextWin = maxNeighborRms(f, 1);
 
     if (rms < silenceFloor) {
       rawVisemes[f] = 'X';
@@ -157,23 +187,19 @@ export function extractOfflineLipSync(
       Math.min(1, (rms - silenceFloor) / Math.max(1e-4, p95 - silenceFloor))
     );
 
-    // 1. High-frequency friction / sibilance (F, V, S, SH, CH) checked BEFORE bilabial onset
-    // so /s/ or /f/ word starts stay G rather than snapping closed to A.
-    if (zcr >= 0.18 || (highRatio > 1.35 && zcr >= 0.12)) {
-      rawVisemes[f] = 'G';
-      continue;
-    }
-
-    // 2. Bilabial closure ('A': P, B, M):
-    // - Inter-syllabic energy dip between voiced neighbors
-    // - OR sharp low-frequency plosive release right after silence (not gentle vowel ramp)
+    // 1. Bilabial closure ('A': P, B, M):
+    //    Checked early when clearly inside an inter-syllabic energy dip between voiced neighbors
+    //    or sharp low-frequency plosive release after silence; fricatives require higher ZCR + energy gate.
     const isClosureDip =
-      rms < p50 * 0.42 && prevRms > p50 * 0.72 && nextRms > p50 * 0.72;
+      rms < p50 * 0.45 &&
+      maxPrevWin > p50 * 0.68 &&
+      maxNextWin > p50 * 0.68 &&
+      zcr < 0.22;
     const isSharpPlosiveOnset =
-      prevRms < silenceFloor * 1.25 &&
-      rms >= silenceFloor * 2.8 &&
-      nextRms >= rms * 0.9 &&
-      lowRatio >= 0.8 &&
+      prevRms < silenceFloor * 1.35 &&
+      rms >= silenceFloor * 2.4 &&
+      maxNextWin >= rms * 0.85 &&
+      lowRatio >= 0.78 &&
       highRatio < 1.05;
 
     if (isClosureDip || isSharpPlosiveOnset) {
@@ -181,14 +207,30 @@ export function extractOfflineLipSync(
       continue;
     }
 
-    // 3. Formant & resonance discrimination for vowels and liquids
+    // 2. High-frequency friction / sibilance (F, V, S, SH, CH) with breath-noise energy gate
+    if (
+      rms >= fricativeFloor &&
+      (zcr >= 0.18 || (highRatio > 1.35 && zcr >= 0.12))
+    ) {
+      rawVisemes[f] = 'G';
+      continue;
+    }
+
+    // 3. Resonance discrimination for vowels and liquids
     if (normLoudness > 0.65 && lowRatio >= 0.85) {
       rawVisemes[f] = 'D'; // Wide open jaw ('a')
     } else if (highRatio > 1.05 && lowRatio < 0.75) {
       rawVisemes[f] = normLoudness > 0.4 ? 'C' : 'B'; // Spread / narrow ('e', 'i')
     } else if (lowRatio >= 0.88 && highRatio < 0.72) {
       rawVisemes[f] = normLoudness > 0.35 ? 'E' : 'F'; // Rounded ('o', 'u')
-    } else if (normLoudness >= 0.25 && normLoudness <= 0.45 && lowRatio >= 0.78 && zcr < 0.08 && prevRms > rms && nextRms > rms) {
+    } else if (
+      normLoudness >= 0.25 &&
+      normLoudness <= 0.45 &&
+      lowRatio >= 0.78 &&
+      zcr < 0.08 &&
+      maxPrevWin > rms &&
+      maxNextWin > rms
+    ) {
       rawVisemes[f] = 'H'; // Brief alveolar/liquid dip ('l', 'r')
     } else if (normLoudness > 0.28) {
       rawVisemes[f] = 'C';
@@ -197,31 +239,34 @@ export function extractOfflineLipSync(
     }
   }
 
-  // Pass 3: Smooth single-frame silence gaps between active frames
-  for (let f = 1; f < totalFrames - 1; f++) {
-    if (
-      rawVisemes[f] === 'X' &&
-      rawVisemes[f - 1] !== 'X' &&
-      rawVisemes[f + 1] !== 'X'
-    ) {
-      rawVisemes[f] = rawVisemes[f - 1];
+  // Pass 3: Smooth brief silence gaps (<= 20 ms) between active steps
+  const smoothGapSteps = Math.max(1, Math.round(0.02 / LIP_SYNC_CONFIG.offlineStepSec));
+  for (let f = 1; f < totalSteps - 1; f++) {
+    if (rawVisemes[f] === 'X' && rawVisemes[f - 1] !== 'X') {
+      let gapEnd = f;
+      while (gapEnd + 1 < totalSteps && rawVisemes[gapEnd + 1] === 'X' && gapEnd - f + 1 <= smoothGapSteps) {
+        gapEnd++;
+      }
+      if (gapEnd + 1 < totalSteps && rawVisemes[gapEnd + 1] !== 'X' && gapEnd - f + 1 <= smoothGapSteps) {
+        for (let k = f; k <= gapEnd; k++) rawVisemes[k] = rawVisemes[f - 1];
+      }
     }
   }
 
-  // Pass 4: Build contiguous active speech bursts (words) and strip sub-threshold micro-glitches
-  const minWordFrames = Math.max(2, Math.round(0.08 * fps));
+  // Pass 4: Build contiguous active speech bursts (words) and strip micro-glitches (< 80 ms)
+  const minWordSteps = Math.max(2, Math.round(0.08 * analysisRateHz));
   const words: ParsedWord[] = [];
 
   let burstStart: number | null = null;
-  for (let f = 0; f <= totalFrames; f++) {
-    const isSpeech = f < totalFrames && rawVisemes[f] !== 'X';
+  for (let f = 0; f <= totalSteps; f++) {
+    const isSpeech = f < totalSteps && rawVisemes[f] !== 'X';
     if (isSpeech && burstStart === null) {
       burstStart = f;
     } else if (!isSpeech && burstStart !== null) {
-      const lenFrames = f - burstStart;
-      if (lenFrames >= minWordFrames) {
-        const startSec = Number((burstStart / fps).toFixed(3));
-        const endSec = Number((f / fps).toFixed(3));
+      const lenSteps = f - burstStart;
+      if (lenSteps >= minWordSteps) {
+        const startSec = Number((burstStart / analysisRateHz).toFixed(3));
+        const endSec = Number((f / analysisRateHz).toFixed(3));
         const wIdx = words.length;
         const label = `[Voz ${wIdx + 1}]`;
         words.push({
@@ -245,18 +290,18 @@ export function extractOfflineLipSync(
     }
   }
 
-  // Pass 5: Consolidate viseme runs into TimedPhoneme spans and attach strictly within valid word bursts
+  // Pass 5: Consolidate viseme runs (at full 10 ms continuous precision) and attach to words
   const phonemes: TimedPhoneme[] = [];
   if (words.length > 0) {
     let runViseme: MouthLetter | 'X' = rawVisemes[0];
     let runStartF = 0;
 
-    for (let f = 1; f <= totalFrames; f++) {
-      const nextV: MouthLetter | 'X' = f < totalFrames ? rawVisemes[f] : 'X';
-      if (f === totalFrames || nextV !== runViseme) {
+    for (let f = 1; f <= totalSteps; f++) {
+      const nextV: MouthLetter | 'X' = f < totalSteps ? rawVisemes[f] : 'X';
+      if (f === totalSteps || nextV !== runViseme) {
         if (runViseme !== 'X') {
-          const startSec = Number((runStartF / fps).toFixed(3));
-          const endSec = Number((f / fps).toFixed(3));
+          const startSec = Number((runStartF / analysisRateHz).toFixed(3));
+          const endSec = Number((f / analysisRateHz).toFixed(3));
           if (endSec > startSec) {
             const midSec = (startSec + endSec) * 0.5;
             const wordIndex = findClosestWordIndex(words, midSec);

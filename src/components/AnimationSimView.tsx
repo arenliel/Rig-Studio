@@ -27,7 +27,13 @@ import {
   resolveRestMouthForBundle,
 } from '../rig/armResolver';
 import { DEFAULT_EXPRESSION, HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
-import { BASE_SCENE_FPS } from '../rig/limitedAnimation';
+import {
+  accumulateHairSecondaryEvents,
+  BASE_SCENE_FPS,
+  evaluateAutomaticViewTurnFrame,
+  planAutomaticViewTurn,
+  type AutomaticTurnPlan,
+} from '../rig/limitedAnimation';
 import { getCameraViewsForBundle, paintRigStage } from '../rig/renderer';
 import {
   createEmptyGestureDraft,
@@ -55,6 +61,7 @@ interface AnimationSimViewProps {
 }
 
 type DiagnosticId =
+  | 'auto_view_turns'
   | 'turnaround'
   | 'inverted34'
   | 'torso_pitch_arc'
@@ -63,6 +70,89 @@ type DiagnosticId =
   | 'roll_3axis_stress'
   | 'roll_nod_demo';
 type PreviewBaseMood = 'neutral' | 'smile' | 'speaking';
+
+interface AutoTurnScheduleSegment {
+  kind: 'hold' | 'turn';
+  startFrame: number;
+  durationFrames: number;
+  from: { ang: HeadAngle; flipX: boolean };
+  to: { ang: HeadAngle; flipX: boolean };
+  plan?: AutomaticTurnPlan;
+}
+
+function buildAutoViewTurnsSchedule(
+  caps: RigCapabilities,
+  rigDefinition: RigAssetBundle['rigDefinition'],
+  turnFrames: number
+): { segments: AutoTurnScheduleSegment[]; totalFrames: number; markers: Array<{ f: number; lbl: string }> } {
+  const avail = getAvailableAnglesFromCapabilities(caps);
+  const pickAng = (pref: HeadAngle): HeadAngle => (avail.includes(pref) ? pref : avail[0]);
+  const q3Ang = pickAng('q3');
+  const frAng = pickAng('fr');
+  const hasProfile = avail.includes('profile');
+
+  const waypoints: Array<{ ang: HeadAngle; flipX: boolean; hold: number }> = hasProfile
+    ? [
+        { ang: q3Ang, flipX: false, hold: 8 },
+        { ang: frAng, flipX: false, hold: 8 },
+        { ang: 'profile', flipX: false, hold: 8 },
+        { ang: q3Ang, flipX: true, hold: 8 },
+      ]
+    : [
+        { ang: q3Ang, flipX: false, hold: 9 },
+        { ang: frAng, flipX: false, hold: 9 },
+        { ang: q3Ang, flipX: true, hold: 9 },
+      ];
+
+  const segments: AutoTurnScheduleSegment[] = [];
+  const markers: Array<{ f: number; lbl: string }> = [];
+  let cursor = 0;
+
+  for (let i = 0; i < waypoints.length; i++) {
+    const cur = waypoints[i];
+    const next = waypoints[(i + 1) % waypoints.length];
+
+    segments.push({
+      kind: 'hold',
+      startFrame: cursor,
+      durationFrames: cur.hold,
+      from: { ang: cur.ang, flipX: cur.flipX },
+      to: { ang: cur.ang, flipX: cur.flipX },
+    });
+    markers.push({
+      f: cursor,
+      lbl: `${HEAD_ANGLE_LABELS[cur.ang].replace('Vista ', '')}${cur.flipX ? ' Inv.' : ''}`,
+    });
+    cursor += cur.hold;
+
+    const plan = planAutomaticViewTurn({
+      from: { ang: cur.ang, flipX: cur.flipX },
+      to: { ang: next.ang, flipX: next.flipX },
+      transition: 'smear_turn',
+      requestedFrames: turnFrames,
+      rigDefinition,
+      capabilities: caps,
+      enableSquashStretch: true,
+    });
+
+    segments.push({
+      kind: 'turn',
+      startFrame: cursor,
+      durationFrames: plan.totalFrames,
+      from: { ang: cur.ang, flipX: cur.flipX },
+      to: { ang: next.ang, flipX: next.flipX },
+      plan,
+    });
+    for (const mk of plan.markers) {
+      if (mk.kind === 'breakdown' || mk.kind === 'overshoot') {
+        markers.push({ f: cursor + mk.relFrame, lbl: mk.label });
+      }
+    }
+    cursor += plan.totalFrames;
+  }
+
+  return { segments, totalFrames: cursor, markers };
+}
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -584,6 +674,8 @@ export function AnimationSimView({
   const [showRigTests, setShowRigTests] = useState(false);
   const [activeDiag, setActiveDiag] = useState<DiagnosticId | null>(null);
   const [preserveMoleSide, setPreserveMoleSide] = useState(true);
+  const [autoTurnFrames, setAutoTurnFrames] = useState<4 | 6 | 10>(6);
+  const [autoTurnHoldPitch, setAutoTurnHoldPitch] = useState(false);
 
   const [animationStyle, setAnimationStyle] = useState<AnimationStyle>('limitada');
   const [limitedCadence, setLimitedCadence] = useState<1 | 2 | 3>(2);
@@ -625,8 +717,14 @@ export function AnimationSimView({
     return supportedPresets.find((p) => p.id === selectedPresetId) ?? supportedPresets[0] ?? null;
   }, [tab, draft, supportedPresets, selectedPresetId]);
 
+  const autoTurnsSchedule = useMemo(
+    () => buildAutoViewTurnsSchedule(bundle.capabilities, bundle.rigDefinition, autoTurnFrames),
+    [bundle.capabilities, bundle.rigDefinition, autoTurnFrames]
+  );
+
   const totalFrames = useMemo(() => {
     if (tab === 'library' && activeDiag) {
+      if (activeDiag === 'auto_view_turns') return autoTurnsSchedule.totalFrames;
       return activeDiag === 'torso_pitch_arc' ||
         activeDiag === 'dual_axis_full' ||
         activeDiag === 'roll_3axis_stress'
@@ -636,7 +734,7 @@ export function AnimationSimView({
     if (!activePreset) return 24;
     const reps = activePreset.defaultRepeats ?? 1;
     return Math.max(1, getAnimatedGestureCycleFrames(activePreset) * reps);
-  }, [tab, activeDiag, activePreset]);
+  }, [tab, activeDiag, activePreset, autoTurnsSchedule.totalFrames]);
 
   const stageCvRef = useRef<HTMLCanvasElement | null>(null);
   const lastRafRef = useRef<number>(0);
@@ -731,6 +829,131 @@ export function AnimationSimView({
   }, [bundle.capabilities, baseExpr, previewAng, previewFlipX, previewMood, currentFrame]);
 
   const evaluated = useMemo(() => {
+    if (tab === 'library' && activeDiag === 'auto_view_turns') {
+      const fClamped = Math.max(0, Math.min(autoTurnsSchedule.totalFrames - 1, currentFrame));
+      const fCont = animationStyle === 'fluida'
+        ? Math.max(0, Math.min(autoTurnsSchedule.totalFrames - 0.001, playing ? frameFloat : currentFrame))
+        : fClamped;
+      const seg =
+        autoTurnsSchedule.segments.find(
+          (s) => fCont >= s.startFrame && fCont < s.startFrame + s.durationFrames
+        ) ?? autoTurnsSchedule.segments[autoTurnsSchedule.segments.length - 1];
+
+      const basePitchVal = autoTurnHoldPitch ? -0.45 : 0;
+      const baseBodyPitchVal = autoTurnHoldPitch ? -0.15 : 0;
+      const baseOut: ExpressionState = {
+        ...DEFAULT_EXPRESSION,
+        ...effectiveBaseExpr,
+        yaw: 0,
+        bodyTurn: 0,
+        pitch: basePitchVal,
+        bodyPitch: baseBodyPitchVal,
+        headRoll: 0,
+        bodyRoll: 0,
+        hairX: 0,
+        hairY: 0,
+        hairDy: 0,
+        headDy: 0,
+        bodyDy: 0,
+        headSquashX: 1,
+        headSquashY: 1,
+        bodySquashX: 1,
+        bodySquashY: 1,
+        preserveMoleSide,
+      };
+
+      if (seg.kind === 'hold') {
+        const ang = seg.from.ang;
+        const flipX = seg.from.flipX;
+        const mkIdx = autoTurnsSchedule.markers.findIndex((m) => m.f === seg.startFrame);
+        return {
+          expr: {
+            ...baseOut,
+            ang,
+            flipX,
+            legsMode: (ang === 'fr' ? 'front' : 'side') as ExpressionState['legsMode'],
+            armR: resolveArmPoseForIntent(bundle.capabilities, 'Right', 'rest', undefined, ang),
+            armL: resolveArmPoseForIntent(bundle.capabilities, 'Left', 'rest', undefined, ang),
+          },
+          phaseLabel: `${animationStyle === 'fluida' ? 'Fluida' : 'Limitada'} · Sostén en ${HEAD_ANGLE_LABELS[ang]}${flipX ? ' Inv.' : ''}`,
+          phaseTip: `${HEAD_ANGLE_LABELS[ang]}${flipX ? ' Inv.' : ''} · Yaw 0.00 · Pitch ${basePitchVal.toFixed(2)}`,
+          kfIndex: mkIdx,
+        };
+      }
+
+      const localElapsedSec = Math.max(0, (fCont - seg.startFrame) / BASE_SCENE_FPS);
+      const turnRes = evaluateAutomaticViewTurnFrame({
+        style: animationStyle === 'fluida' ? 'fluida' : 'limitada',
+        from: seg.from,
+        to: seg.to,
+        transition: 'smear_turn',
+        elapsedSec: localElapsedSec,
+        requestedFrames: autoTurnFrames,
+        baseYaw: 0,
+        baseBodyTurn: 0,
+        basePitch: basePitchVal,
+        baseBodyPitch: baseBodyPitchVal,
+        rigDefinition: bundle.rigDefinition,
+        capabilities: bundle.capabilities,
+        enableSquashStretch: true,
+      });
+
+      let hairXVal = turnRes.hairLagX;
+      let hairDyVal = 0;
+      if (animationStyle !== 'fluida' && seg.plan) {
+        const hairEvents: Array<{ ageFrames: number; impulseYaw: number; impulseDy: number }> = [];
+        let cursor = 0;
+        for (const kf of seg.plan.keyframes) {
+          if (Math.abs(kf.hairImpulseYaw) > 0 || Math.abs(kf.hairImpulseDy) > 0) {
+            const ageFrames = Math.floor(fClamped - (seg.startFrame + cursor));
+            if (ageFrames >= 0) {
+              hairEvents.push({
+                ageFrames,
+                impulseYaw: kf.hairImpulseYaw,
+                impulseDy: kf.hairImpulseDy,
+              });
+            }
+          }
+          cursor += Math.max(1, kf.frames);
+        }
+        const ev = accumulateHairSecondaryEvents(hairEvents);
+        hairXVal = ev.hairX;
+        hairDyVal = ev.hairDy;
+      }
+
+      const activeMkFrame = seg.startFrame + (turnRes.planMarkers[turnRes.activeKeyframeIndex]?.relFrame ?? 0);
+      const mkIdx = autoTurnsSchedule.markers.findIndex((m) => m.f === activeMkFrame);
+      const keysSummary = `${turnRes.breakdownCount} ${turnRes.breakdownCount === 1 ? 'pose clave' : 'poses clave'}`;
+
+      return {
+        expr: {
+          ...baseOut,
+          ang: turnRes.ang,
+          flipX: turnRes.flipX,
+          yaw: turnRes.yaw,
+          bodyTurn: turnRes.bodyTurn,
+          pitch: turnRes.pitch,
+          bodyPitch: turnRes.bodyPitch,
+          headDy: turnRes.headDyOffset,
+          bodyDy: turnRes.bodyDyOffset,
+          headSquashX: turnRes.headSquashX,
+          headSquashY: turnRes.headSquashY,
+          bodySquashX: turnRes.bodySquashX,
+          bodySquashY: turnRes.bodySquashY,
+          hairX: hairXVal,
+          hairDy: hairDyVal,
+          legsMode: (turnRes.ang === 'fr' ? 'front' : 'side') as ExpressionState['legsMode'],
+          armR: resolveArmPoseForIntent(bundle.capabilities, 'Right', 'rest', undefined, turnRes.ang),
+          armL: resolveArmPoseForIntent(bundle.capabilities, 'Left', 'rest', undefined, turnRes.ang),
+        },
+        phaseLabel:
+          animationStyle === 'fluida'
+            ? `Fluida · ${turnRes.transitionNote}`
+            : `Limitada (${keysSummary}) · ${turnRes.transitionNote}`,
+        phaseTip: `${HEAD_ANGLE_LABELS[turnRes.ang]}${turnRes.flipX ? ' Inv.' : ''} · Yaw ${turnRes.yaw >= 0 ? '+' : ''}${turnRes.yaw.toFixed(2)} · Cuerpo ${turnRes.bodyTurn >= 0 ? '+' : ''}${turnRes.bodyTurn.toFixed(2)} · Pitch ${turnRes.pitch.toFixed(2)}`,
+        kfIndex: mkIdx,
+      };
+    }
     if (tab === 'library' && activeDiag) {
       return {
         ...evaluateDiagnosticFrame(activeDiag, currentFrame, effectiveBaseExpr, bundle.capabilities, {
@@ -778,9 +1001,12 @@ export function AnimationSimView({
     activeDiag,
     activePreset,
     currentFrame,
+    frameFloat,
+    playing,
     currentTimeSec,
     effectiveBaseExpr,
     bundle.capabilities,
+    bundle.rigDefinition,
     bundle.nodes,
     animationStyle,
     limitedCadence,
@@ -788,6 +1014,9 @@ export function AnimationSimView({
     loop,
     previewFlipX,
     preserveMoleSide,
+    autoTurnsSchedule,
+    autoTurnFrames,
+    autoTurnHoldPitch,
   ]);
 
   // Paint stage
@@ -821,6 +1050,9 @@ export function AnimationSimView({
 
   const keyframeMarkers = useMemo(() => {
     if (tab === 'library' && activeDiag) {
+      if (activeDiag === 'auto_view_turns') {
+        return autoTurnsSchedule.markers;
+      }
       return activeDiag === 'inverted34'
         ? [
             { f: 0, lbl: '3/4 Izq' },
@@ -843,7 +1075,7 @@ export function AnimationSimView({
       cursor += Math.max(1, Math.round(kf.durationFrames));
     }
     return list;
-  }, [tab, activeDiag, activePreset]);
+  }, [tab, activeDiag, activePreset, autoTurnsSchedule.markers]);
 
   const jumpToKeyframeIndex = (idx: number) => {
     const targetPreset = tab === 'create' ? draft : activePreset;
@@ -1116,6 +1348,68 @@ export function AnimationSimView({
                       <p className="text-[10px] text-md-on-surface-variant leading-snug">
                         Pruebas técnicas para revisar el rig (no se añaden a escenas).
                       </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveDiag('auto_view_turns');
+                          setView('bust');
+                          setFrameFloat(0);
+                          setPlaying(true);
+                        }}
+                        className={`w-full text-left px-2.5 py-2 rounded-lg border text-xs cursor-pointer ${
+                          activeDiag === 'auto_view_turns'
+                            ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                            : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high'
+                        }`}
+                      >
+                        Giros automáticos entre vistas (1–3 poses / Fluida)
+                      </button>
+                      {activeDiag === 'auto_view_turns' && (
+                        <div className="px-1.5 py-1.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant/80 space-y-2">
+                          <div className="flex items-center justify-between gap-1 text-[10px] text-md-on-surface-variant">
+                            <span>Velocidad del giro</span>
+                            <span className="font-mono tabular-nums">
+                              {animationStyle === 'fluida'
+                                ? `${autoTurnFrames}f continuo`
+                                : `${autoTurnFrames === 4 ? '1 pose' : autoTurnFrames === 6 ? '2 poses' : '3 poses'} (mín.)`}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(
+                              [
+                                [4, 'Rápido · 4f'],
+                                [6, 'Medio · 6f'],
+                                [10, 'Amplio · 10f'],
+                              ] as Array<[4 | 6 | 10, string]>
+                            ).map(([frCount, lbl]) => (
+                              <button
+                                key={frCount}
+                                type="button"
+                                onClick={() => {
+                                  setAutoTurnFrames(frCount);
+                                  setFrameFloat(0);
+                                }}
+                                className={`px-1.5 py-1 text-[10px] rounded border cursor-pointer tabular-nums ${
+                                  autoTurnFrames === frCount
+                                    ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                    : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
+                                }`}
+                              >
+                                {lbl}
+                              </button>
+                            ))}
+                          </div>
+                          <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={autoTurnHoldPitch}
+                              onChange={(e) => setAutoTurnHoldPitch(e.target.checked)}
+                              className="accent-md-primary"
+                            />
+                            Probar con pitch arriba (−0.45)
+                          </label>
+                        </div>
+                      )}
                       <button
                         type="button"
                         onClick={() => {

@@ -13,6 +13,7 @@ import {
   ImagePlus,
   Layers,
   Link2,
+  Lock,
   Maximize2,
   Menu,
   Minimize2,
@@ -24,11 +25,13 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  Ruler,
   SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
   Undo2,
+  Unlock,
   Upload,
   Users,
   X,
@@ -48,6 +51,13 @@ import { PoseInspector } from './components/PoseInspector';
 import { ProjectImportModal } from './components/ProjectImportModal';
 import { StudioAiAssistant } from './components/StudioAiAssistant';
 import { StudioMobileProbeDock } from './components/StudioMobileProbeDock';
+import { ReferenceCompareProvider } from './components/ReferenceCompareContext';
+import {
+  getGuideLineColor,
+  StudioGuideOverlay,
+  type StudioGuideLine,
+} from './components/StudioGuideOverlay';
+import { computeWorldProportionGuides } from './rig/modelSheet';
 import { StudioReferenceViewport } from './components/StudioReferenceViewport';
 import { ZStackOutliner } from './components/ZStackOutliner';
 import type {
@@ -537,6 +547,28 @@ export default function App() {
   const [compareEnabled, setCompareEnabled] = useState(false);
   const [referenceAng, setReferenceAng] = useState<HeadAngle>('fr');
   const [pipExpanded, setPipExpanded] = useState(false);
+  const [showRefGuides, setShowRefGuides] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('studio_ref_guides_on') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [guidesEditable, setGuidesEditable] = useState(false);
+  const [guideWorldOverrides, setGuideWorldOverrides] = useState<
+    Record<string, Record<string, number>>
+  >(() => {
+    try {
+      const raw = localStorage.getItem('studio_ref_guide_world_v2');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
   const [probeAdvancedOpen, setProbeAdvancedOpen] = useState(false);
   const [mobileProbeExpanded, setMobileProbeExpanded] = useState(false);
   const [turntablePlaying, setTurntablePlaying] = useState(false);
@@ -822,6 +854,7 @@ export default function App() {
         expressionLibrary,
         customAnimatedGestures: customAnimated,
         backgroundImageBlob: liveSnapshot.backgroundImageBlob,
+        cubemapFaceBlobs: liveSnapshot.cubemapFaceBlobs,
         audioBlob: liveSnapshot.audioBlob,
       });
 
@@ -931,6 +964,7 @@ export default function App() {
           seq: (prev?.seq || 0) + 1,
           scene: hydrated.scene,
           backgroundImageBlob: hydrated.backgroundImageBlob,
+          cubemapFaceBlobs: hydrated.cubemapFaceBlobs,
           audioBlob: hydrated.audioBlob,
         }));
 
@@ -2443,6 +2477,18 @@ export default function App() {
     setTurntablePlaying(false);
     updateExpr(buildUnifiedAxisPreviewPatch(studioAxis, val, previewScope, isolateAxisPreview));
     const coalesceKey = `${expr.ang}:group:${studioAxis}:${editExtreme}:${group.id}`;
+    const enrichedDelta: GroupAxisDeltaInput =
+      group.id === 'headBase' && studioAxis === 'pitch' && delta.scaleFactor !== undefined && bundle
+        ? {
+            ...delta,
+            bundle,
+            slotSourceBounds: Object.fromEntries(
+              Object.entries(lastRenderRef.current.slotBoxes)
+                .filter(([, info]) => Boolean(info?.sourceBounds))
+                .map(([slotId, info]) => [slotId, info!.sourceBounds])
+            ),
+          }
+        : delta;
     commitProfileChange(
       (prev) =>
         applyGroupDeltaToProfile(
@@ -2451,7 +2497,7 @@ export default function App() {
           expr.ang,
           studioAxis,
           editExtreme,
-          delta,
+          enrichedDelta,
           bundle?.capabilities
         ),
       coalesceKey
@@ -2645,6 +2691,19 @@ export default function App() {
     );
   };
 
+  const handleToggleRefGuides = () => {
+    setShowRefGuides((prev) => {
+      const next = !prev;
+      if (!next) setGuidesEditable(false);
+      try {
+        localStorage.setItem('studio_ref_guides_on', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
 
   const handleReorderZStack = (
     draggedId: string,
@@ -2720,6 +2779,80 @@ export default function App() {
     if (caps.hasBack0) list.push('back0');
     return list.length > 0 ? list : ['fr'];
   }, [bundle]);
+
+  // Anchor Studio guide lines to the real Pose-0 rendered layer bounds of the reference view
+  // (or active view when comparator is closed), matching the Model Sheet pixel-for-pixel.
+  const guideAnchorAng: HeadAngle =
+    compareEnabled && availableAngles.includes(referenceAng) ? referenceAng : expr.ang;
+  const guideScopeKey = `${activeCharacterId}:${guideAnchorAng}`;
+  const poseZeroGuideSig = useMemo(() => {
+    const hz = getHeadAxisKeys(profile, guideAnchorAng, 'yaw').zero;
+    const bz = getBodyPoseKeys(profile, guideAnchorAng).zero;
+    const pack = (t?: LayerKeyTransform) =>
+      t ? `${t.dy.toFixed(1)},${t.scaleY.toFixed(3)}` : '';
+    return [
+      pack(hz?.headBase),
+      pack(hz?.frontHair),
+      pack(hz?.nearEye),
+      pack(hz?.farEye),
+      pack(bz?.torso),
+      pack(bz?.legs),
+    ].join('|');
+  }, [profile, guideAnchorAng]);
+
+  const autoWorldGuides = useMemo<StudioGuideLine[]>(() => {
+    if (!showRefGuides || !bundle) return [];
+    const { guides } = computeWorldProportionGuides(bundle, profile, guideAnchorAng);
+    return guides.map((g) => ({
+      id: g.id,
+      label: g.label,
+      yWorld: g.yWorld,
+      color: getGuideLineColor(g.id),
+    }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showRefGuides, bundle, guideAnchorAng, poseZeroGuideSig]);
+
+  const resolvedWorldGuides = useMemo<StudioGuideLine[]>(() => {
+    const ov = guideWorldOverrides[guideScopeKey];
+    if (!ov) return autoWorldGuides;
+    return autoWorldGuides.map((g) =>
+      typeof ov[g.id] === 'number' && Number.isFinite(ov[g.id])
+        ? { ...g, yWorld: ov[g.id], isCustom: true }
+        : g
+    );
+  }, [autoWorldGuides, guideWorldOverrides, guideScopeKey]);
+
+  const handleChangeGuideWorldY = (id: string, nextYWorld: number) => {
+    setGuideWorldOverrides((prev) => {
+      const next = {
+        ...prev,
+        [guideScopeKey]: {
+          ...(prev[guideScopeKey] || {}),
+          [id]: nextYWorld,
+        },
+      };
+      try {
+        localStorage.setItem('studio_ref_guide_world_v2', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleResetGuideLines = () => {
+    setGuideWorldOverrides((prev) => {
+      if (!prev[guideScopeKey]) return prev;
+      const next = { ...prev };
+      delete next[guideScopeKey];
+      try {
+        localStorage.setItem('studio_ref_guide_world_v2', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const handleSwitchViewAngle = useCallback(
     (angOption: HeadAngle) => {
@@ -4314,6 +4447,10 @@ export default function App() {
         </main>
       ) : (
         /* 3-Column Rig Studio Workspace (stacks cleanly into live-split sheets on < lg) */
+        <ReferenceCompareProvider
+          compareEnabled={compareEnabled && availableAngles.length >= 2}
+          referenceAng={referenceAng}
+        >
         <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
           {/* Left Outliner (collapsed by default in Grupos; auto-opens in Pieza / Orden Z) */}
           <aside
@@ -7188,6 +7325,7 @@ export default function App() {
                     const activeCount =
                       (onionSkinZero ? 1 : 0) +
                       (showGizmo ? 1 : 0) +
+                      (showRefGuides ? 1 : 0) +
                       (hideHair ? 1 : 0) +
                       (activeBlink ? 1 : 0);
                     return (
@@ -7294,6 +7432,60 @@ export default function App() {
                                 {activeBlink ? 'ON' : 'OFF'}
                               </span>
                             </button>
+                            <div className="my-1 border-t border-md-outline-variant/70" />
+                            <button
+                              type="button"
+                              role="menuitemcheckbox"
+                              aria-checked={showRefGuides}
+                              onClick={handleToggleRefGuides}
+                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
+                                showRefGuides
+                                  ? 'bg-md-secondary-container text-md-on-secondary-container'
+                                  : 'text-md-on-surface hover:bg-md-surface-highest'
+                              }`}
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                <Ruler className="w-3.5 h-3.5" />
+                                Guías de altura
+                              </span>
+                              <span className="text-[10px] font-mono">
+                                {showRefGuides ? 'ON' : 'OFF'}
+                              </span>
+                            </button>
+                            {showRefGuides && (
+                              <div className="flex items-center gap-1 px-1 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setGuidesEditable((v) => !v)}
+                                  className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] rounded-md border transition-colors cursor-pointer ${
+                                    guidesEditable
+                                      ? 'border-amber-500/60 bg-amber-500/18 text-amber-900 dark:text-amber-200 font-medium'
+                                      : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface'
+                                  }`}
+                                >
+                                  {guidesEditable ? (
+                                    <>
+                                      <Unlock className="w-3 h-3" />
+                                      Mover ON
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Lock className="w-3 h-3" />
+                                      Mover guías
+                                    </>
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={handleResetGuideLines}
+                                  title="Restablecer líneas guía"
+                                  aria-label="Restablecer líneas guía"
+                                  className="p-1 rounded-md border border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         )}
                       </>
@@ -7301,7 +7493,7 @@ export default function App() {
                   })()}
                 </div>
 
-                <div className="hidden sm:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
+                <div className="flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
                   <button
                     type="button"
                     disabled={historyPast.length === 0}
@@ -7382,6 +7574,18 @@ export default function App() {
                   }`}
                 />
 
+                <StudioGuideOverlay
+                  visible={showRefGuides}
+                  guides={resolvedWorldGuides}
+                  bundle={bundle}
+                  view={expr.view}
+                  zoom={zoom}
+                  pan={pan}
+                  editable={guidesEditable}
+                  labelSide="left"
+                  onChangeGuideWorldY={handleChangeGuideWorldY}
+                />
+
                 {/* Quiet contextual readout: hide noisy slot telemetry in Grupos mode */}
                 {sceneGestureSession ? (
                   <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-md-on-surface bg-md-surface-container/90 backdrop-blur-sm px-2.5 py-1 rounded-lg border border-md-primary/40 shadow-sm">
@@ -7429,8 +7633,9 @@ export default function App() {
                     </span>
                   </div>
                 ) : compareEnabled ? (
-                  <div className="pointer-events-none absolute top-2.5 left-3 text-[11px] text-md-on-surface-variant">
-                    Editando <span aria-hidden="true">·</span>{' '}
+                  <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-md-outline-variant/95 bg-md-surface-low/92 backdrop-blur-md shadow-sm text-[11px] text-md-on-surface-variant">
+                    <span>Editando</span>
+                    <span aria-hidden="true" className="text-md-outline">·</span>
                     <span className="font-medium text-md-on-surface">
                       {HEAD_ANGLE_LABELS[expr.ang]}
                     </span>
@@ -7466,6 +7671,11 @@ export default function App() {
                       variant="pip"
                       pipExpanded={pipExpanded}
                       onTogglePipExpand={() => setPipExpanded((v) => !v)}
+                      showGuides={showRefGuides}
+                      guidesEditable={guidesEditable}
+                      guideLines={resolvedWorldGuides}
+                      onToggleGuides={handleToggleRefGuides}
+                      onChangeGuideWorldY={handleChangeGuideWorldY}
                     />
                   </div>
                 )}
@@ -7594,6 +7804,11 @@ export default function App() {
                     hiddenSlots={hiddenSlots}
                     clampForAngle={clampExprForReferenceAngle}
                     variant="side"
+                    showGuides={showRefGuides}
+                    guidesEditable={guidesEditable}
+                    guideLines={resolvedWorldGuides}
+                    onToggleGuides={handleToggleRefGuides}
+                    onChangeGuideWorldY={handleChangeGuideWorldY}
                   />
                 </div>
               )}
@@ -8047,21 +8262,43 @@ export default function App() {
                   ? `Ajustes · Grupos (${studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})`
                   : `Ajustes · ${activeSlotInfo.label.split(' (')[0]}`}
               </span>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center rounded-lg border border-md-outline-variant bg-md-surface-container overflow-hidden mr-0.5">
+                  <button
+                    type="button"
+                    disabled={historyPast.length === 0}
+                    onClick={handleUndo}
+                    title="Deshacer"
+                    aria-label="Deshacer"
+                    className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer border-r border-md-outline-variant"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={historyFuture.length === 0}
+                    onClick={handleRedo}
+                    title="Rehacer"
+                    aria-label="Rehacer"
+                    className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                  >
+                    <Redo2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
                 <button
                   type="button"
                   onClick={() => setMobileSheetExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
                 >
                   {mobileSheetExpanded ? (
                     <>
                       <Minimize2 className="w-3.5 h-3.5" />
-                      Ver personaje
+                      <span className="hidden sm:inline">Ver personaje</span>
                     </>
                   ) : (
                     <>
                       <Maximize2 className="w-3.5 h-3.5" />
-                      Expandir
+                      <span className="hidden sm:inline">Expandir</span>
                     </>
                   )}
                 </button>
@@ -8071,7 +8308,7 @@ export default function App() {
                     setMobileSheetExpanded(false);
                     setMobilePanel('canvas');
                   }}
-                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                  className="px-2 py-1.5 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
                 >
                   Lienzo
                 </button>
@@ -8303,6 +8540,7 @@ export default function App() {
             </div>
           </nav>
         </div>
+        </ReferenceCompareProvider>
       )}
 
       {bundle && selectedOutlinerMapping && (

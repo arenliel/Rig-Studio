@@ -299,6 +299,19 @@ export interface ExpressionState {
   bgParallax?: number;
   pipMode?: 'none' | 'corner_bl' | 'corner_br' | 'corner_tl' | 'corner_tr';
   pipShape?: 'rounded' | 'circle';
+  bg360?: {
+    active: boolean;
+    floorHeightM: number;
+    charX: number;
+    charZ: number;
+    charFacingDeg: number;
+    isWalking: boolean;
+    camYawDeg: number;
+    camPitchDeg: number;
+    camRollDeg: number;
+    fovDeg: number;
+    jumpOffsetM?: number;
+  };
 }
 
 export interface RawManifestNode {
@@ -610,10 +623,14 @@ export interface ChannelCadenceConfig {
 export type AnimationCadenceTable = Record<AnimationChannelId, ChannelCadenceConfig>;
 
 export interface BridgePoseConfig {
-  /** auto deduces extreme turn (-1 unflipped, +1 flipped); custom overrides yaw/bodyTurn in -1..1; off cuts directly */
+  /** auto deduces extreme turn; custom overrides yaw/bodyTurn/pitch/bodyPitch in -1..1; off cuts directly */
   mode: 'auto' | 'custom' | 'off';
   yaw?: number;
   bodyTurn?: number;
+  /** Optional headPitch (-1..1) for this bridge pose; when omitted, preserves active scene pitch */
+  pitch?: number;
+  /** Optional bodyPitch (-1..1) for this bridge pose; when omitted, preserves active scene bodyPitch */
+  bodyPitch?: number;
 }
 
 export type TurnCalibrationGroupId = 'hair' | 'ears' | 'faceFeatures' | 'eyes';

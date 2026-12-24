@@ -505,21 +505,28 @@ export function findEyeDetailCrop(
   };
 }
 
+export interface WorldProportionGuide {
+  id: 'crown' | 'eyes' | 'chin' | 'shoulders' | 'hip' | 'base';
+  label: string;
+  yWorld: number;
+}
+
 /**
- * Computes pixel-accurate animation-studio proportion guide lines directly from
- * the character's REAL rendered separated layers (`measureRigRenderedSlots`) and
- * opaque rendered pixel bounds (`crown` and `base`).
+ * Computes pixel-accurate animation-studio proportion guide lines directly in
+ * rig world coordinates from the character's REAL rendered separated layers
+ * (`measureRigRenderedSlots`) and opaque rendered pixel bounds (`crown` and `base`).
  */
-export function computeProportionGuides(
+export function computeWorldProportionGuides(
   bundle: RigAssetBundle,
   profile: RigPoseProfile,
   ang: HeadAngle,
-  cropBox: { x: number; y: number; w: number; h: number }
+  searchCrop?: { x: number; y: number; w: number; h: number }
 ): {
-  guides: ProportionGuide[];
+  guides: WorldProportionGuide[];
   headUnits: number;
 } {
   const views = getCameraViewsForBundle(bundle);
+  const cropBox = searchCrop || views.full;
   const expr = buildProbeExpr(bundle, ang);
   const slots = measureRigRenderedSlots(bundle, expr, profile);
   const opaque = scanOpaqueWorldBounds(bundle, profile, expr, cropBox);
@@ -592,10 +599,7 @@ export function computeProportionGuides(
   const realTotalH = Math.max(realHeadH, baseY - crownY);
   const headUnits = Math.max(1.5, Math.min(12, Number((realTotalH / realHeadH).toFixed(1))));
 
-  const toNorm = (yWorld: number) =>
-    Math.max(0.01, Math.min(0.99, (yWorld - cropBox.y) / Math.max(1, cropBox.h)));
-
-  const rawGuides: Array<{ id: string; label: string; yWorld: number }> = [
+  const guides: WorldProportionGuide[] = [
     { id: 'crown', label: 'Coronilla', yWorld: crownY },
     { id: 'eyes', label: 'Ojos', yWorld: eyesY },
     { id: 'chin', label: 'Mentón', yWorld: chinY },
@@ -603,17 +607,38 @@ export function computeProportionGuides(
 
   // Keep shoulders line when visually distinct from chin (avoid overlapping collar/neck ambiguity)
   if (shouldersY - chinY >= realHeadH * 0.12) {
-    rawGuides.push({ id: 'shoulders', label: 'Hombros', yWorld: shouldersY });
+    guides.push({ id: 'shoulders', label: 'Hombros', yWorld: shouldersY });
   }
 
   if (hipY !== null && hipY > shouldersY + 24 && hipY < baseY - 24) {
-    rawGuides.push({ id: 'hip', label: 'Cadera', yWorld: hipY });
+    guides.push({ id: 'hip', label: 'Cadera', yWorld: hipY });
   }
 
-  rawGuides.push({ id: 'base', label: 'Base', yWorld: baseY });
+  guides.push({ id: 'base', label: 'Base', yWorld: baseY });
+
+  return { guides, headUnits };
+}
+
+/**
+ * Computes pixel-accurate animation-studio proportion guide lines directly from
+ * the character's REAL rendered separated layers (`measureRigRenderedSlots`) and
+ * opaque rendered pixel bounds (`crown` and `base`), normalized to `cropBox`.
+ */
+export function computeProportionGuides(
+  bundle: RigAssetBundle,
+  profile: RigPoseProfile,
+  ang: HeadAngle,
+  cropBox: { x: number; y: number; w: number; h: number }
+): {
+  guides: ProportionGuide[];
+  headUnits: number;
+} {
+  const { guides, headUnits } = computeWorldProportionGuides(bundle, profile, ang, cropBox);
+  const toNorm = (yWorld: number) =>
+    Math.max(0.01, Math.min(0.99, (yWorld - cropBox.y) / Math.max(1, cropBox.h)));
 
   return {
     headUnits,
-    guides: rawGuides.map((g) => ({ ...g, yNorm: toNorm(g.yWorld) })),
+    guides: guides.map((g) => ({ ...g, yNorm: toNorm(g.yWorld) })),
   };
 }

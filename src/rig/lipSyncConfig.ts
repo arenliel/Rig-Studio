@@ -57,6 +57,23 @@ export const LIP_SYNC_CONFIG = {
   emphasisExclamationBoost: 0.45,     // fixed boost when word text contains "!" or "¡"
   emphasisExclamationMinScore: 0.40,  // allows "!" / "¡" to mark +1 even on uniform audio
   emphasisMouthScaleDelta: 0.06,      // ±6% centered mouth scale (spoken, non-critical A/G)
+
+  // Step 7: Acoustic word snapping, bilabial valley anchoring, validation & long-audio chunking
+  alignStepSec: 0.01,                 // 10 ms RMS step for precise acoustic alignment
+  alignSearchRadiusSec: 0.12,         // ±120 ms local onset/offset search window
+  alignMaxGlobalDriftSec: 0.60,       // ±600 ms coarse island drift correction before local snap
+  alignMinWordDurSec: 0.045,          // minimum preserved word span
+  alignBilabialValleyRadiusSec: 0.045,// local valley anchor radius for bilabial A (M/B/P)
+  aiSilenceValidationMaxFraction: 0.45,// >45% words in silence triggers recovery/fallback
+  aiChunkThresholdSec: 40,            // chunk clips > 40 s for AI alignment
+  aiChunkTargetSec: 30,               // nominal chunk length (~30 s)
+  aiChunkOverlapSec: 1.5,             // overlap around silence cut boundary
+  aiChunkSampleRate: 16000,           // 16 kHz mono WAV upload for chunked AI requests
+
+  // Step 8: 10 ms offline acoustic lip-sync & fricative energy gate
+  offlineStepSec: 0.01,               // 10 ms analysis step (captures 55 ms M/B/P closures)
+  offlineFricativeMinRmsRatio: 0.22,  // minimum RMS / speech median to emit G (avoids breath hiss)
+  offlineFricativeMinRmsAbs: 0.012,   // absolute floor for G when speech is active
 } as const;
 
 export function isCriticalViseme(code: string): boolean {

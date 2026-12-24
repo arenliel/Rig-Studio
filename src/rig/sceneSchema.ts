@@ -25,6 +25,7 @@ import {
   resolveAvailableMouthChart,
   resolveEffectiveAnimatedGestures,
   resolveMatchingRestMouthForChart,
+  resolveSceneBackground,
   type CameraMotionMode,
   type CameraZoomMode,
   type GestureAction,
@@ -35,6 +36,7 @@ import {
   type ViewBeat,
   type ViewTransitionDynamic,
 } from './sceneDirector';
+import type { Scene360Config } from './scene360';
 import {
   ACTION_TIMING_TABLES,
   buildArmAngleLadderSummary,
@@ -82,6 +84,7 @@ export const VALID_GESTURE_DYNAMICS: GestureEntryDynamic[] = [
   'nod_accent',
   'tilt_curious',
   'impact_shake',
+  'lean_in',
 ];
 
 export const VALID_CAM_FRAMINGS: CameraViewId[] = ['full', 'bust', 'face', 'head'];
@@ -94,6 +97,8 @@ export const VALID_STAGE_POSITIONS = [
   'right',
   'corner_bl',
   'corner_br',
+  'peek_left',
+  'peek_right',
   'offscreen_l',
   'offscreen_r',
   'offscreen_t',
@@ -159,8 +164,10 @@ export function buildAiDirectionJsonSchema(
   caps: RigCapabilities,
   gestureIds: string[],
   rigDefinition?: RigDefinition,
-  animatedGestureIds: string[] = []
+  animatedGestureIds: string[] = [],
+  scene360?: Scene360Config
 ): Record<string, unknown> {
+  const waypointIds = (scene360?.waypoints || []).map((w) => w.id);
   const availableViews = getAvailableViewsFromCapabilities(caps);
   const mouthCharts = caps.mouthCharts.length > 0 ? caps.mouthCharts : ['Neutral'];
   const restingMouths = caps.restingMouths;
@@ -349,8 +356,17 @@ export function buildAiDirectionJsonSchema(
             ang: { type: 'string', enum: availableViews },
             flipX: { type: 'boolean' },
             framing: { type: 'string', enum: VALID_CAM_FRAMINGS },
-            transition: { type: 'string', enum: VALID_VIEW_TRANSITIONS },
-            transitionFrames: { type: 'integer' },
+            transition: {
+              type: 'string',
+              enum: VALID_VIEW_TRANSITIONS,
+              description:
+                'Use "cut" ONLY for beat 0 or hard camera/framing jumps. Whenever changing ang or flipX in continuous acting, use "smear_turn", "anticipate_squash", or "soft_ease" so the rig builds automatic turn breakdown keys.',
+            },
+            transitionFrames: {
+              type: 'integer',
+              description:
+                '24fps frames for the automatic turn breakdown (typically 5–7 frames, default 6; use 6–10 up to 12 for wide 90°/180° turns).',
+            },
             cameraMotion: {
               type: 'string',
               enum: VALID_CAM_MOTIONS,
@@ -371,13 +387,13 @@ export function buildAiDirectionJsonSchema(
               type: 'string',
               enum: [...VALID_STAGE_POSITIONS],
               description:
-                'Optional starting stage position for vlog/scene blocking (e.g. offscreen_t for sky drops, offscreen_l/r/b for entrances or staying hidden offscreen, corner_bl/br for corner peeks).',
+                'Optional starting stage position for vlog/scene blocking (e.g. offscreen_t for sky drops, offscreen_l/r/b for entrances or staying hidden offscreen, peek_left/peek_right for edge peeks, corner_bl/br for corner framing).',
             },
             stageTo: {
               type: 'string',
               enum: [...VALID_STAGE_POSITIONS],
               description:
-                'Optional destination stage position in the frame (center, left, right, corner_bl, corner_br, close_center, or offscreen_l/r/t/b to exit or stay hidden outside the frame).',
+                'Optional destination stage position in the frame (center, left, right, corner_bl, corner_br, peek_left, peek_right, close_center, or offscreen_l/r/t/b to exit or stay hidden outside the frame).',
             },
             stageMoveStyle: {
               type: 'string',
@@ -404,6 +420,37 @@ export function buildAiDirectionJsonSchema(
               type: 'string',
               enum: [...VALID_PIP_SHAPES],
               description: 'Optional PiP frame shape: rounded (card) or circle (webcam bubble).',
+            },
+            bg360: {
+              type: 'object',
+              description:
+                'Used ONLY when scene360 is present: defines safe floor waypoint navigation and 360° camera framing.',
+              properties: {
+                waypointFromId: {
+                  type: 'string',
+                  ...(waypointIds.length > 0 ? { enum: waypointIds } : {}),
+                  description: 'Starting floor waypoint ID from scene360.waypoints.',
+                },
+                waypointToId: {
+                  type: 'string',
+                  ...(waypointIds.length > 0 ? { enum: waypointIds } : {}),
+                  description: 'Target floor waypoint ID from scene360.waypoints (character walks there automatically if different from waypointFromId).',
+                },
+                cameraMode: {
+                  type: 'string',
+                  enum: ['follow', 'manual'],
+                  description: 'follow = smooth camera tracking onto character; manual = fixed camYawDeg/camPitchDeg angle.',
+                },
+                facingMode: {
+                  type: 'string',
+                  enum: ['camera', 'walk_dir', 'custom'],
+                  description: 'Character orientation on floor: walk_dir while walking, camera when addressing viewer, or custom.',
+                },
+                camYawDeg: { type: 'number', description: 'Manual 360° horizontal yaw (-180..180).' },
+                camPitchDeg: { type: 'number', description: 'Manual 360° vertical pitch (-65..65).' },
+                fovDeg: { type: 'number', description: 'Vertical field of view (35..100).' },
+                followYawOffsetDeg: { type: 'number', description: 'Framing offset in follow mode (-35..35).' },
+              },
             },
           },
           required: [
@@ -439,7 +486,12 @@ export function buildAiDirectionJsonSchema(
                   },
                 }
               : {}),
-            entryDynamic: { type: 'string', enum: VALID_GESTURE_DYNAMICS },
+            entryDynamic: {
+              type: 'string',
+              enum: VALID_GESTURE_DYNAMICS,
+              description:
+                'Entry acting impulse: smooth, snap_squash, nod_accent, tilt_curious, impact_shake, or lean_in (leans torso/head toward camera with direct gaze for intimate punchlines or key explanations).',
+            },
             note: { type: 'string' },
             overrides: {
               type: 'object',
@@ -617,6 +669,11 @@ export interface AiSceneContextPackage {
     emphasis?: 'loud' | 'soft';
   }>;
   audioDynamics?: AudioDynamicsForAi;
+  scene360?: {
+    format: 'equirectangular' | 'cubemap';
+    floorHeightM: number;
+    waypoints: Array<{ id: string; label: string; x: number; z: number }>;
+  };
   currentScene?: {
     viewBeats: ViewBeat[];
     gestureBeats: GestureBeat[];
@@ -769,6 +826,8 @@ export function buildAiContextPackage(
     bundle.nodes
   );
   const supportedAnimatedIds = supportedAnimated.map((ag) => ag.id);
+  const resolvedBg = resolveSceneBackground(scene);
+  const active360 = resolvedBg.mode === 'bg360' && resolvedBg.bg360 ? resolvedBg.bg360 : undefined;
   return {
     schemaVersion: SCENE_SCHEMA_VERSION,
     rigSource: bundle.sourceName,
@@ -792,6 +851,7 @@ export function buildAiContextPackage(
     rules: [
       'Responde ÚNICAMENTE con un objeto JSON válido que cumpla outputJsonSchema.',
       'Mantén separadas las pistas: viewBeats solo controla vista (ang), espejo (flipX), encuadre (framing) y transición; gestureBeats controla actuación reutilizable independiente de la vista.',
+      'Giros orgánicos entre vistas (viewBeats): reserva transition: "cut" ÚNICAMENTE para el primer bloque (i=0) o cortes duros de cámara/encuadre. Siempre que cambies el ángulo (ang) o el espejo (flipX) en actuación continua, usa "smear_turn", "anticipate_squash" o "soft_ease" con transitionFrames entre 5 y 8 (por defecto 6; hasta 12 en giros amplios de 90°/180°) para que el motor genere automáticamente las poses clave intermedias y el arco anatómico de cabeza/torso.',
       'Usa ÚNICAMENTE los IDs exactos de rigCapabilities (availableViews, mouthCharts, restingMouths, armPosesRight, armPosesLeft, handsRight, handsLeft), gestureCatalog y opcionalmente bodyPoseId de bodyPosesCatalog.',
       'Animación limitada: elige presets y cadencias opcionales por beat (gestureBeats[].cadence: 1=golpe, 2=gesto, 3=reposo) sin inventar fórmulas matemáticas ni curvas. Respeta animationStyle, channelCadence, bridgePoses y armAngleLadder (solo 45° cuando hasMid45Smear=true).',
       'Coherencia y versatilidad morfológica de bocas, ojos y cejas: usa UN SOLO mouthChart y UN SOLO mood/restMouth coherente por cada gesto o beat. Interpreta cada variante (incluidas variantes nuevas o personalizadas) según morphologyGuidance y prioriza cualquier customNote del artista. Puedes usar overrides.{ eyeR, eyeL } con rigCapabilities.eyeStates y overrides.{ browR, browL, browRy, browLy, browRr, browLr } (-16..16 px altura, -28..28° inclinación, incluso asimétricas para duda o sarcasmo).',
@@ -804,12 +864,17 @@ export function buildAiContextPackage(
       'Nunca inventes IDs no soportados dentro de viewBeats o gestureBeats. Si una vista, gesto o recurso faltante mejoraría la escena, repórtalo dentro del array suggestions.',
       'Respeta las proporciones reales (rigDimensions), los límites relativos de giro (turnCoefficientsSummary) y las intenciones estándar de brazo (standardArmIntents). Si falta una intención estándar de brazo en algún lado, no inventes IDs: elige una pose existente o repórtalo en suggestions.',
       'En vistas traseras (back34, back0) evita emociones que dependan de ojos/cejas/boca visibles.',
-      'Movimiento expresivo de torso y cabeza (overrides en gestureBeats): aprovecha activamente según el subtexto headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1 izq. personaje..+1 der. personaje, ideal en dudas, preguntas y énfasis), bodyTurn (-1..1), bodyPitch (-1 inclinar atrás..0 neutro..+1 inclinar adelante/reverencia, ideal en sospecha, risa, énfasis, sobresalto o desánimo) y bodyRoll (-1 izq. personaje..+1 der. personaje desde la cintura). Las piernas permanecen firmes y el motor aplica automáticamente la perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
+      'Movimiento expresivo de torso y cabeza (overrides en gestureBeats y entryDynamic): aprovecha activamente entryDynamic ("lean_in" acerca torso y cabeza hacia cámara con contacto visual directo en remates o confidencias, además de smooth, snap_squash, nod_accent, tilt_curious, impact_shake) y overrides.{ headYaw (-1..1), headPitch (-1 arriba..+1 abajo), headRoll (-1..+1), bodyTurn (-1..1), bodyPitch (-1..+1), bodyRoll (-1..+1) }. Las piernas permanecen firmes y el motor aplica perspectiva, hombros, brazos, solapas de cuello y arco cervical.',
       'Gestos animados y ciclos del Taller: usa activamente accents con kind: "animated_gesture", gesturePresetId EXACTO de animatedGesturesCatalog, repeatCount (1..6) y durationSec acorde a durationSec * repeatCount cuando el contexto dramático o la instrucción lo pidan (asentir, negar, duda, suspiro, sobresalto, risa, caminar, etc.). Si el ciclo tiene mouthMode: "none", el lip-sync seguirá activo sin interrupciones.',
-      'Puesta en escena y movimiento libre por el plano (sin deformar el rig): en viewBeats puedes posicionar, ocultar fuera de plano y desplazar al personaje con stageFrom, stageTo (center, left, right, corner_bl, corner_br para asomarse desde esquinas inferiores, close_center, y offscreen_l/offscreen_r/offscreen_t/offscreen_b para salir o quedar oculto fuera del plano) y stageMoveStyle (static, slide, walk con ciclo de caminata automático, hop con salto parabólico, drop para caída con gravedad y rebote —ej. stageFrom: "offscreen_t", stageTo: "center", stageMoveStyle: "drop" para caer del cielo—, o pop para aparecer o desaparecer de repente). IMPORTANTE: cuando la escena requiera que el personaje desaparezca del plano, caiga desde arriba o cruce libremente por la escena, mantén un solo encuadre estable (framing: "full" recomendado, o "bust") en esos viewBeats para que pueda desplazarse libremente sin cortes de encuadre. También puedes dar profundidad al fondo con bgParallax (0..1, ej. 0.35 durante cámara inquieta o caminata) y activar modo reacción Picture-in-Picture con pipMode (none, corner_bl, corner_br, corner_tl, corner_tr) y pipShape (rounded o circle) dejando la imagen de fondo completa al centro. Para remates e impactos (como aterrizar de una caída) usa accents: cam_shake (sacudida breve), cam_shake_heavy (sacudida fuerte con flash), jump_pop (salto en el sitio con squash/stretch) y cam_zoom_pop (golpe rápido de zoom).',
+      'Puesta en escena y movimiento libre por el plano (sin deformar el rig): en viewBeats puedes posicionar, ocultar fuera de plano y desplazar al personaje con stageFrom, stageTo (center, left, right, corner_bl, corner_br, peek_left y peek_right para asomarse parcialmente desde los bordes laterales de pantalla, close_center, y offscreen_l/offscreen_r/offscreen_t/offscreen_b para salir o quedar oculto fuera del plano) y stageMoveStyle (static, slide, walk con ciclo de caminata automático, hop con salto parabólico, drop para caída con gravedad y rebote —ej. stageFrom: "offscreen_t", stageTo: "center", stageMoveStyle: "drop" para caer del cielo—, o pop para aparecer o desaparecer de repente). IMPORTANTE: cuando la escena requiera que el personaje desaparezca del plano, caiga desde arriba, se asome desde un borde o cruce libremente por la escena, mantén un solo encuadre estable (framing: "full" recomendado, o "bust") en esos viewBeats para que pueda desplazarse libremente sin cortes de encuadre. También puedes dar profundidad al fondo con bgParallax (0..1, ej. 0.35 durante cámara inquieta o caminata) y activar modo reacción Picture-in-Picture con pipMode (none, corner_bl, corner_br, corner_tl, corner_tr) y pipShape (rounded o circle) dejando la imagen de fondo completa al centro. Para remates e impactos (como aterrizar de una caída) usa accents: cam_shake (sacudida breve), cam_shake_heavy (sacudida fuerte con flash), jump_pop (salto en el sitio con squash/stretch) y cam_zoom_pop (golpe rápido de zoom).',
       'Entropía y variación equilibrada de variantes dibujadas: NUNCA repitas mecánicamente el mismo mouthChart en beats seguidos cuando cambia el subtexto. Declara explícitamente overrides.mouthChart y overrides.restMouth en cada beat usando TODAS las variantes reales en rigCapabilities.mouthCharts según morphologyGuidance. Si alguna variante incluye customNote en morphologyGuidance, prioriza esa indicación del artista.',
       'Mirada dinámica, pupilas, ojos cerrados expresivos y lágrimas: dirige la mirada con overrides.gx (-14..14 px) y overrides.gy (-10..10 px), alternando desvíos pensativos/laterales con contacto visual directo a cámara (gx: 0, gy: 0) en remates y líneas clave. Usa overrides.{ pupR, pupL } usando únicamente rigCapabilities.pupilTypes (o "auto"), aprovecha las distintas variantes de rigCapabilities.closedEyeStates según morphologyGuidance.closedEyeBlinkNuances tanto en overrides.{ eyeR, eyeL } como en accents[].blinkEyeState, y activa overrides.tears ("small" | "big" | "none") u overrides.reactions cuando existan en rigCapabilities.',
       'Sincronía acústica con picos de volumen (audioDynamics y transcript[].emphasis): cuando exista audioDynamics en el paquete, usa audioDynamics.peaks para colocar eventos exactamente sobre los picos reales del audio (incluso si ocurren sin palabras, como golpes, caídas o explosiones). En picos tipo "impact_spike" de intensidad "extreme" o "high", dispara accents en peakSec (cam_shake_heavy para golpes/explosiones fuertes con flash, cam_shake para sacudidas breves, impact_bw, cam_zoom_pop o jump_pop); en "loud_burst" o palabras con emphasis: "loud", acompaña con cadence: 1, gestos enfáticos o handheld_intense; en audioDynamics.quietSpans aprovecha silencios reales para pausas dramáticas, cadence: 3, parpadeos o salidas/entradas de plano.',
+      ...(active360
+        ? [
+            'Escenario 360° activo (scene360): usa EXCLUSIVAMENTE los IDs reales de scene360.waypoints en viewBeats[].bg360.{ waypointFromId, waypointToId } para mover o situar al personaje sobre zonas despejadas del suelo (NUNCA inventes coordenadas fuera de esos puntos). Para acercarlo a cámara, camina desde un punto lejano (mayor distancia radial hypot(x,z)) a uno cercano (menor distancia); para alejarlo hacia el fondo, camina de cercano a lejano con facingMode: "walk_dir" (mostrará espalda back0/back34 y escalará en perspectiva). Elige cameraMode: "follow" para seguimiento suave o "manual" (camYawDeg, camPitchDeg, fovDeg) para encuadres fijos.',
+          ]
+        : []),
       'Cubre el rango temporal completo de 0 a durationSec sin huecos grandes ni solapamientos en viewBeats y gestureBeats.',
     ],
     morphologyGuidance: buildMorphologyGuidanceForAi(caps, bundle.rigDefinition),
@@ -891,6 +956,20 @@ export function buildAiContextPackage(
     ...(audioDynamics && (audioDynamics.peaks.length > 0 || audioDynamics.quietSpans.length > 0)
       ? { audioDynamics }
       : {}),
+    ...(active360
+      ? {
+          scene360: {
+            format: active360.format,
+            floorHeightM: active360.floorHeightM,
+            waypoints: active360.waypoints.map((w) => ({
+              id: w.id,
+              label: w.label,
+              x: w.x,
+              z: w.z,
+            })),
+          },
+        }
+      : {}),
     ...(includeCurrentScene
       ? {
           currentScene: {
@@ -904,7 +983,8 @@ export function buildAiContextPackage(
       caps,
       gestureIds,
       bundle.rigDefinition,
-      supportedAnimatedIds
+      supportedAnimatedIds,
+      active360
     ),
   };
 }
@@ -1075,6 +1155,22 @@ export function validateSceneAgainstRig(
           message: `Modo de zoom "${vb.zoomMode}" desconocido.`,
           suggestion: 'Usar "none", "slow_zoom_in", "punch_in" o "slow_zoom_out".',
         });
+      }
+
+      if (vb.bg360 && typeof vb.bg360 === 'object') {
+        if (
+          vb.bg360.cameraMode &&
+          vb.bg360.cameraMode !== 'follow' &&
+          vb.bg360.cameraMode !== 'manual'
+        ) {
+          warnings.push({
+            severity: 'warning',
+            code: 'invalid_bg360_camera_mode',
+            path: `${path}.bg360.cameraMode`,
+            message: `Modo de cámara 360° "${vb.bg360.cameraMode}" desconocido.`,
+            suggestion: 'Usar "follow" o "manual".',
+          });
+        }
       }
     });
   }
@@ -1465,7 +1561,7 @@ export function normalizeDirectionForRig(
   const safeViewBeats: ViewBeat[] = Array.isArray(raw.viewBeats)
     ? raw.viewBeats
         .filter((v) => v && typeof v.startSec === 'number' && typeof v.endSec === 'number')
-        .map((v, i) => {
+        .map((v, i, arr) => {
           const start = Math.max(0, Math.min(maxDur - 0.05, Number(v.startSec.toFixed(3))));
           const end = Math.max(start + 0.05, Math.min(maxDur, Number(v.endSec.toFixed(3))));
           const cameraMotion =
@@ -1506,17 +1602,66 @@ export function normalizeDirectionForRig(
             v.pipShape && (VALID_PIP_SHAPES as readonly string[]).includes(v.pipShape)
               ? v.pipShape
               : undefined;
+          const raw360 = v.bg360 && typeof v.bg360 === 'object' ? v.bg360 : undefined;
+          const clean360 = raw360
+            ? {
+                ...(typeof raw360.waypointFromId === 'string' && raw360.waypointFromId.trim()
+                  ? { waypointFromId: raw360.waypointFromId.trim() }
+                  : {}),
+                ...(typeof raw360.waypointToId === 'string' && raw360.waypointToId.trim()
+                  ? { waypointToId: raw360.waypointToId.trim() }
+                  : {}),
+                cameraMode: raw360.cameraMode === 'manual' ? ('manual' as const) : ('follow' as const),
+                ...(raw360.facingMode === 'camera' ||
+                raw360.facingMode === 'walk_dir' ||
+                raw360.facingMode === 'custom'
+                  ? { facingMode: raw360.facingMode }
+                  : {}),
+                ...(typeof raw360.camYawDeg === 'number' && Number.isFinite(raw360.camYawDeg)
+                  ? { camYawDeg: Math.max(-180, Math.min(180, Number(raw360.camYawDeg.toFixed(1)))) }
+                  : {}),
+                ...(typeof raw360.camPitchDeg === 'number' && Number.isFinite(raw360.camPitchDeg)
+                  ? { camPitchDeg: Math.max(-65, Math.min(65, Number(raw360.camPitchDeg.toFixed(1)))) }
+                  : {}),
+                ...(typeof raw360.fovDeg === 'number' && Number.isFinite(raw360.fovDeg)
+                  ? { fovDeg: Math.max(35, Math.min(100, Number(raw360.fovDeg.toFixed(1)))) }
+                  : {}),
+                ...(typeof raw360.followYawOffsetDeg === 'number' && Number.isFinite(raw360.followYawOffsetDeg)
+                  ? { followYawOffsetDeg: Math.max(-35, Math.min(35, Number(raw360.followYawOffsetDeg.toFixed(1)))) }
+                  : {}),
+                ...(typeof raw360.facingYawDeg === 'number' && Number.isFinite(raw360.facingYawDeg)
+                  ? { facingYawDeg: Math.max(-180, Math.min(180, Number(raw360.facingYawDeg.toFixed(1)))) }
+                  : {}),
+              }
+            : undefined;
+          const resolvedAng = availableViews.has(v.ang) ? v.ang : fallbackView;
+          const resolvedFlipX = Boolean(v.flipX);
+          const resolvedFraming = VALID_CAM_FRAMINGS.includes(v.framing) ? v.framing : 'bust';
+          const prevBeat = i > 0 ? arr[i - 1] : undefined;
+          const prevAng = prevBeat && availableViews.has(prevBeat.ang) ? prevBeat.ang : fallbackView;
+          const prevFlipX = prevBeat ? Boolean(prevBeat.flipX) : resolvedFlipX;
+          const prevFraming =
+            prevBeat && VALID_CAM_FRAMINGS.includes(prevBeat.framing) ? prevBeat.framing : resolvedFraming;
+          const angleOrFlipChanged = i > 0 && (resolvedAng !== prevAng || resolvedFlipX !== prevFlipX);
+          const framingChanged = i > 0 && resolvedFraming !== prevFraming;
+          const fallbackTransition: ViewTransitionDynamic =
+            i > 0 && angleOrFlipChanged && !framingChanged
+              ? 'smear_turn'
+              : 'cut';
+          const resolvedTransition: ViewTransitionDynamic = VALID_VIEW_TRANSITIONS.includes(v.transition)
+            ? v.transition
+            : fallbackTransition;
           return {
             id: typeof v.id === 'string' && v.id ? v.id : `vb_ai_${i}`,
             startSec: start,
             endSec: end,
-            ang: availableViews.has(v.ang) ? v.ang : fallbackView,
-            flipX: Boolean(v.flipX),
-            framing: VALID_CAM_FRAMINGS.includes(v.framing) ? v.framing : 'bust',
-            transition: VALID_VIEW_TRANSITIONS.includes(v.transition) ? v.transition : 'cut',
+            ang: resolvedAng,
+            flipX: resolvedFlipX,
+            framing: resolvedFraming,
+            transition: resolvedTransition,
             transitionFrames: Math.max(
               1,
-              Math.min(12, Math.round(typeof v.transitionFrames === 'number' ? v.transitionFrames : 4))
+              Math.min(12, Math.round(typeof v.transitionFrames === 'number' ? v.transitionFrames : 6))
             ),
             ...(cameraMotion ? { cameraMotion } : {}),
             ...(zoomMode ? { zoomMode } : {}),
@@ -1528,6 +1673,7 @@ export function normalizeDirectionForRig(
             ...(bgParallax !== undefined ? { bgParallax } : {}),
             ...(pipMode ? { pipMode } : {}),
             ...(pipMode && pipMode !== 'none' && pipShape ? { pipShape } : {}),
+            ...(clean360 ? { bg360: clean360 } : {}),
           };
         })
     : [];
@@ -1541,7 +1687,7 @@ export function normalizeDirectionForRig(
       flipX: false,
       framing: 'bust',
       transition: 'cut',
-      transitionFrames: 4,
+      transitionFrames: 6,
     });
   }
 

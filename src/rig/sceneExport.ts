@@ -17,6 +17,7 @@ import {
   SCENE_SCHEMA_VERSION,
 } from './sceneSchema';
 import { loadAnimatedGestureLibrary } from './animatedGestures';
+import type { CubemapFaceId } from './scene360';
 import type {
   AnimatedGesturePreset,
   CameraViewId,
@@ -58,7 +59,8 @@ function buildCompositionOpts(
   activeFraming: CameraViewId,
   framingMode: ExportFramingMode,
   backgroundImage?: HTMLImageElement | null,
-  opaqueFallbackColor?: string
+  opaqueFallbackColor?: string,
+  backgroundCubemapFaces?: Partial<Record<CubemapFaceId, HTMLImageElement | null>>
 ): SceneCompositionOptions {
   const out = resolveSceneOutput(scene);
   const bg = resolveSceneBackground(scene);
@@ -70,6 +72,8 @@ function buildCompositionOpts(
     backgroundMode: bg.mode,
     backgroundColor: bg.color,
     backgroundImage: backgroundImage ?? null,
+    backgroundCubemapFaces,
+    background360Format: bg.bg360?.format ?? 'equirectangular',
     backgroundFit: bg.imageFit,
     backgroundOpacity: bg.imageOpacity,
     backgroundBlurPx: bg.imageBlurPx,
@@ -365,6 +369,7 @@ export async function exportLosslessPngZip(params: {
   framing: ExportFramingMode;
   scale?: number;
   backgroundImage?: HTMLImageElement | null;
+  backgroundCubemapFaces?: Partial<Record<CubemapFaceId, HTMLImageElement | null>>;
   audioBlob?: Blob | null;
   onProgress?: (done: number, total: number) => void;
   signal?: AbortSignal;
@@ -378,6 +383,7 @@ export async function exportLosslessPngZip(params: {
     framing,
     scale = 1,
     backgroundImage,
+    backgroundCubemapFaces,
     audioBlob,
     onProgress,
     signal,
@@ -408,7 +414,14 @@ export async function exportLosslessPngZip(params: {
       }
       const t = i / fps;
       const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition, effectiveAnimated);
-      const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
+      const compOpts = buildCompositionOpts(
+        scene,
+        ev.expr.view,
+        framing,
+        backgroundImage,
+        undefined,
+        backgroundCubemapFaces
+      );
       paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
 
       const pngBlob = await new Promise<Blob>((resolve, reject) => {
@@ -455,6 +468,7 @@ export async function exportWebmAlphaVideo(params: {
   framing: ExportFramingMode;
   scale?: number;
   backgroundImage?: HTMLImageElement | null;
+  backgroundCubemapFaces?: Partial<Record<CubemapFaceId, HTMLImageElement | null>>;
   audioBlob?: Blob | null;
   onProgress?: (done: number, total: number) => void;
   signal?: AbortSignal;
@@ -468,6 +482,7 @@ export async function exportWebmAlphaVideo(params: {
     framing,
     scale = 0.75,
     backgroundImage,
+    backgroundCubemapFaces,
     audioBlob,
     onProgress,
     signal,
@@ -591,7 +606,14 @@ export async function exportWebmAlphaVideo(params: {
       }
       const t = i / fps;
       const ev = evaluateSceneFrame(scene, t, effectiveGestures, bundle.capabilities, bundle.rigDefinition, effectiveAnimated);
-      const compOpts = buildCompositionOpts(scene, ev.expr.view, framing, backgroundImage);
+      const compOpts = buildCompositionOpts(
+        scene,
+        ev.expr.view,
+        framing,
+        backgroundImage,
+        undefined,
+        backgroundCubemapFaces
+      );
       paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
       onProgress?.(i + 1, totalFrames);
       await new Promise((r) => setTimeout(r, frameMs));
@@ -621,6 +643,7 @@ export async function exportMp4WithAudio(params: {
   framing: ExportFramingMode;
   scale?: number;
   backgroundImage?: HTMLImageElement | null;
+  backgroundCubemapFaces?: Partial<Record<CubemapFaceId, HTMLImageElement | null>>;
   audioBlob?: Blob | null;
   onProgress?: (done: number, total: number, label: string) => void;
   signal?: AbortSignal;
@@ -634,6 +657,7 @@ export async function exportMp4WithAudio(params: {
     framing,
     scale = 1,
     backgroundImage,
+    backgroundCubemapFaces,
     audioBlob,
     onProgress,
     signal,
@@ -713,7 +737,8 @@ export async function exportMp4WithAudio(params: {
           ev.expr.view,
           framing,
           backgroundImage,
-          outConfig.mp4FallbackColor
+          outConfig.mp4FallbackColor,
+          backgroundCubemapFaces
         );
         paintRigCompositionFrame(canvas, bundle, ev.expr, profile, outW, outH, compOpts);
 
