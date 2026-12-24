@@ -9,7 +9,10 @@ import type {
   StudioPreviewScope,
 } from '../types/rig';
 
+import type { StudioWorkMode } from './StudioModeToggleAndShortcuts';
+
 interface StudioMobileProbeDockProps {
+  workMode?: StudioWorkMode;
   expr: ExpressionState;
   expanded: boolean;
   onToggleExpand: () => void;
@@ -40,6 +43,7 @@ interface StudioMobileProbeDockProps {
  * while offering live scrubbing, −1/0/+1 extremes, continuous playback, and expand.
  */
 export function StudioMobileProbeDock({
+  workMode = 'rigging',
   expr,
   expanded,
   onToggleExpand,
@@ -63,6 +67,7 @@ export function StudioMobileProbeDock({
   onSetActiveAxisValue,
   onSnapActiveExtreme,
 }: StudioMobileProbeDockProps) {
+  const hideRiggingCalibration = sceneGestureActive || workMode === 'acting';
   const fmt = (v: number) => (v >= 0 ? `+${v.toFixed(2)}` : v.toFixed(2));
   const headMaxDeg = expr.ang === 'profile' ? 20 : 22;
   const bodyMaxDeg = expr.ang === 'profile' ? 11 : 14;
@@ -120,7 +125,7 @@ export function StudioMobileProbeDock({
             </button>
           </div>
 
-          {!sceneGestureActive && (
+          {!hideRiggingCalibration && (
             <select
               value={turntableMode}
               onChange={(e) => onTurntableModeChange(e.target.value as TurntableProbeMode)}
@@ -186,7 +191,7 @@ export function StudioMobileProbeDock({
                       {row.label}
                     </span>
                     <div className="flex items-center gap-1 font-mono tabular-nums shrink-0">
-                      {!sceneGestureActive && (
+                      {!hideRiggingCalibration && (
                         <>
                           <button
                             type="button"
@@ -292,7 +297,7 @@ export function StudioMobileProbeDock({
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            {!sceneGestureActive && (
+            {!hideRiggingCalibration && (
               <>
                 <button
                   type="button"

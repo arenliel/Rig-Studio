@@ -19,9 +19,7 @@ import {
 import { useOnlineStatus } from '../hooks/usePWA';
 import { InfoTip } from './InfoTip';
 import {
-  ARM_INTENT_LABELS,
   computeSmartDefaultElbowPivotNorm,
-  detectArmPoseIntent,
   extractForearmRuleKey,
   filterArmPosesForView,
   formatArmPoseLabelClean,
@@ -31,7 +29,6 @@ import {
   resolveArmEffectiveRule,
   resolveForearmLinkRule,
   resolveSplitArmPoseId,
-  STANDARD_ARM_INTENTS,
 } from '../rig/armResolver';
 import {
   BODY_SLOT_META,
@@ -98,7 +95,6 @@ import type {
   RigPoseProfile,
   RigSlotId,
   SlotParentRule,
-  StandardArmIntent,
   StudioAxis,
   StudioInspectorMode,
   StudioPreviewScope,
@@ -181,12 +177,6 @@ interface PoseInspectorProps {
   onUpdateBridgePoses?: (bridgePoses: Record<string, BridgePoseConfig>) => void;
   onUpdateTurnCalibrationProfile?: (profile: TurnCalibrationProfile | undefined) => void;
   onChangeExpr?: (patch: Partial<ExpressionState>) => void;
-  onUpdateArmIntent?: (
-    side: 'Right' | 'Left',
-    poseId: string,
-    intent: StandardArmIntent | undefined,
-    label?: string
-  ) => void;
   armEditTarget?: 'upper' | 'forearm';
   onArmEditTargetChange?: (target: 'upper' | 'forearm') => void;
   pickingElbowPivot?: boolean;
@@ -406,7 +396,6 @@ export function PoseInspector({
   onUpdateBridgePoses,
   onUpdateTurnCalibrationProfile,
   onChangeExpr,
-  onUpdateArmIntent,
   armEditTarget,
   onArmEditTargetChange,
   pickingElbowPivot = false,
@@ -1880,21 +1869,12 @@ export function PoseInspector({
                     activeArmSide,
                     activeArmPoseInfo?.label
                   );
-                  const intentOverride =
-                    rigDefinition?.armPoseIntents?.[getArmPoseRuleKey(activeArmSide, poseId)];
-                  const currentIntent =
-                    intentOverride?.intent ??
-                    (activeArmPoseInfo ? detectArmPoseIntent(activeArmPoseInfo) : undefined);
-
                   const showElbowTest = Boolean(hasSplit && isEditingForearmSegment);
                   const showHandSelect =
                     hands.length > 0 &&
                     (activeArmPoseInfo?.isSplit ? isEditingForearmSegment : true);
-                  const showSceneIntent = Boolean(
-                    onUpdateArmIntent && activeArmPoseInfo && !isEditingForearmSegment
-                  );
 
-                  if (!showElbowTest && !showHandSelect && !showSceneIntent) return null;
+                  if (!showElbowTest && !showHandSelect) return null;
 
                   return (
                     <div className="pt-2 border-t border-md-outline-variant space-y-2">
@@ -1966,53 +1946,6 @@ export function PoseInspector({
                             ))}
                           </select>
                         </label>
-                      )}
-
-                      {showSceneIntent && activeArmPoseInfo && onUpdateArmIntent && (
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-1.5 text-[10px]">
-                            <span className="text-md-on-surface-variant shrink-0">Uso en Escenas:</span>
-                            <select
-                              value={currentIntent || ''}
-                              onChange={(e) => {
-                                const nextIntent = (e.target.value || undefined) as
-                                  | StandardArmIntent
-                                  | undefined;
-                                onUpdateArmIntent(
-                                  activeArmSide,
-                                  activeArmPoseInfo.id,
-                                  nextIntent,
-                                  intentOverride?.label
-                                );
-                              }}
-                              className="px-1.5 py-0.5 text-[10px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
-                            >
-                              <option value="">Sin etiqueta</option>
-                              {STANDARD_ARM_INTENTS.map((i) => (
-                                <option key={i} value={i}>
-                                  {ARM_INTENT_LABELS[i]}
-                                </option>
-                              ))}
-                            </select>
-                            {currentIntent && (
-                              <input
-                                type="text"
-                                value={intentOverride?.label ?? ''}
-                                placeholder={ARM_INTENT_LABELS[currentIntent]}
-                                onChange={(e) =>
-                                  onUpdateArmIntent(
-                                    activeArmSide,
-                                    activeArmPoseInfo.id,
-                                    currentIntent,
-                                    e.target.value
-                                  )
-                                }
-                                title="Etiqueta editable para esta intención en este personaje"
-                                className="flex-1 min-w-0 px-1.5 py-0.5 text-[10px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
-                              />
-                            )}
-                          </div>
-                        </div>
                       )}
                     </div>
                   );

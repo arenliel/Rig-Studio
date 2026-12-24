@@ -485,7 +485,9 @@ export default function App() {
     area: 'workshop' | 'sheet';
     seq: number;
   }>({ area: 'workshop', seq: 0 });
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('poses');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() =>
+    loadStudioWorkMode() === 'acting' ? 'expressions' : 'poses'
+  );
 
   const [bundle, setBundle] = useState<RigAssetBundle | null>(null);
   const [bootingSaved, setBootingSaved] = useState(true);
@@ -601,7 +603,6 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<'canvas' | 'layers' | 'inspector'>('canvas');
   const [mobileSheetExpanded, setMobileSheetExpanded] = useState(false);
-  const [mobileInspectorMenuOpen, setMobileInspectorMenuOpen] = useState(false);
   const [studioWorkMode, setStudioWorkMode] = useState<StudioWorkMode>(loadStudioWorkMode);
   const [showStudioShortcuts, setShowStudioShortcuts] = useState(false);
   const isOnline = useOnlineStatus();
@@ -611,8 +612,11 @@ export default function App() {
     saveStudioWorkMode(next);
     if (next === 'acting') {
       setInspectorTab((curr) => (curr === 'poses' ? 'expressions' : curr));
+    } else {
+      setInspectorTab('poses');
     }
   }, []);
+
   const touchGestureRef = useRef<{
     mode: 'none' | 'drag_layer' | 'pinch_pan';
     startDist: number;
@@ -632,6 +636,12 @@ export default function App() {
     expr: ExpressionState;
     inspectorTab: InspectorTab;
   } | null>(null);
+
+  useEffect(() => {
+    if (!sceneGestureSession && studioWorkMode === 'acting' && inspectorTab === 'poses') {
+      setInspectorTab('expressions');
+    }
+  }, [sceneGestureSession, studioWorkMode, inspectorTab]);
 
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastRenderRef = useRef<RenderResult>({ slotBoxes: {}, hitOrder: [] });
@@ -3283,36 +3293,6 @@ export default function App() {
   );
 
 
-  const handleUpdateArmIntent = useCallback(
-    (
-      side: 'Right' | 'Left',
-      poseId: string,
-      intent: 'rest' | 'palm' | 'point' | 'waist' | undefined,
-      label?: string
-    ) => {
-      if (!bundle) return;
-      const key = `${side}:${poseId}`;
-      const nextIntents = { ...(bundle.rigDefinition.armPoseIntents || {}) };
-      if (!intent && !label?.trim()) {
-        delete nextIntents[key];
-      } else {
-        nextIntents[key] = {
-          ...(intent ? { intent } : {}),
-          ...(label !== undefined && label.trim() ? { label: label.trim() } : {}),
-        };
-      }
-      const nextBundle: RigAssetBundle = {
-        ...bundle,
-        rigDefinition: {
-          ...bundle.rigDefinition,
-          armPoseIntents: nextIntents,
-        },
-      };
-      applyViewOverrideAndRebuild(nextBundle);
-    },
-    [bundle, applyViewOverrideAndRebuild]
-  );
-
   const handleUpdateVariantAiNote = useCallback(
     (category: VariantNoteCategory, variantId: string, note: string) => {
       if (!bundle) return;
@@ -3863,7 +3843,7 @@ export default function App() {
     if (hit) {
       const additive = Boolean(e.ctrlKey || e.metaKey || e.shiftKey);
       handleSelectSlot(hit, e);
-      if (!additive && e.button === 0 && inspectorTab === 'poses' && !(editExtreme === 'zero' && lockZeroDrag)) {
+      if (!additive && e.button === 0 && inspectorTab === 'poses' && studioWorkMode === 'rigging' && !(editExtreme === 'zero' && lockZeroDrag)) {
         const cDef = customSlotMap.get(hit);
         const isHitBody = cDef ? cDef.axisGroup === 'body' : hit in BODY_SLOT_META;
         const dragAxis: PoseAxis = isHitBody
@@ -3973,7 +3953,7 @@ export default function App() {
       );
       if (hit) {
         handleSelectSlot(hit);
-        if (inspectorTab === 'poses' && !(editExtreme === 'zero' && lockZeroDrag)) {
+        if (inspectorTab === 'poses' && studioWorkMode === 'rigging' && !(editExtreme === 'zero' && lockZeroDrag)) {
           const cDef = customSlotMap.get(hit);
           const isHitBody = cDef ? cDef.axisGroup === 'body' : hit in BODY_SLOT_META;
           const dragAxis: PoseAxis = isHitBody
@@ -4939,6 +4919,21 @@ export default function App() {
                       )}
                     </div>
                   </div>
+
+                  {studioWorkMode === 'acting' && !sceneGestureSession && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-[11px]">
+                      <span className="text-md-on-surface-variant truncate">
+                        Modo Actuación · Visibilidad y poses
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleChangeStudioWorkMode('rigging')}
+                        className="text-md-primary font-medium hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        Ir a Rigging
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-3">
@@ -7940,6 +7935,7 @@ export default function App() {
                         : getCurrentAxisMagnitude(editAxis);
                     return (
                       <StudioMobileProbeDock
+                        workMode={studioWorkMode}
                         expr={expr}
                         expanded={mobileProbeExpanded}
                         onToggleExpand={() => setMobileProbeExpanded((v) => !v)}
@@ -8482,140 +8478,18 @@ export default function App() {
             } lg:flex lg:order-3 lg:w-[356px] lg:rounded-none lg:border-t-0 lg:border-l lg:border-md-outline-variant shrink-0 bg-md-surface-low flex-col min-h-0`}
           >
             <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
-              {/* Material 3 Dropdown Menu for Studio Modules & Work Mode */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setMobileInspectorMenuOpen((v) => !v)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-lg bg-md-surface-container border border-md-outline-variant text-md-on-surface cursor-pointer hover:bg-md-surface-high active:scale-95 transition-transform"
-                  aria-label="Seleccionar módulo de Ajustes"
-                >
-                  <Menu className="w-3.5 h-3.5 text-md-primary shrink-0" />
-                  <span className="truncate max-w-[110px] sm:max-w-[150px]">
-                    {inspectorTab === 'poses'
-                      ? 'Poses Clave'
-                      : inspectorTab === 'expressions'
-                        ? 'Expresiones'
-                        : inspectorTab === 'bodyPhysics'
-                          ? 'Posturas'
-                          : 'IA Estudio'}
+              {/* Direct Work Mode Switch (mirrors desktop StudioModeToggle) */}
+              <div className="min-w-0 flex items-center gap-1.5">
+                {!sceneGestureSession ? (
+                  <StudioModeToggle
+                    mode={studioWorkMode}
+                    onChange={handleChangeStudioWorkMode}
+                    compact
+                  />
+                ) : (
+                  <span className="text-xs font-semibold text-md-primary truncate">
+                    Actuación de Escena
                   </span>
-                  <ChevronDown className="w-3 h-3 text-md-on-surface-variant opacity-70 shrink-0" />
-                </button>
-
-                {mobileInspectorMenuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40 bg-black/35 backdrop-blur-[1px]"
-                      onClick={() => setMobileInspectorMenuOpen(false)}
-                    />
-                    <div
-                      className="absolute top-10 left-0 z-50 w-64 rounded-2xl border border-md-outline-variant bg-md-surface-container shadow-2xl p-2 space-y-2 animate-in fade-in zoom-in-95 duration-100"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <div className="px-2 py-0.5 text-[10px] font-semibold tracking-wider text-md-on-surface-variant uppercase">
-                        Módulos de Estudio
-                      </div>
-                      <div className="space-y-0.5">
-                        {(
-                          [
-                            ['poses', 'Poses Clave', SlidersHorizontal, 'text-md-primary'],
-                            ['expressions', 'Expresiones', Smile, 'text-amber-500'],
-                            ['bodyPhysics', 'Posturas', User, 'text-teal-500'],
-                            ['ai', 'IA Estudio', Sparkles, 'text-purple-500'],
-                          ] as const
-                        )
-                          .filter(([id]) =>
-                            sceneGestureSession
-                              ? id === 'expressions' || id === 'bodyPhysics'
-                              : studioWorkMode === 'acting'
-                                ? id !== 'poses'
-                                : true
-                          )
-                          .map(([id, lbl, Icon, colorClass]) => {
-                            const active = inspectorTab === id;
-                            return (
-                              <button
-                                key={id}
-                                type="button"
-                                onClick={() => {
-                                  setInspectorTab(id);
-                                  setMobileInspectorMenuOpen(false);
-                                }}
-                                className={`w-full flex items-center justify-between px-2.5 py-2 text-xs rounded-xl cursor-pointer transition-colors ${
-                                  active
-                                    ? 'bg-md-secondary-container text-md-on-secondary-container font-semibold'
-                                    : 'text-md-on-surface hover:bg-md-surface-high'
-                                }`}
-                              >
-                                <div className="flex items-center gap-2">
-                                  <Icon className={`w-4 h-4 ${colorClass}`} />
-                                  <span>{lbl}</span>
-                                </div>
-                                {active && <Check className="w-3.5 h-3.5 text-md-primary" />}
-                              </button>
-                            );
-                          })}
-                      </div>
-
-                      {!sceneGestureSession && (
-                        <>
-                          <div className="border-t border-md-outline-variant/60 my-1" />
-                          <div className="px-2 py-0.5 text-[10px] font-semibold tracking-wider text-md-on-surface-variant uppercase">
-                            Modo de Trabajo
-                          </div>
-                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-xl">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleChangeStudioWorkMode('acting');
-                                setMobileInspectorMenuOpen(false);
-                              }}
-                              className={`py-1.5 px-2 text-[11px] rounded-lg cursor-pointer transition-colors text-center ${
-                                studioWorkMode === 'acting'
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container font-semibold shadow-xs'
-                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-                              }`}
-                            >
-                              Actuación
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                handleChangeStudioWorkMode('rigging');
-                                setMobileInspectorMenuOpen(false);
-                              }}
-                              className={`py-1.5 px-2 text-[11px] rounded-lg cursor-pointer transition-colors text-center ${
-                                studioWorkMode === 'rigging'
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container font-semibold shadow-xs'
-                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-                              }`}
-                            >
-                              Rigging
-                            </button>
-                          </div>
-                          <div className="px-2 text-[10px] text-md-on-surface-variant leading-tight">
-                            {studioWorkMode === 'acting'
-                              ? 'Actuación simplifica la interfaz para animar emociones y posturas.'
-                              : 'Rigging habilita calibración anatómica y todos los ejes técnicos.'}
-                          </div>
-                        </>
-                      )}
-
-                      <div className="border-t border-md-outline-variant/60 my-1" />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setMobileInspectorMenuOpen(false);
-                          setShowStudioShortcuts(true);
-                        }}
-                        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high rounded-lg cursor-pointer"
-                      >
-                        <Keyboard className="w-3.5 h-3.5" />
-                        <span>Atajos de teclado</span>
-                      </button>
-                    </div>
-                  </>
                 )}
               </div>
 
@@ -8684,8 +8558,56 @@ export default function App() {
                 </button>
               </div>
             </div>
+            {/* Mobile Segmented Module Tabs (mirrors desktop tabs) */}
+            {(() => {
+              const mobileTabs: Array<[InspectorTab, string]> = sceneGestureSession
+                ? [
+                    ['expressions', 'Expresiones'],
+                    ['bodyPhysics', 'Posturas'],
+                  ]
+                : studioWorkMode === 'acting'
+                  ? [
+                      ['expressions', 'Expresiones'],
+                      ['bodyPhysics', 'Posturas'],
+                      ['ai', 'IA Estudio'],
+                    ]
+                  : [
+                      ['poses', 'Poses Clave'],
+                      ['expressions', 'Expresiones'],
+                      ['bodyPhysics', 'Posturas'],
+                      ['ai', 'IA Estudio'],
+                    ];
+              const mobileGridCols =
+                mobileTabs.length >= 4
+                  ? 'grid-cols-4'
+                  : mobileTabs.length === 3
+                    ? 'grid-cols-3'
+                    : 'grid-cols-2';
+              return (
+                <div className="lg:hidden shrink-0 px-2.5 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest">
+                  <div className={`grid gap-1 p-0.5 bg-md-surface-container border border-md-outline-variant rounded-lg ${mobileGridCols}`}>
+                    {mobileTabs.map(([id, lbl]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setInspectorTab(id)}
+                        className={`min-h-[32px] px-1.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
+                          inspectorTab === id
+                            ? id === 'ai'
+                              ? 'bg-md-primary text-md-on-primary'
+                              : 'bg-md-secondary-container text-md-on-secondary-container'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface'
+                        }`}
+                      >
+                        {id === 'ai' ? 'IA' : lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
             {/* Compact inline turn probe kept reachable on Poses tab while Ajustes sheet is open */}
-            {inspectorTab === 'poses' && !mobileSheetExpanded && !sceneGestureSession && (
+            {inspectorTab === 'poses' && studioWorkMode === 'rigging' && !mobileSheetExpanded && !sceneGestureSession && (
               <div className="lg:hidden px-3 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest/70 flex items-center gap-2 text-[10px]">
                 <span className="font-mono text-md-on-surface-variant shrink-0">
                   {studioAxis === 'pitch' ? 'Pitch' : 'Yaw'}
@@ -8730,7 +8652,7 @@ export default function App() {
                 </div>
               </div>
             )}
-            {/* Desktop Tabs & StudioModeToggle (on mobile, accessible via M3 Dropdown in header!) */}
+            {/* Desktop Tabs & StudioModeToggle */}
             {(() => {
               const visibleInspectorTabs: Array<[InspectorTab, string]> = sceneGestureSession
                 ? [
@@ -8806,7 +8728,7 @@ export default function App() {
                   onPreviewExpression={(patch) => setExpr((prev) => ({ ...prev, ...patch }))}
                   onSaveToLibrary={handleUpsertLibraryItem}
                 />
-              ) : inspectorTab === 'poses' && !sceneGestureSession ? (
+              ) : inspectorTab === 'poses' && studioWorkMode === 'rigging' && !sceneGestureSession ? (
                 <PoseInspector
                   ang={expr.ang}
                   axis={editAxis}
@@ -8844,7 +8766,6 @@ export default function App() {
                   onUpdateBridgePoses={handleUpdateBridgePoses}
                   onUpdateTurnCalibrationProfile={handleUpdateTurnCalibrationProfile}
                   onChangeExpr={updateExpr}
-                  onUpdateArmIntent={handleUpdateArmIntent}
                   armEditTarget={armEditTarget}
                   onArmEditTargetChange={setArmEditTarget}
                   pickingElbowPivot={pickingElbowPivot}
@@ -8898,7 +8819,7 @@ export default function App() {
                   onApplyPreset={(patch) => setExpr((prev) => ({ ...prev, ...patch }))}
                   onSaveToLibrary={handleUpsertLibraryItem}
                   onSaveBodyPose={handleSaveBodyPose}
-                  onUpdateArmIntent={handleUpdateArmIntent}
+                  onUpdateArmConfig={handleUpdateArmConfig}
                   variantAiNotes={bundle.rigDefinition.variantAiNotes}
                   onUpdateVariantAiNote={handleUpdateVariantAiNote}
                   onOpenShowcase={() => {
