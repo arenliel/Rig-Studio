@@ -778,6 +778,10 @@ export async function importPsdFile(
         bridgePoses: prevDef.bridgePoses,
         turnCalibrationProfile: prevDef.turnCalibrationProfile,
         clipToHeadBase: prevDef.clipToHeadBase,
+        facialRigRules: prevDef.facialRigRules,
+        shadowRigRules: prevDef.shadowRigRules,
+        pivotsByView: prevDef.pivotsByView,
+        disableFrontalAutoMirror: prevDef.disableFrontalAutoMirror,
         variantAiNotes: prevDef.variantAiNotes,
       }
     );
@@ -796,6 +800,10 @@ export async function importPsdFile(
       bridgePoses: options.previousBundle?.rigDefinition.bridgePoses,
       turnCalibrationProfile: options.previousBundle?.rigDefinition.turnCalibrationProfile,
       clipToHeadBase: options.previousBundle?.rigDefinition.clipToHeadBase,
+      facialRigRules: options.previousBundle?.rigDefinition.facialRigRules,
+      shadowRigRules: options.previousBundle?.rigDefinition.shadowRigRules,
+      pivotsByView: options.previousBundle?.rigDefinition.pivotsByView,
+      disableFrontalAutoMirror: options.previousBundle?.rigDefinition.disableFrontalAutoMirror,
       variantAiNotes: options.previousBundle?.rigDefinition.variantAiNotes,
     });
   }

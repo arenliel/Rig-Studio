@@ -15,8 +15,8 @@ import { ExpressionMatrixView, type GuideTabId } from './ExpressionMatrixView';
 import { MouthActionView } from './MouthActionView';
 
 export type PerformanceArea = 'workshop' | 'sheet';
-type WorkshopSubTab = 'gestures' | 'expressions' | 'poses' | 'speak';
-type SheetSubTab = Extract<GuideTabId, 'turnaround' | 'mouths' | 'eyes' | 'brows'>;
+export type WorkshopSubTab = 'gestures' | 'expressions' | 'poses' | 'speak';
+export type SheetSubTab = Extract<GuideTabId, 'turnaround' | 'mouths' | 'eyes' | 'brows'>;
 
 interface PerformanceSheetViewProps {
   bundle: RigAssetBundle;
@@ -25,6 +25,13 @@ interface PerformanceSheetViewProps {
   expressionLibrary: GestureAction[];
   animatedGestures: AnimatedGesturePreset[];
   initialArea?: PerformanceArea;
+  area?: PerformanceArea;
+  onAreaChange?: (area: PerformanceArea) => void;
+  workshopTab?: WorkshopSubTab;
+  onWorkshopTabChange?: (tab: WorkshopSubTab) => void;
+  sheetTab?: SheetSubTab;
+  onSheetTabChange?: (tab: SheetSubTab) => void;
+  hideOuterHeader?: boolean;
   onChangeAngle: (ang: HeadAngle) => void;
   onSelectPatch: (patch: Partial<ExpressionState>) => void;
   onOpenLibraryItemInStudio: (item: GestureAction) => void;
@@ -51,6 +58,13 @@ export function PerformanceSheetView({
   expressionLibrary,
   animatedGestures,
   initialArea = 'workshop',
+  area: controlledArea,
+  onAreaChange,
+  workshopTab: controlledWorkshopTab,
+  onWorkshopTabChange,
+  sheetTab: controlledSheetTab,
+  onSheetTabChange,
+  hideOuterHeader = false,
   onChangeAngle,
   onSelectPatch,
   onOpenLibraryItemInStudio,
@@ -65,9 +79,24 @@ export function PerformanceSheetView({
   onUpdateVariantAiNote,
   onOpenMontaje,
 }: PerformanceSheetViewProps) {
-  const [area, setArea] = useState<PerformanceArea>(initialArea);
-  const [workshopTab, setWorkshopTab] = useState<WorkshopSubTab>('gestures');
-  const [sheetTab, setSheetTab] = useState<SheetSubTab>('turnaround');
+  const [internalArea, setInternalArea] = useState<PerformanceArea>(initialArea);
+  const area = controlledArea ?? internalArea;
+  const setArea = (next: PerformanceArea) => {
+    setInternalArea(next);
+    onAreaChange?.(next);
+  };
+  const [internalWorkshopTab, setInternalWorkshopTab] = useState<WorkshopSubTab>('gestures');
+  const [internalSheetTab, setInternalSheetTab] = useState<SheetSubTab>('turnaround');
+  const workshopTab = controlledWorkshopTab ?? internalWorkshopTab;
+  const setWorkshopTab = (next: WorkshopSubTab) => {
+    setInternalWorkshopTab(next);
+    onWorkshopTabChange?.(next);
+  };
+  const sheetTab = controlledSheetTab ?? internalSheetTab;
+  const setSheetTab = (next: SheetSubTab) => {
+    setInternalSheetTab(next);
+    onSheetTabChange?.(next);
+  };
 
   const caps = bundle.capabilities;
   const hasEyes =
@@ -88,45 +117,47 @@ export function PerformanceSheetView({
         : 0;
 
   return (
-    <div className="max-w-[1400px] mx-auto px-4 lg:px-6 py-5 space-y-5">
-      {/* Unified Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold text-md-on-surface truncate">
-            Actuación y Ficha · {bundle.rigDefinition.name || 'Personaje'}
-          </h1>
-          <p className="text-xs text-md-on-surface-variant mt-1">
-            Biblioteca de gestos, prueba rápida de habla y ficha visual exportable.
-          </p>
-        </div>
+    <div className="max-w-[1400px] mx-auto px-4 lg:px-6 py-4 lg:py-5 space-y-4 lg:space-y-5">
+      {/* Unified Header (hidden when parent already shows Actuación y Ficha strip) */}
+      {!hideOuterHeader && (
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
+          <div className="min-w-0">
+            <h1 className="text-xl font-semibold text-md-on-surface truncate">
+              Actuación y Ficha · {bundle.rigDefinition.name || 'Personaje'}
+            </h1>
+            <p className="text-xs text-md-on-surface-variant mt-1">
+              Biblioteca de gestos, prueba rápida de habla y ficha visual exportable.
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <div className="flex items-center gap-0.5 p-1 bg-md-surface-container border border-md-outline-variant rounded-lg">
-            <button
-              type="button"
-              onClick={() => setArea('workshop')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                area === 'workshop'
-                  ? 'bg-md-secondary-container text-md-on-secondary-container'
-                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-              }`}
-            >
-              Biblioteca y Taller
-            </button>
-            <button
-              type="button"
-              onClick={() => setArea('sheet')}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                area === 'sheet'
-                  ? 'bg-md-secondary-container text-md-on-secondary-container'
-                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-              }`}
-            >
-              Ficha / Model Sheet
-            </button>
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div className="flex items-center gap-0.5 p-1 bg-md-surface-container border border-md-outline-variant rounded-lg">
+              <button
+                type="button"
+                onClick={() => setArea('workshop')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  area === 'workshop'
+                    ? 'bg-md-secondary-container text-md-on-secondary-container'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface'
+                }`}
+              >
+                Biblioteca y Taller
+              </button>
+              <button
+                type="button"
+                onClick={() => setArea('sheet')}
+                className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  area === 'sheet'
+                    ? 'bg-md-secondary-container text-md-on-secondary-container'
+                    : 'text-md-on-surface-variant hover:text-md-on-surface'
+                }`}
+              >
+                Ficha Visual
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Contextual Sub-navigation Strip */}
       {area === 'workshop' ? (

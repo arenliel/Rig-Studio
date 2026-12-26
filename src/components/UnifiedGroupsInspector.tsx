@@ -21,7 +21,17 @@ import {
   resolveForearmLinkRule,
 } from '../rig/armResolver';
 import { resolveArmLayerPaths } from '../rig/renderer';
-import { getBodyPitchKeys, getBodyPoseKeys, getSlotMeta, HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
+import {
+  getBodyPitchKeys,
+  getBodyPoseKeys,
+  getSlotMeta,
+  HEAD_ANGLE_LABELS,
+  resolveEffectiveBrowPivot,
+  resolveEffectiveClipPupils,
+  resolveEffectiveShadowFollow,
+  resolveEffectiveTorsoShadowOffsetX,
+} from '../rig/defaultProfiles';
+import { ArmPoseCalibrationPanel } from './ArmPoseCalibrationPanel';
 import {
   buildGroupSliderComparison,
   buildSlotSliderComparison,
@@ -40,16 +50,20 @@ import {
   type StudioGroupDescriptor,
 } from '../rig/studioGroups';
 import type {
+  ArmRigConfig,
   CervicalBodyPitchAdjust,
   CervicalBodyYawAdjust,
   ExpressionState,
+  FacialRigRules,
   HeadAngle,
   KeyExtreme,
   LayerKeyTransform,
   RigAssetBundle,
   RigCapabilities,
+  RigDefinition,
   RigPoseProfile,
   RigSlotId,
+  ShadowRigRules,
   StudioAxis,
   StudioGroupId,
 } from '../types/rig';
@@ -201,6 +215,7 @@ interface UnifiedGroupsInspectorProps {
   extreme: KeyExtreme;
   profile: RigPoseProfile;
   capabilities?: RigCapabilities;
+  rigDefinition?: RigDefinition;
   bundle?: RigAssetBundle;
   expr?: ExpressionState;
   activeGroupId?: StudioGroupId;
@@ -216,6 +231,18 @@ interface UnifiedGroupsInspectorProps {
     overlapPx: number
   ) => void;
   onUpdateSlotTransform?: (slotId: RigSlotId, patch: Partial<LayerKeyTransform>) => void;
+  onUpdateArmConfig?: (armRigConfig: ArmRigConfig) => void;
+  onUpdateFacialRigRules?: (patch: Partial<FacialRigRules>) => void;
+  onUpdateShadowRigRules?: (patch: Partial<ShadowRigRules>) => void;
+  pickingElbowPivot?: boolean;
+  pickingElbowSide?: 'Right' | 'Left' | null;
+  onStartPickingElbowPivot?: (side: 'Right' | 'Left') => void;
+  onOpenAddArmCombo?: (ctx: {
+    side: 'Right' | 'Left';
+    pass: 'Front' | 'Behind';
+    upperArmPath: string;
+    upperAngleLabel: string;
+  }) => void;
   onChangeExpr?: (patch: Partial<ExpressionState>) => void;
   onEnterPieceMode: (slot: RigSlotId) => void;
   onExtremeChange: (extreme: KeyExtreme) => void;
@@ -227,6 +254,7 @@ export function UnifiedGroupsInspector({
   extreme,
   profile,
   capabilities,
+  rigDefinition,
   bundle,
   expr,
   activeGroupId,
@@ -238,6 +266,13 @@ export function UnifiedGroupsInspector({
   onUpdateBodyPitchCervical,
   onUpdateBodyPitchForearmOverlap,
   onUpdateSlotTransform,
+  onUpdateArmConfig,
+  onUpdateFacialRigRules,
+  onUpdateShadowRigRules,
+  pickingElbowPivot = false,
+  pickingElbowSide = null,
+  onStartPickingElbowPivot,
+  onOpenAddArmCombo,
   onChangeExpr,
   onEnterPieceMode,
   onExtremeChange,
@@ -248,6 +283,13 @@ export function UnifiedGroupsInspector({
   const customSlots = capabilities?.customSlots || [];
   const [showNeckFineTune, setShowNeckFineTune] = useState(false);
   const [propagateHeadChildren, setPropagateHeadChildren] = useState(true);
+  const [armsCalibSide, setArmsCalibSide] = useState<'Right' | 'Left'>('Right');
+  const handleArmsCalibSideChange = (nextSide: 'Right' | 'Left') => {
+    setArmsCalibSide(nextSide);
+    if (pickingElbowPivot && pickingElbowSide && pickingElbowSide !== nextSide) {
+      onStartPickingElbowPivot?.(nextSide);
+    }
+  };
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
   );
@@ -272,7 +314,8 @@ export function UnifiedGroupsInspector({
       setMobileGroupId(activeGroupId);
       setMobileSubTab(null);
     }
-  }, [activeGroupId, groups.length]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeGroupId]);
 
   const resolvedMobileGroupId = groups.some((g) => g.id === mobileGroupId)
     ? mobileGroupId
@@ -341,12 +384,134 @@ export function UnifiedGroupsInspector({
               key={g.id}
               className={`${
                 isMobileViewport && resolvedMobileGroupId !== g.id ? 'hidden' : 'block'
-              } p-2.5 rounded-xl bg-md-surface-lowest border border-md-outline-variant space-y-2`}
+              } p-2.5 rounded-xl bg-md-surface-lowest border border-md-outline-variant space-y-2.5`}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-semibold text-md-on-surface">{g.label}</span>
                 <span className="text-[10px] font-mono text-md-on-surface-variant">{g.slots.length} pzs</span>
               </div>
+
+              {g.id === 'arms' && onUpdateArmConfig && (
+                <ArmPoseCalibrationPanel
+                  ang={ang}
+                  side={armsCalibSide}
+                  onSideChange={handleArmsCalibSideChange}
+                  capabilities={capabilities}
+                  rigDefinition={rigDefinition}
+                  bundle={bundle}
+                  expr={expr}
+                  onChangeExpr={onChangeExpr}
+                  onUpdateArmConfig={onUpdateArmConfig}
+                  variant="groups"
+                  pickingElbowPivot={pickingElbowPivot}
+                  pickingElbowSide={pickingElbowSide}
+                  onStartPickingElbowPivot={onStartPickingElbowPivot}
+                  onOpenAddArmCombo={onOpenAddArmCombo}
+                />
+              )}
+
+              {g.id === 'face' && onUpdateFacialRigRules && (
+                <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2">
+                  <span className="text-[11px] font-semibold text-md-on-surface block">
+                    Reglas del rostro (todo el rig)
+                  </span>
+                  <div className="space-y-1">
+                    <span className="text-[10px] text-md-on-surface-variant block">
+                      Pivote de inclinación de cejas
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
+                      {(
+                        [
+                          ['center', 'Centro'],
+                          ['inner', 'Interno (hacia nariz)'],
+                        ] as const
+                      ).map(([pv, lbl]) => {
+                        const activePivot = resolveEffectiveBrowPivot(rigDefinition, expr);
+                        return (
+                          <button
+                            key={pv}
+                            type="button"
+                            onClick={() => onUpdateFacialRigRules({ browPivot: pv })}
+                            className={`min-h-[34px] lg:min-h-[28px] px-2 py-1 text-[10px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
+                              activePivot === pv
+                                ? 'bg-md-primary text-md-on-primary'
+                                : 'text-md-on-surface-variant hover:text-md-on-surface'
+                            }`}
+                          >
+                            {lbl}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer select-none pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={resolveEffectiveClipPupils(rigDefinition, expr)}
+                      onChange={(e) => onUpdateFacialRigRules({ clipPupils: e.target.checked })}
+                      className="accent-md-primary w-3.5 h-3.5"
+                    />
+                    <span>Recortar pupilas dentro de la esclerótica</span>
+                  </label>
+                </div>
+              )}
+
+              {g.id === 'shadows' && onUpdateShadowRigRules && (
+                <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                  <span className="text-[11px] font-semibold text-md-on-surface block">
+                    Reglas estructurales de sombras (todo el rig)
+                  </span>
+                  <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={resolveEffectiveShadowFollow(rigDefinition, expr)}
+                      onChange={(e) =>
+                        onUpdateShadowRigRules({ neckShadowFollowHead: e.target.checked })
+                      }
+                      className="accent-md-primary w-3.5 h-3.5"
+                    />
+                    <span>Sombra del cuello sigue a la cabeza</span>
+                  </label>
+                  {capabilities?.availableBodySlots.includes('torsoShadow') && (() => {
+                    const effTsh = resolveEffectiveTorsoShadowOffsetX(rigDefinition, expr) ?? 0;
+                    const hasManual = rigDefinition?.shadowRigRules?.torsoShadowOffsetX != null;
+                    return (
+                      <div className="space-y-1 pt-1 border-t border-md-outline-variant/80">
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="text-md-on-surface-variant">Sombra base del torso (X)</span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="font-mono tabular-nums text-md-on-surface">
+                              {effTsh > 0 ? `+${effTsh}` : effTsh}px
+                              {!hasManual ? ' (auto)' : ''}
+                            </span>
+                            {hasManual && (
+                              <button
+                                type="button"
+                                onClick={() => onUpdateShadowRigRules({ torsoShadowOffsetX: null })}
+                                className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                              >
+                                Auto
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <input
+                          type="range"
+                          min={-180}
+                          max={180}
+                          step={1}
+                          value={effTsh}
+                          onChange={(e) =>
+                            onUpdateShadowRigRules({ torsoShadowOffsetX: parseFloat(e.target.value) })
+                          }
+                          className="studio-slider"
+                        />
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-1.5">
                 {g.slots.map((slotId) => {
                   const lbl = getSlotMeta(slotId, customSlots, ang).label.split(' (')[0];
@@ -552,6 +717,33 @@ export function UnifiedGroupsInspector({
                           type="button"
                           onClick={() => setMobileSubTab(id)}
                           className={`px-2.5 py-1 text-[11px] rounded-lg border whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {isMobileViewport && group.id === 'arms' && onUpdateArmConfig && (
+                  <div className="flex gap-1 overflow-x-auto no-scrollbar">
+                    {(
+                      [
+                        ['motion', 'Movimiento'],
+                        ['poses', 'Poses y Codos'],
+                      ] as const
+                    ).map(([id, lbl]) => {
+                      const active = (mobileSubTab ?? 'motion') === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => setMobileSubTab(id)}
+                          className={`min-h-[34px] px-3 py-1 text-[11px] rounded-lg border whitespace-nowrap cursor-pointer ${
                             active
                               ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
                               : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
@@ -1228,17 +1420,59 @@ export function UnifiedGroupsInspector({
                             </>
                           )}
 
-                          {shSlot === 'neckShadow' && expr && onChangeExpr && (
-                            <label className="flex items-center gap-2 pt-1 border-t border-md-outline-variant text-[11px] text-md-on-surface cursor-pointer select-none">
+                          {shSlot === 'neckShadow' && onUpdateShadowRigRules && (
+                            <label className="flex items-center gap-2 pt-1.5 border-t border-md-outline-variant text-[11px] text-md-on-surface cursor-pointer select-none">
                               <input
                                 type="checkbox"
-                                checked={expr.shadowFollow}
-                                onChange={(e) => onChangeExpr({ shadowFollow: e.target.checked })}
+                                checked={resolveEffectiveShadowFollow(rigDefinition, expr)}
+                                onChange={(e) =>
+                                  onUpdateShadowRigRules({ neckShadowFollowHead: e.target.checked })
+                                }
                                 className="accent-md-primary w-3.5 h-3.5"
                               />
-                              <span>Sombra del cuello sigue a la cabeza</span>
+                              <span>Sombra del cuello sigue a la cabeza (todo el rig)</span>
                             </label>
                           )}
+
+                          {shSlot === 'torsoShadow' && onUpdateShadowRigRules && (() => {
+                            const effTsh = resolveEffectiveTorsoShadowOffsetX(rigDefinition, expr) ?? 0;
+                            const hasManual = rigDefinition?.shadowRigRules?.torsoShadowOffsetX != null;
+                            return (
+                              <div className="space-y-1.5 pt-2 border-t border-md-outline-variant">
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="text-md-on-surface-variant">
+                                    Sombra base del torso (X · todo el rig)
+                                  </span>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <span className="font-mono tabular-nums text-md-on-surface">
+                                      {effTsh > 0 ? `+${effTsh}` : effTsh}px
+                                      {!hasManual ? ' (auto)' : ''}
+                                    </span>
+                                    {hasManual && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onUpdateShadowRigRules({ torsoShadowOffsetX: null })}
+                                        className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                                      >
+                                        Auto
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                <input
+                                  type="range"
+                                  min={-180}
+                                  max={180}
+                                  step={1}
+                                  value={effTsh}
+                                  onChange={(e) =>
+                                    onUpdateShadowRigRules({ torsoShadowOffsetX: parseFloat(e.target.value) })
+                                  }
+                                  className="studio-slider"
+                                />
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}
@@ -1246,6 +1480,13 @@ export function UnifiedGroupsInspector({
                 ) : (
                   /* STANDARD GROUP CONTROLS (STRICT AXIS FILTER) */
                   <div className="space-y-2.5">
+                    <div
+                      className={
+                        isMobileViewport && group.id === 'arms' && (mobileSubTab ?? 'motion') !== 'motion'
+                          ? 'hidden'
+                          : 'space-y-2.5'
+                      }
+                    >
                     {filter.showHorizontal && (
                       <>
                         <GroupSlider
@@ -1833,6 +2074,82 @@ export function UnifiedGroupsInspector({
                               </button>
                             ))}
                         </div>
+                      </div>
+                    )}
+                    </div>
+
+                    {/* Structural facial rig rules inside Rostro */}
+                    {group.id === 'face' && onUpdateFacialRigRules && (
+                      <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2">
+                        <span className="text-[11px] font-semibold text-md-on-surface block">
+                          Reglas del rostro (todo el rig)
+                        </span>
+                        <div className="space-y-1">
+                          <span className="text-[10px] text-md-on-surface-variant block">
+                            Pivote de inclinación de cejas
+                          </span>
+                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
+                            {(
+                              [
+                                ['center', 'Centro'],
+                                ['inner', 'Interno (hacia nariz)'],
+                              ] as const
+                            ).map(([pv, lbl]) => {
+                              const activePivot = resolveEffectiveBrowPivot(rigDefinition, expr);
+                              return (
+                                <button
+                                  key={pv}
+                                  type="button"
+                                  onClick={() => onUpdateFacialRigRules({ browPivot: pv })}
+                                  className={`min-h-[34px] lg:min-h-[28px] px-2 py-1 text-[10px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
+                                    activePivot === pv
+                                      ? 'bg-md-primary text-md-on-primary'
+                                      : 'text-md-on-surface-variant hover:text-md-on-surface'
+                                  }`}
+                                >
+                                  {lbl}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer select-none pt-0.5">
+                          <input
+                            type="checkbox"
+                            checked={resolveEffectiveClipPupils(rigDefinition, expr)}
+                            onChange={(e) => onUpdateFacialRigRules({ clipPupils: e.target.checked })}
+                            className="accent-md-primary w-3.5 h-3.5"
+                          />
+                          <span>Recortar pupilas dentro de la esclerótica</span>
+                        </label>
+                      </div>
+                    )}
+
+                    {/* All-poses Arm Calibration inside Brazos (on Mobile toggled by sub-tab 'poses', on Desktop visible) */}
+                    {group.id === 'arms' && onUpdateArmConfig && (
+                      <div
+                        className={
+                          isMobileViewport && (mobileSubTab ?? 'motion') !== 'poses'
+                            ? 'hidden'
+                            : 'block'
+                        }
+                      >
+                        <ArmPoseCalibrationPanel
+                          ang={ang}
+                          side={armsCalibSide}
+                          onSideChange={handleArmsCalibSideChange}
+                          capabilities={capabilities}
+                          rigDefinition={rigDefinition}
+                          bundle={bundle}
+                          expr={expr}
+                          onChangeExpr={onChangeExpr}
+                          onUpdateArmConfig={onUpdateArmConfig}
+                          variant="groups"
+                          pickingElbowPivot={pickingElbowPivot}
+                          pickingElbowSide={pickingElbowSide}
+                          onStartPickingElbowPivot={onStartPickingElbowPivot}
+                          onOpenAddArmCombo={onOpenAddArmCombo}
+                        />
                       </div>
                     )}
                   </div>

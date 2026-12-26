@@ -40,6 +40,10 @@ import {
   getBodyPoseKeys,
   getHeadAxisKeys,
   resolveEffectiveBodyPitch,
+  resolveEffectiveBrowPivot,
+  resolveEffectiveClipPupils,
+  resolveEffectiveShadowFollow,
+  resolveEffectiveTorsoShadowOffsetX,
   RIG_CONSTANTS,
 } from './defaultProfiles';
 import { getBodyPitchPerspectiveParams } from './rigSuggestions';
@@ -55,6 +59,7 @@ import {
   parseArmPassEntryId,
   resolveGlobalZStackOrder,
 } from './zStack';
+import { resolvePivotsForView } from './rigLoader';
 import { getSharedPanoramaRenderer360 } from './panoramaRenderer360';
 import { projectFloorPointToScreen, type CubemapFaceId } from './scene360';
 import type {
@@ -679,8 +684,9 @@ function drawEyeSide(
   const cy = n && u ? n.y + n.h / 2 - (u.y + u.h / 2) : 0;
 
   drawNode(ctx, bundle, `${basePath}/Base`);
+  const clipPupils = resolveEffectiveClipPupils(bundle.rigDefinition, s);
   if (bundle.nodes[`${basePath}/Base`] && bundle.nodes[usePath]) {
-    drawPupilClipped(ctx, bundle, usePath, `${basePath}/Base`, s.gx + cx, s.gy + cy, s.clip);
+    drawPupilClipped(ctx, bundle, usePath, `${basePath}/Base`, s.gx + cx, s.gy + cy, clipPupils);
   } else if (bundle.nodes[usePath]) {
     drawNode(ctx, bundle, usePath, s.gx + cx, s.gy + cy);
   }
@@ -841,9 +847,10 @@ function applyHeadGlobal(
   P: ReturnType<typeof makeHeadMotion>,
   factor: number,
   squashX = 1,
-  squashY = 1
+  squashY = 1,
+  ang?: HeadAngle
 ) {
-  const pv = bundle.rigDefinition?.headPivot || RIG_CONSTANTS.headPivot;
+  const pv = resolvePivotsForView(bundle.rigDefinition, ang).headPivot;
   ctx.translate(pv.x + P.hdx * factor, pv.y + P.hdy * factor);
   ctx.rotate(P.hrot * factor);
   if (Math.abs(squashX - 1) > 1e-4 || Math.abs(squashY - 1) > 1e-4) {
@@ -857,9 +864,10 @@ function applyNeckGlobal(
   bundle: RigAssetBundle,
   P: ReturnType<typeof makeHeadMotion>,
   posRatio: number,
-  rotRatio: number
+  rotRatio: number,
+  ang?: HeadAngle
 ) {
-  const np = bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot;
+  const np = resolvePivotsForView(bundle.rigDefinition, ang).neckPivot;
   ctx.translate(np.x + P.hdx * posRatio, np.y + P.bd);
   ctx.rotate(P.hrot * rotRatio);
   ctx.translate(-np.x, -np.y);
@@ -1109,7 +1117,8 @@ function drawRigScene(
   const headBaseZeroAxes = evaluateHeadSlotAxes('headBase', 0, 0, yawKeys, pitchKeys);
   const torsoZeroAxes = evaluateBodySlotAxes('torso', 0, 0, bodyKeys, bodyPitchKeys);
 
-  const squashPivot = bundle.rigDefinition?.bodySquashPivot || { x: 555, y: 1120 };
+  const viewPivots = resolvePivotsForView(bundle.rigDefinition, s.ang);
+  const squashPivot = viewPivots.bodySquashPivot;
   const bodySqMat: Mat2D =
     Math.abs(bodySqX - 1) > 1e-4 || Math.abs(bodySqY - 1) > 1e-4
       ? buildCanvasPivotMat2D(squashPivot, 0, 0, 0, bodySqX, bodySqY)
@@ -1238,9 +1247,10 @@ function drawRigScene(
   const torsoBase = getBodyNode(bundle, pfx, 'Body/Torso/Base');
   const torsoShadow = getBodyNode(bundle, pfx, 'Body/Torso/Shadow');
   const torsoLine = getBodyNode(bundle, pfx, 'Body/Torso/Line');
+  const torsoShadowOffsetOverride = resolveEffectiveTorsoShadowOffsetX(bundle.rigDefinition, s);
   const baseTsh =
-    s.tsh !== null && s.tsh !== undefined
-      ? s.tsh
+    torsoShadowOffsetOverride !== null
+      ? torsoShadowOffsetOverride
       : s.ang === 'fr' || s.ang === 'back0'
         ? bodyKeys.torsoShadowBaseFr
         : bodyKeys.torsoShadowBaseQ3;
@@ -1325,8 +1335,8 @@ function drawRigScene(
   const sweatDropNode = bundle.nodes['Reactions/Sweat-Drop'];
   const angerVeinNode = bundle.nodes['Reactions/Anger-Vein'];
 
-  const pv = bundle.rigDefinition?.headPivot || RIG_CONSTANTS.headPivot;
-  const np = bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot;
+  const pv = viewPivots.headPivot;
+  const np = viewPivots.neckPivot;
   const headOnlyHdy = (s.headDy || 0) + 12 * (s.pitch || 0);
   const headOnlyMat = buildCanvasPivotMat2D(
     pv,
@@ -1751,12 +1761,13 @@ function drawRigScene(
     : legsNode
       ? { x: legsNode.x + legsNode.w * 0.5, y: legsNode.y + P.bd }
       : { x: pv.x, y: pv.y + 220 };
+  const effectiveShadowFollow = resolveEffectiveShadowFollow(bundle.rigDefinition, s);
   applyLateralRollToHierarchy({
     solvedHierarchy,
     ang: s.ang,
     bodyRoll: s.bodyRoll ?? 0,
     headRoll: s.headRoll ?? 0,
-    shadowFollow: s.shadowFollow,
+    shadowFollow: effectiveShadowFollow,
     waistPivot,
     neckJointLocal,
     skullJointLocalFromNeck,
@@ -1891,7 +1902,7 @@ function drawRigScene(
     if (solved) {
       applyMat2DToCanvas(ctx, solved.worldMatrix);
     } else {
-      applyHeadGlobal(ctx, bundle, P, 0.75, headSqX, headSqY);
+      applyHeadGlobal(ctx, bundle, P, 0.75, headSqX, headSqY, s.ang);
       ctx.translate(hx, hy);
       applyPivotTransform(ctx, b, tBackHair);
     }
@@ -1908,7 +1919,7 @@ function drawRigScene(
     if (solved) {
       applyMat2DToCanvas(ctx, solved.worldMatrix);
     } else {
-      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
       applyPivotTransform(ctx, b, tFarEar);
     }
     drawTripletAsset(ctx, bundle, farEarNode, 0, 0, s.yaw * 4, headDetailShadowShiftY);
@@ -2353,7 +2364,7 @@ function drawRigScene(
     if (solvedNeck) {
       applyMat2DToCanvas(ctx, solvedNeck.worldMatrix);
     } else {
-      applyNeckGlobal(ctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
+      applyNeckGlobal(ctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot, s.ang);
       applyPivotTransform(ctx, nb, tNeckHead);
     }
     ctx.drawImage(neckColor.image, neckColor.x, neckColor.y);
@@ -2370,23 +2381,23 @@ function drawRigScene(
         snctx.globalCompositeOperation = 'source-over';
         snctx.setTransform(1, 0, 0, 1, -ox, -oy);
         const solvedHeadShadow = solvedHierarchy.headBase;
-        if (solvedHierarchy.neckShadow && s.shadowFollow && solvedHeadShadow) {
+        if (solvedHierarchy.neckShadow && effectiveShadowFollow && solvedHeadShadow) {
           applyMat2DToCanvas(snctx, solvedHeadShadow.worldMatrix);
           applyPivotTransform(
             snctx,
             { x: neckShadow.x, y: neckShadow.y, w: neckShadow.w, h: neckShadow.h },
             tNeckShadow
           );
-        } else if (solvedHierarchy.neckShadow && !s.shadowFollow) {
+        } else if (solvedHierarchy.neckShadow && !effectiveShadowFollow) {
           applyMat2DToCanvas(snctx, solvedHierarchy.neckShadow.worldMatrix);
-        } else if (s.shadowFollow && solvedHeadShadow) {
+        } else if (effectiveShadowFollow && solvedHeadShadow) {
           applyMat2DToCanvas(snctx, solvedHeadShadow.worldMatrix);
-        } else if (!s.shadowFollow && solvedNeck) {
+        } else if (!effectiveShadowFollow && solvedNeck) {
           applyMat2DToCanvas(snctx, solvedNeck.worldMatrix);
-        } else if (!s.shadowFollow) {
-          applyNeckGlobal(snctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
+        } else if (!effectiveShadowFollow) {
+          applyNeckGlobal(snctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot, s.ang);
         } else {
-          applyHeadGlobal(snctx, bundle, P, 1, headSqX, headSqY);
+          applyHeadGlobal(snctx, bundle, P, 1, headSqX, headSqY, s.ang);
           snctx.translate(tHeadBase.dx, tHeadBase.dy);
         }
         snctx.drawImage(neckShadow.image, neckShadow.x, neckShadow.y);
@@ -2395,7 +2406,7 @@ function drawRigScene(
         if (solvedNeck) {
           applyMat2DToCanvas(snctx, solvedNeck.worldMatrix);
         } else {
-          applyNeckGlobal(snctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
+          applyNeckGlobal(snctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot, s.ang);
           applyPivotTransform(snctx, nb, tNeckHead);
         }
         snctx.drawImage(neckColor.image, neckColor.x, neckColor.y);
@@ -2416,7 +2427,7 @@ function drawRigScene(
       if (solvedNeck) {
         applyMat2DToCanvas(ctx, solvedNeck.worldMatrix);
       } else {
-        applyNeckGlobal(ctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot);
+        applyNeckGlobal(ctx, bundle, P, bodyKeys.neckFollowHeadPos, bodyKeys.neckFollowHeadRot, s.ang);
         applyPivotTransform(ctx, nb, tNeckHead);
       }
       ctx.drawImage(neckLine.image, neckLine.x, neckLine.y);
@@ -2452,7 +2463,7 @@ function drawRigScene(
     ctx.save();
     if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
     else {
-      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
       applyPivotTransform(ctx, b, tHeadBase);
     }
     drawTripletAsset(ctx, bundle, headBaseNode, 0, 0, s.yaw * 5, headShadowShiftY);
@@ -2467,7 +2478,7 @@ function drawRigScene(
     ctx.save();
     if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
     else {
-      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
       ctx.translate(0.5 * hx, 0.5 * hy);
       applyPivotTransform(ctx, b, tFrontHair);
     }
@@ -2492,7 +2503,7 @@ function drawRigScene(
       if (anchorMat) {
         applyMat2DToCanvas(ctx, mulMat2D(anchorMat, [1, 0, 0, 1, 0.4 * hx, 0.4 * hy]));
       } else {
-        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
         ctx.translate(0.9 * hx, 0.9 * hy);
       }
       applyPivotTransform(ctx, sb, localT);
@@ -2509,7 +2520,7 @@ function drawRigScene(
     ctx.save();
     if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
     else {
-      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
       ctx.translate(0.5 * hx, 0.5 * hy);
       applyPivotTransform(ctx, b, tMiddleLock);
     }
@@ -2525,7 +2536,7 @@ function drawRigScene(
     ctx.save();
     if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
     else {
-      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+      applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
       applyPivotTransform(ctx, b, tNearEar);
     }
     drawTripletAsset(ctx, bundle, nearEarNode, 0, 0, s.yaw * 4, headDetailShadowShiftY);
@@ -2543,7 +2554,7 @@ function drawRigScene(
       ctx.save();
       if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
       else {
-        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
         applyPivotTransform(ctx, b, tNose);
       }
       if (isProfile) {
@@ -2567,7 +2578,7 @@ function drawRigScene(
         ctx.save();
         if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
         else {
-          applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+          applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
           applyPivotTransform(ctx, b, tNearEye);
         }
         if (profEye) drawTripletAsset(ctx, bundle, profEye);
@@ -2582,7 +2593,7 @@ function drawRigScene(
       ctx.save();
       if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
       else {
-        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
         applyPivotTransform(ctx, b, tNearEye);
       }
       drawEyeSide(ctx, bundle, pfx, 'Left', s.eyeL, s.pupL, s);
@@ -2599,7 +2610,7 @@ function drawRigScene(
       ctx.save();
       if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
       else {
-        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
         applyPivotTransform(ctx, b, tFarEye);
       }
       drawEyeSide(ctx, bundle, pfx, 'Right', s.eyeR, s.pupR, s);
@@ -2608,6 +2619,8 @@ function drawRigScene(
       recordSlotFromSolved('farEye', b, tFarEye, solved);
       return;
     }
+
+    const effectiveBrowPivot = resolveEffectiveBrowPivot(bundle.rigDefinition, s);
 
     if (entryId === 'nearBrow') {
       if (isProfile) {
@@ -2620,11 +2633,11 @@ function drawRigScene(
         ctx.save();
         if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
         else {
-          applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+          applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
           applyPivotTransform(ctx, b, tNearBrow);
         }
         if (profBrow) drawTripletAsset(ctx, bundle, profBrow);
-        else drawBrow(ctx, bundle, 'Prof', 'Left', s.browL, s.browLy, s.browLr, s.bpivot);
+        else drawBrow(ctx, bundle, 'Prof', 'Left', s.browL, s.browLy, s.browLr, effectiveBrowPivot);
         ctx.restore();
         recordSlotFromSolved('nearBrow', b, tNearBrow, solved);
         return;
@@ -2635,10 +2648,10 @@ function drawRigScene(
       ctx.save();
       if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
       else {
-        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
         applyPivotTransform(ctx, b, tNearBrow);
       }
-      drawBrow(ctx, bundle, pfx, 'Left', nearBrowResolved, s.browLy, s.browLr, s.bpivot);
+      drawBrow(ctx, bundle, pfx, 'Left', nearBrowResolved, s.browLy, s.browLr, effectiveBrowPivot);
       ctx.restore();
       recordSlotFromSolved('nearBrow', b, tNearBrow, solved);
       return;
@@ -2651,10 +2664,10 @@ function drawRigScene(
       ctx.save();
       if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
       else {
-        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
         applyPivotTransform(ctx, b, tFarBrow);
       }
-      drawBrow(ctx, bundle, pfx, 'Right', farBrowResolved, s.browRy, s.browRr, s.bpivot);
+      drawBrow(ctx, bundle, pfx, 'Right', farBrowResolved, s.browRy, s.browRr, effectiveBrowPivot);
       ctx.restore();
       recordSlotFromSolved('farBrow', b, tFarBrow, solved);
       return;
@@ -2664,7 +2677,7 @@ function drawRigScene(
       ctx.save();
       if (solvedFace) applyMat2DToCanvas(ctx, solvedFace.worldMatrix);
       else {
-        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
         applyPivotTransform(ctx, faceBounds, tFaceGroup);
       }
       if (isProfile && bundle.nodes['Prof/Face/Mouth']) {
@@ -2736,7 +2749,7 @@ function drawRigScene(
       if (hbMat) {
         applyMat2DToCanvas(mctx, hbMat);
       } else {
-        applyHeadGlobal(mctx, bundle, P, 1, headSqX, headSqY);
+        applyHeadGlobal(mctx, bundle, P, 1, headSqX, headSqY, s.ang);
         applyPivotTransform(mctx, hb, tHeadBase);
       }
       mctx.drawImage(headBaseNode.image, headBaseNode.x, headBaseNode.y);
@@ -2763,7 +2776,7 @@ function drawRigScene(
           applyMat2DToCanvas(targetCtx, skullWorldMat);
           applyPivotTransform(targetCtx, fb, tFaceHair);
         } else {
-          applyHeadGlobal(targetCtx, bundle, P, 1, headSqX, headSqY);
+          applyHeadGlobal(targetCtx, bundle, P, 1, headSqX, headSqY, s.ang);
           applyPivotTransform(targetCtx, fb, tFaceHair);
         }
         drawNode(targetCtx, bundle, `${pfx}/Face/Resting-Mouth/Face-Hair`);
@@ -2795,7 +2808,7 @@ function drawRigScene(
         const paintFlipMole = (targetCtx: CanvasRenderingContext2D) => {
           if (solvedMole) applyMat2DToCanvas(targetCtx, solvedMole.worldMatrix);
           else if (skullWorldMat) applyMat2DToCanvas(targetCtx, skullWorldMat);
-          else applyHeadGlobal(targetCtx, bundle, P, 1, headSqX, headSqY);
+          else applyHeadGlobal(targetCtx, bundle, P, 1, headSqX, headSqY, s.ang);
           targetCtx.drawImage(moleNodeRef.image, targetMoleX, moleNodeRef.y, moleNodeRef.w * 0.85, moleNodeRef.h);
         };
         const clipped =
@@ -2817,7 +2830,7 @@ function drawRigScene(
           applyMat2DToCanvas(targetCtx, skullWorldMat);
           applyPivotTransform(targetCtx, mb, tMole);
         } else {
-          applyHeadGlobal(targetCtx, bundle, P, 1, headSqX, headSqY);
+          applyHeadGlobal(targetCtx, bundle, P, 1, headSqX, headSqY, s.ang);
           applyPivotTransform(targetCtx, mb, tMole);
         }
         drawNode(targetCtx, bundle, `${pfx}/Mole`);
@@ -2841,7 +2854,7 @@ function drawRigScene(
       ctx.save();
       if (solvedBlush) applyMat2DToCanvas(ctx, solvedBlush.worldMatrix);
       else if (solvedFace) applyMat2DToCanvas(ctx, solvedFace.worldMatrix);
-      else applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+      else applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
       drawNode(ctx, bundle, 'Reactions/Blush');
       ctx.restore();
       recordSlotFromSolved('blush', bb, tBlush, solvedBlush);
@@ -2866,7 +2879,7 @@ function drawRigScene(
       if (solvedRx) applyMat2DToCanvas(ctx, solvedRx.worldMatrix);
       else if (solvedFace) applyMat2DToCanvas(ctx, solvedFace.worldMatrix);
       else {
-        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY);
+        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
         applyPivotTransform(ctx, faceBounds, tFaceGroup);
       }
       drawNode(ctx, bundle, path);
@@ -3187,7 +3200,7 @@ export function paintRigStage(
     bundle
   );
 
-  const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
+  const flipCenter = resolvePivotsForView(bundle.rigDefinition, s.ang).neckPivot.x;
 
   // Optional Onion-Skin Ghost at 0 Pose (mirrored identically with flipX)
   if (
@@ -3416,7 +3429,7 @@ export function paintRigThumbnail(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const k = pw / cropBox.w;
-  const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
+  const flipCenter = resolvePivotsForView(bundle.rigDefinition, s.ang).neckPivot.x;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, pw, ph);
   ctx.save();
@@ -3674,7 +3687,7 @@ export function paintRigExportFrame(
     shake.y,
     bundle
   );
-  const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
+  const flipCenter = resolvePivotsForView(bundle.rigDefinition, s.ang).neckPivot.x;
 
   ctx.save();
   ctx.setTransform(vt.scale, 0, 0, vt.scale, vt.offsetX, vt.offsetY);
@@ -3888,12 +3901,12 @@ function drawCompositionBackground(
   }
 }
 
-function getRigGroundPivot(bundle: RigAssetBundle): {
+function getRigGroundPivot(bundle: RigAssetBundle, ang?: HeadAngle): {
   centerX: number;
   feetY: number;
   charHeightPx: number;
 } {
-  const centerX = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
+  const centerX = resolvePivotsForView(bundle.rigDefinition, ang).neckPivot.x;
   const allNodes = Object.values(bundle.nodes);
   if (allNodes.length === 0) {
     const vFull = RIG_CONSTANTS.views.full;
@@ -4195,7 +4208,7 @@ export function paintRigCompositionFrame(
     Math.abs(rollDeg) > 0.01 || Math.abs(s.camShakeX || 0) > 0.25 || Math.abs(s.camShakeY || 0) > 0.25;
   // Tiny safety overscan when camera tilts/oscillates so borders never flash empty
   const safetyScale = hasHandheldMotion ? 1.03 : 1;
-  const flipCenter = (bundle.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
+  const flipCenter = resolvePivotsForView(bundle.rigDefinition, s.ang).neckPivot.x;
 
   // 2. Character rig layer — PiP corner frame, 360° virtual ground projection, or standard 2D frame
   const pipMode = s.pipMode && s.pipMode !== 'none' ? s.pipMode : 'none';
@@ -4296,7 +4309,7 @@ export function paintRigCompositionFrame(
     });
 
     if (proj.visible && proj.charPixelHeight > 4) {
-      const groundPivot = getRigGroundPivot(bundle);
+      const groundPivot = getRigGroundPivot(bundle, s.ang);
       const rigScale = proj.charPixelHeight / groundPivot.charHeightPx;
       const jumpLiftPx = (s.bg360.jumpOffsetM ?? 0) * (proj.charPixelHeight / 1.65);
 
@@ -4445,7 +4458,8 @@ export function mapCssPointToForearmElbowNorm(
   panX = 0,
   panY = 0,
   bundle?: RigAssetBundle,
-  flipX = false
+  flipX = false,
+  ang?: HeadAngle
 ): { x: number; y: number } | null {
   const info = renderResult.slotBoxes[slotId];
   if (!info?.forearmBounds || !info.forearmPreRotateMat) return null;
@@ -4470,7 +4484,7 @@ export function mapCssPointToForearmElbowNorm(
   let rigX = (px - vt.offsetX) / vt.scale;
   const rigY = (py - vt.offsetY) / vt.scale;
   if (flipX) {
-    const flipCenter = (bundle?.rigDefinition?.neckPivot || RIG_CONSTANTS.neckPivot).x;
+    const flipCenter = resolvePivotsForView(bundle?.rigDefinition, ang).neckPivot.x;
     rigX = 2 * flipCenter - rigX;
   }
 

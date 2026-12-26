@@ -1943,12 +1943,7 @@ export function buildAnimatedGestureKeyframeFromExpression(
     const resolveSideIntent = (side: 'Right' | 'Left', poseId: string): StandardArmIntent | undefined => {
       const list = side === 'Right' ? capabilities.armPosesRight : capabilities.armPosesLeft;
       const found = list.find((p) => p.id === poseId);
-      const override = opts?.rigDefinition?.armPoseIntents?.[getArmPoseRuleKey(side, poseId)]?.intent;
-      return (
-        override ??
-        (found ? detectArmPoseIntent(found) : undefined) ??
-        inferArmIntentFromCode(poseId)
-      );
+      return (found ? detectArmPoseIntent(found) : undefined) ?? inferArmIntentFromCode(poseId);
     };
     const rIntent = resolveSideIntent('Right', expr.armR);
     const lIntent = resolveSideIntent('Left', expr.armL);

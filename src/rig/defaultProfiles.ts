@@ -7,6 +7,7 @@ import type {
   HeadSlotId,
   LayerKeyTransform,
   Pivot9,
+  RigDefinition,
   RigPoseProfile,
 } from '../types/rig';
 
@@ -292,6 +293,40 @@ export const DEFAULT_EXPRESSION: ExpressionState = {
   bodyDy: 0,
   hairDy: 0,
 };
+
+export function resolveEffectiveBrowPivot(
+  rigDef?: Pick<RigDefinition, 'facialRigRules'> | null,
+  expr?: Pick<ExpressionState, 'bpivot'> | null
+): 'center' | 'inner' {
+  return rigDef?.facialRigRules?.browPivot ?? expr?.bpivot ?? 'center';
+}
+
+export function resolveEffectiveClipPupils(
+  rigDef?: Pick<RigDefinition, 'facialRigRules'> | null,
+  expr?: Pick<ExpressionState, 'clip'> | null
+): boolean {
+  return rigDef?.facialRigRules?.clipPupils ?? expr?.clip ?? true;
+}
+
+export function resolveEffectiveShadowFollow(
+  rigDef?: Pick<RigDefinition, 'shadowRigRules'> | null,
+  expr?: Pick<ExpressionState, 'shadowFollow'> | null
+): boolean {
+  return rigDef?.shadowRigRules?.neckShadowFollowHead ?? expr?.shadowFollow ?? true;
+}
+
+export function resolveEffectiveTorsoShadowOffsetX(
+  rigDef?: Pick<RigDefinition, 'shadowRigRules'> | null,
+  expr?: Pick<ExpressionState, 'tsh'> | null
+): number | null {
+  const manual = rigDef?.shadowRigRules?.torsoShadowOffsetX;
+  const animTsh =
+    typeof expr?.tsh === 'number' && Number.isFinite(expr.tsh) ? expr.tsh : null;
+  if (typeof manual === 'number' && Number.isFinite(manual)) {
+    return manual + (animTsh ?? 0);
+  }
+  return animTsh;
+}
 
 export const RIG_CONSTANTS = {
   eyes: [

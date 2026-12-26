@@ -18,8 +18,17 @@ import {
 import {
   buildRigBundleFromRaw,
   createFlexibleRigDefinition,
+  headAngleToInternalPrefix,
   type RawLayerEntry,
 } from '../rigLoader';
+import {
+  applyGroupDeltaToProfile,
+  CERVICAL_PITCH_LIMITS,
+  collectHeadSlotSourceBounds,
+  mirrorStudioGroupInProfile,
+  resolveStudioGroups,
+  updateBodyPitchCervicalAdjustInProfile,
+} from '../studioGroups';
 import {
   applyMat2DToPoint,
   buildDualAxisMat2D,
@@ -1692,5 +1701,79 @@ test('Frontal body yaw preserves same screen direction as head yaw (-1 left, +1 
   assert.ok(bodyLeft.armRight.dx > 0 && bodyLeft.armRight.scaleX < 1, 'On -1 (turn left), screen-left arm (armRight) tucks right behind torso');
   assert.equal(bodyRight.armLeft.dx, -bodyLeft.armRight.dx, 'Receding arm tuck distance is symmetric between +1 and -1');
   assert.equal(bodyRight.armRight.dx, -bodyLeft.armLeft.dx, 'Advancing arm shift is symmetric between +1 and -1');
+});
+
+test('collectHeadSlotSourceBounds resolves canonical Frt/Aren prefixes and propagates headBase Pitch foreshortening without live renderedBounds', () => {
+  const bundle = buildTestBundle();
+
+  assert.equal(headAngleToInternalPrefix('fr'), 'Frt');
+  assert.equal(headAngleToInternalPrefix('q3'), 'Aren');
+  assert.equal(headAngleToInternalPrefix('profile'), 'Prof');
+  assert.equal(headAngleToInternalPrefix('back34'), 'Back34');
+  assert.equal(headAngleToInternalPrefix('back0'), 'Back0');
+
+  for (const ang of ['fr', 'q3'] as const) {
+    const bounds = collectHeadSlotSourceBounds(bundle, ang);
+    assert.ok(bounds.headBase, `${ang}: headBase bounds must resolve from bundle.nodes`);
+    assert.ok(bounds.frontHair, `${ang}: frontHair bounds must resolve from bundle.nodes`);
+    assert.ok(bounds.backHair, `${ang}: backHair bounds must resolve from bundle.nodes`);
+    assert.ok(bounds.nose, `${ang}: nose bounds must resolve from bundle.nodes`);
+
+    const groups = resolveStudioGroups(bundle.capabilities, ang);
+    const headBaseGroup = groups.find((g) => g.id === 'headBase');
+    assert.ok(headBaseGroup);
+    const baseProfile = createNeutralPoseProfile(`prefix_${ang}`);
+    const scaled = applyGroupDeltaToProfile(
+      baseProfile,
+      headBaseGroup,
+      ang,
+      'pitch',
+      'plus1',
+      { scaleFactor: 0.9, bundle },
+      bundle.capabilities
+    );
+    const pitchKey = ang === 'fr' ? 'headFrontPitch' : 'head3qPitch';
+    assert.ok(
+      scaled[pitchKey].plus1.frontHair.scaleY < 1,
+      `${ang}: unrendered frontHair must inherit headBase Pitch scaleY foreshortening`
+    );
+    assert.ok(
+      scaled[pitchKey].plus1.nose.scaleY < 1,
+      `${ang}: unrendered nose must inherit headBase Pitch scaleY foreshortening`
+    );
+  }
+});
+
+test('cervical pitch adjustments and mirror clamp strictly to CERVICAL_PITCH_LIMITS ([0.70, 1.20], [-60, 60])', () => {
+  const bundle = buildTestBundle();
+  const neckGroup = resolveStudioGroups(bundle.capabilities, 'q3').find((g) => g.id === 'neck');
+  assert.ok(neckGroup);
+
+  let prof = createNeutralPoseProfile('cervical_clamp');
+  prof = updateBodyPitchCervicalAdjustInProfile(prof, 'q3', 'plus1', {
+    dx: 999,
+    dy: -999,
+    scaleY: 0.5,
+  });
+  const plus1 = getBodyPitchKeys(prof, 'q3').cervicalAdjust?.plus1;
+  assert.equal(plus1?.dx, CERVICAL_PITCH_LIMITS.dxMax);
+  assert.equal(plus1?.dy, CERVICAL_PITCH_LIMITS.dyMin);
+  assert.equal(plus1?.scaleY, CERVICAL_PITCH_LIMITS.scaleYMin);
+
+  const mirrored = mirrorStudioGroupInProfile(
+    prof,
+    neckGroup,
+    'q3',
+    'pitch',
+    'plus1',
+    bundle.capabilities
+  );
+  const minus1 = getBodyPitchKeys(mirrored, 'q3').cervicalAdjust?.minus1;
+  assert.equal(
+    minus1?.scaleY,
+    CERVICAL_PITCH_LIMITS.scaleYMax,
+    'Mirroring 0.70 around 1.0 must clamp to 1.20 instead of overflowing to 1.30'
+  );
+  assert.equal(minus1?.dy, 60);
 });
 

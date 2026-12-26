@@ -137,13 +137,10 @@ export function detectArmPoseIntent(
  */
 export function getArmPoseIntentLabel(
   pose: Pick<DiscoveredArmPose, 'id' | 'side' | 'label' | 'layerPaths' | 'intent' | 'intentLabel'>,
-  rigDef?: RigDefinition
+  _rigDef?: RigDefinition
 ): string | undefined {
-  const key = getArmPoseRuleKey(pose.side, pose.id);
-  const override = rigDef?.armPoseIntents?.[key];
-  if (override?.label?.trim()) return override.label.trim();
   if (pose.intentLabel?.trim()) return pose.intentLabel.trim();
-  const intent = override?.intent ?? detectArmPoseIntent(pose);
+  const intent = detectArmPoseIntent(pose);
   return intent ? ARM_INTENT_LABELS[intent] : undefined;
 }
 
@@ -522,20 +519,51 @@ export function resolveRestMouthForBundle(
   );
 }
 
+export const VIEW_PRIORITY_ORDER: readonly HeadAngle[] = [
+  'q3',
+  'fr',
+  'profile',
+  'back34',
+  'back0',
+];
+
 export function getAvailableAnglesFromCapabilities(
   caps: RigCapabilities | undefined
 ): HeadAngle[] {
   if (!caps) return ['q3', 'fr'];
-  const views: HeadAngle[] = [];
-  if (caps.hasQ3) views.push('q3');
-  if (caps.hasFront) views.push('fr');
-  if (caps.hasProfile) views.push('profile');
-  if (caps.hasBack34) views.push('back34');
-  if (caps.hasBack0) views.push('back0');
-  if (views.length === 0) {
-    return ['fr'];
+  const present: Record<HeadAngle, boolean> = {
+    q3: caps.hasQ3,
+    fr: caps.hasFront,
+    profile: caps.hasProfile,
+    back34: caps.hasBack34,
+    back0: caps.hasBack0,
+  };
+  const views = VIEW_PRIORITY_ORDER.filter((ang) => present[ang]);
+  return views.length > 0 ? views : ['fr'];
+}
+
+/**
+ * Selects the default/initial view for a rig:
+ * prefers the highest `viewCompleteness` score among available views,
+ * breaking ties with VIEW_PRIORITY_ORDER (`q3 -> fr -> profile -> back34 -> back0`).
+ */
+export function getDefaultAngleFromCapabilities(
+  caps: RigCapabilities | undefined
+): HeadAngle {
+  const available = getAvailableAnglesFromCapabilities(caps);
+  const scores = caps?.viewCompleteness;
+  if (!scores) return available[0];
+  let best = available[0];
+  let bestScore = scores[best] ?? -1;
+  for (let i = 1; i < available.length; i++) {
+    const candidate = available[i];
+    const score = scores[candidate] ?? -1;
+    if (score > bestScore) {
+      best = candidate;
+      bestScore = score;
+    }
   }
-  return views;
+  return best;
 }
 
 /**
@@ -795,7 +823,17 @@ export function resolveForearmLinkRule(
     legacyViewLink?.elbowOrder ||
     suggestedElbowOrder;
 
-  const fineSource = viewTransform || legacyViewLink || poseLink;
+  const hasFineFields = (r?: ArmForearmLinkRule): boolean =>
+    Boolean(
+      r &&
+        (r.shoulderPivotNorm !== undefined ||
+          r.elbowPivotNorm !== undefined ||
+          r.offsetX !== undefined ||
+          r.offsetY !== undefined ||
+          r.rotDeg !== undefined ||
+          r.scaleX !== undefined ||
+          r.scaleY !== undefined)
+    );
 
   return {
     upperArmPath,
@@ -803,13 +841,24 @@ export function resolveForearmLinkRule(
     suggestedElbowOrder,
     forearmRotMinDeg: poseLink?.forearmRotMinDeg ?? legacyViewLink?.forearmRotMinDeg,
     forearmRotMaxDeg: poseLink?.forearmRotMaxDeg ?? legacyViewLink?.forearmRotMaxDeg,
-    shoulderPivotNorm: fineSource?.shoulderPivotNorm,
-    elbowPivotNorm: fineSource?.elbowPivotNorm,
-    offsetX: fineSource?.offsetX ?? 0,
-    offsetY: fineSource?.offsetY ?? 0,
-    rotDeg: fineSource?.rotDeg ?? 0,
-    scaleX: fineSource?.scaleX ?? 1,
-    scaleY: fineSource?.scaleY ?? 1,
+    shoulderPivotNorm:
+      viewTransform?.shoulderPivotNorm ??
+      legacyViewLink?.shoulderPivotNorm ??
+      poseLink?.shoulderPivotNorm,
+    elbowPivotNorm:
+      viewTransform?.elbowPivotNorm ??
+      legacyViewLink?.elbowPivotNorm ??
+      poseLink?.elbowPivotNorm,
+    offsetX:
+      viewTransform?.offsetX ?? legacyViewLink?.offsetX ?? poseLink?.offsetX ?? 0,
+    offsetY:
+      viewTransform?.offsetY ?? legacyViewLink?.offsetY ?? poseLink?.offsetY ?? 0,
+    rotDeg:
+      viewTransform?.rotDeg ?? legacyViewLink?.rotDeg ?? poseLink?.rotDeg ?? 0,
+    scaleX:
+      viewTransform?.scaleX ?? legacyViewLink?.scaleX ?? poseLink?.scaleX ?? 1,
+    scaleY:
+      viewTransform?.scaleY ?? legacyViewLink?.scaleY ?? poseLink?.scaleY ?? 1,
     hasPoseOverride: Boolean(
       poseLink &&
         (poseLink.upperArmPath !== undefined ||
@@ -817,7 +866,7 @@ export function resolveForearmLinkRule(
           poseLink.forearmRotMinDeg !== undefined ||
           poseLink.forearmRotMaxDeg !== undefined)
     ),
-    hasViewOverride: Boolean(viewTransform || legacyViewLink),
+    hasViewOverride: Boolean(hasFineFields(viewTransform) || legacyViewLink),
   };
 }
 
@@ -901,18 +950,34 @@ export function resolveArmEffectiveRule(
       : {}),
   };
 
-  // Regla determinista #1:
-  // Over (Front) va siempre delante del torso; Under (Behind) va siempre detrás del torso.
+  // Regla determinista de profundidad por vista:
+  // - Los assets de Shared/ no pertenecen a ninguna vista: cada vista define su paso por defecto.
+  // - En Frontal (flexible_standard), los brazos parten detrás del torso ('Behind') aunque su carpeta
+  //   original sea Over/Front, salvo poses explícitas frente al torso o override manual del usuario.
+  // - Los overrides explícitos upperPass/forearmPass ('Behind' | 'Front') en armRigConfig siempre ganan.
+  const isExplicitFrontTorsoPose = /(chest|pecho|cross|cruz|front-chest|on-chest|heart|coraz[oó]n|hug|abraz|hold|sosten|prayer|rez)/i.test(
+    `${armPoseId || ''} ${forearmPath || ''} ${poseLabel || ''}`
+  );
   const deterministicPass: 'Behind' | 'Front' = isBackView
     ? hasOwnBehindPass
       ? baseAssetPass
       : baseAssetPass === 'Front'
         ? 'Behind'
         : 'Front'
-    : baseAssetPass;
+    : view === 'fr' &&
+        !isExplicitFrontTorsoPose &&
+        rigDef?.rigMode !== 'aren_legacy'
+      ? 'Behind'
+      : baseAssetPass;
 
-  const resolvedUpperPass: 'Behind' | 'Front' = deterministicPass;
-  const resolvedForearmPass: 'Behind' | 'Front' = deterministicPass;
+  const resolvedUpperPass: 'Behind' | 'Front' =
+    merged.upperPass && merged.upperPass !== 'auto_view'
+      ? merged.upperPass
+      : deterministicPass;
+  const resolvedForearmPass: 'Behind' | 'Front' =
+    merged.forearmPass && merged.forearmPass !== 'auto_view'
+      ? merged.forearmPass
+      : deterministicPass;
 
   const resolvedElbowOrder: Exclude<ArmElbowOrder, 'auto'> =
     merged.elbowOrder && merged.elbowOrder !== 'auto'

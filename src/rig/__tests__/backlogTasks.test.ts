@@ -182,10 +182,10 @@ test('Task 4: headFull quick group includes head, hair, ears, features, neck and
   }
 });
 
-test('Task 7: standard arm intents audit, fallback chain (waist -> rest), editable labels, and legacy compatibility', () => {
+test('Task 7: standard arm intents audit, fallback chain (waist -> rest), ignores legacy armPoseIntents overrides, and legacy compatibility', () => {
   const bundle = makeTestBundle(1, 310, 254, {
     armPoseIntents: {
-      'Right:B.palm': { intent: 'palm', label: 'Saludo abierto' },
+      'Right:B.palm': { intent: 'waist', label: 'Saludo abierto' },
     },
   });
   const audits = auditStandardArmIntents(bundle.capabilities);
@@ -196,10 +196,10 @@ test('Task 7: standard arm intents audit, fallback chain (waist -> rest), editab
   assert.equal(rightAudit.missing.length, 0);
   assert.deepEqual(leftAudit.missing, ['point', 'waist'], 'Left arm reports missing point and waist non-blockingly');
 
-  // Editable label override
+  // Legacy armPoseIntents override is ignored; automatic detection drives label & intent
   const palmPose = bundle.capabilities.armPosesRight.find((p) => p.id === 'B.palm')!;
   assert.equal(detectArmPoseIntent(palmPose), 'palm');
-  assert.equal(getArmPoseIntentLabel(palmPose, bundle.rigDefinition), 'Saludo abierto');
+  assert.equal(getArmPoseIntentLabel(palmPose, bundle.rigDefinition), 'Palma arriba');
 
   // Fallback chain: waist -> rest with clear warning
   const fb = resolveArmPoseForIntentWithFallback(bundle.capabilities, 'Left', 'waist', 'fr');

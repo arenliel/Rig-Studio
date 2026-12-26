@@ -22,6 +22,7 @@ import {
 } from '../rig/animatedGestures';
 import {
   getAvailableAnglesFromCapabilities,
+  getDefaultAngleFromCapabilities,
   resolveArmPoseForIntent,
   resolveEyeForBundle,
   resolveRestMouthForBundle,
@@ -681,8 +682,8 @@ export function AnimationSimView({
   const [limitedCadence, setLimitedCadence] = useState<1 | 2 | 3>(2);
   const [previewMood, setPreviewMood] = useState<PreviewBaseMood>('neutral');
   const [view, setView] = useState<CameraViewId>('bust');
-  const [previewAng, setPreviewAng] = useState<HeadAngle>(
-    () => getAvailableAnglesFromCapabilities(bundle.capabilities)[0]
+  const [previewAng, setPreviewAng] = useState<HeadAngle>(() =>
+    getDefaultAngleFromCapabilities(bundle.capabilities)
   );
   const [previewFlipX, setPreviewFlipX] = useState(false);
 

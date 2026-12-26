@@ -32,7 +32,9 @@ import type {
   RigAssetBundle,
   RigCapabilities,
   RigDefinition,
+  RigImportWarning,
   RigLayerAsset,
+  RigViewPivots,
   SlotProvenanceKind,
   VariantGroupAssignments,
 } from '../types/rig';
@@ -140,6 +142,12 @@ export function createDefaultArenRigDefinition(
     ...(overrides?.bridgePoses ? { bridgePoses: overrides.bridgePoses } : {}),
     ...(overrides?.turnCalibrationProfile ? { turnCalibrationProfile: overrides.turnCalibrationProfile } : {}),
     ...(overrides?.clipToHeadBase ? { clipToHeadBase: overrides.clipToHeadBase } : {}),
+    ...(overrides?.facialRigRules ? { facialRigRules: overrides.facialRigRules } : {}),
+    ...(overrides?.shadowRigRules ? { shadowRigRules: overrides.shadowRigRules } : {}),
+    ...(overrides?.pivotsByView ? { pivotsByView: overrides.pivotsByView } : {}),
+    ...(overrides?.disableFrontalAutoMirror !== undefined
+      ? { disableFrontalAutoMirror: overrides.disableFrontalAutoMirror }
+      : {}),
     ...(overrides?.variantAiNotes ? { variantAiNotes: overrides.variantAiNotes } : {}),
   };
 }
@@ -180,6 +188,12 @@ export function createFlexibleRigDefinition(
     ...(overrides?.bridgePoses ? { bridgePoses: overrides.bridgePoses } : {}),
     ...(overrides?.turnCalibrationProfile ? { turnCalibrationProfile: overrides.turnCalibrationProfile } : {}),
     ...(overrides?.clipToHeadBase ? { clipToHeadBase: overrides.clipToHeadBase } : {}),
+    ...(overrides?.facialRigRules ? { facialRigRules: overrides.facialRigRules } : {}),
+    ...(overrides?.shadowRigRules ? { shadowRigRules: overrides.shadowRigRules } : {}),
+    ...(overrides?.pivotsByView ? { pivotsByView: overrides.pivotsByView } : {}),
+    ...(overrides?.disableFrontalAutoMirror !== undefined
+      ? { disableFrontalAutoMirror: overrides.disableFrontalAutoMirror }
+      : {}),
     ...(overrides?.variantAiNotes ? { variantAiNotes: overrides.variantAiNotes } : {}),
   };
 }
@@ -724,6 +738,110 @@ export function autoComputePivotsFromNodes(
   return { headPivot, neckPivot, bodySquashPivot };
 }
 
+/**
+ * Resolves the effective anatomical pivots for `ang`, falling back cleanly to the
+ * global rig pivots (and RIG_CONSTANTS) when the view has no dedicated override.
+ */
+export function resolvePivotsForView(
+  rigDef: Pick<RigDefinition, 'headPivot' | 'neckPivot' | 'bodySquashPivot' | 'pivotsByView'> | undefined,
+  ang?: HeadAngle
+): RigViewPivots {
+  const globalHead = rigDef?.headPivot || RIG_CONSTANTS.headPivot;
+  const globalNeck = rigDef?.neckPivot || RIG_CONSTANTS.neckPivot;
+  const globalBody = rigDef?.bodySquashPivot || { x: globalNeck.x, y: 1120 };
+  if (!ang) {
+    return { headPivot: globalHead, neckPivot: globalNeck, bodySquashPivot: globalBody };
+  }
+  const viewOverride = rigDef?.pivotsByView?.[ang];
+  if (!viewOverride) {
+    return { headPivot: globalHead, neckPivot: globalNeck, bodySquashPivot: globalBody };
+  }
+  return {
+    headPivot: viewOverride.headPivot || globalHead,
+    neckPivot: viewOverride.neckPivot || globalNeck,
+    bodySquashPivot: viewOverride.bodySquashPivot || globalBody,
+  };
+}
+
+/**
+ * Computes anatomical pivots strictly for a single view from its stable base layers
+ * (`Head-Base`, `Neck/Base`, `Torso/Base`, `Legs`), ignoring hair/hats/accessories.
+ * Returns `null` when the view lacks its own `Head-Base` and has no `Ref-Pivot-*` anchor.
+ */
+export function autoComputePivotsForView(
+  nodes: Record<string, RigLayerAsset>,
+  ang: HeadAngle,
+  pfx: string,
+  canvasWidth: number,
+  canvasHeight: number,
+  fallback: RigViewPivots,
+  refOverride?: Partial<RigViewPivots>
+): RigViewPivots | null {
+  const head = nodes[`${pfx}/Head-Base`];
+  if (!head && !refOverride?.headPivot && !refOverride?.neckPivot && !refOverride?.bodySquashPivot) {
+    return null;
+  }
+
+  const neck =
+    nodes[`${pfx}/Neck/Base/Color`] ||
+    nodes[`${pfx}/Neck/Base/Line`] ||
+    nodes['Shared/Neck/Base/Color'] ||
+    nodes['Shared/Neck/Base/Line'];
+
+  const legsKeyByAngle: Record<HeadAngle, string> = {
+    fr: 'Legs-F',
+    q3: 'Legs-S',
+    profile: 'Legs-Side',
+    back34: 'Legs-Back-3Q',
+    back0: 'Legs-Back-0',
+  };
+  const legsKey = legsKeyByAngle[ang];
+  const legs = nodes[`${pfx}/Body/${legsKey}`] || nodes[`Body/${legsKey}`];
+  const torso = nodes[`${pfx}/Body/Torso/Base`] || nodes['Body/Torso/Base'];
+
+  const headPivot = refOverride?.headPivot
+    ? { ...refOverride.headPivot }
+    : head
+      ? { x: Math.round(head.x + head.w * 0.5), y: Math.round(head.y + head.h * 0.88) }
+      : { ...fallback.headPivot };
+
+  const neckPivot = refOverride?.neckPivot
+    ? { ...refOverride.neckPivot }
+    : neck
+      ? { x: Math.round(neck.x + neck.w * 0.5), y: Math.round(neck.y + neck.h * 0.85) }
+      : head
+        ? {
+            x: headPivot.x,
+            y: Math.round(headPivot.y + head.h * 0.22),
+          }
+        : { ...fallback.neckPivot };
+
+  const bodyAnchor = legs || torso;
+  const bodySquashPivot = refOverride?.bodySquashPivot
+    ? { ...refOverride.bodySquashPivot }
+    : bodyAnchor
+      ? { x: Math.round(bodyAnchor.x + bodyAnchor.w * 0.5), y: Math.round(bodyAnchor.y + bodyAnchor.h) }
+      : { ...fallback.bodySquashPivot };
+
+  // Keep values finite and clamped within a generous sanity margin around canvas
+  const clamp = (v: number, fallbackVal: number, maxVal: number) =>
+    Number.isFinite(v) ? Math.max(-maxVal, Math.min(maxVal * 2, v)) : fallbackVal;
+  return {
+    headPivot: {
+      x: clamp(headPivot.x, fallback.headPivot.x, canvasWidth),
+      y: clamp(headPivot.y, fallback.headPivot.y, canvasHeight),
+    },
+    neckPivot: {
+      x: clamp(neckPivot.x, fallback.neckPivot.x, canvasWidth),
+      y: clamp(neckPivot.y, fallback.neckPivot.y, canvasHeight),
+    },
+    bodySquashPivot: {
+      x: clamp(bodySquashPivot.x, fallback.bodySquashPivot.x, canvasWidth),
+      y: clamp(bodySquashPivot.y, fallback.bodySquashPivot.y, canvasHeight),
+    },
+  };
+}
+
 const mirroredCanvasCache = new WeakMap<
   HTMLImageElement | HTMLCanvasElement,
   { w: number; h: number; canvas: HTMLImageElement | HTMLCanvasElement }
@@ -761,6 +879,16 @@ function prefixToHeadAngle(prefix: string): HeadAngle | undefined {
   if (prefix === 'Back34') return 'back34';
   if (prefix === 'Back0') return 'back0';
   return undefined;
+}
+
+export function headAngleToInternalPrefix(
+  ang: HeadAngle
+): 'Frt' | 'Aren' | 'Prof' | 'Back34' | 'Back0' {
+  if (ang === 'fr') return 'Frt';
+  if (ang === 'profile') return 'Prof';
+  if (ang === 'back34') return 'Back34';
+  if (ang === 'back0') return 'Back0';
+  return 'Aren';
 }
 
 export function buildRigBundleFromRaw(
@@ -825,6 +953,18 @@ export function buildRigBundleFromRaw(
   }
   if (rigDefInput?.clipToHeadBase) {
     rigDefinition.clipToHeadBase = rigDefInput.clipToHeadBase;
+  }
+  if (rigDefInput?.facialRigRules) {
+    rigDefinition.facialRigRules = rigDefInput.facialRigRules;
+  }
+  if (rigDefInput?.shadowRigRules) {
+    rigDefinition.shadowRigRules = rigDefInput.shadowRigRules;
+  }
+  if (rigDefInput?.pivotsByView) {
+    rigDefinition.pivotsByView = rigDefInput.pivotsByView;
+  }
+  if (rigDefInput?.disableFrontalAutoMirror !== undefined) {
+    rigDefinition.disableFrontalAutoMirror = rigDefInput.disableFrontalAutoMirror;
   }
   if (rigDefInput?.variantAiNotes) {
     rigDefinition.variantAiNotes = rigDefInput.variantAiNotes;
@@ -1028,6 +1168,14 @@ export function buildRigBundleFromRaw(
     ['back34', 'Back34'],
     ['back0', 'Back0'],
   ];
+  const importWarnings: RigImportWarning[] = [];
+  const hasViewOwned = (pfx: string) =>
+    Boolean(
+      nodes[`${pfx}/Head-Base`] ||
+        nodes[`${pfx}/Back-Hair`] ||
+        nodes[`${pfx}/Front-Hair`] ||
+        (nodes[`${pfx}/Body/Torso/Base`] && nodes[`${pfx}/Body/Torso/Base`].provenance !== 'shared')
+    );
   for (const [ang, pfx] of viewPrefixPairs) {
     const ovMap = rigDefinition.viewOverrides?.[ang];
     if (!ovMap) continue;
@@ -1172,10 +1320,24 @@ export function buildRigBundleFromRaw(
     }
   };
 
+  const hasQ3View = hasViewOwned('Aren');
+  const hasProfView = hasViewOwned('Prof');
+
   mapMouthsFromFolder('Aren', rigDefinition.viewAnchors.q3MouthOffsetX, vvf.q3?.mouthFolder || vf.mouthFolder);
   mapMouthsFromFolder('Frt', centerOffsetX, vvf.fr?.mouthFolder || vf.mouthFolder);
-  if (vvf.profile?.mouthFolder) {
-    mapMouthsFromFolder('Prof', centerOffsetX, vvf.profile.mouthFolder);
+  const profMouthFolder =
+    vvf.profile?.mouthFolder ||
+    (rigMode === 'flexible_standard' && hasProfView ? vf.mouthFolder : undefined);
+  if (profMouthFolder) {
+    mapMouthsFromFolder('Prof', centerOffsetX, profMouthFolder);
+    if (rigMode === 'flexible_standard' && hasProfView && !vvf.profile?.mouthFolder && vf.mouthFolder) {
+      importWarnings.push({
+        code: 'profile_inherited_shared_mouth',
+        view: 'profile',
+        message:
+          'Vista Perfil sin carpeta Mouth propia; hereda bocas de Shared/ (verifica que la perspectiva lateral sea adecuada).',
+      });
+    }
   }
 
   // 4. Eyes, Tears & Brows (Shared Pool + View Overrides + Frontal Symmetry Auto-Mirroring)
@@ -1286,11 +1448,12 @@ export function buildRigBundleFromRaw(
     vvf.fr?.browsRightFolder ||
     findViewSpecificFolder(['view-front', 'head-front', 'front-head', '0-head', 'right-side'], ['brow-right', 'brows-right', '/eyebrow']);
 
-  // En View-3Q priorizar siempre Eye-Far / Brow-Far propios de 3/4 sobre Shared/Eye-Right
+  // En View-3Q nunca se toma Shared/Eye-Right ni Shared/Brow-Right (el lado lejano requiere escorzo propio).
+  // Si falta Eye-Far / Brow-Far en 3/4, se usa Eye-Near / Brow-Near como respaldo temporal con advertencia explícita.
   const effectiveRightEyeQ3 =
     rigMode === 'aren_legacy'
       ? vf.eyesRightFolder || legacyRightEyeQ3
-      : q3RightEyeOverride || effectiveLeftEyeQ3 || vf.eyesRightFolder;
+      : q3RightEyeOverride || effectiveLeftEyeQ3;
 
   const effectiveRightEyeFrt =
     rigMode === 'aren_legacy'
@@ -1302,7 +1465,7 @@ export function buildRigBundleFromRaw(
   const effectiveRightBrowQ3 =
     rigMode === 'aren_legacy'
       ? vf.browsRightFolder || legacyRightBrowQ3
-      : q3RightBrowOverride || effectiveLeftBrowQ3 || vf.browsRightFolder;
+      : q3RightBrowOverride || effectiveLeftBrowQ3;
 
   const effectiveRightBrowFrt =
     rigMode === 'aren_legacy'
@@ -1310,6 +1473,25 @@ export function buildRigBundleFromRaw(
         ? legacyRightBrowFrt
         : vf.browsRightFolder || legacyRightBrowQ3
       : frRightBrowOverride || vf.browsRightFolder;
+
+  if (rigMode === 'flexible_standard' && hasQ3View) {
+    if (!q3RightEyeOverride && effectiveLeftEyeQ3) {
+      importWarnings.push({
+        code: 'q3_missing_far_eye',
+        view: 'q3',
+        message:
+          'Vista 3/4 sin Eye-Far propio; se usa temporalmente Eye-Near como respaldo (se recomienda arte con escorzo).',
+      });
+    }
+    if (!q3RightBrowOverride && effectiveLeftBrowQ3) {
+      importWarnings.push({
+        code: 'q3_missing_far_brow',
+        view: 'q3',
+        message:
+          'Vista 3/4 sin Brow-Far propio; se usa temporalmente Brow-Near como respaldo (se recomienda arte con escorzo).',
+      });
+    }
+  }
 
   mapEyeFolderToPrefix('Aren', 'Left', effectiveLeftEyeQ3, effectiveLeftBrowQ3, rigDefinition.viewAnchors.q3NearEyeOffsetX);
   mapEyeFolderToPrefix('Aren', 'Right', effectiveRightEyeQ3, effectiveRightBrowQ3, centerOffsetX);
@@ -1319,14 +1501,41 @@ export function buildRigBundleFromRaw(
     mapEyeFolderToPrefix('Frt', 'Right', effectiveRightEyeFrt, effectiveRightBrowFrt, centerOffsetX);
   }
 
-  if (vvf.profile?.eyesLeftFolder || vvf.profile?.eyesRightFolder || vvf.profile?.browsLeftFolder || vvf.profile?.browsRightFolder) {
-    mapEyeFolderToPrefix(
-      'Prof',
-      'Left',
-      vvf.profile?.eyesLeftFolder || vvf.profile?.eyesRightFolder,
-      vvf.profile?.browsLeftFolder || vvf.profile?.browsRightFolder,
-      centerOffsetX
-    );
+  // Perfil hereda Shared/ igual que cualquier otra vista si no define sus propias carpetas,
+  // seleccionando un solo lado (Left/near por defecto, o Right si es el único disponible).
+  const profEyeOwn = vvf.profile?.eyesLeftFolder || vvf.profile?.eyesRightFolder;
+  const profBrowOwn = vvf.profile?.browsLeftFolder || vvf.profile?.browsRightFolder;
+  const profEyeFolder =
+    profEyeOwn ||
+    (rigMode === 'flexible_standard' && hasProfView
+      ? vf.eyesLeftFolder || vf.eyesRightFolder
+      : undefined);
+  const profBrowFolder =
+    profBrowOwn ||
+    (rigMode === 'flexible_standard' && hasProfView
+      ? vf.browsLeftFolder || vf.browsRightFolder
+      : undefined);
+
+  if (profEyeFolder || profBrowFolder) {
+    mapEyeFolderToPrefix('Prof', 'Left', profEyeFolder, profBrowFolder, centerOffsetX);
+    if (rigMode === 'flexible_standard' && hasProfView) {
+      if (!profEyeOwn && profEyeFolder) {
+        importWarnings.push({
+          code: 'profile_inherited_shared_eye',
+          view: 'profile',
+          message:
+            'Vista Perfil sin carpeta Eye propia; hereda un ojo de Shared/ (verifica que el perfil lateral sea adecuado).',
+        });
+      }
+      if (!profBrowOwn && profBrowFolder) {
+        importWarnings.push({
+          code: 'profile_inherited_shared_brow',
+          view: 'profile',
+          message:
+            'Vista Perfil sin carpeta Brow propia; hereda una ceja de Shared/ (verifica que el perfil lateral sea adecuado).',
+        });
+      }
+    }
   }
 
   // 4b. Apply flattened Ref-* position-anchor locators inside View-* folders
@@ -1340,9 +1549,27 @@ export function buildRigBundleFromRaw(
     back34: 'Back34',
     back0: 'Back0',
   };
+  const refPivotOverrides: Partial<Record<HeadAngle, Partial<RigViewPivots>>> = {};
   for (const [rawPath, meta] of Object.entries(rawLayers)) {
     const parsedRef = parseRefAnchorLayer(rawPath);
     if (!parsedRef) continue;
+    if (
+      parsedRef.target === 'pivotHead' ||
+      parsedRef.target === 'pivotNeck' ||
+      parsedRef.target === 'pivotBody'
+    ) {
+      const pt = {
+        x: Math.round(meta.x + meta.w / 2),
+        y: Math.round(meta.y + meta.h / 2),
+      };
+      const cur = refPivotOverrides[parsedRef.view] || {};
+      if (parsedRef.target === 'pivotHead') cur.headPivot = pt;
+      else if (parsedRef.target === 'pivotNeck') cur.neckPivot = pt;
+      else cur.bodySquashPivot = pt;
+      refPivotOverrides[parsedRef.view] = cur;
+      refAnchors.push({ view: parsedRef.view, target: parsedRef.target, rawPath, dx: pt.x, dy: pt.y });
+      continue;
+    }
     const pfx = viewPrefixByAngle[parsedRef.view];
     const targetKeys = Object.keys(nodes).filter((k) => {
       switch (parsedRef.target) {
@@ -1433,7 +1660,7 @@ export function buildRigBundleFromRaw(
   // Frontal's horizontal center axis. Mirrored nodes are strictly independent
   // (own path, own flipped canvas, own transforms) and stay scoped to Frt/ so
   // 3/4 (Near/Far foreshortening), Profile, and Back views are never affected.
-  if (rigMode === 'flexible_standard') {
+  if (rigMode === 'flexible_standard' && !rigDefinition.disableFrontalAutoMirror) {
     const frtHead = nodes['Frt/Head-Base'] || nodes['Frt/Front-Hair'] || nodes['Frt/Back-Hair'];
     const frtTorso = nodes['Frt/Body/Torso/Base'];
     const hasFrtView = Boolean(
@@ -1445,6 +1672,11 @@ export function buildRigBundleFromRaw(
       ? frtTorso.x + frtTorso.w * 0.5
       : frtHeadAxisX;
     const frOv = rigDefinition.viewOverrides?.fr || {};
+    const isFrontalOverrideBlocked = (key: string): boolean => {
+      const exact = frOv[key];
+      const base = frOv[`${key}/Base`];
+      return Boolean(exact?.hidden || base?.hidden || exact?.sourceRawPath || base?.sourceRawPath);
+    };
 
     const mirrorAssetNode = (
       srcKey: string,
@@ -1454,7 +1686,7 @@ export function buildRigBundleFromRaw(
     ) => {
       const srcNode = nodes[srcKey];
       if (!srcNode || nodes[dstKey]) return;
-      if (frOv[dstKey] || frOv[`${dstKey}/Base`]) return;
+      if (isFrontalOverrideBlocked(dstKey)) return;
       const mirroredImg = createHorizontallyMirroredCanvas(srcNode.image, srcNode.w, srcNode.h);
       nodes[dstKey] = {
         ...srcNode,
@@ -1494,7 +1726,7 @@ export function buildRigBundleFromRaw(
       Boolean(effectiveRightEyeFrt) ||
       Object.keys(nodes).some((k) => isEyeKeyForSide(k, 'Right'));
 
-    if (hasFrtLeftEye && !hasFrtRightEye && !frOv['Frt/Right-Eye']) {
+    if (hasFrtLeftEye && !hasFrtRightEye && !isFrontalOverrideBlocked('Frt/Right-Eye')) {
       for (const k of Object.keys(nodes)) {
         if (isEyeKeyForSide(k, 'Left')) {
           const dst = swapLastSideSegment(k, 'Left', 'Right');
@@ -1503,7 +1735,7 @@ export function buildRigBundleFromRaw(
           }
         }
       }
-    } else if (hasFrtRightEye && !hasFrtLeftEye && !frOv['Frt/Left-Eye']) {
+    } else if (hasFrtRightEye && !hasFrtLeftEye && !isFrontalOverrideBlocked('Frt/Left-Eye')) {
       for (const k of Object.keys(nodes)) {
         if (isEyeKeyForSide(k, 'Right')) {
           const dst = swapLastSideSegment(k, 'Right', 'Left');
@@ -1525,7 +1757,7 @@ export function buildRigBundleFromRaw(
       Boolean(effectiveRightBrowFrt) ||
       Object.keys(nodes).some((k) => isBrowKeyForSide(k, 'Right'));
 
-    if (hasFrtLeftBrow && !hasFrtRightBrow) {
+    if (hasFrtLeftBrow && !hasFrtRightBrow && !isFrontalOverrideBlocked('Frt/Right-Brow')) {
       for (const k of Object.keys(nodes)) {
         if (isBrowKeyForSide(k, 'Left')) {
           const dst = swapLastSideSegment(k, 'Left', 'Right');
@@ -1534,7 +1766,7 @@ export function buildRigBundleFromRaw(
           }
         }
       }
-    } else if (hasFrtRightBrow && !hasFrtLeftBrow) {
+    } else if (hasFrtRightBrow && !hasFrtLeftBrow && !isFrontalOverrideBlocked('Frt/Left-Brow')) {
       for (const k of Object.keys(nodes)) {
         if (isBrowKeyForSide(k, 'Right')) {
           const dst = swapLastSideSegment(k, 'Right', 'Left');
@@ -1545,9 +1777,9 @@ export function buildRigBundleFromRaw(
       }
     }
 
-    if (!nodes['Frt/Right-Ear'] && nodes['Frt/Left-Ear'] && !frOv['Frt/Right-Ear']?.hidden) {
+    if (!nodes['Frt/Right-Ear'] && nodes['Frt/Left-Ear'] && !isFrontalOverrideBlocked('Frt/Right-Ear')) {
       mirrorAssetNode('Frt/Left-Ear', 'Frt/Right-Ear', 'Espejado simétrico desde Ear-Left', frtHeadAxisX);
-    } else if (!nodes['Frt/Left-Ear'] && nodes['Frt/Right-Ear'] && !frOv['Frt/Left-Ear']?.hidden) {
+    } else if (!nodes['Frt/Left-Ear'] && nodes['Frt/Right-Ear'] && !isFrontalOverrideBlocked('Frt/Left-Ear')) {
       mirrorAssetNode('Frt/Right-Ear', 'Frt/Left-Ear', 'Espejado simétrico desde Ear-Right', frtHeadAxisX);
     }
 
@@ -1578,7 +1810,6 @@ export function buildRigBundleFromRaw(
           const dstSfx = suffixFn('Right');
           for (const entry of leftEntries) {
             const dstKey = `Frt/Body/${dstSfx}/${entry.rel}`;
-            if (frOv[dstKey]?.hidden) continue;
             mirrorAssetNode(
               entry.key,
               dstKey,
@@ -1590,7 +1821,6 @@ export function buildRigBundleFromRaw(
           const dstSfx = suffixFn('Left');
           for (const entry of rightEntries) {
             const dstKey = `Frt/Body/${dstSfx}/${entry.rel}`;
-            if (frOv[dstKey]?.hidden) continue;
             mirrorAssetNode(
               entry.key,
               dstKey,
@@ -1616,14 +1846,10 @@ export function buildRigBundleFromRaw(
         const rightKey = getEffectiveKey('Right');
         if (leftKey && !rightKey) {
           const dstKey = `Frt/Body/${suffixFn('Right')}`;
-          if (!frOv[dstKey]?.hidden) {
-            mirrorAssetNode(leftKey, dstKey, `Espejado simétrico desde ${label}-Left (solo Frontal)`, frtBodyAxisX);
-          }
+          mirrorAssetNode(leftKey, dstKey, `Espejado simétrico desde ${label}-Left (solo Frontal)`, frtBodyAxisX);
         } else if (rightKey && !leftKey) {
           const dstKey = `Frt/Body/${suffixFn('Left')}`;
-          if (!frOv[dstKey]?.hidden) {
-            mirrorAssetNode(rightKey, dstKey, `Espejado simétrico desde ${label}-Right (solo Frontal)`, frtBodyAxisX);
-          }
+          mirrorAssetNode(rightKey, dstKey, `Espejado simétrico desde ${label}-Right (solo Frontal)`, frtBodyAxisX);
         }
       };
 
@@ -1654,12 +1880,69 @@ export function buildRigBundleFromRaw(
     });
   }
 
-  // Auto-compute sensible pivots for flexible characters if not explicitly overridden
-  if (rigMode === 'flexible_standard' && !rigDefInput?.headPivot) {
-    const computed = autoComputePivotsFromNodes(nodes, canvasWidth, canvasHeight);
-    rigDefinition.headPivot = computed.headPivot;
-    rigDefinition.neckPivot = computed.neckPivot;
-    rigDefinition.bodySquashPivot = computed.bodySquashPivot;
+  // Auto-compute sensible global + per-view pivots for flexible characters
+  if (rigMode === 'flexible_standard') {
+    if (!rigDefInput?.headPivot) {
+      const computed = autoComputePivotsFromNodes(nodes, canvasWidth, canvasHeight);
+      rigDefinition.headPivot = computed.headPivot;
+      rigDefinition.neckPivot = computed.neckPivot;
+      rigDefinition.bodySquashPivot = computed.bodySquashPivot;
+    }
+    const fallbackPivots: RigViewPivots = {
+      headPivot: rigDefinition.headPivot,
+      neckPivot: rigDefinition.neckPivot,
+      bodySquashPivot: rigDefinition.bodySquashPivot,
+    };
+    const nextPivotsByView: Partial<Record<HeadAngle, RigViewPivots>> = {
+      ...(rigDefInput?.pivotsByView || {}),
+    };
+    for (const [ang, pfx] of viewPrefixPairs) {
+      if (nextPivotsByView[ang] && !refPivotOverrides[ang]) continue;
+      const computedView = autoComputePivotsForView(
+        nodes,
+        ang,
+        pfx,
+        canvasWidth,
+        canvasHeight,
+        fallbackPivots,
+        refPivotOverrides[ang]
+      );
+      if (computedView) {
+        nextPivotsByView[ang] = computedView;
+      }
+    }
+    if (Object.keys(nextPivotsByView).length > 0) {
+      rigDefinition.pivotsByView = nextPivotsByView;
+    }
+
+    // Warn when Head-Base centers diverge significantly between views (breaks turnaround alignment)
+    const refHeadEntry =
+      (nodes['Frt/Head-Base'] ? (['fr', nodes['Frt/Head-Base']] as const) : null) ||
+      (nodes['Aren/Head-Base'] ? (['q3', nodes['Aren/Head-Base']] as const) : null) ||
+      viewPrefixPairs
+        .map(([ang, pfx]) => (nodes[`${pfx}/Head-Base`] ? ([ang, nodes[`${pfx}/Head-Base`]] as const) : null))
+        .find((x): x is readonly [HeadAngle, RigLayerAsset] => Boolean(x)) ||
+      null;
+    if (refHeadEntry) {
+      const [refAng, refHead] = refHeadEntry;
+      const refCx = refHead.x + refHead.w * 0.5;
+      const refCy = refHead.y + refHead.h * 0.5;
+      const threshold = Math.max(40, Math.round(refHead.w * 0.25));
+      for (const [ang, pfx] of viewPrefixPairs) {
+        if (ang === refAng) continue;
+        const head = nodes[`${pfx}/Head-Base`];
+        if (!head) continue;
+        const dx = Math.round(head.x + head.w * 0.5 - refCx);
+        const dy = Math.round(head.y + head.h * 0.5 - refCy);
+        if (Math.abs(dx) > threshold || Math.abs(dy) > threshold) {
+          importWarnings.push({
+            code: 'view_pivot_misaligned',
+            view: ang,
+            message: `Head-Base desalineado respecto a ${HEAD_ANGLE_LABELS[refAng]} (${dx >= 0 ? '+' : ''}${dx}, ${dy >= 0 ? '+' : ''}${dy}px). Se usa pivote propio por vista; puedes alinear el .PSD o añadir Ref-Pivot-Head.`,
+          });
+        }
+      }
+    }
   }
 
   // 6. Discover Dynamic Rig Capabilities from actual loaded nodes
@@ -1767,14 +2050,6 @@ export function buildRigBundleFromRaw(
   }
   const mouthLetters = Array.from(mouthLetterSet).sort();
 
-  const hasViewOwned = (pfx: string) =>
-    Boolean(
-      nodes[`${pfx}/Head-Base`] ||
-        nodes[`${pfx}/Back-Hair`] ||
-        nodes[`${pfx}/Front-Hair`] ||
-        (nodes[`${pfx}/Body/Torso/Base`] && nodes[`${pfx}/Body/Torso/Base`].provenance !== 'shared')
-    );
-
   const hasQ3 = hasViewOwned('Aren');
   const hasFront = hasViewOwned('Frt');
   const hasProfile = hasViewOwned('Prof');
@@ -1790,6 +2065,57 @@ export function buildRigBundleFromRaw(
   const orderedAngles: HeadAngle[] = ['fr', 'q3', 'profile', 'back34', 'back0'];
   const detectedViews = orderedAngles.filter((a) => detectedViewSet.has(a));
   rigDefinition.detectedViews = detectedViews;
+
+  const scoreViewCompleteness = (ang: HeadAngle, pfx: string): number => {
+    let score = 0;
+    if (nodes[`${pfx}/Head-Base`]) score += 2;
+    if (nodes[`${pfx}/Front-Hair`]) score += 1;
+    if (nodes[`${pfx}/Back-Hair`]) score += 1;
+    if (nodes[`${pfx}/Left-Ear`]) score += 1;
+    if (ang !== 'profile' && nodes[`${pfx}/Right-Ear`]) score += 1;
+    if (nodes[`${pfx}/Neck/Base/Color`] || nodes[`${pfx}/Neck/Base/Line`]) score += 1;
+    if (nodes[`${pfx}/Body/Torso/Base`] || nodes['Body/Torso/Base']) score += 1;
+    if (ang === 'back34' || ang === 'back0') return score;
+    if (nodes[`${pfx}/Face/Nose`]) score += 1;
+
+    const scoreEyeSide = (side: 'Left' | 'Right') => {
+      const matches = nodeKeys.filter(
+        (k) => k.startsWith(`${pfx}/Face/Eyes/`) && k.split('/').includes(side)
+      );
+      if (matches.length === 0) return 0;
+      const hasOwn = matches.some((k) => nodes[k]?.provenance === 'own');
+      return hasOwn ? 2 : 1;
+    };
+    score += scoreEyeSide('Left');
+    if (ang !== 'profile') {
+      score += scoreEyeSide('Right');
+    }
+
+    const hasBrowSide = (side: 'Left' | 'Right') =>
+      nodeKeys.some(
+        (k) => k.startsWith(`${pfx}/Face/Eyebrows/`) && (k.endsWith(`/${side}`) || k.includes(`/${side}/`))
+      );
+    if (hasBrowSide('Left')) score += 1;
+    if (ang !== 'profile' && hasBrowSide('Right')) score += 1;
+
+    const mouthKeys = nodeKeys.filter(
+      (k) =>
+        k.startsWith(`${pfx}/Face/Mouth-`) ||
+        (k.startsWith(`${pfx}/Face/Resting-Mouth/`) && !k.endsWith('/Face-Hair'))
+    );
+    if (mouthKeys.length > 0) {
+      const hasOwnMouth = mouthKeys.some((k) => nodes[k]?.provenance === 'own');
+      score += hasOwnMouth ? 2 : 1;
+    }
+    return score;
+  };
+
+  const viewCompleteness: Partial<Record<HeadAngle, number>> = {};
+  for (const [ang, pfx] of viewPrefixPairs) {
+    if (detectedViewSet.has(ang) || hasViewOwned(pfx)) {
+      viewCompleteness[ang] = scoreViewCompleteness(ang, pfx);
+    }
+  }
 
   const hasNose = Boolean(nodes['Aren/Face/Nose'] || nodes['Frt/Face/Nose'] || nodes['Prof/Face/Nose']);
   const hasEars = Boolean(
@@ -1819,10 +2145,8 @@ export function buildRigBundleFromRaw(
   );
   const hydrateArmPoseIntents = (poses: DiscoveredArmPose[]): DiscoveredArmPose[] =>
     poses.map((p) => {
-      const override = rigDefinition.armPoseIntents?.[getArmPoseRuleKey(p.side, p.id)];
-      const intent = override?.intent ?? detectArmPoseIntent(p);
-      const intentLabel =
-        override?.label?.trim() || (intent ? ARM_INTENT_LABELS[intent] : undefined);
+      const intent = detectArmPoseIntent(p);
+      const intentLabel = intent ? ARM_INTENT_LABELS[intent] : undefined;
       return {
         ...p,
         ...(intent ? { intent } : {}),
@@ -1950,6 +2274,8 @@ export function buildRigBundleFromRaw(
     hasBack34,
     hasBack0,
     detectedViews,
+    viewCompleteness,
+    ...(importWarnings.length > 0 ? { importWarnings } : {}),
     hasSplitArmsRight: effectiveSplitArmsRight,
     hasSplitArmsLeft: effectiveSplitArmsLeft,
     handsRight,

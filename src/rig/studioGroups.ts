@@ -9,6 +9,7 @@ import {
   neutralHeadMap,
 } from './defaultProfiles';
 import { getPivotPointPx, NEUTRAL_TRANSFORM } from './interpolation';
+import { headAngleToInternalPrefix } from './rigLoader';
 import { detectFrontBackPairs } from './slotMapping';
 import { mirrorKeymapToOpposite, resetSlotsInKeymap } from './studioEditHelpers';
 import type {
@@ -1015,13 +1016,14 @@ const HEAD_CHILD_SLOTS_FOR_FORESHORTEN: readonly HeadSlotId[] = [
   'angerVein',
 ];
 
-function getPrefixForHeadAngle(ang: HeadAngle): string {
-  if (ang === 'fr') return 'Front';
-  if (ang === 'profile') return 'Prof';
-  if (ang === 'back34') return 'Back34';
-  if (ang === 'back0') return 'Back0';
-  return 'q3';
-}
+export const CERVICAL_PITCH_LIMITS = {
+  dxMin: -60,
+  dxMax: 60,
+  dyMin: -60,
+  dyMax: 60,
+  scaleYMin: 0.7,
+  scaleYMax: 1.2,
+} as const;
 
 function nodeToBounds(node?: { x: number; y: number; w: number; h: number }): LayerBounds | undefined {
   if (!node || node.w <= 0 || node.h <= 0) return undefined;
@@ -1054,7 +1056,7 @@ export function collectHeadSlotSourceBounds(
 ): Partial<Record<RigSlotId, LayerBounds>> {
   const out: Partial<Record<RigSlotId, LayerBounds>> = { ...(renderedBounds || {}) };
   if (!bundle) return out;
-  const pfx = getPrefixForHeadAngle(ang);
+  const pfx = headAngleToInternalPrefix(ang);
   const put = (slot: RigSlotId, b?: LayerBounds) => {
     if (!out[slot] && b) out[slot] = b;
   };
@@ -1352,13 +1354,29 @@ export function updateBodyPitchCervicalAdjustInProfile(
 ): RigPoseProfile {
   const curBk = getBodyPitchKeys(profile, ang);
   const curExt = curBk.cervicalAdjust?.[extreme] || {};
+  const clampedPatch: Partial<CervicalBodyPitchAdjust> = { ...patch };
+  if (clampedPatch.dx !== undefined && Number.isFinite(clampedPatch.dx)) {
+    clampedPatch.dx = round2(
+      clamp(clampedPatch.dx, CERVICAL_PITCH_LIMITS.dxMin, CERVICAL_PITCH_LIMITS.dxMax)
+    );
+  }
+  if (clampedPatch.dy !== undefined && Number.isFinite(clampedPatch.dy)) {
+    clampedPatch.dy = round2(
+      clamp(clampedPatch.dy, CERVICAL_PITCH_LIMITS.dyMin, CERVICAL_PITCH_LIMITS.dyMax)
+    );
+  }
+  if (clampedPatch.scaleY !== undefined && Number.isFinite(clampedPatch.scaleY)) {
+    clampedPatch.scaleY = round3(
+      clamp(clampedPatch.scaleY, CERVICAL_PITCH_LIMITS.scaleYMin, CERVICAL_PITCH_LIMITS.scaleYMax)
+    );
+  }
   const updatedBk = {
     ...curBk,
     cervicalAdjust: {
       ...(curBk.cervicalAdjust || {}),
       [extreme]: {
         ...curExt,
-        ...patch,
+        ...clampedPatch,
       },
     },
   };
@@ -1503,7 +1521,12 @@ export function mirrorStudioGroupInProfile(
         next = updateBodyPitchCervicalAdjustInProfile(next, ang, toExtreme, {
           dx: src.dx,
           dy: src.dy ? -src.dy : 0,
-          scaleY: src.scaleY !== undefined ? round3(2 - src.scaleY) : undefined,
+          scaleY:
+            src.scaleY !== undefined
+              ? round3(
+                  clamp(2 - src.scaleY, CERVICAL_PITCH_LIMITS.scaleYMin, CERVICAL_PITCH_LIMITS.scaleYMax)
+                )
+              : undefined,
           rotation: src.rotation,
         });
       }

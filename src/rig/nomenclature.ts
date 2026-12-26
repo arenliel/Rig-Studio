@@ -1459,7 +1459,10 @@ export type RefAnchorTarget =
   | 'mouth'
   | 'nose'
   | 'mole'
-  | 'faceHair';
+  | 'faceHair'
+  | 'pivotHead'
+  | 'pivotNeck'
+  | 'pivotBody';
 
 export interface ParsedRefAnchor {
   view: HeadAngle;
@@ -1472,9 +1475,9 @@ export interface ParsedRefAnchor {
  * - View-3Q/Ref-Shared-Eye-Right (or Ref-Eye-Far)
  * - View-3Q/Ref-Shared-Brow-Left (or Ref-Brow-Near)
  * - View-3Q/Ref-Mouth            (or Ref-Shared-Mouth)
- * - View-Front/Ref-Nose, etc.
+ * - View-Front/Ref-Pivot-Head    (or Ref-Pivot-Neck / Ref-Pivot-Body)
  * Their pixels are never drawn; only their bounding center is used to offset
- * the inherited Shared/ group inside that specific view.
+ * the inherited Shared/ group or override that view's anatomical pivot.
  */
 export function parseRefAnchorLayer(rawPath: string): ParsedRefAnchor | null {
   const parts = rawPath.split('/');
@@ -1483,11 +1486,19 @@ export function parseRefAnchorLayer(rawPath: string): ParsedRefAnchor | null {
   if (!leafNorm.startsWith('ref-')) return null;
 
   const view = detectViewFromNormalizedPath(normalizeToken(parts.slice(0, -1).join('/')));
-  if (!view || view === 'shared' || view === 'back34' || view === 'back0') return null;
+  if (!view || view === 'shared') return null;
 
   const body = leafNorm.slice(4).replace(/^shared-/, '');
   let target: RefAnchorTarget | null = null;
-  if (/^(eye|eyes)-(left|near|side)$/.test(body) || body === 'eye') {
+  if (/^(pivot-head|head-pivot)$/.test(body)) {
+    target = 'pivotHead';
+  } else if (/^(pivot-neck|neck-pivot)$/.test(body)) {
+    target = 'pivotNeck';
+  } else if (/^(pivot-body|body-pivot|pivot-torso|torso-pivot)$/.test(body)) {
+    target = 'pivotBody';
+  } else if (view === 'back34' || view === 'back0') {
+    return null;
+  } else if (/^(eye|eyes)-(left|near|side)$/.test(body) || body === 'eye') {
     target = 'eyeLeft';
   } else if (/^(eye|eyes)-(right|far)$/.test(body)) {
     target = 'eyeRight';

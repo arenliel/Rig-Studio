@@ -147,6 +147,7 @@ import {
   deleteSceneMediaById,
   loadActiveSceneMedia,
   loadSceneMediaById,
+  type MediaStorageWriteResult,
   replaceAllActiveSceneMedia,
   saveActiveSceneAudio,
   saveActiveSceneBackground,
@@ -312,6 +313,7 @@ export interface SceneGestureCommitSignal {
   action: 'save_scene' | 'save_library' | 'revert';
   gesture: GestureAction;
   targetBeatId?: string;
+  sourceSceneGestureId?: string;
 }
 
 export interface ExternalSceneLoadSignal {
@@ -320,6 +322,7 @@ export interface ExternalSceneLoadSignal {
   backgroundImageBlob: Blob | null;
   cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   audioBlob: Blob | null;
+  secondaryAudioBlob?: Blob | null;
 }
 
 interface SceneDirectorViewProps {
@@ -559,10 +562,17 @@ export function SceneDirectorView({
   const [sequenceStore, setSequenceStore] = useState<SceneSequenceStore>(() =>
     loadStoredSceneSequence(scene)
   );
+  const sequenceStoreRef = useRef<SceneSequenceStore>(sequenceStore);
+  sequenceStoreRef.current = sequenceStore;
+  const activeSceneIdRef = useRef<string>(sequenceStore.activeSceneId);
+  const sceneTransitionSeqRef = useRef<number>(0);
   const [secondaryAudioUrl, setSecondaryAudioUrl] = useState<string | null>(null);
   const [secondaryAudioBlob, setSecondaryAudioBlob] = useState<Blob | null>(null);
+  const secondaryAudioBlobRef = useRef<Blob | null>(null);
+  secondaryAudioBlobRef.current = secondaryAudioBlob;
   const secondaryAudioRef = useRef<HTMLAudioElement | null>(null);
   const secondaryAudioUrlRef = useRef<string | null>(null);
+  const secondaryAudioSeqRef = useRef<number>(0);
   const onionCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const playbackRateRef = useRef<number>(1);
   playbackRateRef.current = playbackRate;
@@ -574,8 +584,12 @@ export function SceneDirectorView({
   const [timeSec, setTimeSec] = useState(0);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
+  const audioBlobRef = useRef<Blob | null>(null);
+  audioBlobRef.current = audioBlob;
   const [bgImageEl, setBgImageEl] = useState<HTMLImageElement | null>(null);
   const [bgImageBlob, setBgImageBlob] = useState<Blob | null>(null);
+  const bgImageBlobRef = useRef<Blob | null>(null);
+  bgImageBlobRef.current = bgImageBlob;
   const [cubemapFaceEls, setCubemapFaceEls] = useState<
     Partial<Record<CubemapFaceId, HTMLImageElement | null>>
   >({});
@@ -787,6 +801,26 @@ export function SceneDirectorView({
     }
     audioUrlRef.current = nextUrl;
     setAudioUrl(nextUrl);
+  };
+
+  const replaceSecondaryAudioUrl = (nextUrl: string | null) => {
+    const prev = secondaryAudioUrlRef.current;
+    if (prev && prev !== nextUrl) {
+      URL.revokeObjectURL(prev);
+    }
+    secondaryAudioUrlRef.current = nextUrl;
+    setSecondaryAudioUrl(nextUrl);
+  };
+
+  const noticeIfStorageFailed = (res: MediaStorageWriteResult, context: string) => {
+    if (res.ok) return;
+    if (res.error === 'quota') {
+      setNotice(
+        `Espacio insuficiente en el navegador para guardar ${context}. Libera espacio o exporta el proyecto.`
+      );
+      return;
+    }
+    setNotice(`No se pudo guardar ${context} en almacenamiento local.`);
   };
 
   useEffect(() => {
@@ -1106,12 +1140,14 @@ export function SceneDirectorView({
     backgroundImageBlob: bgImageBlob,
     cubemapFaceBlobs,
     audioBlob,
+    secondaryAudioBlob,
   });
   liveSnapshotRef.current = {
     scene,
     backgroundImageBlob: bgImageBlob,
     cubemapFaceBlobs,
     audioBlob,
+    secondaryAudioBlob,
   };
 
   useEffect(() => {
@@ -1129,10 +1165,22 @@ export function SceneDirectorView({
     lastAppliedExternalSeqRef.current = externalSceneLoad.seq;
 
     let cancelled = false;
+    sceneTransitionSeqRef.current += 1;
     setPlaying(false);
     setTimeSec(0);
     setFloorEdit360Mode('orbit');
     setHoverFloorHit360(null);
+    decodedAudioRef.current = null;
+    setWaveformBars(new Array(180).fill(0.08));
+    secondaryAudioSeqRef.current += 1;
+    const extSecBlob = externalSceneLoad.secondaryAudioBlob ?? null;
+    if (extSecBlob) {
+      replaceSecondaryAudioUrl(URL.createObjectURL(extSecBlob));
+      setSecondaryAudioBlob(extSecBlob);
+    } else {
+      replaceSecondaryAudioUrl(null);
+      setSecondaryAudioBlob(null);
+    }
     replaceSceneWithoutHistory(externalSceneLoad.scene);
     saveStoredSceneProject(externalSceneLoad.scene);
     setSelectedViewBeatId(externalSceneLoad.scene.viewBeats[0]?.id ?? 'vb_0');
@@ -1144,11 +1192,15 @@ export function SceneDirectorView({
     void replaceAllActiveSceneMedia({
       audioBlob: externalSceneLoad.audioBlob,
       audioName: externalSceneLoad.scene.audioName || null,
+      secondaryAudioBlob: extSecBlob,
+      secondaryAudioName: extSecBlob
+        ? (externalSceneLoad.scene.secondaryAudio?.name ?? null)
+        : null,
       backgroundImageBlob: externalSceneLoad.backgroundImageBlob,
       backgroundImageName: externalSceneLoad.scene.background?.imageName || null,
       cubemapFaceBlobs: externalSceneLoad.cubemapFaceBlobs,
       cubemapFaceNames: externalSceneLoad.scene.background?.bg360?.cubemapFaceNames,
-    });
+    }).then((res) => noticeIfStorageFailed(res, 'medios del proyecto importado'));
 
     const bgSeq = ++bgUploadSeqRef.current;
     if (externalSceneLoad.backgroundImageBlob) {
@@ -1275,6 +1327,7 @@ export function SceneDirectorView({
   useEffect(() => {
     let cancelled = false;
     const initAudioSeq = audioUploadSeqRef.current;
+    const initSecAudioSeq = secondaryAudioSeqRef.current;
     const initBgSeq = bgUploadSeqRef.current;
     const initCmSeq = cubemapSeqRef.current;
 
@@ -1400,11 +1453,14 @@ export function SceneDirectorView({
             // keep fallback waveform bars
           });
       }
-      if (saved.secondaryAudioBlob) {
+      if (
+        initSecAudioSeq === secondaryAudioSeqRef.current &&
+        saved.secondaryAudioBlob &&
+        curScene.secondaryAudio?.name &&
+        (!saved.secondaryAudioName || saved.secondaryAudioName === curScene.secondaryAudio.name)
+      ) {
         const nextSecUrl = URL.createObjectURL(saved.secondaryAudioBlob);
-        if (secondaryAudioUrlRef.current) URL.revokeObjectURL(secondaryAudioUrlRef.current);
-        secondaryAudioUrlRef.current = nextSecUrl;
-        setSecondaryAudioUrl(nextSecUrl);
+        replaceSecondaryAudioUrl(nextSecUrl);
         setSecondaryAudioBlob(saved.secondaryAudioBlob);
       }
     });
@@ -1435,10 +1491,13 @@ export function SceneDirectorView({
     audioEl.muted = isAudioMuted;
   }, [playbackRate, isAudioMuted, audioUrl]);
 
-  // Sync active scene edits into sequence store
+  // Sync active scene edits strictly into the sceneId currently bound to `scene`
   useEffect(() => {
+    const boundId = activeSceneIdRef.current;
     setSequenceStore((prev) => {
-      const next = updateSceneInSequence(prev, prev.activeSceneId, scene);
+      if (!prev.entries.some((e) => e.id === boundId)) return prev;
+      const next = updateSceneInSequence(prev, boundId, scene);
+      sequenceStoreRef.current = next;
       saveStoredSceneSequence(next);
       return next;
     });
@@ -1457,11 +1516,13 @@ export function SceneDirectorView({
     secEl.volume = Math.max(0, Math.min(1, gain));
     secEl.muted = isAudioMuted || cfg.muted;
 
-    if (playing && timeSec >= cfg.offsetSec) {
-      const targetTime = cfg.loop && secEl.duration > 0
-        ? (timeSec - cfg.offsetSec) % secEl.duration
-        : Math.max(0, timeSec - cfg.offsetSec);
-      if (Math.abs(secEl.currentTime - targetTime) > 0.35) {
+    if (playing && timeSec >= cfg.offsetSec && timeSec < scene.durationSec) {
+      const hasFiniteDur = Number.isFinite(secEl.duration) && secEl.duration > 0;
+      const targetTime =
+        cfg.loop && hasFiniteDur
+          ? (timeSec - cfg.offsetSec) % secEl.duration
+          : Math.max(0, timeSec - cfg.offsetSec);
+      if (secEl.readyState >= 1 && Math.abs(secEl.currentTime - targetTime) > 0.35) {
         try {
           secEl.currentTime = targetTime;
         } catch {
@@ -1491,16 +1552,23 @@ export function SceneDirectorView({
 
     const audioEl = audioRef.current;
     const initBounds = loopBoundsRef.current;
+    const curDur = sceneRef.current.durationSec;
     if (audioEl && audioUrl) {
       audioEl.playbackRate = playbackRateRef.current;
       audioEl.muted = isAudioMuted;
       const startAt =
         initBounds.isLooped && (timeSec < initBounds.startSec || timeSec >= initBounds.endSec - 0.02)
           ? initBounds.startSec
-          : timeSec >= scene.durationSec - 0.02
+          : timeSec >= curDur - 0.02
             ? initBounds.startSec
-            : Math.min(timeSec, scene.durationSec);
-      audioEl.currentTime = startAt;
+            : Math.min(timeSec, curDur);
+      if (audioEl.readyState >= 1) {
+        try {
+          audioEl.currentTime = startAt;
+        } catch {
+          // ignore
+        }
+      }
       setTimeSec(startAt);
       audioEl.play().catch(() => {});
     } else if (
@@ -1519,7 +1587,13 @@ export function SceneDirectorView({
         const cur = audioEl.currentTime;
         if (cur >= bounds.endSec) {
           if (bounds.isLooped) {
-            audioEl.currentTime = bounds.startSec;
+            if (audioEl.readyState >= 1) {
+              try {
+                audioEl.currentTime = bounds.startSec;
+              } catch {
+                // ignore
+              }
+            }
             setTimeSec(bounds.startSec);
           } else {
             audioEl.pause();
@@ -1549,7 +1623,7 @@ export function SceneDirectorView({
       cancelAnimationFrame(rafId);
       if (audioEl && !audioEl.paused) audioEl.pause();
     };
-  }, [playing, audioUrl, scene.durationSec]);
+  }, [playing, audioUrl]);
 
   // Keep zoomed timeline scrolled smoothly around the moving playhead during playback
   useEffect(() => {
@@ -1586,10 +1660,16 @@ export function SceneDirectorView({
   }, [timeSec]);
 
   const seekTo = (nextSec: number, opts?: { syncBeats?: boolean }) => {
-    const clamped = Math.max(0, Math.min(scene.durationSec, nextSec));
+    if (!Number.isFinite(nextSec)) return;
+    const clamped = Math.max(0, Math.min(sceneRef.current.durationSec, nextSec));
     setTimeSec(clamped);
-    if (audioRef.current && audioUrl) {
-      audioRef.current.currentTime = clamped;
+    const audioEl = audioRef.current;
+    if (audioEl && audioUrl && audioEl.readyState >= 1) {
+      try {
+        audioEl.currentTime = clamped;
+      } catch {
+        // ignore seek errors before metadata/buffering is ready
+      }
     }
     if (opts?.syncBeats !== false && !isTrimmingBeatRef.current) {
       syncSelectionToTime(clamped);
@@ -3164,7 +3244,7 @@ export function SceneDirectorView({
       return;
     }
     lastProcessedCommitRef.current = pendingGestureCommit.nonce;
-    const { action, gesture, targetBeatId } = pendingGestureCommit;
+    const { action, gesture, targetBeatId, sourceSceneGestureId } = pendingGestureCommit;
 
     if (action === 'revert') {
       setScene((prev) => ({
@@ -3176,18 +3256,30 @@ export function SceneDirectorView({
     }
 
     if (action === 'save_library') {
-      const oldId = gesture.id.startsWith('scene_') ? undefined : gesture.id;
+      const oldId =
+        sourceSceneGestureId || (gesture.id.startsWith('scene_') ? undefined : gesture.id);
       setScene((prev) => ({
         ...prev,
         sceneGestures: (prev.sceneGestures || []).filter(
           (g) => g.id !== gesture.id && (!oldId || g.id !== oldId)
         ),
-        pinnedCastIds: Array.from(new Set([...(prev.pinnedCastIds || []), gesture.id])),
-        gestureBeats: prev.gestureBeats.map((b) =>
-          (targetBeatId && b.id === targetBeatId) || (oldId && b.gestureId === oldId)
-            ? { ...b, gestureId: gesture.id, overrides: undefined }
-            : b
+        pinnedCastIds: Array.from(
+          new Set([
+            ...(prev.pinnedCastIds || []).filter(
+              (id) => !sourceSceneGestureId || id !== sourceSceneGestureId
+            ),
+            gesture.id,
+          ])
         ),
+        gestureBeats: prev.gestureBeats.map((b) => {
+          if (targetBeatId && b.id === targetBeatId) {
+            return { ...b, gestureId: gesture.id, overrides: undefined };
+          }
+          if (oldId && oldId !== gesture.id && b.gestureId === oldId) {
+            return { ...b, gestureId: gesture.id };
+          }
+          return b;
+        }),
       }));
       setNotice(
         `"${gesture.name}" guardada en la Biblioteca Maestra y aplicada en esta escena.`
@@ -3216,10 +3308,19 @@ export function SceneDirectorView({
     setNotice(`"${gesture.name}" guardada solo para esta escena.`);
   }, [pendingGestureCommit]);
 
-  const handleOpenGestureInStudio = (gesture: GestureAction, isNew: boolean) => {
+  const handleOpenGestureInStudio = (
+    gesture: GestureAction,
+    isNew: boolean,
+    options?: { targetBeatId?: string }
+  ) => {
     setPlaying(false);
     const isMasterOverride =
       !isNew && library.some((m) => m.id === gesture.id);
+    const resolvedTargetBeatId = options
+      ? options.targetBeatId
+      : isNew || activeGestureBeat?.gestureId === gesture.id
+        ? activeGestureBeat?.id
+        : undefined;
     onEditGestureInStudio({
       gesture: {
         ...gesture,
@@ -3229,7 +3330,7 @@ export function SceneDirectorView({
         },
       },
       sceneName: scene.name,
-      targetBeatId: activeGestureBeat?.id,
+      targetBeatId: resolvedTargetBeatId,
       isNew,
       isMasterOverride,
       previewAng: frameEval.expr.ang,
@@ -4384,10 +4485,9 @@ export function SceneDirectorView({
   };
 
   const handleUploadSecondaryAudio = (file: File) => {
-    if (secondaryAudioUrlRef.current) URL.revokeObjectURL(secondaryAudioUrlRef.current);
+    secondaryAudioSeqRef.current += 1;
     const nextUrl = URL.createObjectURL(file);
-    secondaryAudioUrlRef.current = nextUrl;
-    setSecondaryAudioUrl(nextUrl);
+    replaceSecondaryAudioUrl(nextUrl);
     setSecondaryAudioBlob(file);
     setScene((prev) => ({
       ...prev,
@@ -4396,7 +4496,9 @@ export function SceneDirectorView({
         name: file.name,
       },
     }));
-    saveActiveSceneSecondaryAudio(file, file.name).catch(() => {});
+    void saveActiveSceneSecondaryAudio(file, file.name).then((res) =>
+      noticeIfStorageFailed(res, 'audio BGM/SFX')
+    );
     setNotice(`Pista adicional cargada: ${file.name}`);
   };
 
@@ -4411,147 +4513,367 @@ export function SceneDirectorView({
   };
 
   const handleRemoveSecondaryAudio = () => {
-    if (secondaryAudioUrlRef.current) {
-      URL.revokeObjectURL(secondaryAudioUrlRef.current);
-      secondaryAudioUrlRef.current = null;
-    }
-    setSecondaryAudioUrl(null);
+    secondaryAudioSeqRef.current += 1;
+    replaceSecondaryAudioUrl(null);
     setSecondaryAudioBlob(null);
     setScene((prev) => ({
       ...prev,
       secondaryAudio: undefined,
     }));
-    saveActiveSceneSecondaryAudio(null, null).catch(() => {});
+    void saveActiveSceneSecondaryAudio(null, null).then((res) =>
+      noticeIfStorageFailed(res, 'la eliminación del audio BGM/SFX')
+    );
     setNotice('Pista BGM/SFX eliminada de la escena.');
   };
 
   const persistCurrentSceneMedia = async (sceneId: string) => {
-    await saveSceneMediaById(sceneId, {
-      audioBlob,
-      audioName: scene.audioName,
-      secondaryAudioBlob,
-      secondaryAudioName: scene.secondaryAudio?.name ?? null,
-      backgroundImageBlob: bgImageBlob,
-      backgroundImageName: bgCfg.imageName ?? null,
-      cubemapFaceBlobs,
+    const curScene = sceneRef.current;
+    const curBg = resolveSceneBackground(curScene);
+    const cur360 = resolveScene360Config(curBg.bg360);
+    const res = await saveSceneMediaById(sceneId, {
+      audioBlob: audioBlobRef.current,
+      audioName: curScene.audioName,
+      secondaryAudioBlob: secondaryAudioBlobRef.current,
+      secondaryAudioName: curScene.secondaryAudio?.name ?? null,
+      backgroundImageBlob: bgImageBlobRef.current,
+      backgroundImageName: curBg.imageName ?? null,
+      cubemapFaceBlobs: cubemapFaceBlobsRef.current,
+      cubemapFaceNames: cur360.cubemapFaceNames,
     });
+    noticeIfStorageFailed(res, 'los medios de la escena');
+    return res;
   };
 
-  const loadMediaIntoActiveScene = async (sceneId: string) => {
+  const applyActiveSceneTransition = (
+    targetId: string,
+    nextScene: SceneProject,
+    nextStore: SceneSequenceStore
+  ) => {
+    const cloned = structuredClone(nextScene);
+    bgUploadSeqRef.current += 1;
+    cubemapSeqRef.current += 1;
+    audioUploadSeqRef.current += 1;
+    secondaryAudioSeqRef.current += 1;
+    lipSyncAbortRef.current?.abort();
+    lipSyncAbortRef.current = null;
+    setLipSyncLoading(false);
+    setLipSyncMode('idle');
+    setLipSyncError(null);
+
+    setPlaying(false);
+    setTimeSec(0);
+    setFloorEdit360Mode('orbit');
+    setHoverFloorHit360(null);
+    decodedAudioRef.current = null;
+    setWaveformBars(new Array(180).fill(0.08));
+    handleDismissPendingAudioReplace();
+    setSelectedViewBeatId(cloned.viewBeats[0]?.id ?? 'vb_0');
+    setSelectedGestureBeatId(cloned.gestureBeats[0]?.id ?? 'gb_0');
+    setSelectedAccentId(null);
+    setSelectedWordIdx(null);
+    setAiProposal(null);
+
+    replaceAudioUrl(null);
+    setAudioBlob(null);
+    replaceSecondaryAudioUrl(null);
+    setSecondaryAudioBlob(null);
+    replaceBgImageUrl(null);
+    setBgImageEl(null);
+    setBgImageBlob(null);
+    for (const face of CUBEMAP_FACE_ORDER) {
+      replaceCubemapFaceUrl(face, null);
+    }
+    setCubemapFaceEls({});
+    setCubemapFaceBlobs({});
+
+    activeSceneIdRef.current = targetId;
+    sequenceStoreRef.current = nextStore;
+    setSequenceStore(nextStore);
+    saveStoredSceneSequence(nextStore);
+    replaceSceneWithoutHistory(cloned);
+    saveStoredSceneProject(cloned);
+  };
+
+  const hydrateSceneMediaIntoActive = async (
+    sceneId: string,
+    targetScene: SceneProject,
+    transitionSeq: number
+  ) => {
+    const bgSeq = bgUploadSeqRef.current;
+    const cmSeq = cubemapSeqRef.current;
+    const audioSeq = audioUploadSeqRef.current;
+    const secAudioSeq = secondaryAudioSeqRef.current;
+
     const rec = await loadSceneMediaById(sceneId);
-    if (rec?.audioBlob) {
-      replaceAudioUrl(URL.createObjectURL(rec.audioBlob));
-      setAudioBlob(rec.audioBlob);
-    } else {
-      replaceAudioUrl(null);
-      setAudioBlob(null);
+    if (transitionSeq !== sceneTransitionSeqRef.current) return;
+
+    const targetBg = resolveSceneBackground(targetScene);
+    const target360 = resolveScene360Config(targetBg.bg360);
+
+    const matchedAudioBlob =
+      rec?.audioBlob &&
+      targetScene.audioName &&
+      (!rec.audioName || rec.audioName === targetScene.audioName)
+        ? rec.audioBlob
+        : null;
+    const matchedSecAudioBlob =
+      rec?.secondaryAudioBlob &&
+      targetScene.secondaryAudio?.name &&
+      (!rec.secondaryAudioName || rec.secondaryAudioName === targetScene.secondaryAudio.name)
+        ? rec.secondaryAudioBlob
+        : null;
+    const matchedBgBlob =
+      rec?.backgroundImageBlob &&
+      targetBg.imageName &&
+      (!rec.backgroundImageName || rec.backgroundImageName === targetBg.imageName)
+        ? rec.backgroundImageBlob
+        : null;
+    const savedFaces = rec?.cubemapFaceBlobs || {};
+    const presentFaces =
+      targetBg.mode === 'bg360' && target360.format === 'cubemap'
+        ? CUBEMAP_FACE_ORDER.filter((f) => Boolean(savedFaces[f]))
+        : [];
+    const matchedCubemapBlobs: Partial<Record<CubemapFaceId, Blob>> = {};
+    for (const face of presentFaces) {
+      const b = savedFaces[face];
+      if (b) matchedCubemapBlobs[face] = b;
     }
-    if (secondaryAudioUrlRef.current) URL.revokeObjectURL(secondaryAudioUrlRef.current);
-    if (rec?.secondaryAudioBlob) {
-      const nextUrl = URL.createObjectURL(rec.secondaryAudioBlob);
-      secondaryAudioUrlRef.current = nextUrl;
-      setSecondaryAudioUrl(nextUrl);
-      setSecondaryAudioBlob(rec.secondaryAudioBlob);
-    } else {
-      secondaryAudioUrlRef.current = null;
-      setSecondaryAudioUrl(null);
-      setSecondaryAudioBlob(null);
+
+    if (
+      bgSeq === bgUploadSeqRef.current &&
+      cmSeq === cubemapSeqRef.current &&
+      audioSeq === audioUploadSeqRef.current &&
+      secAudioSeq === secondaryAudioSeqRef.current
+    ) {
+      void replaceAllActiveSceneMedia({
+        audioBlob: matchedAudioBlob,
+        audioName: matchedAudioBlob ? targetScene.audioName : null,
+        secondaryAudioBlob: matchedSecAudioBlob,
+        secondaryAudioName: matchedSecAudioBlob ? (targetScene.secondaryAudio?.name ?? null) : null,
+        backgroundImageBlob: matchedBgBlob,
+        backgroundImageName: matchedBgBlob ? (targetBg.imageName ?? null) : null,
+        cubemapFaceBlobs: matchedCubemapBlobs,
+        cubemapFaceNames: presentFaces.length > 0 ? target360.cubemapFaceNames : {},
+      }).then((res) => noticeIfStorageFailed(res, 'medios de la escena activa'));
     }
-    if (rec?.backgroundImageBlob) {
-      setBgImageBlob(rec.backgroundImageBlob);
+
+    if (audioSeq === audioUploadSeqRef.current && matchedAudioBlob) {
+      replaceAudioUrl(URL.createObjectURL(matchedAudioBlob));
+      setAudioBlob(matchedAudioBlob);
+      matchedAudioBlob
+        .arrayBuffer()
+        .then((buf) => decodeAudioWaveform(buf, 180))
+        .then(({ bars, pcm, sampleRate }) => {
+          if (
+            transitionSeq !== sceneTransitionSeqRef.current ||
+            audioSeq !== audioUploadSeqRef.current
+          ) {
+            return;
+          }
+          decodedAudioRef.current = { pcm, sampleRate };
+          setWaveformBars(bars);
+          setScene((prev) => {
+            if (!prev.transcript) return prev;
+            const hasSavedEmphasis = prev.transcript.words.some((w) => w.emphasis !== undefined);
+            if (hasSavedEmphasis) return prev;
+            return {
+              ...prev,
+              transcript: applyWordEmphasisToTranscript(prev.transcript, pcm, sampleRate),
+            };
+          });
+        })
+        .catch(() => {
+          // keep reset fallback waveform bars
+        });
+    }
+
+    if (secAudioSeq === secondaryAudioSeqRef.current && matchedSecAudioBlob) {
+      replaceSecondaryAudioUrl(URL.createObjectURL(matchedSecAudioBlob));
+      setSecondaryAudioBlob(matchedSecAudioBlob);
+    }
+
+    if (bgSeq === bgUploadSeqRef.current && matchedBgBlob) {
+      const nextBgUrl = URL.createObjectURL(matchedBgBlob);
       const img = new Image();
-      img.onload = () => setBgImageEl(img);
-      img.src = URL.createObjectURL(rec.backgroundImageBlob);
-    } else {
-      setBgImageBlob(null);
-      setBgImageEl(null);
+      img.onload = () => {
+        if (
+          transitionSeq !== sceneTransitionSeqRef.current ||
+          bgSeq !== bgUploadSeqRef.current
+        ) {
+          URL.revokeObjectURL(nextBgUrl);
+          return;
+        }
+        replaceBgImageUrl(nextBgUrl);
+        setBgImageEl(img);
+        setBgImageBlob(matchedBgBlob);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(nextBgUrl);
+      };
+      img.src = nextBgUrl;
     }
+
+    if (cmSeq === cubemapSeqRef.current && presentFaces.length > 0) {
+      Promise.all(
+        presentFaces.map(
+          (face) =>
+            new Promise<{
+              face: CubemapFaceId;
+              blob: Blob;
+              url: string;
+              img: HTMLImageElement;
+            } | null>((resolve) => {
+              const blob = matchedCubemapBlobs[face];
+              if (!blob) return resolve(null);
+              const url = URL.createObjectURL(blob);
+              const img = new Image();
+              img.onload = () => resolve({ face, blob, url, img });
+              img.onerror = () => {
+                URL.revokeObjectURL(url);
+                resolve(null);
+              };
+              img.src = url;
+            })
+        )
+      ).then((loaded) => {
+        const valid = loaded.filter(
+          (
+            x
+          ): x is { face: CubemapFaceId; blob: Blob; url: string; img: HTMLImageElement } =>
+            Boolean(x)
+        );
+        if (
+          transitionSeq !== sceneTransitionSeqRef.current ||
+          cmSeq !== cubemapSeqRef.current
+        ) {
+          for (const item of valid) URL.revokeObjectURL(item.url);
+          return;
+        }
+        const nextEls: Partial<Record<CubemapFaceId, HTMLImageElement | null>> = {};
+        const nextBlobs: Partial<Record<CubemapFaceId, Blob | null>> = {};
+        for (const item of valid) {
+          replaceCubemapFaceUrl(item.face, item.url);
+          nextEls[item.face] = item.img;
+          nextBlobs[item.face] = item.blob;
+        }
+        setCubemapFaceEls(nextEls);
+        setCubemapFaceBlobs(nextBlobs);
+      });
+    }
+  };
+
+  const getSequenceStoreSyncedWithActive = (): SceneSequenceStore => {
+    const curStore = sequenceStoreRef.current;
+    const boundId = activeSceneIdRef.current;
+    if (!curStore.entries.some((e) => e.id === boundId)) return curStore;
+    return updateSceneInSequence(curStore, boundId, sceneRef.current);
   };
 
   const handleSelectSequenceScene = async (targetId: string) => {
-    if (targetId === sequenceStore.activeSceneId) {
+    if (targetId === activeSceneIdRef.current) {
       setShowSequencerModal(false);
       return;
     }
-    await persistCurrentSceneMedia(sequenceStore.activeSceneId);
-    const targetEntry = sequenceStore.entries.find((e) => e.id === targetId);
+    const transitionSeq = ++sceneTransitionSeqRef.current;
+    const prevActiveId = activeSceneIdRef.current;
+    await persistCurrentSceneMedia(prevActiveId);
+    if (transitionSeq !== sceneTransitionSeqRef.current) return;
+
+    const baseStore = getSequenceStoreSyncedWithActive();
+    const targetEntry = baseStore.entries.find((e) => e.id === targetId);
     if (!targetEntry) return;
-    const nextStore = { ...sequenceStore, activeSceneId: targetId };
-    setSequenceStore(nextStore);
-    saveStoredSceneSequence(nextStore);
-    setScene(structuredClone(targetEntry.scene));
-    setSelectedViewBeatId(targetEntry.scene.viewBeats[0]?.id ?? 'vb_0');
-    setSelectedGestureBeatId(targetEntry.scene.gestureBeats[0]?.id ?? 'gb_0');
-    setTimeSec(0);
-    setPlaying(false);
-    await loadMediaIntoActiveScene(targetId);
+    const nextStore: SceneSequenceStore = { ...baseStore, activeSceneId: targetId };
+    applyActiveSceneTransition(targetId, targetEntry.scene, nextStore);
     setShowSequencerModal(false);
     setNotice(`Escena abierta: ${targetEntry.scene.name}`);
+    await hydrateSceneMediaIntoActive(targetId, targetEntry.scene, transitionSeq);
   };
 
   const handleAddSequenceScene = async () => {
-    await persistCurrentSceneMedia(sequenceStore.activeSceneId);
-    const nextNum = sequenceStore.entries.length + 1;
+    const transitionSeq = ++sceneTransitionSeqRef.current;
+    const prevActiveId = activeSceneIdRef.current;
+    await persistCurrentSceneMedia(prevActiveId);
+    if (transitionSeq !== sceneTransitionSeqRef.current) return;
+
+    const baseStore = getSequenceStoreSyncedWithActive();
+    const nextNum = baseStore.entries.length + 1;
     const blank = createDefaultSceneProject();
     blank.name = `Escena ${String(nextNum).padStart(2, '0')}`;
-    const nextStore = addSceneToSequence(sequenceStore, blank);
-    setSequenceStore(nextStore);
-    saveStoredSceneSequence(nextStore);
-    setScene(structuredClone(blank));
-    setTimeSec(0);
-    setPlaying(false);
-    replaceAudioUrl(null);
-    setAudioBlob(null);
-    if (secondaryAudioUrlRef.current) URL.revokeObjectURL(secondaryAudioUrlRef.current);
-    secondaryAudioUrlRef.current = null;
-    setSecondaryAudioUrl(null);
-    setSecondaryAudioBlob(null);
-    setBgImageBlob(null);
-    setBgImageEl(null);
+    const nextStore = addSceneToSequence(baseStore, blank);
+    applyActiveSceneTransition(nextStore.activeSceneId, blank, nextStore);
+    void replaceAllActiveSceneMedia({
+      audioBlob: null,
+      audioName: null,
+      secondaryAudioBlob: null,
+      secondaryAudioName: null,
+      backgroundImageBlob: null,
+      backgroundImageName: null,
+    }).then((res) => noticeIfStorageFailed(res, 'la nueva escena'));
     setNotice(`Nueva escena creada: ${blank.name}`);
   };
 
   const handleDuplicateSequenceScene = async (id: string) => {
-    await persistCurrentSceneMedia(sequenceStore.activeSceneId);
-    const nextStore = duplicateSceneInSequence(sequenceStore, id);
-    const added = nextStore.entries.find((e) => e.id === nextStore.activeSceneId);
-    if (added) {
-      await copySceneMediaById(id, added.id);
-      setScene(structuredClone(added.scene));
-      await loadMediaIntoActiveScene(added.id);
+    const transitionSeq = ++sceneTransitionSeqRef.current;
+    if (id === activeSceneIdRef.current) {
+      await persistCurrentSceneMedia(id);
+      if (transitionSeq !== sceneTransitionSeqRef.current) return;
     }
-    setSequenceStore(nextStore);
-    saveStoredSceneSequence(nextStore);
+
+    const baseStore = getSequenceStoreSyncedWithActive();
+    const nextStore = duplicateSceneInSequence(baseStore, id);
+    const added = nextStore.entries.find((e) => e.id === nextStore.activeSceneId);
+    if (!added || added.id === baseStore.activeSceneId) return;
+
+    const copyRes = await copySceneMediaById(id, added.id);
+    noticeIfStorageFailed(copyRes, 'los medios duplicados de la escena');
+    if (transitionSeq !== sceneTransitionSeqRef.current) return;
+
+    applyActiveSceneTransition(added.id, added.scene, nextStore);
+    setNotice(`Escena duplicada: ${added.scene.name}`);
+    await hydrateSceneMediaIntoActive(added.id, added.scene, transitionSeq);
   };
 
   const handleRenameSequenceScene = (id: string, name: string) => {
-    const nextStore = renameSceneInSequence(sequenceStore, id, name);
+    const baseStore = getSequenceStoreSyncedWithActive();
+    const nextStore = renameSceneInSequence(baseStore, id, name);
+    sequenceStoreRef.current = nextStore;
     setSequenceStore(nextStore);
     saveStoredSceneSequence(nextStore);
-    if (id === sequenceStore.activeSceneId) {
+    if (id === activeSceneIdRef.current) {
       setScene((prev) => ({ ...prev, name }));
     }
   };
 
   const handleMoveSequenceScene = (id: string, dir: -1 | 1) => {
-    const nextStore = moveSceneInSequence(sequenceStore, id, dir);
+    const baseStore = getSequenceStoreSyncedWithActive();
+    const nextStore = moveSceneInSequence(baseStore, id, dir);
+    sequenceStoreRef.current = nextStore;
     setSequenceStore(nextStore);
     saveStoredSceneSequence(nextStore);
   };
 
   const handleDeleteSequenceScene = async (id: string) => {
-    if (sequenceStore.entries.length <= 1) return;
-    await deleteSceneMediaById(id);
-    const nextStore = deleteSceneFromSequence(sequenceStore, id);
-    setSequenceStore(nextStore);
-    saveStoredSceneSequence(nextStore);
-    if (id === sequenceStore.activeSceneId) {
+    if (sequenceStoreRef.current.entries.length <= 1) return;
+    const wasActive = id === activeSceneIdRef.current;
+    const transitionSeq = wasActive ? ++sceneTransitionSeqRef.current : sceneTransitionSeqRef.current;
+    const delRes = await deleteSceneMediaById(id);
+    noticeIfStorageFailed(delRes, 'el borrado de medios de la escena');
+    if (wasActive && transitionSeq !== sceneTransitionSeqRef.current) return;
+
+    const baseStore = getSequenceStoreSyncedWithActive();
+    if (baseStore.entries.length <= 1) return;
+    const nextStore = deleteSceneFromSequence(baseStore, id);
+    if (wasActive) {
       const nextActive = nextStore.entries.find((e) => e.id === nextStore.activeSceneId);
       if (nextActive) {
-        setScene(structuredClone(nextActive.scene));
-        await loadMediaIntoActiveScene(nextActive.id);
+        applyActiveSceneTransition(nextActive.id, nextActive.scene, nextStore);
+        await hydrateSceneMediaIntoActive(nextActive.id, nextActive.scene, transitionSeq);
       }
+      return;
     }
+    sequenceStoreRef.current = nextStore;
+    setSequenceStore(nextStore);
+    saveStoredSceneSequence(nextStore);
   };
 
   const handleExportStitchedSequence = async () => {
@@ -4565,7 +4887,9 @@ export function SceneDirectorView({
       total: 100,
     });
     try {
-      await persistCurrentSceneMedia(sequenceStore.activeSceneId);
+      const activeId = activeSceneIdRef.current;
+      const entries = sequenceStoreRef.current.entries;
+      await persistCurrentSceneMedia(activeId);
       const loadImg = (blob?: Blob | null): Promise<HTMLImageElement | null> =>
         new Promise((resolve) => {
           if (!blob) return resolve(null);
@@ -4582,16 +4906,44 @@ export function SceneDirectorView({
           img.src = url;
         });
 
+      const loadCubemapFaces = async (
+        blobs?: Partial<Record<CubemapFaceId, Blob | null>>
+      ): Promise<Partial<Record<CubemapFaceId, HTMLImageElement | null>> | undefined> => {
+        if (!blobs) return undefined;
+        const out: Partial<Record<CubemapFaceId, HTMLImageElement | null>> = {};
+        let hasAny = false;
+        await Promise.all(
+          CUBEMAP_FACE_ORDER.map(async (face) => {
+            const img = await loadImg(blobs[face]);
+            if (img) {
+              out[face] = img;
+              hasAny = true;
+            }
+          })
+        );
+        return hasAny ? out : undefined;
+      };
+
       const segments: SequenceExportSegment[] = [];
-      for (const entry of sequenceStore.entries) {
-        const isCurrent = entry.id === sequenceStore.activeSceneId;
+      for (const entry of entries) {
+        const isCurrent = entry.id === activeId;
+        const segScene = isCurrent ? sceneRef.current : entry.scene;
+        const segBgCfg = resolveSceneBackground(segScene);
+        const seg360Cfg = resolveScene360Config(segBgCfg.bg360);
         const rec = isCurrent ? null : await loadSceneMediaById(entry.id);
         const segBg = isCurrent ? bgImageEl : await loadImg(rec?.backgroundImageBlob);
+        const segCubemap =
+          segBgCfg.mode === 'bg360' && seg360Cfg.format === 'cubemap'
+            ? isCurrent
+              ? cubemapFaceEls
+              : await loadCubemapFaces(rec?.cubemapFaceBlobs)
+            : undefined;
         segments.push({
-          scene: isCurrent ? scene : entry.scene,
-          audioBlob: isCurrent ? audioBlob : rec?.audioBlob,
-          secondaryAudioBlob: isCurrent ? secondaryAudioBlob : rec?.secondaryAudioBlob,
+          scene: segScene,
+          audioBlob: isCurrent ? audioBlobRef.current : rec?.audioBlob,
+          secondaryAudioBlob: isCurrent ? secondaryAudioBlobRef.current : rec?.secondaryAudioBlob,
           backgroundImage: segBg,
+          ...(segCubemap ? { backgroundCubemapFaces: segCubemap } : {}),
         });
       }
 
@@ -6675,7 +7027,9 @@ export function SceneDirectorView({
                             });
                           }
                         }}
-                        onEdit={() => handleOpenGestureInStudio(g, false)}
+                        onEdit={() =>
+                          handleOpenGestureInStudio(g, false, { targetBeatId: undefined })
+                        }
                         onDelete={
                           beatCount === 0
                             ? () => handleRemoveFromSceneCast(g.id)
@@ -8752,10 +9106,10 @@ export function SceneDirectorView({
                         type="button"
                         onClick={() => handleOpenGestureInStudio(activeBaseGesture, false)}
                         className="px-2.5 py-1 text-[11px] rounded border border-md-primary/45 bg-md-secondary-container hover:brightness-110 text-md-on-secondary-container flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        title="Editar esta actuación y su lenguaje corporal en el Estudio sin tocar poses ±1"
+                        title="Editar esta actuación y su lenguaje corporal en Actuación sin tocar poses ±1"
                       >
                         <Pencil className="w-3 h-3" />
-                        Editar en Estudio
+                        Editar en Actuación
                       </button>
                     )}
                     <button
@@ -8829,10 +9183,10 @@ export function SceneDirectorView({
                 <div className="grid grid-cols-1 sm:grid-cols-[1fr_140px] gap-2.5">
                   <div className="space-y-1">
                     <span className="text-[11px] text-md-on-surface-variant flex items-center gap-1">
-                      <span>Postura Corporal Base (Actuación y Ficha)</span>
+                      <span>Postura Corporal Base (Taller y Ficha)</span>
                       <InfoTip
                         title="Postura Corporal Base"
-                        text="Combina la expresión facial del bloque con una postura completa de cuerpo y brazos guardada en Actuación y Ficha, sin tener que editar los brazos manualmente."
+                        text="Combina la expresión facial del bloque con una postura completa de cuerpo y brazos guardada en Actuación o Taller y Ficha, sin tener que editar los brazos manualmente."
                       />
                     </span>
                     <select

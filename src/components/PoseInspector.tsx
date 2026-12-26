@@ -6,30 +6,17 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  Crosshair,
   Eye,
   ImagePlus,
   Layers,
   MoreHorizontal,
-  Plus,
   RotateCcw,
   Wand2,
   WifiOff,
 } from 'lucide-react';
 import { useOnlineStatus } from '../hooks/usePWA';
 import { InfoTip } from './InfoTip';
-import {
-  computeSmartDefaultElbowPivotNorm,
-  extractForearmRuleKey,
-  filterArmPosesForView,
-  formatArmPoseLabelClean,
-  getArmPerspectiveRole,
-  getArmPoseRuleKey,
-  isSplitArmPose,
-  resolveArmEffectiveRule,
-  resolveForearmLinkRule,
-  resolveSplitArmPoseId,
-} from '../rig/armResolver';
+import { filterArmPosesForView } from '../rig/armResolver';
 import {
   BODY_SLOT_META,
   getBodyPitchKeys,
@@ -39,7 +26,12 @@ import {
   HEAD_ANGLE_LABELS,
   HEAD_SLOT_META,
   k,
+  resolveEffectiveBrowPivot,
+  resolveEffectiveClipPupils,
+  resolveEffectiveShadowFollow,
+  resolveEffectiveTorsoShadowOffsetX,
 } from '../rig/defaultProfiles';
+import { ArmPoseCalibrationPanel } from './ArmPoseCalibrationPanel';
 import { NEUTRAL_TRANSFORM } from '../rig/interpolation';
 import {
   getAssignableParentOptions,
@@ -63,6 +55,7 @@ import {
   validateTurnPose0Invariants,
 } from '../rig/rigSuggestions';
 import {
+  CERVICAL_PITCH_LIMITS,
   findGroupForSlot,
   isBodyStudioSlot,
   mapStudioAxisFromPoseAxis,
@@ -72,14 +65,13 @@ import {
 } from '../rig/studioGroups';
 import type { FrontBackPairInfo } from '../rig/slotMapping';
 import type {
-  ArmForearmLinkRule,
-  ArmPoseCode,
   ArmRigConfig,
   BodySlotId,
   BridgePoseConfig,
   CervicalBodyPitchAdjust,
   CervicalBodyYawAdjust,
   ExpressionState,
+  FacialRigRules,
   HeadAngle,
   HeadSlotId,
   HierarchyCompensationMode,
@@ -94,6 +86,7 @@ import type {
   RigLayerAsset,
   RigPoseProfile,
   RigSlotId,
+  ShadowRigRules,
   SlotParentRule,
   StudioAxis,
   StudioInspectorMode,
@@ -174,13 +167,17 @@ interface PoseInspectorProps {
     scope?: 'global' | 'view'
   ) => void;
   onUpdateArmConfig?: (armRigConfig: ArmRigConfig) => void;
+  onUpdateFacialRigRules?: (patch: Partial<FacialRigRules>) => void;
+  onUpdateShadowRigRules?: (patch: Partial<ShadowRigRules>) => void;
   onUpdateBridgePoses?: (bridgePoses: Record<string, BridgePoseConfig>) => void;
   onUpdateTurnCalibrationProfile?: (profile: TurnCalibrationProfile | undefined) => void;
   onChangeExpr?: (patch: Partial<ExpressionState>) => void;
   armEditTarget?: 'upper' | 'forearm';
   onArmEditTargetChange?: (target: 'upper' | 'forearm') => void;
   pickingElbowPivot?: boolean;
+  pickingElbowSide?: 'Right' | 'Left' | null;
   onTogglePickingElbowPivot?: () => void;
+  onStartPickingElbowPivot?: (side: 'Right' | 'Left') => void;
   onUpdateHierarchyMode?: (mode: HierarchyCompensationMode) => void;
   onUpdateClipToHeadBase?: (slotId: 'faceHair' | 'mole', enabled: boolean) => void;
   onMirrorToOpposite: (axis: PoseAxis, fromExtreme: KeyExtreme, slot: RigSlotId | RigSlotId[]) => void;
@@ -393,13 +390,17 @@ export function PoseInspector({
   onUpdateTransform,
   onUpdateParentRule,
   onUpdateArmConfig,
+  onUpdateFacialRigRules,
+  onUpdateShadowRigRules,
   onUpdateBridgePoses,
   onUpdateTurnCalibrationProfile,
   onChangeExpr,
   armEditTarget,
   onArmEditTargetChange,
   pickingElbowPivot = false,
+  pickingElbowSide = null,
   onTogglePickingElbowPivot,
+  onStartPickingElbowPivot,
   onUpdateHierarchyMode,
   onUpdateClipToHeadBase,
   onMirrorToOpposite,
@@ -498,7 +499,6 @@ export function PoseInspector({
   const [hierarchyScope, setHierarchyScope] = useState<'global' | 'view'>(
     hasViewOverrideForSlot ? 'view' : 'global'
   );
-  const [armAdvancedOpen, setArmAdvancedOpen] = useState(false);
   const [bridgePosesOpen, setBridgePosesOpen] = useState(false);
   const [turnCalibOpen, setTurnCalibOpen] = useState(false);
   const [turnCalibAiBusy, setTurnCalibAiBusy] = useState(false);
@@ -918,6 +918,7 @@ export function PoseInspector({
           extreme={extreme}
           profile={profile}
           capabilities={capabilities}
+          rigDefinition={rigDefinition}
           bundle={bundle}
           expr={expr}
           activeGroupId={findGroupForSlot(
@@ -942,6 +943,13 @@ export function PoseInspector({
               : studioAxis;
             onUpdateTransform(storageAxis, extreme, slotId, patch);
           }}
+          onUpdateArmConfig={onUpdateArmConfig}
+          onUpdateFacialRigRules={onUpdateFacialRigRules}
+          onUpdateShadowRigRules={onUpdateShadowRigRules}
+          pickingElbowPivot={pickingElbowPivot}
+          pickingElbowSide={pickingElbowSide}
+          onStartPickingElbowPivot={onStartPickingElbowPivot}
+          onOpenAddArmCombo={onOpenAddArmCombo}
           onChangeExpr={onChangeExpr}
           onEnterPieceMode={(slotId) => {
             onSelectSlot(slotId);
@@ -1381,578 +1389,69 @@ export function PoseInspector({
       {/* Simplified Deterministic Arm Rules:
           - Upper-Arm link + Elbow order saved ONCE PER POSE (stable key: side + poseId)
           - Fine Forearm transforms saved PER VIEW (stable key: view + side + poseId) */}
+      {/* Unified Arm Calibration Panel (all poses + elbow order + elbow pivot + forearm offsets) */}
       {isArmSlot && onUpdateArmConfig && (
-        <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-2.5">
-          {(() => {
-            const roleInfo = getArmPerspectiveRole(ang, activeArmSide);
-            const poseId = activeArmPoseInfo?.id || activeArmCode || '';
-            const poseRuleKey = getArmPoseRuleKey(activeArmSide, poseId);
-            const legacyForearmKey = extractForearmRuleKey(activeArmPoseInfo?.forearmPath, poseId);
-            const pass = activeArmPoseInfo?.pass || 'Front';
-            const linkRule = resolveForearmLinkRule(
-              rigDefinition,
-              ang,
-              legacyForearmKey || poseId,
-              activeArmPoseInfo?.upperArmPath,
-              {
-                side: activeArmSide,
-                armPoseId: poseId,
-                forearmPath: activeArmPoseInfo?.forearmPath,
-                label: activeArmPoseInfo?.label,
-              }
-            );
+        <div className="space-y-2">
+          <ArmPoseCalibrationPanel
+            ang={ang}
+            side={activeArmSide}
+            capabilities={capabilities}
+            rigDefinition={rigDefinition}
+            bundle={bundle}
+            expr={expr}
+            onChangeExpr={onChangeExpr}
+            onUpdateArmConfig={onUpdateArmConfig}
+            variant="piece"
+            armEditTarget={activeArmEditTarget}
+            onArmEditTargetChange={setActiveArmEditTarget}
+            pickingElbowPivot={pickingElbowPivot}
+            pickingElbowSide={pickingElbowSide}
+            onStartPickingElbowPivot={(s) =>
+              onStartPickingElbowPivot ? onStartPickingElbowPivot(s) : onTogglePickingElbowPivot?.()
+            }
+            onOpenAddArmCombo={onOpenAddArmCombo}
+          />
 
-            const updatePoseLink = (patch: Partial<ArmForearmLinkRule> | null) => {
-              const cfg = rigDefinition?.armRigConfig || {};
-              const nextForearmLinks = { ...(cfg.forearmLinks || {}) };
-              if (patch === null) {
-                delete nextForearmLinks[poseRuleKey];
-              } else {
-                const existing = nextForearmLinks[poseRuleKey] || {
-                  upperArmPath: linkRule.upperArmPath,
-                  elbowOrder: linkRule.elbowOrder,
-                };
-                nextForearmLinks[poseRuleKey] = {
-                  ...existing,
-                  ...patch,
-                };
-              }
-              onUpdateArmConfig({
-                ...cfg,
-                forearmLinks: nextForearmLinks,
-              });
-            };
-
-            const updateViewFineTransform = (patch: Partial<ArmForearmLinkRule> | null) => {
-              const cfg = rigDefinition?.armRigConfig || {};
-              const nextTransformsByView = { ...(cfg.forearmTransformsByView || {}) };
-              const viewMap = { ...(nextTransformsByView[ang] || {}) };
-              if (patch === null) {
-                delete viewMap[poseRuleKey];
-                if (Object.keys(viewMap).length === 0) {
-                  delete nextTransformsByView[ang];
-                } else {
-                  nextTransformsByView[ang] = viewMap;
-                }
-              } else {
-                const existing = viewMap[poseRuleKey] || {};
-                viewMap[poseRuleKey] = {
-                  ...existing,
-                  ...patch,
-                };
-                nextTransformsByView[ang] = viewMap;
-              }
-              onUpdateArmConfig({
-                ...cfg,
-                forearmTransformsByView: nextTransformsByView,
-              });
-            };
-
-            return (
-              <>
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[11px] font-semibold text-md-on-surface truncate">
-                        {roleInfo.label}
-                      </span>
-                      <span className="px-1.5 py-0.5 rounded bg-md-secondary-container border border-md-primary/35 text-[9px] font-mono text-md-on-secondary-container shrink-0">
-                        Solo {HEAD_ANGLE_LABELS[ang]}
-                      </span>
-                    </div>
-                    <div className="text-[10px] text-md-on-surface-variant mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                      <span>
-                        {pass === 'Behind' ? 'Detrás (Under)' : 'Delante (Over)'}
-                      </span>
-                      {activeArmPoseInfo && (
-                        <>
-                          <span className="text-md-outline">·</span>
-                          <span className="text-cyan-700 dark:text-cyan-200 font-medium truncate">
-                            {formatArmPoseLabelClean(activeArmPoseInfo)}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  {(linkRule.hasPoseOverride || linkRule.hasViewOverride) && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (linkRule.hasViewOverride) updateViewFineTransform(null);
-                        else updatePoseLink(null);
-                      }}
-                      className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer whitespace-nowrap shrink-0"
-                    >
-                      {linkRule.hasViewOverride ? 'Restaurar vista' : 'Restaurar pose'}
-                    </button>
-                  )}
-                </div>
-
-                {activeArmPoseInfo?.isSplit ? (
-                  <>
-                    {/* Segmented toggle: Brazo superior (Padre) vs Antebrazo (Hijo) */}
-                    <div className="space-y-1 pt-0.5">
-                      <span className="text-[10px] text-md-on-surface-variant block">
-                        Segmento a posicionar ({HEAD_ANGLE_LABELS[ang]})
-                      </span>
-                      <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-low border border-md-outline-variant rounded-md">
-                        <button
-                          type="button"
-                          onClick={() => setActiveArmEditTarget('upper')}
-                          className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                            activeArmEditTarget === 'upper'
-                              ? 'bg-md-primary text-md-on-primary'
-                              : 'text-md-on-surface-variant hover:text-md-on-surface'
-                          }`}
-                        >
-                          Brazo superior (Padre)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setActiveArmEditTarget('forearm')}
-                          className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                            activeArmEditTarget === 'forearm'
-                              ? 'bg-cyan-600 text-white'
-                              : 'text-md-on-surface-variant hover:text-md-on-surface'
-                          }`}
-                        >
-                          Antebrazo (Hijo)
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Forearm-only vs Upper-Arm-only controls */}
-                    {activeArmEditTarget === 'upper' ? (
-                      <div className="space-y-2">
-                        <p className="text-[10px] text-md-on-surface-variant leading-relaxed">
-                          Calibrando el <strong className="text-md-on-surface">brazo superior</strong>{' '}
-                          (pivote de transformación, giro del cuerpo, anclaje al torso y uso en Escenas).
-                          Para el codo y antebrazo, cambia a <strong className="text-cyan-700 dark:text-cyan-200">Antebrazo (Hijo)</strong>.
-                        </p>
-                        {onOpenAddArmCombo && linkRule.upperArmPath && linkRule.upperArmPath !== 'none' && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const upperPath = linkRule.upperArmPath;
-                              if (!upperPath || upperPath === 'none') return;
-                              const upperName = upperPath.split('/').pop() || 'Brazo';
-                              onOpenAddArmCombo({
-                                side: activeArmSide,
-                                pass,
-                                upperArmPath: upperPath,
-                                upperAngleLabel: `${upperName} (${pass === 'Behind' ? 'Under' : 'Over'})`,
-                              });
-                            }}
-                            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-dashed border-md-primary/50 bg-md-secondary-container/70 hover:bg-md-secondary-container text-md-on-secondary-container transition-colors cursor-pointer"
-                          >
-                            <Plus className="w-3.5 h-3.5 shrink-0" />
-                            <span>Combinar con otro Antebrazo (PSD o PNG)</span>
-                          </button>
-                        )}
-                      </div>
-                    ) : (
-                      <>
-                        {/* Reglas generales de esta pose de Antebrazo (todas las vistas) */}
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] text-md-on-surface-variant">
-                              En el codo, ¿qué se ve encima? (todas las vistas)
-                            </span>
-                            <span className="text-[9px] font-mono text-md-on-surface-variant">
-                              Sugerido:{' '}
-                              {linkRule.suggestedElbowOrder === 'upper_over_forearm'
-                                ? 'Brazo sup.'
-                                : 'Antebrazo'}
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-low border border-md-outline-variant rounded-md">
-                            <button
-                              type="button"
-                              onClick={() => updatePoseLink({ elbowOrder: 'forearm_over_upper' })}
-                              className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                                linkRule.elbowOrder === 'forearm_over_upper'
-                                  ? 'bg-md-primary text-md-on-primary'
-                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-                              }`}
-                            >
-                              Antebrazo encima
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updatePoseLink({ elbowOrder: 'upper_over_forearm' })}
-                              className={`py-1.5 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                                linkRule.elbowOrder === 'upper_over_forearm'
-                                  ? 'bg-md-primary text-md-on-primary'
-                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-                              }`}
-                            >
-                              Brazo superior encima
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Exact Child Transform Editor for Forearm in current view */}
-                        <div className="pt-2 border-t border-cyan-600/25 dark:border-cyan-500/25 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-semibold text-cyan-800 dark:text-cyan-200">
-                              Posición exacta de Antebrazo ({HEAD_ANGLE_LABELS[ang]})
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                updateViewFineTransform({
-                                  offsetX: 0,
-                                  offsetY: 0,
-                                  rotDeg: 0,
-                                  scaleX: 1,
-                                  scaleY: 1,
-                                })
-                              }
-                              className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer whitespace-nowrap"
-                            >
-                              Restaurar Antebrazo
-                            </button>
-                          </div>
-                          <p className="text-[10px] text-md-on-surface-variant leading-relaxed">
-                            El antebrazo hereda el movimiento del Brazo superior. Estos ajustes finos
-                            solo afectan a esta pose en {HEAD_ANGLE_LABELS[ang]}.
-                          </p>
-
-                        <SliderRow
-                          label="Desplazamiento Antebrazo ΔX"
-                          value={linkRule.offsetX}
-                          min={-200}
-                          max={200}
-                          step={1}
-                          unit="px"
-                          onChange={(offsetX) => updateViewFineTransform({ offsetX })}
-                        />
-                        <SliderRow
-                          label="Desplazamiento Antebrazo ΔY"
-                          value={linkRule.offsetY}
-                          min={-200}
-                          max={200}
-                          step={1}
-                          unit="px"
-                          onChange={(offsetY) => updateViewFineTransform({ offsetY })}
-                        />
-                        <SliderRow
-                          label="Rotación Antebrazo"
-                          value={linkRule.rotDeg}
-                          min={-180}
-                          max={180}
-                          step={1}
-                          unit="°"
-                          onChange={(rotDeg) => updateViewFineTransform({ rotDeg })}
-                        />
-                        <SliderRow
-                          label="Escala Horizontal Antebrazo"
-                          value={linkRule.scaleX}
-                          min={0.5}
-                          max={1.5}
-                          step={0.01}
-                          unit="%"
-                          displayValue={(linkRule.scaleX * 100).toFixed(0)}
-                          onChange={(scaleX) => updateViewFineTransform({ scaleX })}
-                        />
-                        <SliderRow
-                          label="Escala Vertical Antebrazo"
-                          value={linkRule.scaleY}
-                          min={0.5}
-                          max={1.5}
-                          step={0.01}
-                          unit="%"
-                          displayValue={(linkRule.scaleY * 100).toFixed(0)}
-                          onChange={(scaleY) => updateViewFineTransform({ scaleY })}
-                        />
-
-                        {(() => {
-                          const viewPfx =
-                            ang === 'fr'
-                              ? 'Frt'
-                              : ang === 'profile'
-                                ? 'Prof'
-                                : ang === 'back34'
-                                  ? 'Back34'
-                                  : ang === 'back0'
-                                    ? 'Back0'
-                                    : 'Aren';
-                          const upPath = linkRule.upperArmPath || activeArmPoseInfo?.upperArmPath;
-                          const upperAsset =
-                            upPath && upPath !== 'none'
-                              ? bundle?.nodes[`${viewPfx}/${upPath}`] || bundle?.nodes[upPath]
-                              : undefined;
-                          const foreAsset = activeArmPoseInfo?.forearmPath
-                            ? bundle?.nodes[`${viewPfx}/${activeArmPoseInfo.forearmPath}`] ||
-                              bundle?.nodes[activeArmPoseInfo.forearmPath]
-                            : undefined;
-                          const smartElbow = computeSmartDefaultElbowPivotNorm(
-                            upperAsset,
-                            foreAsset,
-                            poseId,
-                            activeArmPoseInfo?.forearmPath
-                          );
-                          const effectiveElbow = linkRule.elbowPivotNorm || smartElbow;
-                          return (
-                            <div className="pt-1.5 border-t border-md-outline-variant space-y-1.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[10px] text-md-on-surface">
-                                  Pivote de giro del codo
-                                </span>
-                                <span className="text-[10px] font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
-                                  {Math.round(effectiveElbow.x * 100)}%,{' '}
-                                  {Math.round(effectiveElbow.y * 100)}%
-                                  {linkRule.elbowPivotNorm ? '' : ' (auto)'}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-1.5">
-                                {onTogglePickingElbowPivot && (
-                                  <button
-                                    type="button"
-                                    onClick={onTogglePickingElbowPivot}
-                                    className={`flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border transition-colors cursor-pointer ${
-                                      pickingElbowPivot
-                                        ? 'bg-cyan-600 text-white border-cyan-500'
-                                        : 'bg-md-surface-low hover:bg-md-surface-container text-cyan-800 dark:text-cyan-200 border-cyan-600/40 dark:border-cyan-500/40'
-                                    }`}
-                                  >
-                                    <Crosshair className="w-3.5 h-3.5 shrink-0" />
-                                    <span>
-                                      {pickingElbowPivot
-                                        ? 'Haz clic o arrastra en el codo… (Listo)'
-                                        : 'Colocar codo en el lienzo'}
-                                    </span>
-                                  </button>
-                                )}
-                                {linkRule.elbowPivotNorm && (
-                                  <button
-                                    type="button"
-                                    onClick={() => updateViewFineTransform({ elbowPivotNorm: undefined })}
-                                    title="Volver al pivote de codo automático"
-                                    className="px-2 py-1.5 text-[10px] rounded-lg border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer shrink-0"
-                                  >
-                                    Auto
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })()}
-                        </div>
-                      </>
-                    )}
-
-                    {/* Collapsible Elbow Limits: only when editing Forearm (todas las vistas) */}
-                    {activeArmEditTarget === 'forearm' && (
-                      <div className="pt-1 border-t border-md-outline-variant">
-                        <button
-                          type="button"
-                          onClick={() => setArmAdvancedOpen((v) => !v)}
-                          className="w-full flex items-center justify-between text-[10px] text-md-on-surface-variant hover:text-md-on-surface py-0.5 cursor-pointer"
-                        >
-                          <span>Límites de rotación del codo (todas las vistas)</span>
-                          {armAdvancedOpen ? (
-                            <ChevronDown className="w-3 h-3" />
-                          ) : (
-                            <ChevronRight className="w-3 h-3" />
-                          )}
-                        </button>
-
-                        {armAdvancedOpen && (
-                          <div className="mt-2 grid grid-cols-2 gap-2">
-                            <label className="space-y-1">
-                              <span className="text-[10px] text-md-on-surface-variant block">Codo Mín (°)</span>
-                              <input
-                                type="number"
-                                min={-160}
-                                max={0}
-                                step={5}
-                                value={linkRule.forearmRotMinDeg ?? -90}
-                                onChange={(e) =>
-                                  updatePoseLink({
-                                    forearmRotMinDeg: Number(e.target.value) || -90,
-                                  })
-                                }
-                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                              />
-                            </label>
-                            <label className="space-y-1">
-                              <span className="text-[10px] text-md-on-surface-variant block">Codo Máx (°)</span>
-                              <input
-                                type="number"
-                                min={0}
-                                max={160}
-                                step={5}
-                                value={linkRule.forearmRotMaxDeg ?? 90}
-                                onChange={(e) =>
-                                  updatePoseLink({
-                                    forearmRotMaxDeg: Number(e.target.value) || 90,
-                                  })
-                                }
-                                className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                              />
-                            </label>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <p className="text-[10px] text-md-on-surface-variant leading-relaxed">
-                    Esta pose es de 1 pieza completa. Su profundidad respecto al torso viene fijada
-                    por su carpeta PSD ({pass === 'Behind' ? 'Under' : 'Over'}).
-                  </p>
-                )}
-
-                {isArmSlot && onToggleSyncBothArms && (
-                  <div
-                    className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-[10px] ${
-                      syncBothArms
-                        ? 'bg-cyan-500/12 border-cyan-600/40 dark:border-cyan-500/45'
-                        : 'bg-md-surface-low border-md-outline-variant'
-                    }`}
-                  >
-                    <label
-                      className="flex items-center gap-1.5 text-md-on-surface cursor-pointer"
-                      title="Copia valores exactos (espejados o idénticos) al brazo opuesto sin sumar sobre valores antiguos."
-                    >
-                      <input
-                        type="checkbox"
-                        checked={syncBothArms}
-                        onChange={onToggleSyncBothArms}
-                        className="accent-cyan-500 w-3 h-3"
-                      />
-                      <span>
-                        {syncBothArms
-                          ? 'Brazos vinculados (copia exacta)'
-                          : 'Editar ambos brazos a la vez'}
-                      </span>
-                      <InfoTip
-                        title="Vincular ambos brazos"
-                        text="Replica exactamente tus cambios hacia el brazo opuesto. «Espejo ↔» invierte ΔX, rotación y pivote horizontal (ideal en Frontal/Espalda 0); «Igual →» copia los mismos signos."
-                      />
-                    </label>
-                    {syncBothArms && onToggleSyncArmsMirror && (
-                      <button
-                        type="button"
-                        onClick={onToggleSyncArmsMirror}
-                        className="px-1.5 py-0.5 rounded border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
-                        title="Alternar entre copia exacta espejada (opuesto en X/rotación/pivote) o copia exacta en el mismo sentido"
-                      >
-                        {syncArmsMirror ? 'Espejo ↔' : 'Igual →'}
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* Strict segment-separated live controls:
-                    - Forearm segment: Prueba de ángulo de codo (vista previa) + Mano PSD (split)
-                    - Whole arm / Upper-Arm: Uso en Escenas + Mano PSD (solo 1 pieza) */}
-                {expr && onChangeExpr && (!selectedSlots || selectedSlots.length <= 1) && (() => {
-                  const isRightArm = activeArmSide === 'Right';
-                  const hasSplit = isRightArm
-                    ? capabilities?.hasSplitArmsRight
-                    : capabilities?.hasSplitArmsLeft;
-                  const hands = (isRightArm ? capabilities?.handsRight : capabilities?.handsLeft) || [];
-                  const handValue = isRightArm ? expr.handR : expr.handL;
-                  const forearmRot = isRightArm ? expr.forearmRotR ?? 0 : expr.forearmRotL ?? 0;
-                  const isBackView = ang === 'back34' || ang === 'back0';
-                  const armEffectiveRule = resolveArmEffectiveRule(
-                    rigDefinition,
-                    ang,
-                    poseId,
-                    activeArmPoseInfo?.forearmPath,
-                    pass,
-                    isBackView,
-                    false,
-                    activeArmPoseInfo?.upperArmPath,
-                    activeArmSide,
-                    activeArmPoseInfo?.label
-                  );
-                  const showElbowTest = Boolean(hasSplit && isEditingForearmSegment);
-                  const showHandSelect =
-                    hands.length > 0 &&
-                    (activeArmPoseInfo?.isSplit ? isEditingForearmSegment : true);
-
-                  if (!showElbowTest && !showHandSelect) return null;
-
-                  return (
-                    <div className="pt-2 border-t border-md-outline-variant space-y-2">
-                      {showElbowTest && (
-                        <label className="block space-y-1">
-                          <div className="flex justify-between text-[10px]">
-                            <span className="text-md-on-surface">
-                              Prueba de ángulo de codo <span className="text-md-on-surface-variant">(vista previa)</span>
-                            </span>
-                            <span className="font-mono tabular-nums text-md-primary">
-                              {forearmRot}°
-                            </span>
-                          </div>
-                          <input
-                            type="range"
-                            min={armEffectiveRule.forearmRotMinDeg ?? -90}
-                            max={armEffectiveRule.forearmRotMaxDeg ?? 90}
-                            step={1}
-                            value={forearmRot}
-                            onChange={(e) => {
-                              const splitId =
-                                (capabilities &&
-                                  resolveSplitArmPoseId(
-                                    capabilities,
-                                    activeArmSide,
-                                    poseId,
-                                    pass
-                                  )) ||
-                                poseId;
-                              const val = parseFloat(e.target.value);
-                              onChangeExpr(
-                                isRightArm
-                                  ? { armR: splitId as ArmPoseCode, forearmRotR: val }
-                                  : { armL: splitId as ArmPoseCode, forearmRotL: val }
-                              );
-                            }}
-                            className="studio-slider"
-                          />
-                        </label>
-                      )}
-
-                      {showHandSelect && (
-                        <label className="block space-y-1">
-                          <span className="text-[10px] text-md-on-surface-variant block">
-                            Mano {isRightArm ? 'Derecha' : 'Izquierda'} (PSD)
-                          </span>
-                          <select
-                            value={
-                              capabilities && isSplitArmPose(capabilities, activeArmSide, poseId)
-                                ? handValue || hands[0]
-                                : handValue || ''
-                            }
-                            onChange={(e) =>
-                              onChangeExpr(
-                                isRightArm
-                                  ? { handR: e.target.value || undefined }
-                                  : { handL: e.target.value || undefined }
-                              )
-                            }
-                            className="w-full px-2 py-1 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                          >
-                            {capabilities && !isSplitArmPose(capabilities, activeArmSide, poseId) && (
-                              <option value="">Integrada en dibujo de brazo</option>
-                            )}
-                            {hands.map((h) => (
-                              <option key={h} value={h}>
-                                {h}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                      )}
-                    </div>
-                  );
-                })()}
-              </>
-            );
-          })()}
+          {onToggleSyncBothArms && (
+            <div
+              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[10px] ${
+                syncBothArms
+                  ? 'bg-cyan-500/12 border-cyan-600/40 dark:border-cyan-500/45'
+                  : 'bg-md-surface-lowest border-md-outline-variant'
+              }`}
+            >
+              <label
+                className="flex items-center gap-1.5 text-md-on-surface cursor-pointer"
+                title="Copia valores exactos (espejados o idénticos) al brazo opuesto sin sumar sobre valores antiguos."
+              >
+                <input
+                  type="checkbox"
+                  checked={syncBothArms}
+                  onChange={onToggleSyncBothArms}
+                  className="accent-cyan-500 w-3 h-3"
+                />
+                <span>
+                  {syncBothArms
+                    ? 'Brazos vinculados (copia exacta)'
+                    : 'Editar ambos brazos a la vez'}
+                </span>
+                <InfoTip
+                  title="Vincular ambos brazos"
+                  text="Replica exactamente tus cambios hacia el brazo opuesto. «Espejo ↔» invierte ΔX, rotación y pivote horizontal (ideal en Frontal/Espalda 0); «Igual →» copia los mismos signos."
+                />
+              </label>
+              {syncBothArms && onToggleSyncArmsMirror && (
+                <button
+                  type="button"
+                  onClick={onToggleSyncArmsMirror}
+                  className="px-1.5 py-0.5 rounded border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
+                  title="Alternar entre copia exacta espejada (opuesto en X/rotación/pivote) o copia exacta en el mismo sentido"
+                >
+                  {syncArmsMirror ? 'Espejo ↔' : 'Igual →'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1984,6 +1483,10 @@ export function PoseInspector({
         );
         const showCloakOpts = Boolean(capabilities?.hasCloak) && activeList.includes('cloak');
 
+        const showFacialOpts = activeList.some(
+          (s) => s === 'farEye' || s === 'nearEye' || s === 'farBrow' || s === 'nearBrow'
+        );
+
         const showBodyPitchCervical = Boolean(
           axis === 'bodyPitch' &&
             extreme !== 'zero' &&
@@ -1997,6 +1500,7 @@ export function PoseInspector({
 
         if (
           !showNeckOpts &&
+          !showFacialOpts &&
           !showGroupShirtParallax &&
           !showGroupTorsoShadow &&
           !showBodyPitchCervical &&
@@ -2047,26 +1551,73 @@ export function PoseInspector({
                   ? 'Ajustes generales del grupo'
                   : showLegsOpts
                     ? 'Opciones de Piernas'
-                    : showNeckOpts
-                      ? 'Opciones de Cuello'
-                      : showGroupTorsoShadow
-                        ? 'Opciones de Torso'
-                        : 'Pruebas y física en vivo'}
+                    : showFacialOpts
+                      ? 'Reglas del rostro (todo el rig)'
+                      : showNeckOpts
+                        ? 'Opciones de Cuello'
+                        : showGroupTorsoShadow
+                          ? 'Opciones de Torso'
+                          : 'Pruebas y física en vivo'}
               </span>
               {isGroupEdit && (
                 <span className="text-[10px] text-md-on-surface-variant">Edición conjunta</span>
               )}
             </div>
 
-            {showNeckOpts && (
+            {showFacialOpts && onUpdateFacialRigRules && (
+              <div className="space-y-2 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
+                <div className="space-y-1">
+                  <span className="text-[10px] text-md-on-surface-variant block">
+                    Pivote de inclinación de cejas
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-md">
+                    {(
+                      [
+                        ['center', 'Centro'],
+                        ['inner', 'Interno (hacia nariz)'],
+                      ] as const
+                    ).map(([pv, lbl]) => {
+                      const activePivot = resolveEffectiveBrowPivot(rigDefinition, expr);
+                      return (
+                        <button
+                          key={pv}
+                          type="button"
+                          onClick={() => onUpdateFacialRigRules({ browPivot: pv })}
+                          className={`py-1 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
+                            activePivot === pv
+                              ? 'bg-md-primary text-md-on-primary'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={resolveEffectiveClipPupils(rigDefinition, expr)}
+                    onChange={(e) => onUpdateFacialRigRules({ clipPupils: e.target.checked })}
+                    className="accent-md-primary w-3.5 h-3.5"
+                  />
+                  <span>Recortar pupilas dentro de la esclerótica</span>
+                </label>
+              </div>
+            )}
+
+            {showNeckOpts && onUpdateShadowRigRules && (
               <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={expr.shadowFollow}
-                  onChange={(e) => onChangeExpr({ shadowFollow: e.target.checked })}
+                  checked={resolveEffectiveShadowFollow(rigDefinition, expr)}
+                  onChange={(e) =>
+                    onUpdateShadowRigRules({ neckShadowFollowHead: e.target.checked })
+                  }
                   className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
                 />
-                Sombra del cuello sigue a la cabeza
+                <span>Sombra del cuello sigue a la cabeza (todo el rig)</span>
               </label>
             )}
 
@@ -2126,51 +1677,93 @@ export function PoseInspector({
             )}
 
             {showGroupTorsoShadow && (
-              <div className="space-y-2 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="text-md-on-surface">
-                    {collarIsVertical ? 'Sombra del torso (Y)' : 'Sombra del torso (X)'} (
-                    {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
-                      {torsoShadowOffsetPx > 0 ? `+${torsoShadowOffsetPx}` : torsoShadowOffsetPx}px
+              <div className="space-y-2.5 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-md-on-surface">
+                      {collarIsVertical ? 'Sombra del torso (Y)' : 'Sombra del torso (X)'} (
+                      {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
                     </span>
-                    {Math.abs(torsoShadowOffsetPx) > 0.1 && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onUpdateTransform(
-                            collarAxis,
-                            extreme,
-                            'torsoShadow',
-                            collarIsVertical ? { dy: 0 } : { dx: 0 }
-                          )
-                        }
-                        className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
-                      >
-                        0px
-                      </button>
-                    )}
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
+                        {torsoShadowOffsetPx > 0 ? `+${torsoShadowOffsetPx}` : torsoShadowOffsetPx}px
+                      </span>
+                      {Math.abs(torsoShadowOffsetPx) > 0.1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateTransform(
+                              collarAxis,
+                              extreme,
+                              'torsoShadow',
+                              collarIsVertical ? { dy: 0 } : { dx: 0 }
+                            )
+                          }
+                          className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
+                        >
+                          0px
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  <input
+                    type="range"
+                    min={-80}
+                    max={80}
+                    step={0.5}
+                    value={torsoShadowOffsetPx}
+                    onChange={(e) => {
+                      const offset = parseFloat(e.target.value);
+                      onUpdateTransform(
+                        collarAxis,
+                        extreme,
+                        'torsoShadow',
+                        collarIsVertical ? { dy: offset } : { dx: offset }
+                      );
+                    }}
+                    className="studio-slider"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min={-80}
-                  max={80}
-                  step={0.5}
-                  value={torsoShadowOffsetPx}
-                  onChange={(e) => {
-                    const offset = parseFloat(e.target.value);
-                    onUpdateTransform(
-                      collarAxis,
-                      extreme,
-                      'torsoShadow',
-                      collarIsVertical ? { dy: offset } : { dx: offset }
-                    );
-                  }}
-                  className="studio-slider"
-                />
+
+                {onUpdateShadowRigRules && (() => {
+                  const effTsh = resolveEffectiveTorsoShadowOffsetX(rigDefinition, expr) ?? 0;
+                  const hasManual = rigDefinition?.shadowRigRules?.torsoShadowOffsetX != null;
+                  return (
+                    <div className="space-y-1.5 pt-2 border-t border-md-outline-variant/60">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-md-on-surface-variant">
+                          Sombra base del torso (X · todo el rig)
+                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="font-mono tabular-nums text-md-on-surface">
+                            {effTsh > 0 ? `+${effTsh}` : effTsh}px
+                            {!hasManual ? ' (auto)' : ''}
+                          </span>
+                          {hasManual && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateShadowRigRules({ torsoShadowOffsetX: null })}
+                              className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                            >
+                              Auto
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={-180}
+                        max={180}
+                        step={1}
+                        value={effTsh}
+                        onChange={(e) =>
+                          onUpdateShadowRigRules({ torsoShadowOffsetX: parseFloat(e.target.value) })
+                        }
+                        className="studio-slider"
+                      />
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -2202,8 +1795,8 @@ export function PoseInspector({
                   </div>
                   <input
                     type="range"
-                    min={-60}
-                    max={60}
+                    min={CERVICAL_PITCH_LIMITS.dyMin}
+                    max={CERVICAL_PITCH_LIMITS.dyMax}
                     step={0.5}
                     value={cervicalDy}
                     onChange={(e) => onUpdateBodyPitchCervical(extreme, { dy: parseFloat(e.target.value) })}
@@ -2217,8 +1810,8 @@ export function PoseInspector({
                   </div>
                   <input
                     type="range"
-                    min={70}
-                    max={120}
+                    min={Math.round(CERVICAL_PITCH_LIMITS.scaleYMin * 100)}
+                    max={Math.round(CERVICAL_PITCH_LIMITS.scaleYMax * 100)}
                     step={1}
                     value={cervicalScaleY}
                     onChange={(e) =>
@@ -2251,8 +1844,8 @@ export function PoseInspector({
                       </div>
                       <input
                         type="range"
-                        min={-60}
-                        max={60}
+                        min={CERVICAL_PITCH_LIMITS.dxMin}
+                        max={CERVICAL_PITCH_LIMITS.dxMax}
                         step={0.5}
                         value={cervicalDx}
                         onChange={(e) => onUpdateBodyPitchCervical(extreme, { dx: parseFloat(e.target.value) })}
@@ -2319,7 +1912,7 @@ export function PoseInspector({
                 className="w-full py-1.5 px-2.5 text-[11px] font-medium rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface transition-colors cursor-pointer text-left flex items-center justify-between"
               >
                 <span>Probar física, sombra y balanceo en vivo</span>
-                <span className="text-md-primary">Posturas y Física →</span>
+                <span className="text-md-primary">Actuación y Ficha → En Vivo →</span>
               </button>
             )}
           </div>

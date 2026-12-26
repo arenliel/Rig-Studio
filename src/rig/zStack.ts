@@ -87,6 +87,64 @@ function getCustomSlotBaseRank(cs: CustomRigSlotDef): number {
   return 980; // frontMost
 }
 
+function getPsdScopeBucket(sourcePath: string, ang: CharacterView): string | null {
+  const norm = sourcePath.toLowerCase().replace(/\\/g, '/');
+  if (norm.startsWith('shared/') || norm.includes('/shared/')) return 'shared';
+  const viewTokens: Record<CharacterView, string[]> = {
+    fr: ['view-front', 'head-front', 'front-view', 'frt/'],
+    q3: ['view-3q', 'head-3q', '3q-head', '3-4-head', 'aren/'],
+    profile: ['view-side', 'head-side', 'profile', 'prof/'],
+    back34: ['view-back-3q', 'head-back-3q', 'back-3q', 'back34/'],
+    back0: ['view-back-0', 'head-back-0', 'back-0', 'back0/'],
+  };
+  if (viewTokens[ang].some((t) => norm.includes(t))) return `view:${ang}`;
+  return null;
+}
+
+function resolveCustomSlotPsdRank(
+  cs: CustomRigSlotDef,
+  bundle: RigAssetBundle,
+  ang: CharacterView,
+  anchorEntries: Array<{ id: string; baseRank: number; zIndex: number; scope: string }>
+): number {
+  const fallback = getCustomSlotBaseRank(cs);
+  const customNodes = cs.sourcePaths
+    .map((_, idx) => bundle.nodes[`Custom/${cs.id}/${idx}`])
+    .filter((n): n is NonNullable<typeof n> => Boolean(n));
+  if (customNodes.length === 0) return fallback;
+
+  // Use average PSD zIndex of the custom slot's leaves and its primary scope
+  const primaryScope = getPsdScopeBucket(customNodes[0].sourcePath, ang);
+  if (!primaryScope) return fallback;
+
+  const comparableAnchors = anchorEntries.filter((a) => a.scope === primaryScope);
+  if (comparableAnchors.length === 0) return fallback;
+
+  const customZ =
+    customNodes.reduce((sum, n) => sum + (n.zIndex ?? 0), 0) / customNodes.length;
+
+  let nearest = comparableAnchors[0];
+  let bestDist = Math.abs(nearest.zIndex - customZ);
+  for (let i = 1; i < comparableAnchors.length; i++) {
+    const cand = comparableAnchors[i];
+    const dist = Math.abs(cand.zIndex - customZ);
+    if (dist < bestDist) {
+      nearest = cand;
+      bestDist = dist;
+    }
+  }
+
+  // Place strictly immediately behind or above the nearest comparable rig neighbor
+  // without displacing any core rig slot's baseRank.
+  if (Math.abs(customZ - nearest.zIndex) < 1e-4) {
+    return cs.zPosition === 'behindParent' || cs.zPosition === 'backMost'
+      ? nearest.baseRank - 5
+      : nearest.baseRank + 5;
+  }
+  const offset = customZ > nearest.zIndex ? 5 : -5;
+  return nearest.baseRank + offset;
+}
+
 function getBaseGlobalRanks(ang: CharacterView): Record<string, number> {
   const isQ3 = ang === 'q3';
   const isBack = ang === 'back34' || ang === 'back0';
@@ -433,6 +491,45 @@ export function buildAvailableZStackEntries(
     }
   }
 
+  // Build comparable PSD zIndex anchor list from core rig slots present in this view
+  const anchorNodeLookup: Record<string, string[]> = {
+    backHair: [`${pfx}/Back-Hair`],
+    farEar: [`${pfx}/Right-Ear`],
+    headBase: [`${pfx}/Head-Base`],
+    nearEar: [`${pfx}/Left-Ear`],
+    frontHair: [`${pfx}/Front-Hair`],
+    middleLock: [`${pfx}/Middle-Lock`],
+    neck: [`${pfx}/Neck/Base/Color`, `${pfx}/Neck/Base/Line`, 'Shared/Neck/Base/Color'],
+    neckBody: [`${pfx}/Neck/Shirt-Front`, 'Shared/Neck/Shirt-Front'],
+    shirtBack: [`${pfx}/Neck/Shirt-Back`, 'Shared/Neck/Shirt-Back'],
+    torso: [`${pfx}/Body/Torso/Base`, 'Body/Torso/Base'],
+    legs: [
+      `${pfx}/Body/Legs-F`,
+      `${pfx}/Body/Legs-S`,
+      `${pfx}/Body/Legs-Side`,
+      `${pfx}/Body/Legs-Back-3Q`,
+      `${pfx}/Body/Legs-Back-0`,
+      'Body/Legs-F',
+      'Body/Legs-S',
+      'Body/Legs-Side',
+      'Body/Legs-Back-3Q',
+      'Body/Legs-Back-0',
+    ],
+    nose: [`${pfx}/Face/Nose`],
+    mole: [`${pfx}/Mole`],
+    cloak: ['Secondary/Cloak'],
+  };
+  const anchorEntries: Array<{ id: string; baseRank: number; zIndex: number; scope: string }> = [];
+  for (const e of entries) {
+    const paths = anchorNodeLookup[e.id];
+    if (!paths) continue;
+    const node = paths.map((p) => bundle.nodes[p]).find((n) => Boolean(n));
+    if (!node) continue;
+    const scope = getPsdScopeBucket(node.sourcePath, ang);
+    if (!scope) continue;
+    anchorEntries.push({ id: e.id, baseRank: e.baseRank, zIndex: node.zIndex ?? 0, scope });
+  }
+
   for (const cs of bundle.capabilities.customSlots) {
     if (cs.views !== 'all' && !cs.views.includes(ang)) continue;
     entries.push({
@@ -441,7 +538,7 @@ export function buildAvailableZStackEntries(
       label: cs.label,
       category: 'Custom',
       isCustom: true,
-      baseRank: getCustomSlotBaseRank(cs),
+      baseRank: resolveCustomSlotPsdRank(cs, bundle, ang, anchorEntries),
     });
   }
 

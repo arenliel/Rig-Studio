@@ -649,6 +649,26 @@ export type VariantNoteCategory = 'mouthCharts' | 'restingMouths' | 'eyeStates' 
 
 export type VariantAiNotes = Partial<Record<VariantNoteCategory, Record<string, string>>>;
 
+export interface FacialRigRules {
+  /** Pivote geométrico de rotación para las cejas en todo el rig. */
+  browPivot?: 'center' | 'inner';
+  /** Recortar pupilas dentro de la esclerótica al mover la mirada. */
+  clipPupils?: boolean;
+}
+
+export interface ShadowRigRules {
+  /** Sombra del cuello sigue el movimiento de la cabeza. */
+  neckShadowFollowHead?: boolean;
+  /** Offset horizontal base opcional de la sombra del torso (null = automático por perfil). */
+  torsoShadowOffsetX?: number | null;
+}
+
+export interface RigViewPivots {
+  headPivot: { x: number; y: number };
+  neckPivot: { x: number; y: number };
+  bodySquashPivot: { x: number; y: number };
+}
+
 export interface RigDefinition {
   id: string;
   name: string;
@@ -658,6 +678,8 @@ export interface RigDefinition {
   headPivot: { x: number; y: number };
   neckPivot: { x: number; y: number };
   bodySquashPivot: { x: number; y: number };
+  /** Pivotes anatómicos calculados o calibrados por vista (si una vista no define propios, usa los globales). */
+  pivotsByView?: Partial<Record<CharacterView, RigViewPivots>>;
   variantFolders: VariantGroupAssignments;
   /** Optional per-view variant folder overrides (e.g. View-Side/Arm-Left-Over, View-3Q/Mouth) */
   viewVariantFolders?: Partial<Record<CharacterView, VariantGroupAssignments>>;
@@ -685,7 +707,13 @@ export interface RigDefinition {
   turnCalibrationProfile?: TurnCalibrationProfile;
   /** Máscara de recorte contra la silueta de headBase (por defecto faceHair: true, mole: false) */
   clipToHeadBase?: Partial<Record<'faceHair' | 'mole', boolean>>;
-  /** Notas descriptivas editables en Estudio para explicar al Director IA cuándo usar cada variante dibujada */
+  /** Reglas constructivas del rostro calibradas en Estudio (pivote de cejas y recorte de pupilas) */
+  facialRigRules?: FacialRigRules;
+  /** Reglas constructivas de sombras calibradas en Estudio */
+  shadowRigRules?: ShadowRigRules;
+  /** Desactiva el espejado automático bidireccional en Frontal (útil para personajes asimétricos). */
+  disableFrontalAutoMirror?: boolean;
+  /** Notas descriptivas editables en Ficha Visual para explicar al Director IA cuándo usar cada variante dibujada */
   variantAiNotes?: VariantAiNotes;
 }
 
@@ -696,6 +724,20 @@ export interface DiscoveredUpperArm {
   angle?: string;
 }
 
+export type RigImportWarningCode =
+  | 'q3_missing_far_eye'
+  | 'q3_missing_far_brow'
+  | 'profile_inherited_shared_mouth'
+  | 'profile_inherited_shared_eye'
+  | 'profile_inherited_shared_brow'
+  | 'view_pivot_misaligned';
+
+export interface RigImportWarning {
+  code: RigImportWarningCode;
+  view: HeadAngle;
+  message: string;
+}
+
 export interface RigCapabilities {
   hasQ3: boolean;
   hasFront: boolean;
@@ -703,6 +745,10 @@ export interface RigCapabilities {
   hasBack34: boolean;
   hasBack0: boolean;
   detectedViews?: CharacterView[];
+  /** Puntaje de completitud anatómica por vista detectada (mayor = más completa). */
+  viewCompleteness?: Partial<Record<CharacterView, number>>;
+  /** Advertencias estructurales y de respaldo emitidas al construir el rig. */
+  importWarnings?: RigImportWarning[];
   hasSplitArmsRight: boolean;
   hasSplitArmsLeft: boolean;
   handsRight: string[];

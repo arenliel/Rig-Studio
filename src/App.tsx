@@ -1,5 +1,4 @@
 import {
-  BookmarkPlus,
   Check,
   ChevronDown,
   ChevronRight,
@@ -55,15 +54,10 @@ import { LayerLegendStrip } from './components/LayerLegendStrip';
 import { LayerPickerModal } from './components/LayerPickerModal';
 import { PoseInspector } from './components/PoseInspector';
 import { ProjectImportModal } from './components/ProjectImportModal';
+import { SceneActingOverlayModal } from './components/SceneActingOverlayModal';
 import { StudioAiAssistant } from './components/StudioAiAssistant';
 import { StudioMobileProbeDock } from './components/StudioMobileProbeDock';
-import {
-  loadStudioWorkMode,
-  saveStudioWorkMode,
-  StudioModeToggle,
-  StudioShortcutsModal,
-  type StudioWorkMode,
-} from './components/StudioModeToggleAndShortcuts';
+import { StudioShortcutsModal } from './components/StudioModeToggleAndShortcuts';
 import { ReferenceCompareProvider } from './components/ReferenceCompareContext';
 import {
   getGuideLineColor,
@@ -78,6 +72,8 @@ import type {
   SceneGestureCommitSignal,
   SceneGestureEditRequest,
 } from './components/SceneDirectorView';
+
+import type { SheetSubTab, WorkshopSubTab } from './components/PerformanceSheetView';
 
 const PerformanceSheetView = lazy(() =>
   import('./components/PerformanceSheetView').then((m) => ({
@@ -101,6 +97,7 @@ import {
   getArmPerspectiveRole,
   getArmPoseRuleKey,
   getAvailableAnglesFromCapabilities,
+  getDefaultAngleFromCapabilities,
   resolveArmPoseForIntent,
   resolveArmPoseId,
   resolveBodyPosesForRig,
@@ -180,10 +177,7 @@ import {
   suggestFullHeadPoseWithValidation,
 } from './rig/rigSuggestions';
 import {
-  captureExpressionAsGesture,
   DEFAULT_GESTURES,
-  GESTURE_CATEGORIES,
-  GESTURE_DYNAMIC_LABELS,
   gestureToExpressionPatch,
   loadGestureLibrary,
   loadStoredSceneProject,
@@ -191,8 +185,6 @@ import {
   saveStoredSceneProject,
   SCENE_STORAGE_KEY,
   type GestureAction,
-  type GestureCategory,
-  type GestureEntryDynamic,
 } from './rig/sceneDirector';
 import {
   loadActiveSceneMedia,
@@ -229,6 +221,7 @@ import {
   resetStudioGroupInProfile,
   resolveContextualTurntablePlan,
   resolveLiveTurntableExtreme,
+  updateBodyPitchCervicalAdjustInProfile,
   updateBodyPitchForearmOverlapInProfile,
   updateBodyYawNeckAdjustInProfile,
   type GroupAxisDeltaInput,
@@ -260,17 +253,18 @@ import type {
   CustomArmCombination,
   CustomSlotParent,
   ExpressionState,
+  FacialRigRules,
   HeadAngle,
   HeadSlotId,
   HierarchyCompensationMode,
   KeyExtreme,
   LayerKeyTransform,
-  MouthChartId,
   PoseAxis,
   RigAssetBundle,
   RigDefinition,
   RigPoseProfile,
   RigSlotId,
+  ShadowRigRules,
   SlotParentRule,
   StudioAxis,
   StudioInspectorMode,
@@ -279,16 +273,9 @@ import type {
   VariantNoteCategory,
 } from './types/rig';
 
-interface SceneGestureSession {
-  gesture: GestureAction;
-  sceneName: string;
-  targetBeatId?: string;
-  isNew: boolean;
-  isMasterOverride: boolean;
-}
-
 type TopSection = 'studio' | 'workshop' | 'scene' | 'psd' | 'export';
-type InspectorTab = 'poses' | 'expressions' | 'bodyPhysics' | 'ai';
+type WorkshopMode = 'acting' | 'library' | 'sheet';
+type InspectorTab = 'expressions' | 'bodyPhysics' | 'ai';
 
 const CORE_FACE_SUB_SLOTS: HeadSlotId[] = [
   'faceGroup',
@@ -374,7 +361,9 @@ function hasSlotStudioEdits(
 function clampExpressionForBundle(prev: ExpressionState, nextBundle: RigAssetBundle): ExpressionState {
   const caps = nextBundle.capabilities;
   const availableAngles = getAvailableAnglesFromCapabilities(caps);
-  const nextAng: HeadAngle = availableAngles.includes(prev.ang) ? prev.ang : availableAngles[0];
+  const nextAng: HeadAngle = availableAngles.includes(prev.ang)
+    ? prev.ang
+    : getDefaultAngleFromCapabilities(caps);
 
   const nextEyeR = resolveEyeForBundle(caps, prev.eyeR);
   const nextEyeL = resolveEyeForBundle(caps, prev.eyeL);
@@ -481,13 +470,8 @@ export default function App() {
   }, []);
 
   const [section, setSection] = useState<TopSection>('psd');
-  const [workshopAreaReq, setWorkshopAreaReq] = useState<{
-    area: 'workshop' | 'sheet';
-    seq: number;
-  }>({ area: 'workshop', seq: 0 });
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(() =>
-    loadStudioWorkMode() === 'acting' ? 'expressions' : 'poses'
-  );
+  const [workshopMode, setWorkshopMode] = useState<WorkshopMode>('acting');
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('expressions');
 
   const [bundle, setBundle] = useState<RigAssetBundle | null>(null);
   const [bootingSaved, setBootingSaved] = useState(true);
@@ -518,8 +502,20 @@ export default function App() {
   const [animatedGestures, setAnimatedGestures] = useState<AnimatedGesturePreset[]>(
     loadAnimatedGestureLibrary
   );
-  const [historyPast, setHistoryPast] = useState<RigPoseProfile[]>([]);
-  const [historyFuture, setHistoryFuture] = useState<RigPoseProfile[]>([]);
+  const [historyPast, setHistoryPast] = useState<
+    Array<{ characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }>
+  >([]);
+  const [historyFuture, setHistoryFuture] = useState<
+    Array<{ characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }>
+  >([]);
+  const historyPastRef = useRef<
+    Array<{ characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }>
+  >([]);
+  const historyFutureRef = useRef<
+    Array<{ characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }>
+  >([]);
+  historyPastRef.current = historyPast;
+  historyFutureRef.current = historyFuture;
   const lastCoalesceRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
   const [expr, setExpr] = useState<ExpressionState>(DEFAULT_EXPRESSION);
 
@@ -551,6 +547,9 @@ export default function App() {
   const [hiddenSlots, setHiddenSlots] = useState<Set<string>>(() => new Set());
   const [armEditTarget, setArmEditTarget] = useState<'upper' | 'forearm'>('upper');
   const [pickingElbowPivot, setPickingElbowPivot] = useState(false);
+  const prePickArmEditTargetRef = useRef<'upper' | 'forearm' | null>(null);
+  const [workshopSubTab, setWorkshopSubTab] = useState<WorkshopSubTab>('gestures');
+  const [sheetSubTab, setSheetSubTab] = useState<SheetSubTab>('turnaround');
   const [layerPickerOpen, setLayerPickerOpen] = useState(false);
   const [addArmComboContext, setAddArmComboContext] =
     useState<AddArmCombinationContext | null>(null);
@@ -603,19 +602,8 @@ export default function App() {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [mobilePanel, setMobilePanel] = useState<'canvas' | 'layers' | 'inspector'>('canvas');
   const [mobileSheetExpanded, setMobileSheetExpanded] = useState(false);
-  const [studioWorkMode, setStudioWorkMode] = useState<StudioWorkMode>(loadStudioWorkMode);
   const [showStudioShortcuts, setShowStudioShortcuts] = useState(false);
   const isOnline = useOnlineStatus();
-
-  const handleChangeStudioWorkMode = useCallback((next: StudioWorkMode) => {
-    setStudioWorkMode(next);
-    saveStudioWorkMode(next);
-    if (next === 'acting') {
-      setInspectorTab((curr) => (curr === 'poses' ? 'expressions' : curr));
-    } else {
-      setInspectorTab('poses');
-    }
-  }, []);
 
   const touchGestureRef = useRef<{
     mode: 'none' | 'drag_layer' | 'pinch_pan';
@@ -627,21 +615,11 @@ export default function App() {
     origPanY: number;
   } | null>(null);
 
-  // Unified Scene-Gesture Editing Session inside Estudio (isolated from ±1 rig keyposes)
+  // In-context Scene-Gesture Editing Overlay directly over Escenas (isolated from Studio & ±1 rig keyposes)
   const [sceneGestureSession, setSceneGestureSession] =
-    useState<SceneGestureSession | null>(null);
+    useState<SceneGestureEditRequest | null>(null);
   const [sceneCommitSignal, setSceneCommitSignal] =
     useState<SceneGestureCommitSignal | null>(null);
-  const savedStudioSnapshotRef = useRef<{
-    expr: ExpressionState;
-    inspectorTab: InspectorTab;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!sceneGestureSession && studioWorkMode === 'acting' && inspectorTab === 'poses') {
-      setInspectorTab('expressions');
-    }
-  }, [sceneGestureSession, studioWorkMode, inspectorTab]);
 
   const stageCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const lastRenderRef = useRef<RenderResult>({ slotBoxes: {}, hitOrder: [] });
@@ -660,16 +638,15 @@ export default function App() {
   const elbowDragRef = useRef(false);
 
   useEffect(() => {
-    if (
-      pickingElbowPivot &&
-      (section !== 'studio' ||
-        armEditTarget !== 'forearm' ||
-        (selectedSlot !== 'armRight' && selectedSlot !== 'armLeft'))
-    ) {
+    if (pickingElbowPivot && section !== 'studio') {
       setPickingElbowPivot(false);
       elbowDragRef.current = false;
+      if (prePickArmEditTargetRef.current) {
+        setArmEditTarget(prePickArmEditTargetRef.current);
+        prePickArmEditTargetRef.current = null;
+      }
     }
-  }, [pickingElbowPivot, section, armEditTarget, selectedSlot]);
+  }, [pickingElbowPivot, section]);
 
   const frontBackPairs = useMemo<FrontBackPairInfo[]>(
     () =>
@@ -688,12 +665,12 @@ export default function App() {
     [selectedSlots, frontBackPairs]
   );
 
-  // Auto-open left Outliner when switching into Piece mode, Orden Z, or scene gesture edit
+  // Auto-open left Outliner when switching into Piece mode or Orden Z in Estudio
   useEffect(() => {
-    if (inspectorMode === 'piece' || outlinerMode === 'zstack' || sceneGestureSession) {
+    if (section === 'studio' && (inspectorMode === 'piece' || outlinerMode === 'zstack')) {
       setDesktopOutlinerOpen(true);
     }
-  }, [inspectorMode, outlinerMode, sceneGestureSession]);
+  }, [section, inspectorMode, outlinerMode]);
 
   // Close stage aids popover on outside click
   useEffect(() => {
@@ -728,7 +705,13 @@ export default function App() {
             );
             setBundle(restoredBundle);
             setProfile(customData.profile);
-            setExpr((prev) => applyNeutralPoseForView(prev, restoredBundle));
+            setExpr((prev) =>
+              applyNeutralPoseForView(
+                prev,
+                restoredBundle,
+                getDefaultAngleFromCapabilities(restoredBundle.capabilities)
+              )
+            );
             setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, restoredBundle));
             setActiveCharIdState(customData.id);
             setSection('studio');
@@ -769,49 +752,194 @@ export default function App() {
     return () => window.removeEventListener('mousedown', onDown);
   }, [charDropdownOpen]);
 
+  const latestProfileRef = useRef(profile);
+  latestProfileRef.current = profile;
+  const latestBundleRef = useRef(bundle);
+  latestBundleRef.current = bundle;
+  const pendingBundleSaveRef = useRef<{
+    id: string;
+    bundle: RigAssetBundle;
+    assetsUnchanged: boolean;
+  } | null>(null);
+  const bundleSaveTimerRef = useRef<number | null>(null);
+  const bundleSaveSeqRef = useRef(0);
+
+  const pendingProfileSaveRef = useRef<{ id: string; profile: RigPoseProfile } | null>(null);
+  const profileSaveTimerRef = useRef<number | null>(null);
+  const lastPersistedProfileRef = useRef<{ id: string; profile: RigPoseProfile } | null>(null);
+
+  const resetHistoryState = useCallback(() => {
+    historyPastRef.current = [];
+    historyFutureRef.current = [];
+    lastCoalesceRef.current = { key: '', ts: 0 };
+    setHistoryPast([]);
+    setHistoryFuture([]);
+  }, []);
+
+  const cancelPendingProfileSave = useCallback((onlyForId?: string) => {
+    if (onlyForId && pendingProfileSaveRef.current?.id !== onlyForId) return;
+    if (profileSaveTimerRef.current !== null) {
+      window.clearTimeout(profileSaveTimerRef.current);
+      profileSaveTimerRef.current = null;
+    }
+    pendingProfileSaveRef.current = null;
+  }, []);
+
+  const cancelPendingBundleSave = useCallback(
+    (onlyForId?: string) => {
+      if (onlyForId && pendingBundleSaveRef.current?.id !== onlyForId) return;
+      if (bundleSaveTimerRef.current !== null) {
+        window.clearTimeout(bundleSaveTimerRef.current);
+        bundleSaveTimerRef.current = null;
+      }
+      pendingBundleSaveRef.current = null;
+      cancelPendingProfileSave(onlyForId);
+    },
+    [cancelPendingProfileSave]
+  );
+
+  const flushPendingBundleSave = useCallback(async () => {
+    if (bundleSaveTimerRef.current !== null) {
+      window.clearTimeout(bundleSaveTimerRef.current);
+      bundleSaveTimerRef.current = null;
+    }
+    const pending = pendingBundleSaveRef.current;
+    if (!pending) return;
+    pendingBundleSaveRef.current = null;
+    // Bundle save already persists latestProfileRef.current, so cancel any stale profile-only write for this id.
+    cancelPendingProfileSave(pending.id);
+    const seq = bundleSaveSeqRef.current;
+    const profileToPersist = latestProfileRef.current;
+    try {
+      await saveCustomCharacter(
+        pending.id,
+        pending.bundle.rigDefinition.name,
+        pending.bundle,
+        profileToPersist,
+        { reuseBlobsIfUnchanged: pending.assetsUnchanged }
+      );
+      lastPersistedProfileRef.current = { id: pending.id, profile: profileToPersist };
+      if (seq === bundleSaveSeqRef.current) {
+        setCharacterList(loadCharacterIndex());
+      }
+    } catch (err) {
+      console.warn('[characterStorage] No se pudo guardar los cambios del rig:', err);
+    }
+  }, [cancelPendingProfileSave]);
+
+  const flushPendingProfileSave = useCallback(async () => {
+    if (profileSaveTimerRef.current !== null) {
+      window.clearTimeout(profileSaveTimerRef.current);
+      profileSaveTimerRef.current = null;
+    }
+    const pending = pendingProfileSaveRef.current;
+    if (!pending) return;
+    pendingProfileSaveRef.current = null;
+    await updateCustomCharacterProfileOnly(pending.id, pending.profile);
+    lastPersistedProfileRef.current = { id: pending.id, profile: pending.profile };
+  }, []);
+
+  const flushAllPendingRigSaves = useCallback(async () => {
+    if (pendingBundleSaveRef.current) {
+      await flushPendingBundleSave();
+    } else if (pendingProfileSaveRef.current) {
+      await flushPendingProfileSave();
+    }
+  }, [flushPendingBundleSave, flushPendingProfileSave]);
+
+  useEffect(() => {
+    const onPageHide = () => {
+      if (pendingBundleSaveRef.current) {
+        void flushPendingBundleSave();
+      } else if (pendingProfileSaveRef.current) {
+        void flushPendingProfileSave();
+      }
+    };
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      if (bundleSaveTimerRef.current !== null) {
+        window.clearTimeout(bundleSaveTimerRef.current);
+        bundleSaveTimerRef.current = null;
+      }
+      if (profileSaveTimerRef.current !== null) {
+        window.clearTimeout(profileSaveTimerRef.current);
+        profileSaveTimerRef.current = null;
+      }
+    };
+  }, [flushPendingBundleSave, flushPendingProfileSave]);
+
   // Persist profile edits to IndexedDB for saved custom characters
   useEffect(() => {
     if (bundle && activeCharacterId && bundle.rigDefinition.id === activeCharacterId) {
-      const t = window.setTimeout(() => {
-        updateCustomCharacterProfileOnly(activeCharacterId, profile);
+      const last = lastPersistedProfileRef.current;
+      if (last && last.id === activeCharacterId && last.profile === profile) {
+        return;
+      }
+      pendingProfileSaveRef.current = { id: activeCharacterId, profile };
+      if (profileSaveTimerRef.current !== null) {
+        window.clearTimeout(profileSaveTimerRef.current);
+      }
+      profileSaveTimerRef.current = window.setTimeout(() => {
+        void flushPendingProfileSave();
       }, 350);
-      return () => window.clearTimeout(t);
     }
-  }, [profile, activeCharacterId, bundle]);
+  }, [profile, activeCharacterId, bundle, flushPendingProfileSave]);
 
-  const handleSelectCharacter = useCallback(async (targetId: string) => {
-    setCharDropdownOpen(false);
-    setTurntablePlaying(false);
-    try {
-      const data = await loadCustomCharacter(targetId);
-      if (!data) return;
-      const rebuilt = buildRigBundleFromRaw(
-        data.sourceName,
-        true,
-        data.canvasWidth,
-        data.canvasHeight,
-        data.rawLayers,
-        data.rawImages,
-        data.slotMap,
-        data.rigDefinition
-      );
-      setActiveCharacterId(data.id);
-      setActiveCharIdState(data.id);
-      setBundle(rebuilt);
-      setProfile(data.profile);
-      setHistoryPast([]);
-      setHistoryFuture([]);
-      setLastPsdImport(null);
-      setExpr((prev) => applyNeutralPoseForView(prev, rebuilt));
-      setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
-      setSection((cur) => (cur === 'psd' ? 'studio' : cur));
-    } catch {
-      // ignore
-    }
-  }, []);
+  const handleSelectCharacter = useCallback(
+    async (targetId: string) => {
+      setCharDropdownOpen(false);
+      setTurntablePlaying(false);
+      setPickingElbowPivot(false);
+      elbowDragRef.current = false;
+      setSceneGestureSession(null);
+      if (prePickArmEditTargetRef.current) {
+        setArmEditTarget(prePickArmEditTargetRef.current);
+        prePickArmEditTargetRef.current = null;
+      }
+      await flushAllPendingRigSaves();
+      try {
+        const data = await loadCustomCharacter(targetId);
+        if (!data) return;
+        const rebuilt = buildRigBundleFromRaw(
+          data.sourceName,
+          true,
+          data.canvasWidth,
+          data.canvasHeight,
+          data.rawLayers,
+          data.rawImages,
+          data.slotMap,
+          data.rigDefinition
+        );
+        cancelPendingBundleSave(data.id);
+        lastPersistedProfileRef.current = { id: data.id, profile: data.profile };
+        latestBundleRef.current = rebuilt;
+        latestProfileRef.current = data.profile;
+        setActiveCharacterId(data.id);
+        setActiveCharIdState(data.id);
+        setBundle(rebuilt);
+        setProfile(data.profile);
+        resetHistoryState();
+        setLastPsdImport(null);
+        setExpr((prev) =>
+          applyNeutralPoseForView(
+            prev,
+            rebuilt,
+            getDefaultAngleFromCapabilities(rebuilt.capabilities)
+          )
+        );
+        setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
+        setSection((cur) => (cur === 'psd' ? 'studio' : cur));
+      } catch {
+        // ignore
+      }
+    },
+    [flushAllPendingRigSaves, cancelPendingBundleSave, resetHistoryState]
+  );
 
   const handleDeleteCharacter = useCallback(
     async (id: string) => {
+      cancelPendingBundleSave(id);
       await deleteCustomCharacter(id);
       const nextList = loadCharacterIndex();
       setCharacterList(nextList);
@@ -827,7 +955,7 @@ export default function App() {
         }
       }
     },
-    [activeCharacterId, handleSelectCharacter]
+    [activeCharacterId, handleSelectCharacter, cancelPendingBundleSave]
   );
 
   // Persist shared Master Expression Library
@@ -877,10 +1005,14 @@ export default function App() {
             backgroundImageBlob: null,
             cubemapFaceBlobs: undefined,
             audioBlob: null,
+            secondaryAudioBlob: null,
           };
 
       const needsAudioFallback =
         !liveSnapshot.audioBlob && Boolean(liveSnapshot.scene.audioName);
+      const needsSecondaryAudioFallback =
+        !liveSnapshot.secondaryAudioBlob &&
+        Boolean(liveSnapshot.scene.secondaryAudio?.name);
       const needsBgFallback =
         !liveSnapshot.backgroundImageBlob &&
         Boolean(liveSnapshot.scene.background?.imageName);
@@ -892,7 +1024,12 @@ export default function App() {
             Object.values(liveSnapshot.scene.background.bg360.cubemapFaceNames).some(Boolean)
         );
 
-      if (needsAudioFallback || needsBgFallback || needsCubemapFallback) {
+      if (
+        needsAudioFallback ||
+        needsSecondaryAudioFallback ||
+        needsBgFallback ||
+        needsCubemapFallback
+      ) {
         const persisted = await loadActiveSceneMedia();
         if (persisted) {
           liveSnapshot = {
@@ -902,6 +1039,13 @@ export default function App() {
               (persisted.audioBlob &&
               (!persisted.audioName || persisted.audioName === liveSnapshot.scene.audioName)
                 ? persisted.audioBlob
+                : null),
+            secondaryAudioBlob:
+              liveSnapshot.secondaryAudioBlob ||
+              (persisted.secondaryAudioBlob &&
+              (!persisted.secondaryAudioName ||
+                persisted.secondaryAudioName === liveSnapshot.scene.secondaryAudio?.name)
+                ? persisted.secondaryAudioBlob
                 : null),
             backgroundImageBlob:
               liveSnapshot.backgroundImageBlob ||
@@ -951,6 +1095,7 @@ export default function App() {
         backgroundImageBlob: liveSnapshot.backgroundImageBlob,
         cubemapFaceBlobs: liveSnapshot.cubemapFaceBlobs,
         audioBlob: liveSnapshot.audioBlob,
+        secondaryAudioBlob: liveSnapshot.secondaryAudioBlob ?? null,
       });
 
       const url = URL.createObjectURL(res.blob);
@@ -1035,6 +1180,11 @@ export default function App() {
       if (!pendingProjectImport?.parsed || projectImportBusy) return;
       setProjectImportBusy(true);
       try {
+        if (mode === 'update_current') {
+          cancelPendingBundleSave(activeCharacterId);
+        } else {
+          await flushAllPendingRigSaves();
+        }
         const hydrated = await applyParsedProjectArchive({
           parsed: pendingProjectImport.parsed,
           mode,
@@ -1047,6 +1197,10 @@ export default function App() {
         void replaceAllActiveSceneMedia({
           audioBlob: hydrated.audioBlob,
           audioName: hydrated.scene.audioName || null,
+          secondaryAudioBlob: hydrated.secondaryAudioBlob ?? null,
+          secondaryAudioName: hydrated.secondaryAudioBlob
+            ? (hydrated.scene.secondaryAudio?.name ?? null)
+            : null,
           backgroundImageBlob: hydrated.backgroundImageBlob,
           backgroundImageName: hydrated.scene.background?.imageName || null,
           cubemapFaceBlobs: hydrated.cubemapFaceBlobs,
@@ -1057,8 +1211,7 @@ export default function App() {
         setExpressionLibrary(hydrated.expressionLibrary);
         setAnimatedGestures(hydrated.animatedGestures);
         setCharacterList(hydrated.characterList);
-        setHistoryPast([]);
-        setHistoryFuture([]);
+        resetHistoryState();
         setLastPsdImport(null);
         setSceneGestureSession(null);
 
@@ -1093,10 +1246,20 @@ export default function App() {
         }
 
         if (hydrated.bundle && hydrated.profile) {
+          cancelPendingBundleSave(hydrated.characterId);
+          lastPersistedProfileRef.current = { id: hydrated.characterId, profile: hydrated.profile };
+          latestBundleRef.current = hydrated.bundle;
+          latestProfileRef.current = hydrated.profile;
           setActiveCharIdState(hydrated.characterId);
           setBundle(hydrated.bundle);
           setProfile(hydrated.profile);
-          setExpr((prev) => applyNeutralPoseForView(prev, hydrated.bundle!));
+          setExpr((prev) =>
+            applyNeutralPoseForView(
+              prev,
+              hydrated.bundle!,
+              getDefaultAngleFromCapabilities(hydrated.bundle!.capabilities)
+            )
+          );
           setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, hydrated.bundle!));
           setSection((cur) => (cur === 'psd' ? 'studio' : cur));
         }
@@ -1107,6 +1270,7 @@ export default function App() {
           backgroundImageBlob: hydrated.backgroundImageBlob,
           cubemapFaceBlobs: hydrated.cubemapFaceBlobs,
           audioBlob: hydrated.audioBlob,
+          secondaryAudioBlob: hydrated.secondaryAudioBlob ?? null,
         }));
 
         setPendingProjectImport(null);
@@ -1133,7 +1297,16 @@ export default function App() {
         setProjectImportBusy(false);
       }
     },
-    [pendingProjectImport, projectImportBusy, activeCharacterId, expressionLibrary, animatedGestures]
+    [
+      pendingProjectImport,
+      projectImportBusy,
+      activeCharacterId,
+      expressionLibrary,
+      animatedGestures,
+      cancelPendingBundleSave,
+      flushAllPendingRigSaves,
+      resetHistoryState,
+    ]
   );
 
   const handleUpsertLibraryItem = useCallback((item: GestureAction) => {
@@ -1303,22 +1476,25 @@ export default function App() {
   const redrawStage = useCallback(() => {
     const cv = stageCanvasRef.current;
     if (!cv || !bundle) return;
-    const hideStageSelection = Boolean(sceneGestureSession) || inspectorMode === 'groups';
+    const isActingRender = section === 'workshop' && workshopMode === 'acting';
+    const hideStageSelection = isActingRender || (inspectorMode === 'groups' && !pickingElbowPivot);
     lastRenderRef.current = paintRigStage(cv, bundle, effectiveExpr, profile, {
       view: effectiveExpr.view,
       zoomMultiplier: zoom,
       panX: pan.x,
       panY: pan.y,
-      onionSkinZero: sceneGestureSession ? false : onionSkinZero,
+      onionSkinZero: isActingRender ? false : onionSkinZero,
       showGizmo: hideStageSelection ? false : showGizmo,
       selectedSlot: hideStageSelection ? undefined : selectedSlot,
       armEditTarget: hideStageSelection ? undefined : armEditTarget,
-      pickingElbowPivot: sceneGestureSession ? false : pickingElbowPivot,
-      hideHair,
-      hiddenSlots,
+      pickingElbowPivot: isActingRender ? false : pickingElbowPivot,
+      hideHair: isActingRender ? false : hideHair,
+      hiddenSlots: isActingRender ? undefined : hiddenSlots,
     });
   }, [
     bundle,
+    section,
+    workshopMode,
     effectiveExpr,
     profile,
     zoom,
@@ -1330,7 +1506,6 @@ export default function App() {
     pickingElbowPivot,
     hideHair,
     hiddenSlots,
-    sceneGestureSession,
     inspectorMode,
   ]);
 
@@ -1339,9 +1514,9 @@ export default function App() {
   }, [activeCharacterId]);
 
   useEffect(() => {
-    if (section !== 'studio') return;
+    if (section !== 'studio' && !(section === 'workshop' && workshopMode === 'acting')) return;
     redrawStage();
-  }, [section, redrawStage]);
+  }, [section, workshopMode, redrawStage]);
 
   // ResizeObserver for crisp stage rendering
   useEffect(() => {
@@ -1352,8 +1527,11 @@ export default function App() {
     return () => obs.disconnect();
   }, [redrawStage]);
 
-  const commitProfileChange = useCallback(
-    (updater: (prev: RigPoseProfile) => RigPoseProfile, coalesceKey?: string) => {
+  const pushHistorySnapshot = useCallback(
+    (
+      snapshot: { characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null },
+      coalesceKey?: string
+    ) => {
       const now = Date.now();
       const shouldCoalesce =
         Boolean(coalesceKey) &&
@@ -1362,43 +1540,103 @@ export default function App() {
 
       lastCoalesceRef.current = { key: coalesceKey || '', ts: now };
 
+      if (!shouldCoalesce) {
+        const nextPast = [...historyPastRef.current.slice(-59), snapshot];
+        historyPastRef.current = nextPast;
+        historyFutureRef.current = [];
+        setHistoryPast(nextPast);
+        setHistoryFuture([]);
+      }
+    },
+    []
+  );
+
+  const commitProfileChange = useCallback(
+    (updater: (prev: RigPoseProfile) => RigPoseProfile, coalesceKey?: string) => {
+      pushHistorySnapshot(
+        {
+          characterId: latestBundleRef.current?.rigDefinition.id ?? null,
+          profile: latestProfileRef.current,
+          rigDefinition: latestBundleRef.current?.rigDefinition ?? null,
+        },
+        coalesceKey
+      );
       setProfile((prev) => {
         const next = updater(prev);
-        if (!shouldCoalesce) {
-          setHistoryPast((past) => [...past.slice(-59), prev]);
-          setHistoryFuture([]);
-        }
+        latestProfileRef.current = next;
         return next;
       });
+    },
+    [pushHistorySnapshot]
+  );
+
+  const applyViewOverrideAndRebuildRef = useRef<
+    ((nextBundle: RigAssetBundle, opts?: { skipHistory?: boolean; coalesceKey?: string }) => void) | null
+  >(null);
+
+  const restoreHistorySnapshot = useCallback(
+    (target: { characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }) => {
+      const curBundle = latestBundleRef.current;
+      const curCharId = curBundle?.rigDefinition.id ?? null;
+      if (target.characterId !== curCharId) {
+        return;
+      }
+      latestProfileRef.current = target.profile;
+      setProfile(target.profile);
+      if (
+        target.rigDefinition &&
+        curBundle &&
+        target.rigDefinition.id === curBundle.rigDefinition.id &&
+        target.rigDefinition !== curBundle.rigDefinition
+      ) {
+        const rebuilt = rebuildBundleWithDefinition(
+          curBundle,
+          curBundle.slotMap,
+          target.rigDefinition
+        );
+        applyViewOverrideAndRebuildRef.current?.(rebuilt, { skipHistory: true });
+      }
     },
     []
   );
 
   const handleUndo = useCallback(() => {
-    setHistoryPast((past) => {
-      if (past.length === 0) return past;
-      const previous = past[past.length - 1];
-      setProfile((cur) => {
-        setHistoryFuture((fut) => [cur, ...fut.slice(0, 59)]);
-        return previous;
-      });
-      lastCoalesceRef.current = { key: '', ts: 0 };
-      return past.slice(0, -1);
-    });
-  }, []);
+    const past = historyPastRef.current;
+    if (past.length === 0) return;
+    const previous = past[past.length - 1];
+    const currentSnapshot = {
+      characterId: latestBundleRef.current?.rigDefinition.id ?? null,
+      profile: latestProfileRef.current,
+      rigDefinition: latestBundleRef.current?.rigDefinition ?? null,
+    };
+    const nextPast = past.slice(0, -1);
+    const nextFuture = [currentSnapshot, ...historyFutureRef.current.slice(0, 59)];
+    historyPastRef.current = nextPast;
+    historyFutureRef.current = nextFuture;
+    setHistoryPast(nextPast);
+    setHistoryFuture(nextFuture);
+    lastCoalesceRef.current = { key: '', ts: 0 };
+    restoreHistorySnapshot(previous);
+  }, [restoreHistorySnapshot]);
 
   const handleRedo = useCallback(() => {
-    setHistoryFuture((fut) => {
-      if (fut.length === 0) return fut;
-      const next = fut[0];
-      setProfile((cur) => {
-        setHistoryPast((past) => [...past.slice(-59), cur]);
-        return next;
-      });
-      lastCoalesceRef.current = { key: '', ts: 0 };
-      return fut.slice(1);
-    });
-  }, []);
+    const fut = historyFutureRef.current;
+    if (fut.length === 0) return;
+    const next = fut[0];
+    const currentSnapshot = {
+      characterId: latestBundleRef.current?.rigDefinition.id ?? null,
+      profile: latestProfileRef.current,
+      rigDefinition: latestBundleRef.current?.rigDefinition ?? null,
+    };
+    const nextPast = [...historyPastRef.current.slice(-59), currentSnapshot];
+    const nextFuture = fut.slice(1);
+    historyPastRef.current = nextPast;
+    historyFutureRef.current = nextFuture;
+    setHistoryPast(nextPast);
+    setHistoryFuture(nextFuture);
+    lastCoalesceRef.current = { key: '', ts: 0 };
+    restoreHistorySnapshot(next);
+  }, [restoreHistorySnapshot]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1427,99 +1665,38 @@ export default function App() {
 
   const updateExpr = useCallback((patch: Partial<ExpressionState>) => {
     setExpr((prev) => ({ ...prev, ...patch }));
-    if (patch.mouthMode && patch.mouthMode !== 'rest') {
-      const chosenChart = patch.mouthMode;
-      setSceneGestureSession((prev) =>
-        prev
-          ? {
-              ...prev,
-              gesture: {
-                ...prev.gesture,
-                patch: { ...prev.gesture.patch, mouthChart: chosenChart },
-              },
-            }
-          : null
-      );
-    }
   }, []);
 
-  const restoreStudioAfterSceneEdit = useCallback(() => {
-    setTurntablePlaying(false);
-    const snap = savedStudioSnapshotRef.current;
-    if (snap) {
-      setExpr(snap.expr);
-      setInspectorTab(snap.inspectorTab);
-      savedStudioSnapshotRef.current = null;
+  const navigateSection = useCallback((nextSection: TopSection) => {
+    if (nextSection !== 'scene') {
+      setSceneGestureSession(null);
     }
+    if (nextSection !== 'studio') {
+      setTurntablePlaying(false);
+    }
+    if (nextSection === 'workshop') {
+      setMobilePanel((cur) => (cur === 'layers' ? 'canvas' : cur));
+    }
+    setMobileSheetExpanded(false);
+    setSection(nextSection);
+  }, []);
+
+  const handleStartSceneGestureEdit = useCallback((req: SceneGestureEditRequest) => {
+    setTurntablePlaying(false);
+    setSceneGestureSession(req);
+  }, []);
+
+  const handleCancelSceneGestureEdit = useCallback(() => {
     setSceneGestureSession(null);
   }, []);
 
-  const navigateSection = useCallback(
-    (nextSection: TopSection) => {
-      if (sceneGestureSession && nextSection !== 'studio') {
-        restoreStudioAfterSceneEdit();
-      }
-      setSection(nextSection);
-    },
-    [sceneGestureSession, restoreStudioAfterSceneEdit]
-  );
-
-  const handleStartSceneGestureEdit = useCallback(
-    (req: SceneGestureEditRequest) => {
-      setTurntablePlaying(false);
-      if (!savedStudioSnapshotRef.current) {
-        savedStudioSnapshotRef.current = { expr, inspectorTab };
-      }
-      const patch = gestureToExpressionPatch(
-        req.gesture,
-        bundle?.capabilities,
-        req.previewAng,
-        bundle?.rigDefinition
-      );
-      setExpr({
-        ...DEFAULT_EXPRESSION,
-        ...patch,
-        ang: req.previewAng,
-        flipX: req.previewFlipX,
-        preserveMoleSide: true,
-        view: req.previewFraming || 'bust',
-      });
-      setSceneGestureSession({
-        gesture: req.gesture,
-        sceneName: req.sceneName,
-        targetBeatId: req.targetBeatId,
-        isNew: req.isNew,
-        isMasterOverride: req.isMasterOverride,
-      });
-      setInspectorTab((cur) => (cur === 'bodyPhysics' ? 'bodyPhysics' : 'expressions'));
-      setSection('studio');
-    },
-    [expr, inspectorTab, bundle?.capabilities, bundle?.rigDefinition]
-  );
-
-  const handleCancelSceneGestureEdit = useCallback(() => {
-    restoreStudioAfterSceneEdit();
-    setSection('scene');
-  }, [restoreStudioAfterSceneEdit]);
-
   const handleCommitSceneGestureEdit = useCallback(
-    (mode: 'save_scene' | 'save_library') => {
-      if (!sceneGestureSession) return;
-      const g = sceneGestureSession.gesture;
-      const finalMouthChart =
-        expr.mouthMode !== 'rest' ? expr.mouthMode : g.patch.mouthChart;
-      const finalId =
-        mode === 'save_library' && g.id.startsWith('scene_')
-          ? `custom_${Date.now()}`
-          : g.id;
-      const savedGesture = captureExpressionAsGesture(expr, g.name, g.category, {
-        id: finalId,
-        isBuiltIn: mode === 'save_library' ? g.isBuiltIn : false,
-        description: g.description,
-        entryDynamic: g.entryDynamic,
-        entryFrames: g.entryFrames,
-        mouthChart: finalMouthChart,
-      });
+    (
+      mode: 'save_scene' | 'save_library',
+      savedGesture: GestureAction,
+      targetBeatId?: string,
+      sourceSceneGestureId?: string
+    ) => {
       if (mode === 'save_library') {
         handleUpsertLibraryItem(savedGesture);
       }
@@ -1527,25 +1704,26 @@ export default function App() {
         nonce: Date.now(),
         action: mode,
         gesture: savedGesture,
-        targetBeatId: sceneGestureSession.targetBeatId,
+        targetBeatId,
+        sourceSceneGestureId,
       });
-      restoreStudioAfterSceneEdit();
-      setSection('scene');
+      setSceneGestureSession(null);
     },
-    [sceneGestureSession, expr, handleUpsertLibraryItem, restoreStudioAfterSceneEdit]
+    [handleUpsertLibraryItem]
   );
 
-  const handleRevertSceneGestureEdit = useCallback(() => {
-    if (!sceneGestureSession) return;
-    setSceneCommitSignal({
-      nonce: Date.now(),
-      action: 'revert',
-      gesture: sceneGestureSession.gesture,
-      targetBeatId: sceneGestureSession.targetBeatId,
-    });
-    restoreStudioAfterSceneEdit();
-    setSection('scene');
-  }, [sceneGestureSession, restoreStudioAfterSceneEdit]);
+  const handleRevertSceneGestureEdit = useCallback(
+    (gesture: GestureAction, targetBeatId?: string) => {
+      setSceneCommitSignal({
+        nonce: Date.now(),
+        action: 'revert',
+        gesture,
+        targetBeatId,
+      });
+      setSceneGestureSession(null);
+    },
+    []
+  );
 
   const customSlotMap = useMemo(
     () => new Map((bundle?.capabilities.customSlots || []).map((c) => [c.id, c])),
@@ -1735,7 +1913,6 @@ export default function App() {
     setSelectedSlot(slots[0]);
     setSyncBothArms(false);
     setAutoRigNotice(null);
-    setInspectorTab('poses');
     setInspectorMode('piece');
   };
 
@@ -2799,22 +2976,10 @@ export default function App() {
     setTurntablePlaying(false);
     updateExpr(buildUnifiedAxisPreviewPatch('pitch', targetVal, previewScope, isolateAxisPreview));
     const coalesceKey = `${expr.ang}:bodyPitch:cervical:${extreme}`;
-    commitProfileChange((prev) => {
-      const next = { ...prev, updatedAt: new Date().toISOString() };
-      return updateBodyPitchForCurrentView(next, (curBk) => {
-        const curExt = curBk.cervicalAdjust?.[extreme] || {};
-        return {
-          ...curBk,
-          cervicalAdjust: {
-            ...(curBk.cervicalAdjust || {}),
-            [extreme]: {
-              ...curExt,
-              ...patch,
-            },
-          },
-        };
-      });
-    }, coalesceKey);
+    commitProfileChange(
+      (prev) => updateBodyPitchCervicalAdjustInProfile(prev, expr.ang, extreme, patch),
+      coalesceKey
+    );
   };
 
   const handleUpdateBodyPitchForearmOverlap = (
@@ -2998,6 +3163,14 @@ export default function App() {
   const handleSwitchViewAngle = useCallback(
     (angOption: HeadAngle) => {
       if (!bundle) return;
+      setPickingElbowPivot(false);
+      elbowDragRef.current = false;
+      if (layerDragRef.current) layerDragRef.current.active = false;
+      if (prePickArmEditTargetRef.current) {
+        setArmEditTarget(prePickArmEditTargetRef.current);
+        prePickArmEditTargetRef.current = null;
+      }
+      setAutoRigNotice(null);
       setExpr((prev) => clampExpressionForBundle({ ...prev, ang: angOption }, bundle));
       setReferenceAng((curRef) => {
         if (curRef !== angOption && availableAngles.includes(curRef)) return curRef;
@@ -3172,22 +3345,57 @@ export default function App() {
   ]);
 
   const applyViewOverrideAndRebuild = useCallback(
-    (nextBundle: RigAssetBundle) => {
+    (
+      nextBundle: RigAssetBundle,
+      options?: { skipHistory?: boolean; coalesceKey?: string }
+    ) => {
+      const prevBundle = latestBundleRef.current;
+      if (
+        !options?.skipHistory &&
+        prevBundle &&
+        prevBundle.rigDefinition.id === nextBundle.rigDefinition.id &&
+        prevBundle.rigDefinition !== nextBundle.rigDefinition
+      ) {
+        pushHistorySnapshot(
+          {
+            characterId: prevBundle.rigDefinition.id,
+            profile: latestProfileRef.current,
+            rigDefinition: prevBundle.rigDefinition,
+          },
+          options?.coalesceKey
+        );
+      }
+      const assetsUnchanged = Boolean(
+        prevBundle &&
+          prevBundle.rigDefinition.id === nextBundle.rigDefinition.id &&
+          prevBundle.rawImages === nextBundle.rawImages &&
+          prevBundle.rawLayers === nextBundle.rawLayers
+      );
+      latestBundleRef.current = nextBundle;
       setBundle(nextBundle);
       setExpr((prev) => clampExpressionForBundle(prev, nextBundle));
       if (activeCharacterId && nextBundle.rigDefinition.id === activeCharacterId) {
-        saveCustomCharacter(
-          activeCharacterId,
-          nextBundle.rigDefinition.name,
-          nextBundle,
-          profile
-        ).then(() => {
-          setCharacterList(loadCharacterIndex());
-        });
+        const prevPending = pendingBundleSaveRef.current;
+        pendingBundleSaveRef.current = {
+          id: activeCharacterId,
+          bundle: nextBundle,
+          assetsUnchanged:
+            prevPending && prevPending.id === activeCharacterId
+              ? prevPending.assetsUnchanged && assetsUnchanged
+              : assetsUnchanged,
+        };
+        bundleSaveSeqRef.current += 1;
+        if (bundleSaveTimerRef.current !== null) {
+          window.clearTimeout(bundleSaveTimerRef.current);
+        }
+        bundleSaveTimerRef.current = window.setTimeout(() => {
+          void flushPendingBundleSave();
+        }, 300);
       }
     },
-    [activeCharacterId, profile]
+    [activeCharacterId, flushPendingBundleSave, pushHistorySnapshot]
   );
+  applyViewOverrideAndRebuildRef.current = applyViewOverrideAndRebuild;
 
   const handleUpdateParentRule = useCallback(
     (
@@ -3317,7 +3525,7 @@ export default function App() {
           variantAiNotes: Object.keys(nextNotes).length > 0 ? nextNotes : undefined,
         },
       };
-      applyViewOverrideAndRebuild(nextBundle);
+      applyViewOverrideAndRebuild(nextBundle, { coalesceKey: 'rig:variantNote' });
     },
     [bundle, applyViewOverrideAndRebuild]
   );
@@ -3332,7 +3540,45 @@ export default function App() {
           armRigConfig,
         },
       };
-      applyViewOverrideAndRebuild(nextBundle);
+      applyViewOverrideAndRebuild(nextBundle, { coalesceKey: 'rig:armConfig' });
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleUpdateFacialRigRules = useCallback(
+    (patch: Partial<FacialRigRules>) => {
+      if (!bundle) return;
+      const nextRules: FacialRigRules = {
+        ...(bundle.rigDefinition.facialRigRules || {}),
+        ...patch,
+      };
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          facialRigRules: nextRules,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle, { coalesceKey: 'rig:facial' });
+    },
+    [bundle, applyViewOverrideAndRebuild]
+  );
+
+  const handleUpdateShadowRigRules = useCallback(
+    (patch: Partial<ShadowRigRules>) => {
+      if (!bundle) return;
+      const nextRules: ShadowRigRules = {
+        ...(bundle.rigDefinition.shadowRigRules || {}),
+        ...patch,
+      };
+      const nextBundle: RigAssetBundle = {
+        ...bundle,
+        rigDefinition: {
+          ...bundle.rigDefinition,
+          shadowRigRules: nextRules,
+        },
+      };
+      applyViewOverrideAndRebuild(nextBundle, { coalesceKey: 'rig:shadow' });
     },
     [bundle, applyViewOverrideAndRebuild]
   );
@@ -3373,7 +3619,7 @@ export default function App() {
           turnCalibrationProfile: nextProfile,
         },
       };
-      applyViewOverrideAndRebuild(nextBundle);
+      applyViewOverrideAndRebuild(nextBundle, { coalesceKey: 'rig:turnCalib' });
     },
     [bundle, applyViewOverrideAndRebuild]
   );
@@ -3448,6 +3694,9 @@ export default function App() {
   const handleReplaceSelectedLayerPng = useCallback(
     async (file: File) => {
       if (!bundle || !selectedOutlinerMapping) return;
+      const expectedDefId = bundle.rigDefinition.id;
+      const targetAng = expr.ang;
+      const { overrideKey, node } = selectedOutlinerMapping;
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
@@ -3461,24 +3710,27 @@ export default function App() {
         el.src = dataUrl;
       });
 
-      const { overrideKey, node } = selectedOutlinerMapping;
+      const freshBundle = latestBundleRef.current;
+      if (!freshBundle || freshBundle.rigDefinition.id !== expectedDefId) return;
+
       const isFullCanvas =
-        img.naturalWidth === bundle.canvasWidth && img.naturalHeight === bundle.canvasHeight;
+        img.naturalWidth === freshBundle.canvasWidth &&
+        img.naturalHeight === freshBundle.canvasHeight;
       const anchorX = isFullCanvas
         ? 0
         : node
           ? Math.round(node.x + (node.w - img.naturalWidth) * 0.5)
-          : Math.round((bundle.canvasWidth - img.naturalWidth) * 0.5);
+          : Math.round((freshBundle.canvasWidth - img.naturalWidth) * 0.5);
       const anchorY = isFullCanvas
         ? 0
         : node
           ? Math.round(node.y + (node.h - img.naturalHeight) * 0.5)
-          : Math.round((bundle.canvasHeight - img.naturalHeight) * 0.35);
+          : Math.round((freshBundle.canvasHeight - img.naturalHeight) * 0.35);
 
-      const swapKey = `CustomSwap/${expr.ang}/${overrideKey}/${Date.now()}`;
-      const centerOff = bundle.rigDefinition.viewAnchors.centerOffsetX || 0;
+      const swapKey = `CustomSwap/${targetAng}/${overrideKey}/${Date.now()}`;
+      const centerOff = freshBundle.rigDefinition.viewAnchors.centerOffsetX || 0;
       const nextRawLayers = {
-        ...bundle.rawLayers,
+        ...freshBundle.rawLayers,
         [swapKey]: {
           path: swapKey,
           name: file.name.replace(/\.[^.]+$/, ''),
@@ -3490,15 +3742,15 @@ export default function App() {
         },
       };
       const nextRawImages = {
-        ...bundle.rawImages,
+        ...freshBundle.rawImages,
         [swapKey]: img,
       };
       const nextDef = {
-        ...bundle.rigDefinition,
+        ...freshBundle.rigDefinition,
         viewOverrides: {
-          ...(bundle.rigDefinition.viewOverrides || {}),
-          [expr.ang]: {
-            ...(bundle.rigDefinition.viewOverrides?.[expr.ang] || {}),
+          ...(freshBundle.rigDefinition.viewOverrides || {}),
+          [targetAng]: {
+            ...(freshBundle.rigDefinition.viewOverrides?.[targetAng] || {}),
             [overrideKey]: {
               sourceRawPath: swapKey,
               isPngSwap: true,
@@ -3507,11 +3759,11 @@ export default function App() {
         },
       };
       const updatedBundle: RigAssetBundle = {
-        ...bundle,
+        ...freshBundle,
         rawLayers: nextRawLayers,
         rawImages: nextRawImages,
       };
-      const rebuilt = rebuildBundleWithDefinition(updatedBundle, bundle.slotMap, nextDef);
+      const rebuilt = rebuildBundleWithDefinition(updatedBundle, freshBundle.slotMap, nextDef);
       applyViewOverrideAndRebuild(rebuilt);
     },
     [bundle, selectedOutlinerMapping, expr.ang, applyViewOverrideAndRebuild]
@@ -3610,7 +3862,6 @@ export default function App() {
           : { armL: comboId as ArmPoseCode }
       );
       setArmEditTarget('forearm');
-      setInspectorTab('poses');
     },
     [bundle, applyViewOverrideAndRebuild, updateExpr]
   );
@@ -3628,6 +3879,7 @@ export default function App() {
       elbowOrder: Exclude<ArmElbowOrder, 'auto'>;
     }) => {
       if (!bundle) return;
+      const expectedDefId = bundle.rigDefinition.id;
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => resolve(String(reader.result));
@@ -3641,32 +3893,36 @@ export default function App() {
         el.src = dataUrl;
       });
 
+      const freshBundle = latestBundleRef.current;
+      if (!freshBundle || freshBundle.rigDefinition.id !== expectedDefId) return;
+
       const comboId = `custom_arm:${context.side}:${context.pass}:${Date.now().toString(36)}`;
       const poseRuleKey = getArmPoseRuleKey(context.side, comboId);
       const cleanStem = file.name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_');
       const forearmPath = `CustomArmPng/${context.side}/${context.pass}/${Date.now()}_${cleanStem}`;
       const upperNode =
-        bundle.nodes[context.upperArmPath] ||
-        bundle.nodes[`Frt/${context.upperArmPath}`] ||
-        bundle.nodes[`Aren/${context.upperArmPath}`];
+        freshBundle.nodes[context.upperArmPath] ||
+        freshBundle.nodes[`Frt/${context.upperArmPath}`] ||
+        freshBundle.nodes[`Aren/${context.upperArmPath}`];
       const isFullCanvas =
-        img.naturalWidth === bundle.canvasWidth && img.naturalHeight === bundle.canvasHeight;
+        img.naturalWidth === freshBundle.canvasWidth &&
+        img.naturalHeight === freshBundle.canvasHeight;
       const anchorX = isFullCanvas
         ? 0
         : upperNode
           ? Math.round(upperNode.x + (upperNode.w - img.naturalWidth) * 0.5)
-          : Math.round((bundle.canvasWidth - img.naturalWidth) * 0.5);
+          : Math.round((freshBundle.canvasWidth - img.naturalWidth) * 0.5);
       const anchorY = isFullCanvas
         ? 0
         : upperNode
           ? Math.round(upperNode.y + upperNode.h * 0.72)
-          : Math.round((bundle.canvasHeight - img.naturalHeight) * 0.45);
-      const centerOff = bundle.rigDefinition.viewAnchors.centerOffsetX || 0;
+          : Math.round((freshBundle.canvasHeight - img.naturalHeight) * 0.45);
+      const centerOff = freshBundle.rigDefinition.viewAnchors.centerOffsetX || 0;
 
       const updatedBundle: RigAssetBundle = {
-        ...bundle,
+        ...freshBundle,
         rawLayers: {
-          ...bundle.rawLayers,
+          ...freshBundle.rawLayers,
           [forearmPath]: {
             path: forearmPath,
             name: label,
@@ -3678,7 +3934,7 @@ export default function App() {
           },
         },
         rawImages: {
-          ...bundle.rawImages,
+          ...freshBundle.rawImages,
           [forearmPath]: img,
         },
       };
@@ -3692,11 +3948,11 @@ export default function App() {
         forearmPath,
         isPngCustom: true,
       };
-      const cfg = bundle.rigDefinition.armRigConfig || {};
+      const cfg = freshBundle.rigDefinition.armRigConfig || {};
       const nextDef: RigDefinition = {
-        ...bundle.rigDefinition,
+        ...freshBundle.rigDefinition,
         customArmCombinations: [
-          ...(bundle.rigDefinition.customArmCombinations || []),
+          ...(freshBundle.rigDefinition.customArmCombinations || []),
           newCombo,
         ],
         armRigConfig: {
@@ -3710,7 +3966,7 @@ export default function App() {
           },
         },
       };
-      const rebuilt = rebuildBundleWithDefinition(updatedBundle, bundle.slotMap, nextDef);
+      const rebuilt = rebuildBundleWithDefinition(updatedBundle, freshBundle.slotMap, nextDef);
       applyViewOverrideAndRebuild(rebuilt);
       updateExpr(
         context.side === 'Right'
@@ -3718,7 +3974,6 @@ export default function App() {
           : { armL: comboId as ArmPoseCode }
       );
       setArmEditTarget('forearm');
-      setInspectorTab('poses');
     },
     [bundle, applyViewOverrideAndRebuild, updateExpr]
   );
@@ -3726,12 +3981,48 @@ export default function App() {
   const handleDeleteCustomArmCombination = useCallback(
     (comboId: string, side: 'Right' | 'Left') => {
       if (!bundle) return;
+      const poseRuleKey = getArmPoseRuleKey(side, comboId);
       const nextCombos = (bundle.rigDefinition.customArmCombinations || []).filter(
         (c) => c.id !== comboId
       );
+      const prevCfg = bundle.rigDefinition.armRigConfig;
+      let nextCfg: ArmRigConfig | undefined = prevCfg;
+      if (prevCfg) {
+        let nextLinks = prevCfg.forearmLinks;
+        if (nextLinks && poseRuleKey in nextLinks) {
+          nextLinks = { ...nextLinks };
+          delete nextLinks[poseRuleKey];
+        }
+        let nextViews = prevCfg.forearmTransformsByView;
+        if (nextViews) {
+          let changedViews = false;
+          const copiedViews: NonNullable<ArmRigConfig['forearmTransformsByView']> = {};
+          for (const [viewKey, viewMap] of Object.entries(nextViews)) {
+            if (viewMap && poseRuleKey in viewMap) {
+              changedViews = true;
+              const cleanedView = { ...viewMap };
+              delete cleanedView[poseRuleKey];
+              if (Object.keys(cleanedView).length > 0) {
+                copiedViews[viewKey as HeadAngle] = cleanedView;
+              }
+            } else if (viewMap) {
+              copiedViews[viewKey as HeadAngle] = viewMap;
+            }
+          }
+          if (changedViews) {
+            nextViews = Object.keys(copiedViews).length > 0 ? copiedViews : undefined;
+          }
+        }
+        nextCfg = {
+          ...prevCfg,
+          ...(nextLinks && Object.keys(nextLinks).length > 0 ? { forearmLinks: nextLinks } : { forearmLinks: undefined }),
+          ...(nextViews ? { forearmTransformsByView: nextViews } : { forearmTransformsByView: undefined }),
+        };
+      }
       const nextDef: RigDefinition = {
         ...bundle.rigDefinition,
         customArmCombinations: nextCombos,
+        ...(nextCfg ? { armRigConfig: nextCfg } : {}),
       };
       const rebuilt = rebuildBundleWithDefinition(bundle, bundle.slotMap, nextDef);
       applyViewOverrideAndRebuild(rebuilt);
@@ -3742,6 +4033,28 @@ export default function App() {
       }
     },
     [bundle, applyViewOverrideAndRebuild, expr.armR, expr.armL, expr.ang, updateExpr]
+  );
+
+  const handleStartPickingElbowPivot = useCallback(
+    (side: 'Right' | 'Left') => {
+      const targetSlot: 'armRight' | 'armLeft' = side === 'Left' ? 'armLeft' : 'armRight';
+      if (pickingElbowPivot && selectedSlot === targetSlot) {
+        setPickingElbowPivot(false);
+        elbowDragRef.current = false;
+        if (prePickArmEditTargetRef.current) {
+          setArmEditTarget(prePickArmEditTargetRef.current);
+          prePickArmEditTargetRef.current = null;
+        }
+        return;
+      }
+      if (!pickingElbowPivot) {
+        prePickArmEditTargetRef.current = armEditTarget;
+      }
+      setSelectedSlot(targetSlot);
+      setArmEditTarget('forearm');
+      setPickingElbowPivot(true);
+    },
+    [pickingElbowPivot, selectedSlot, armEditTarget]
   );
 
   const applyCanvasElbowPick = (clientX: number, clientY: number) => {
@@ -3761,7 +4074,8 @@ export default function App() {
       pan.x,
       pan.y,
       bundle,
-      Boolean(expr.flipX)
+      Boolean(expr.flipX),
+      expr.ang
     );
     if (!norm) return false;
     const armSide: 'Right' | 'Left' = armSlotId === 'armLeft' ? 'Left' : 'Right';
@@ -3822,7 +4136,7 @@ export default function App() {
       };
       return;
     }
-    if (sceneGestureSession) return;
+    if (section !== 'studio') return;
     if (pickingElbowPivot && e.button === 0) {
       elbowDragRef.current = applyCanvasElbowPick(e.clientX, e.clientY);
       return;
@@ -3843,7 +4157,7 @@ export default function App() {
     if (hit) {
       const additive = Boolean(e.ctrlKey || e.metaKey || e.shiftKey);
       handleSelectSlot(hit, e);
-      if (!additive && e.button === 0 && inspectorTab === 'poses' && studioWorkMode === 'rigging' && !(editExtreme === 'zero' && lockZeroDrag)) {
+      if (!additive && e.button === 0 && !(editExtreme === 'zero' && lockZeroDrag)) {
         const cDef = customSlotMap.get(hit);
         const isHitBody = cDef ? cDef.axisGroup === 'body' : hit in BODY_SLOT_META;
         const dragAxis: PoseAxis = isHitBody
@@ -3926,6 +4240,7 @@ export default function App() {
       return;
     }
     if (e.touches.length === 1) {
+      if (section !== 'studio') return;
       const t = e.touches[0];
       if (pickingElbowPivot) {
         elbowDragRef.current = applyCanvasElbowPick(t.clientX, t.clientY);
@@ -3953,7 +4268,7 @@ export default function App() {
       );
       if (hit) {
         handleSelectSlot(hit);
-        if (inspectorTab === 'poses' && studioWorkMode === 'rigging' && !(editExtreme === 'zero' && lockZeroDrag)) {
+        if (!(editExtreme === 'zero' && lockZeroDrag)) {
           const cDef = customSlotMap.get(hit);
           const isHitBody = cDef ? cDef.axisGroup === 'body' : hit in BODY_SLOT_META;
           const dragAxis: PoseAxis = isHitBody
@@ -4058,7 +4373,10 @@ export default function App() {
       {/* Top Navigation Bar — Compact on Mobile (< lg), Full 3-Zone M3 Header on Desktop */}
       <header
         className={`${
-          section === 'studio' && mobilePanel !== 'canvas' ? 'hidden lg:flex' : 'flex'
+          (section === 'studio' || (section === 'workshop' && workshopMode === 'acting')) &&
+          mobilePanel !== 'canvas'
+            ? 'hidden lg:flex'
+            : 'flex'
         } h-[52px] lg:h-14 shrink-0 px-3 lg:px-5 pt-safe border-b border-md-outline-variant bg-md-surface-low items-center justify-between gap-2 lg:gap-4`}
       >
         <div className="flex items-center gap-2 lg:gap-2.5 min-w-0 shrink">
@@ -4223,12 +4541,12 @@ export default function App() {
           <div className="hidden sm:flex">
             <PWAInstallButton variant="header" />
           </div>
-          {section === 'studio' && (
+          {(section === 'studio' || (section === 'workshop' && workshopMode === 'acting')) && (
             <button
               type="button"
               onClick={() => setShowStudioShortcuts(true)}
-              title="Atajos y modos de Estudio"
-              aria-label="Atajos de Estudio"
+              title="Atajos de Estudio y Actuación"
+              aria-label="Atajos de Estudio y Actuación"
               className="hidden lg:inline-flex items-center justify-center p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
             >
               <Keyboard className="w-3.5 h-3.5" />
@@ -4436,6 +4754,24 @@ export default function App() {
               onRegisterSnapshotGetter={registerSceneSnapshotGetter}
             />
           </Suspense>
+          {sceneGestureSession && (
+            <SceneActingOverlayModal
+              bundle={bundle}
+              profile={profile}
+              session={sceneGestureSession}
+              expressionLibrary={expressionLibrary}
+              clampExpression={clampExpressionForBundle}
+              onCommit={handleCommitSceneGestureEdit}
+              onRevert={handleRevertSceneGestureEdit}
+              onCancel={handleCancelSceneGestureEdit}
+              onSaveBodyPose={handleSaveBodyPose}
+              onOpenShowcase={() => {
+                setSceneGestureSession(null);
+                setWorkshopMode('sheet');
+                navigateSection('workshop');
+              }}
+            />
+          )}
         </main>
       )}
 
@@ -4460,20 +4796,33 @@ export default function App() {
             profile={profile}
             lastImport={lastPsdImport}
             onImportComplete={(res) => {
+              latestBundleRef.current = res.bundle;
               setBundle(res.bundle);
               setLastPsdImport(res);
               if (res.mode === 'new_character' || !bundle) {
                 const freshProfile = createNeutralPoseProfile(res.characterName);
+                latestProfileRef.current = freshProfile;
                 setProfile(freshProfile);
-                setHistoryPast([]);
-                setHistoryFuture([]);
+                resetHistoryState();
                 setActiveCharIdState(res.bundle.rigDefinition.id);
+              } else {
+                resetHistoryState();
               }
-              setExpr((prev) => applyNeutralPoseForView(prev, res.bundle));
+              setExpr((prev) =>
+                applyNeutralPoseForView(
+                  prev,
+                  res.bundle,
+                  res.mode === 'new_character' || !bundle
+                    ? getDefaultAngleFromCapabilities(res.bundle.capabilities)
+                    : undefined
+                )
+              );
               setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, res.bundle));
             }}
             onUpdateBundleAndDef={(rebuilt) => {
+              latestBundleRef.current = rebuilt;
               setBundle(rebuilt);
+              resetHistoryState();
               setExpr((prev) => applyNeutralPoseForView(prev, rebuilt));
               setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
             }}
@@ -4488,7 +4837,12 @@ export default function App() {
                 mode === 'new_character' || !activeCharacterId
                   ? createNeutralPoseProfile(name)
                   : profile;
+              if (activeCharacterId && activeCharacterId !== targetId) {
+                await flushAllPendingRigSaves();
+              }
+              cancelPendingBundleSave(targetId);
               await saveCustomCharacter(targetId, name, bundleToSave, finalProfile);
+              lastPersistedProfileRef.current = { id: targetId, profile: finalProfile };
               setActiveCharacterId(targetId);
               setActiveCharIdState(targetId);
               setCharacterList(loadCharacterIndex());
@@ -4496,6 +4850,11 @@ export default function App() {
                 ...bundleToSave,
                 rigDefinition: { ...bundleToSave.rigDefinition, id: targetId, name },
               };
+              latestBundleRef.current = finalBundle;
+              latestProfileRef.current = finalProfile;
+              if (mode === 'new_character' || !activeCharacterId) {
+                resetHistoryState();
+              }
               setBundle(finalBundle);
               setProfile(finalProfile);
             }}
@@ -4519,7 +4878,7 @@ export default function App() {
                   </h2>
                   <p className="text-xs text-md-on-surface-variant leading-relaxed">
                     El estudio comienza vacío para trabajar con el esquema de capas estandarizado.
-                    Importa un archivo .PSD para activar el Estudio, Actuación y Ficha y Escenas.
+                    Importa un archivo .PSD para activar Estudio, Actuación y Ficha y Escenas.
                   </p>
                 </div>
                 <button
@@ -4534,49 +4893,7 @@ export default function App() {
             )}
           </div>
         </div>
-      ) : section === 'scene' ? null : section === 'workshop' ? (
-        <main className="flex-1 overflow-y-auto studio-scroll">
-          <Suspense
-            fallback={
-              <div className="p-8 text-center text-xs text-md-on-surface-variant">
-                Cargando Actuación y Ficha…
-              </div>
-            }
-          >
-            <PerformanceSheetView
-              key={`perf-${workshopAreaReq.seq}`}
-              bundle={bundle}
-              profile={profile}
-              currentExpr={expr}
-              expressionLibrary={expressionLibrary}
-              animatedGestures={animatedGestures}
-              initialArea={workshopAreaReq.area}
-              onChangeAngle={(ang) => updateExpr({ ang })}
-              onSelectPatch={(patch) => {
-                updateExpr(patch);
-                setSection('studio');
-              }}
-              onOpenLibraryItemInStudio={(item) => {
-                updateExpr(
-                  gestureToExpressionPatch(item, bundle.capabilities, expr.ang, bundle.rigDefinition)
-                );
-                setSection('studio');
-                setInspectorTab('expressions');
-              }}
-              onUpsertLibraryItem={handleUpsertLibraryItem}
-              onDuplicateLibraryItem={handleDuplicateLibraryItem}
-              onDeleteLibraryItem={handleDeleteLibraryItem}
-              onResetDefaultLibrary={handleResetDefaultLibrary}
-              onSaveBodyPose={handleSaveBodyPose}
-              onDeleteBodyPose={handleDeleteBodyPose}
-              onUpsertAnimatedGesture={handleUpsertAnimatedGesture}
-              onDeleteAnimatedGesture={handleDeleteAnimatedGesture}
-              onUpdateVariantAiNote={handleUpdateVariantAiNote}
-              onOpenMontaje={() => navigateSection('psd')}
-            />
-          </Suspense>
-        </main>
-      ) : section === 'export' ? (
+      ) : section === 'scene' ? null : section === 'export' ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
           <Suspense fallback={<div className="p-8 text-center text-xs text-md-on-surface-variant">Cargando Exportación…</div>}>
             <PoseExportView
@@ -4590,14 +4907,132 @@ export default function App() {
             />
           </Suspense>
         </main>
-      ) : (
-        /* 3-Column Rig Studio Workspace (stacks cleanly into live-split sheets on < lg) */
+      ) : (() => {
+        const isWorkshopSubStripVisible = section === 'workshop';
+        const renderWorkshopModeStrip = () =>
+          isWorkshopSubStripVisible ? (
+            <div
+              className={`${
+                workshopMode === 'acting' && mobilePanel !== 'canvas'
+                  ? 'hidden lg:flex'
+                  : 'flex'
+              } shrink-0 px-3 lg:px-5 py-1.5 border-b border-md-outline-variant bg-md-surface-low items-center justify-between gap-2 overflow-x-auto no-scrollbar`}
+            >
+              <div
+                className="flex items-center gap-1 p-0.5 rounded-lg bg-md-surface-container border border-md-outline-variant shrink-0"
+                role="tablist"
+                aria-label="Modos de Actuación y Ficha"
+              >
+                {(
+                  [
+                    ['acting', 'Estudio en Vivo'],
+                    ['library', 'Biblioteca y Taller'],
+                    ['sheet', 'Ficha Visual'],
+                  ] as const
+                ).map(([id, label]) => {
+                  const active = workshopMode === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => {
+                        setWorkshopMode(id);
+                        if (id === 'acting') {
+                          setMobilePanel((cur) => (cur === 'layers' ? 'canvas' : cur));
+                        }
+                      }}
+                      className={`min-h-[34px] lg:min-h-0 px-3 py-1.5 lg:py-1 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? 'bg-md-secondary-container text-md-on-secondary-container'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <span className="hidden md:inline text-[11px] text-md-on-surface-variant truncate">
+                {workshopMode === 'acting'
+                  ? 'Expresiones, posturas y pruebas rápidas en vivo'
+                  : workshopMode === 'library'
+                    ? 'Gestos animados, biblioteca de expresiones y poses corporales'
+                    : 'Turnaround, bocas, ojos, cejas y notas IA por variante'}
+              </span>
+            </div>
+          ) : null;
+
+        if (section === 'workshop' && workshopMode !== 'acting') {
+          return (
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              {renderWorkshopModeStrip()}
+              <main className="flex-1 overflow-y-auto studio-scroll">
+                <Suspense
+                  fallback={
+                    <div className="p-8 text-center text-xs text-md-on-surface-variant">
+                      Cargando Actuación y Ficha…
+                    </div>
+                  }
+                >
+                  <PerformanceSheetView
+                    bundle={bundle}
+                    profile={profile}
+                    currentExpr={expr}
+                    expressionLibrary={expressionLibrary}
+                    animatedGestures={animatedGestures}
+                    area={workshopMode === 'sheet' ? 'sheet' : 'workshop'}
+                    onAreaChange={(a) => setWorkshopMode(a === 'sheet' ? 'sheet' : 'library')}
+                    workshopTab={workshopSubTab}
+                    onWorkshopTabChange={setWorkshopSubTab}
+                    sheetTab={sheetSubTab}
+                    onSheetTabChange={setSheetSubTab}
+                    hideOuterHeader
+                    onChangeAngle={(ang) => updateExpr({ ang })}
+                    onSelectPatch={(patch) => {
+                      updateExpr(patch);
+                      setInspectorTab('expressions');
+                      setWorkshopMode('acting');
+                    }}
+                    onOpenLibraryItemInStudio={(item) => {
+                      updateExpr(
+                        gestureToExpressionPatch(item, bundle.capabilities, expr.ang, bundle.rigDefinition)
+                      );
+                      setInspectorTab('expressions');
+                      setWorkshopMode('acting');
+                    }}
+                    onUpsertLibraryItem={handleUpsertLibraryItem}
+                    onDuplicateLibraryItem={handleDuplicateLibraryItem}
+                    onDeleteLibraryItem={handleDeleteLibraryItem}
+                    onResetDefaultLibrary={handleResetDefaultLibrary}
+                    onSaveBodyPose={handleSaveBodyPose}
+                    onDeleteBodyPose={handleDeleteBodyPose}
+                    onUpsertAnimatedGesture={handleUpsertAnimatedGesture}
+                    onDeleteAnimatedGesture={handleDeleteAnimatedGesture}
+                    onUpdateVariantAiNote={handleUpdateVariantAiNote}
+                    onOpenMontaje={() => navigateSection('psd')}
+                  />
+                </Suspense>
+              </main>
+            </div>
+          );
+        }
+
+        const isStudioSection = section === 'studio';
+        const isActingSection = !isStudioSection;
+
+        return (
+        /* 3-Column Workspace (Estudio vs Actuación en Vivo cleanly separated across Mobile & Desktop) */
         <ReferenceCompareProvider
-          compareEnabled={compareEnabled && availableAngles.length >= 2}
+          compareEnabled={isStudioSection && compareEnabled && availableAngles.length >= 2}
           referenceAng={referenceAng}
         >
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          {renderWorkshopModeStrip()}
         <div className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
-          {/* Left Outliner (collapsed by default in Grupos; auto-opens in Pieza / Orden Z) */}
+          {/* Left Outliner (Capas in Estudio; hidden in Actuación en Vivo) */}
+          {isStudioSection && (
           <aside
             className={`${
               mobilePanel === 'layers'
@@ -4607,6 +5042,7 @@ export default function App() {
               desktopOutlinerOpen ? 'lg:flex' : 'lg:hidden'
             } lg:order-1 lg:w-[272px] lg:rounded-none lg:border-t-0 lg:border-r lg:border-md-outline-variant shrink-0 bg-md-surface-low flex-col min-h-0`}
           >
+            {isStudioSection && (
             <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-md-on-surface truncate">Capas</span>
               <div className="flex items-center gap-1 shrink-0">
@@ -4657,8 +5093,8 @@ export default function App() {
                     setMobileSheetExpanded(false);
                     setMobilePanel('inspector');
                   }}
-                  title="Ir a Ajustes"
-                  aria-label="Ir a Ajustes"
+                  title="Ir a Poses Clave"
+                  aria-label="Ir a Poses Clave"
                   className="p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
@@ -4675,177 +5111,8 @@ export default function App() {
                 </button>
               </div>
             </div>
-            {sceneGestureSession ? (
-              <div className="flex-1 overflow-y-auto studio-scroll p-3.5 space-y-4">
-                <div className="pb-3 border-b border-md-outline-variant space-y-1">
-                  <div className="text-[11px] font-medium text-md-primary">
-                    Apartado de Actuación en Escena
-                  </div>
-                  <div className="text-sm font-semibold text-md-on-surface truncate">
-                    {sceneGestureSession.gesture.name || 'Actuación sin título'}
-                  </div>
-                  <div className="text-[11px] text-md-on-surface-variant">
-                    Escena: {sceneGestureSession.sceneName} · Poses clave ±1 protegidas
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Nombre de la Actuación</span>
-                    <input
-                      type="text"
-                      value={sceneGestureSession.gesture.name}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setSceneGestureSession((prev) =>
-                          prev
-                            ? { ...prev, gesture: { ...prev.gesture, name: val } }
-                            : null
-                        );
-                      }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface"
-                    />
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Categoría</span>
-                    <select
-                      value={sceneGestureSession.gesture.category}
-                      onChange={(e) => {
-                        const val = e.target.value as GestureCategory;
-                        setSceneGestureSession((prev) =>
-                          prev
-                            ? { ...prev, gesture: { ...prev.gesture, category: val } }
-                            : null
-                        );
-                      }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface"
-                    >
-                      {GESTURE_CATEGORIES.map((cat) => (
-                        <option key={cat.id} value={cat.id}>
-                          {cat.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Dinámica de entrada</span>
-                    <select
-                      value={sceneGestureSession.gesture.entryDynamic}
-                      onChange={(e) => {
-                        const val = e.target.value as GestureEntryDynamic;
-                        setSceneGestureSession((prev) =>
-                          prev
-                            ? { ...prev, gesture: { ...prev.gesture, entryDynamic: val } }
-                            : null
-                        );
-                      }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface"
-                    >
-                      {(Object.keys(GESTURE_DYNAMIC_LABELS) as GestureEntryDynamic[]).map(
-                        (d) => (
-                          <option key={d} value={d}>
-                            {GESTURE_DYNAMIC_LABELS[d]}
-                          </option>
-                        )
-                      )}
-                    </select>
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Mouth Chart al hablar</span>
-                    <select
-                      value={sceneGestureSession.gesture.patch.mouthChart}
-                      onChange={(e) => {
-                        const val = e.target.value as MouthChartId;
-                        setSceneGestureSession((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                gesture: {
-                                  ...prev.gesture,
-                                  patch: { ...prev.gesture.patch, mouthChart: val },
-                                },
-                              }
-                            : null
-                        );
-                      }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface"
-                    >
-                      {bundle.capabilities.mouthCharts.map((mc) => (
-                        <option key={mc} value={mc}>
-                          {mc}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="block space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Notas del gesto</span>
-                    <textarea
-                      rows={2}
-                      value={sceneGestureSession.gesture.description}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setSceneGestureSession((prev) =>
-                          prev
-                            ? { ...prev, gesture: { ...prev.gesture, description: val } }
-                            : null
-                        );
-                      }}
-                      className="w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-lg text-md-on-surface resize-none"
-                    />
-                  </label>
-                </div>
-
-                <div className="pt-3 border-t border-md-outline-variant space-y-2">
-                  <div className="text-[11px] text-md-on-surface-variant">
-                    Vista de Previsualización (el gesto es independiente de la vista)
-                  </div>
-                  <div
-                    className={`grid gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg ${
-                      availableAngles.length <= 2 ? 'grid-cols-2' : 'grid-cols-3'
-                    }`}
-                  >
-                    {availableAngles.map((angOption) => (
-                      <button
-                        key={angOption}
-                        type="button"
-                        onClick={() => updateExpr({ ang: angOption })}
-                        className={`py-1.5 px-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer truncate ${
-                          expr.ang === angOption
-                            ? 'bg-md-primary text-md-on-primary'
-                            : 'text-md-on-surface-variant hover:text-md-on-surface'
-                        }`}
-                      >
-                        {HEAD_ANGLE_LABELS[angOption]}
-                      </button>
-                    ))}
-                  </div>
-                  <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-xs text-md-on-surface cursor-pointer">
-                    <span>Espejo Horizontal (3/4 Inv.)</span>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(expr.flipX)}
-                      onChange={(e) => updateExpr({ flipX: e.target.checked })}
-                      className="accent-md-primary"
-                    />
-                  </label>
-                </div>
-
-                {sceneGestureSession.isMasterOverride && (
-                  <button
-                    type="button"
-                    onClick={handleRevertSceneGestureEdit}
-                    className="w-full py-1.5 px-2.5 text-xs rounded-lg border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/15 dark:bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 cursor-pointer"
-                  >
-                    Restaurar original de Biblioteca
-                  </button>
-                )}
-              </div>
-            ) : (
-              <>
+            )}
+            <>
                 <div className="px-3 pt-2.5 pb-2 border-b border-md-outline-variant space-y-2 shrink-0">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-md-on-surface truncate">
@@ -4919,21 +5186,6 @@ export default function App() {
                       )}
                     </div>
                   </div>
-
-                  {studioWorkMode === 'acting' && !sceneGestureSession && (
-                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-[11px]">
-                      <span className="text-md-on-surface-variant truncate">
-                        Modo Actuación · Visibilidad y poses
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleChangeStudioWorkMode('rigging')}
-                        className="text-md-primary font-medium hover:underline cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        Ir a Rigging
-                      </button>
-                    </div>
-                  )}
                 </div>
 
                 <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-3">
@@ -4954,7 +5206,7 @@ export default function App() {
                         if (armPass === 'Behind' || armPass === 'Front') {
                           setArmEditTarget('upper');
                         }
-                        setInspectorTab('poses');
+                        
                       }}
                       onToggleHide={handleToggleHideEntry}
                       onShowAll={handleShowAllLayers}
@@ -5116,7 +5368,7 @@ export default function App() {
                           type="button"
                           onClick={(e) => {
                             handleSelectSlot(slot, e);
-                            setInspectorTab('poses');
+                            
                           }}
                           className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
                         >
@@ -5260,7 +5512,7 @@ export default function App() {
                                     setSelectedSlot(visibleCoreFaceSubs[0]);
                                     setInspectorMode('piece');
                                     setAutoRigNotice(null);
-                                    setInspectorTab('poses');
+                                    
                                   }}
                                   className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
                                   title="Seleccionar ojos, cejas, nariz y boca/cara"
@@ -5305,7 +5557,7 @@ export default function App() {
                                     setSelectedSlot(visibleSkinFeatures[0]);
                                     setInspectorMode('piece');
                                     setAutoRigNotice(null);
-                                    setInspectorTab('poses');
+                                    
                                   }}
                                   className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
                                   title="Seleccionar lunar y vello facial"
@@ -5414,7 +5666,7 @@ export default function App() {
                                   setInspectorMode('piece');
                                   setAutoRigNotice(null);
                                 }
-                                setInspectorTab('poses');
+                                
                               }}
                               className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                             >
@@ -5500,7 +5752,7 @@ export default function App() {
                                   type="button"
                                   onClick={(e) => {
                                     handleSelectSlot(subSlot, e);
-                                    setInspectorTab('poses');
+                                    
                                   }}
                                   className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                                 >
@@ -5633,7 +5885,7 @@ export default function App() {
                             type="button"
                             onClick={(e) => {
                               handleSelectSlot(slot, e);
-                              setInspectorTab('poses');
+                              
                             }}
                             className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                           >
@@ -5716,7 +5968,7 @@ export default function App() {
                               type="button"
                               onClick={(e) => {
                                 handleSelectSlot(sh.slot, e);
-                                setInspectorTab('poses');
+                                
                               }}
                               className={`w-full flex items-center justify-between gap-1.5 pl-7 pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
                                 shSel
@@ -5868,7 +6120,7 @@ export default function App() {
                               setSyncBothArms(false);
                               setInspectorMode('piece');
                               setAutoRigNotice(null);
-                              setInspectorTab('poses');
+                              
                             }}
                             className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
                             title="Seleccionar todas las piezas del cuerpo (cuello, torso, brazos y piernas)"
@@ -5887,7 +6139,7 @@ export default function App() {
                               setSyncArmsMirror(expr.ang === 'fr' || expr.ang === 'back0');
                               setInspectorMode('piece');
                               setAutoRigNotice(null);
-                              setInspectorTab('poses');
+                              
                             }}
                             title="Seleccionar y editar ambos brazos a la vez (simetría automática en frontal/trasera)"
                             className={`px-1.5 py-0.5 rounded-md text-[9px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
@@ -5949,7 +6201,7 @@ export default function App() {
                                   type="button"
                                   onClick={(e) => {
                                     handleSelectSlot('neck', e);
-                                    setInspectorTab('poses');
+                                    
                                   }}
                                   className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
                                 >
@@ -6011,7 +6263,7 @@ export default function App() {
                               type="button"
                               onClick={(e) => {
                                 handleSelectSlot('neckShadow', e);
-                                setInspectorTab('poses');
+                                
                               }}
                               className={`w-full flex items-center justify-between gap-1.5 ${
                                 hasNeckBase ? 'pl-7' : 'pl-2'
@@ -6089,7 +6341,7 @@ export default function App() {
                                       setInspectorMode('piece');
                                       setAutoRigNotice(null);
                                     }
-                                    setInspectorTab('poses');
+                                    
                                   }}
                                   className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                                 >
@@ -6175,7 +6427,7 @@ export default function App() {
                                       type="button"
                                       onClick={(e) => {
                                         handleSelectSlot(cSlot, e);
-                                        setInspectorTab('poses');
+                                        
                                       }}
                                       className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                                     >
@@ -6409,7 +6661,7 @@ export default function App() {
                           onClick={(e) => {
                             handleSelectSlot(slot, e);
                             if (isArmNode) setArmEditTarget('upper');
-                            setInspectorTab('poses');
+                            
                           }}
                           title={
                             node
@@ -6565,7 +6817,7 @@ export default function App() {
                                         );
                                       }
                                       setArmEditTarget('upper');
-                                      setInspectorTab('poses');
+                                      
                                     }}
                                     title="Seleccionar solo este ángulo de Brazo Superior (sin abrir antebrazo)"
                                     className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
@@ -6618,7 +6870,7 @@ export default function App() {
                                                   : { armL: pose.id as ArmPoseCode }
                                               );
                                               setArmEditTarget(pose.isSplit ? 'forearm' : 'upper');
-                                              setInspectorTab('poses');
+                                              
                                             }}
                                             title={
                                               pose.isSplit
@@ -6718,7 +6970,7 @@ export default function App() {
                               type="button"
                               onClick={(e) => {
                                 handleSelectSlot(sh.slot, e);
-                                setInspectorTab('poses');
+                                
                               }}
                               className={`w-full flex items-center justify-between gap-1.5 pl-7 pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
                                 shSel
@@ -6799,7 +7051,7 @@ export default function App() {
                             setSelectedSlot(visibleSecondary[0]);
                             setInspectorMode('piece');
                             setAutoRigNotice(null);
-                            setInspectorTab('poses');
+                            
                           }}
                           className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
                           title="Seleccionar todas las piezas de secundarios y reacciones"
@@ -6891,7 +7143,7 @@ export default function App() {
                               type="button"
                               onClick={(e) => {
                                 handleSelectSlot(slot, e);
-                                setInspectorTab('poses');
+                                
                               }}
                               className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
                             >
@@ -7012,7 +7264,7 @@ export default function App() {
                                 setSelectedSlot(ids[0]);
                                 setInspectorMode('piece');
                                 setAutoRigNotice(null);
-                                setInspectorTab('poses');
+                                
                               }}
                               className="flex-1 text-left px-1 py-0.5 truncate hover:text-amber-200 cursor-pointer"
                               title="Seleccionar todos los slots personalizados visibles"
@@ -7143,7 +7395,7 @@ export default function App() {
                                       setInspectorMode('piece');
                                       setAutoRigNotice(null);
                                     }
-                                    setInspectorTab('poses');
+                                    
                                   }}
                                   className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                                 >
@@ -7235,7 +7487,7 @@ export default function App() {
                                       type="button"
                                       onClick={(e) => {
                                         handleSelectSlot(def.id, e);
-                                        setInspectorTab('poses');
+                                        
                                       }}
                                       className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
                                     >
@@ -7293,7 +7545,7 @@ export default function App() {
                             type="button"
                             onClick={(e) => {
                               handleSelectSlot(cs.id, e);
-                              setInspectorTab('poses');
+                              
                             }}
                             className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
                           >
@@ -7368,8 +7620,8 @@ export default function App() {
                   )}
                 </div>
               </>
-            )}
           </aside>
+          )}
 
           {/* Center Viewport Stage */}
           <main
@@ -7381,52 +7633,12 @@ export default function App() {
                   : 'flex h-[42dvh] min-h-[210px] shrink-0'
             } lg:flex lg:flex-1 lg:h-auto lg:min-h-0 order-1 lg:order-2 flex-col min-w-0 min-h-0 bg-md-surface-lowest`}
           >
-            {sceneGestureSession && (
-              <div className="px-3 sm:px-4 py-1.5 sm:py-2 border-b border-md-primary/35 bg-md-primary-container/35 flex flex-wrap items-center justify-between gap-2 sm:gap-3 shrink-0">
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold text-md-on-surface truncate">
-                    Actuación de Escena: {sceneGestureSession.gesture.name || 'Sin título'}
-                  </div>
-                  <div className="hidden sm:block text-[11px] text-md-primary truncate">
-                    Editando solo para «{sceneGestureSession.sceneName}» · Las poses clave ±1 del Estudio no se alteran
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={handleCancelSceneGestureEdit}
-                    className="px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCommitSceneGestureEdit('save_library')}
-                    className="px-2 sm:px-2.5 py-1 sm:py-1.5 text-[11px] sm:text-xs font-medium rounded-lg border border-emerald-600/35 dark:border-emerald-500/45 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-800 dark:text-emerald-100 flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  >
-                    <BookmarkPlus className="w-3.5 h-3.5" />
-                    <span className="sm:hidden">Biblioteca</span>
-                    <span className="hidden sm:inline">Guardar en Biblioteca y Volver</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleCommitSceneGestureEdit('save_scene')}
-                    className="px-2.5 sm:px-3 py-1 sm:py-1.5 text-[11px] sm:text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                  >
-                    <Check className="w-3.5 h-3.5" />
-                    <span className="sm:hidden">Guardar</span>
-                    <span className="hidden sm:inline">Guardar en Escena y Volver</span>
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Unified Workspace Stage Toolbar (Capas · Vista · Encuadre · Comparar · Ayudas · Zoom) */}
+            {/* Unified Workspace Stage Toolbar */}
             <div className="flex px-2 lg:px-4 py-1.5 lg:py-2 border-b border-md-outline-variant bg-md-surface-low items-center justify-between gap-2 lg:gap-3 flex-nowrap shrink-0">
               <div className="relative flex-1 min-w-0 flex items-center">
               <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar pr-5 lg:pr-0">
-                {/* Desktop Outliner Toggle */}
+                {/* Desktop Outliner Toggle (Estudio only) */}
+                {isStudioSection && (
                 <button
                   type="button"
                   onClick={() => setDesktopOutlinerOpen((v) => !v)}
@@ -7445,30 +7657,29 @@ export default function App() {
                   )}
                   Capas
                 </button>
+                )}
 
                 {/* View Selector (moved next to framing; preserves live turn angles) */}
-                {!sceneGestureSession && (
-                  <div
-                    className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0"
-                    role="group"
-                    aria-label="Vista del personaje"
-                  >
-                    {availableAngles.map((angOption) => (
-                      <button
-                        key={angOption}
-                        type="button"
-                        onClick={() => handleSwitchViewAngle(angOption)}
-                        className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                          expr.ang === angOption
-                            ? 'bg-md-primary text-md-on-primary font-medium'
-                            : 'text-md-on-surface-variant hover:text-md-on-surface'
-                        }`}
-                      >
-                        {HEAD_ANGLE_LABELS[angOption]}
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <div
+                  className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0"
+                  role="group"
+                  aria-label="Vista del personaje"
+                >
+                  {availableAngles.map((angOption) => (
+                    <button
+                      key={angOption}
+                      type="button"
+                      onClick={() => handleSwitchViewAngle(angOption)}
+                      className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        expr.ang === angOption
+                          ? 'bg-md-primary text-md-on-primary font-medium'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface'
+                      }`}
+                    >
+                      {HEAD_ANGLE_LABELS[angOption]}
+                    </button>
+                  ))}
+                </div>
 
                 {/* Camera Framing */}
                 <div
@@ -7502,9 +7713,9 @@ export default function App() {
               />
               </div>
 
-              {/* Right Toolbar Cluster: Compare · Aids Popover · Undo/Redo · Zoom */}
+              {/* Right Toolbar Cluster: Compare & Aids (Estudio) or Blink (Actuación) · Undo/Redo (Estudio) · Zoom */}
               <div className="flex items-center gap-1.5 shrink-0">
-                {availableAngles.length >= 2 && (
+                {isStudioSection && availableAngles.length >= 2 && (
                   <button
                     type="button"
                     onClick={handleToggleCompareView}
@@ -7521,7 +7732,24 @@ export default function App() {
                   </button>
                 )}
 
-                {/* Ayudas Popover */}
+                {isActingSection ? (
+                  <button
+                    type="button"
+                    disabled={expr.ang === 'back34' || expr.ang === 'back0'}
+                    onClick={() => setAutoBlink((v) => !v)}
+                    title="Parpadeo automático de prueba"
+                    aria-pressed={autoBlink && expr.ang !== 'back34' && expr.ang !== 'back0'}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:pointer-events-none ${
+                      autoBlink && expr.ang !== 'back34' && expr.ang !== 'back0'
+                        ? 'border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container'
+                        : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Parpadeo</span>
+                  </button>
+                ) : (
+                /* Ayudas Popover (Estudio only) */
                 <div ref={stageAidsRef} className="relative shrink-0">
                   {(() => {
                     const activeBlink =
@@ -7696,7 +7924,9 @@ export default function App() {
                     );
                   })()}
                 </div>
+                )}
 
+                {isStudioSection && (
                 <div className="hidden lg:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
                   <button
                     type="button"
@@ -7719,6 +7949,7 @@ export default function App() {
                     <Redo2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
+                )}
 
                 {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
                   <button
@@ -7789,13 +8020,13 @@ export default function App() {
                   onTouchEnd={handleCanvasTouchEnd}
                   onTouchCancel={handleCanvasTouchEnd}
                   onWheel={handleCanvasWheel}
-                  className={`w-full h-full block cursor-crosshair touch-none ${
-                    pickingElbowPivot ? 'ring-2 ring-inset ring-cyan-400/70' : ''
-                  }`}
+                  className={`w-full h-full block touch-none ${
+                    isActingSection ? 'cursor-default' : 'cursor-crosshair'
+                  } ${isStudioSection && pickingElbowPivot ? 'ring-2 ring-inset ring-cyan-400/70' : ''}`}
                 />
 
                 <StudioGuideOverlay
-                  visible={showRefGuides}
+                  visible={isStudioSection && showRefGuides}
                   guides={resolvedWorldGuides}
                   bundle={bundle}
                   view={expr.view}
@@ -7806,21 +8037,8 @@ export default function App() {
                   onChangeGuideWorldY={handleChangeGuideWorldY}
                 />
 
-                {/* Quiet contextual readout: hide noisy slot telemetry in Grupos mode */}
-                {sceneGestureSession ? (
-                  <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-md-on-surface bg-md-surface-container/90 backdrop-blur-sm px-2.5 py-1 rounded-lg border border-md-primary/40 shadow-sm">
-                    <span className="font-medium text-md-primary">
-                      {sceneGestureSession.gesture.name || 'Actuación'}
-                    </span>
-                    <span aria-hidden="true" className="text-md-outline">
-                      ·
-                    </span>
-                    <span className="text-md-on-surface-variant">
-                      Previsualizando {HEAD_ANGLE_LABELS[expr.ang]}
-                      {expr.flipX ? ' Inv.' : ''}
-                    </span>
-                  </div>
-                ) : inspectorMode === 'piece' ? (
+                {/* Quiet contextual readout: hide noisy slot telemetry in Grupos or Actuación */}
+                {isStudioSection && inspectorMode === 'piece' ? (
                   <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-md-on-surface-variant bg-md-surface-container/90 backdrop-blur-sm px-2.5 py-1 rounded-lg border border-md-outline-variant shadow-sm">
                     <span className="font-medium text-md-on-surface">{activeSlotInfo.label}</span>
                     <span aria-hidden="true" className="text-md-outline">
@@ -7852,7 +8070,7 @@ export default function App() {
                       {activeSlotInfo.rotation.toFixed(1)}°
                     </span>
                   </div>
-                ) : compareEnabled ? (
+                ) : isStudioSection && compareEnabled ? (
                   <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-md-outline-variant/95 bg-md-surface-low/92 backdrop-blur-md shadow-sm text-[11px] text-md-on-surface-variant">
                     <span>Editando</span>
                     <span aria-hidden="true" className="text-md-outline">·</span>
@@ -7864,15 +8082,15 @@ export default function App() {
 
                 {/* Subtle desktop canvas hint */}
                 <div className="hidden lg:block pointer-events-none absolute bottom-2.5 right-3 text-[11px] text-md-on-surface-variant/80">
-                  {sceneGestureSession
+                  {isActingSection
                     ? 'Rueda zoom · Shift+Arrastrar encuadre'
                     : pickingElbowPivot
                       ? 'Clic sobre la articulación del codo · Shift+Arrastrar vista'
                       : 'Clic selecciona · Arrastra ΔX/ΔY · Rueda zoom · Shift+Arrastrar'}
                 </div>
 
-                {/* Tablet/Mobile PiP synchronized reference */}
-                {compareEnabled && availableAngles.length >= 2 && (
+                {/* Tablet/Mobile PiP synchronized reference (Estudio only) */}
+                {isStudioSection && compareEnabled && availableAngles.length >= 2 && (
                   <div className="lg:hidden">
                     <StudioReferenceViewport
                       bundle={bundle}
@@ -7900,8 +8118,8 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Mobile floating mini turn-probe dock over the canvas */}
-                {mobilePanel === 'canvas' &&
+                {/* Mobile floating mini turn-probe dock over the canvas (Estudio only) */}
+                {isStudioSection && mobilePanel === 'canvas' &&
                   (() => {
                     const activeAxisKey: PoseAxis =
                       inspectorMode === 'groups'
@@ -7935,11 +8153,10 @@ export default function App() {
                         : getCurrentAxisMagnitude(editAxis);
                     return (
                       <StudioMobileProbeDock
-                        workMode={studioWorkMode}
                         expr={expr}
                         expanded={mobileProbeExpanded}
                         onToggleExpand={() => setMobileProbeExpanded((v) => !v)}
-                        sceneGestureActive={Boolean(sceneGestureSession)}
+                        sceneGestureActive={false}
                         inspectorMode={inspectorMode}
                         studioAxis={studioAxis}
                         editAxis={editAxis}
@@ -7961,20 +8178,7 @@ export default function App() {
                           });
                         }}
                         onSnapExtreme={(ax, ext) => {
-                          if (sceneGestureSession) {
-                            setTurntablePlaying(false);
-                            const patch =
-                              ax === 'yaw'
-                                ? { yaw: 0 }
-                                : ax === 'pitch'
-                                  ? { pitch: 0 }
-                                  : ax === 'bodyPitch'
-                                    ? { bodyPitch: 0 }
-                                    : { bodyTurn: 0 };
-                            updateExpr(patch);
-                          } else {
-                            snapToKeyExtreme(ax, ext);
-                          }
+                          snapToKeyExtreme(ax, ext);
                         }}
                         onUpdateExpr={updateExpr}
                         onStopTurntable={() => setTurntablePlaying(false)}
@@ -7982,7 +8186,7 @@ export default function App() {
                         activeAxisLabel={activeAxisLabel}
                         activeAxisKey={activeAxisKey}
                         onSetActiveAxisValue={(v) => {
-                          if (inspectorMode === 'groups' && !sceneGestureSession) {
+                          if (inspectorMode === 'groups') {
                             updateExpr(
                               buildUnifiedAxisPreviewPatch(
                                 studioAxis,
@@ -8007,8 +8211,8 @@ export default function App() {
                   })()}
               </div>
 
-              {/* Desktop Side-by-Side Synchronized Reference Viewport */}
-              {compareEnabled && availableAngles.length >= 2 && (
+              {/* Desktop Side-by-Side Synchronized Reference Viewport (Estudio only) */}
+              {isStudioSection && compareEnabled && availableAngles.length >= 2 && (
                 <div className="hidden lg:flex flex-1 min-w-0 min-h-0">
                   <StudioReferenceViewport
                     bundle={bundle}
@@ -8035,8 +8239,8 @@ export default function App() {
               )}
             </div>
 
-            {/* Slim Bottom Key-Pose Scrubbing Bar (expandable 'Prueba avanzada') */}
-            {(() => {
+            {/* Slim Bottom Key-Pose Scrubbing Bar (Estudio only) */}
+            {isStudioSection && (() => {
               const activeAxisKey: PoseAxis =
                 inspectorMode === 'groups'
                   ? previewScope === 'body'
@@ -8081,7 +8285,7 @@ export default function App() {
                   <div className="flex items-center gap-3">
                     <div className="flex items-center gap-2 shrink-0 text-xs">
                       <span className="font-medium text-md-on-surface whitespace-nowrap">
-                        {sceneGestureSession ? 'Gesto ·' : activeAxisLabel}
+                        {activeAxisLabel}
                       </span>
                       <span className="font-mono tabular-nums text-[11px] text-md-primary w-11 text-right">
                         {fmtAxis(activeAxisValue)}
@@ -8098,7 +8302,7 @@ export default function App() {
                       onChange={(e) => {
                         setTurntablePlaying(false);
                         const v = parseFloat(e.target.value);
-                        if (inspectorMode === 'groups' && !sceneGestureSession) {
+                        if (inspectorMode === 'groups') {
                           updateExpr(
                             buildUnifiedAxisPreviewPatch(studioAxis, v, previewScope, false)
                           );
@@ -8110,26 +8314,21 @@ export default function App() {
                     />
 
                     <div className="flex items-center gap-1 font-mono tabular-nums text-[11px] shrink-0">
-                      {!sceneGestureSession && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            inspectorMode === 'groups'
-                              ? handleStudioExtremeChange('minus1')
-                              : snapToKeyExtreme(activeAxisKey, 'minus1')
-                          }
-                          className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-amber-600 text-md-on-surface hover:text-white transition-colors cursor-pointer"
-                        >
-                          −1
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          inspectorMode === 'groups'
+                            ? handleStudioExtremeChange('minus1')
+                            : snapToKeyExtreme(activeAxisKey, 'minus1')
+                        }
+                        className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-amber-600 text-md-on-surface hover:text-white transition-colors cursor-pointer"
+                      >
+                        −1
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
-                          if (sceneGestureSession) {
-                            setTurntablePlaying(false);
-                            updateExpr({ [activeAxisKey === 'body' ? 'bodyTurn' : activeAxisKey]: 0 });
-                          } else if (inspectorMode === 'groups') {
+                          if (inspectorMode === 'groups') {
                             handleStudioExtremeChange('zero');
                           } else {
                             snapToKeyExtreme(activeAxisKey, 'zero');
@@ -8139,24 +8338,21 @@ export default function App() {
                       >
                         0
                       </button>
-                      {!sceneGestureSession && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            inspectorMode === 'groups'
-                              ? handleStudioExtremeChange('plus1')
-                              : snapToKeyExtreme(activeAxisKey, 'plus1')
-                          }
-                          className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-md-primary text-md-on-surface hover:text-md-on-primary transition-colors cursor-pointer"
-                        >
-                          +1
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          inspectorMode === 'groups'
+                            ? handleStudioExtremeChange('plus1')
+                            : snapToKeyExtreme(activeAxisKey, 'plus1')
+                        }
+                        className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-md-primary text-md-on-surface hover:text-md-on-primary transition-colors cursor-pointer"
+                      >
+                        +1
+                      </button>
                     </div>
 
                     <div className="flex items-center gap-1.5 pl-2 border-l border-md-outline-variant shrink-0">
-                      {!sceneGestureSession && (
-                        <button
+                      <button
                           type="button"
                           onClick={handleToggleTurntable}
                           className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
@@ -8177,7 +8373,6 @@ export default function App() {
                             </>
                           )}
                         </button>
-                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -8218,7 +8413,6 @@ export default function App() {
                   {/* Expandable Advanced Drawer (all 4 axes + turntable mode + lateral roll) */}
                   {probeAdvancedOpen && (
                     <div className="pt-2.5 border-t border-md-outline-variant space-y-2.5">
-                      {!sceneGestureSession && (
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                           <span className="inline-flex items-center gap-1 text-md-on-surface-variant">
                             <span>
@@ -8273,7 +8467,6 @@ export default function App() {
                             <option value="full_3axis_stress">Estrés 3 ejes</option>
                           </select>
                         </div>
-                      )}
 
                       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                         {(
@@ -8330,38 +8523,27 @@ export default function App() {
                                   {item.label}
                                 </span>
                                 <div className="flex items-center gap-1 font-mono tabular-nums text-[11px] shrink-0">
-                                  {!sceneGestureSession && (
-                                    <button
-                                      type="button"
-                                      onClick={() => snapToKeyExtreme(item.axis, 'minus1')}
-                                      className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-amber-600 text-md-on-surface hover:text-white cursor-pointer"
-                                    >
-                                      −1
-                                    </button>
-                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      if (sceneGestureSession) {
-                                        setTurntablePlaying(false);
-                                        item.set(0);
-                                      } else {
-                                        snapToKeyExtreme(item.axis, 'zero');
-                                      }
-                                    }}
+                                    onClick={() => snapToKeyExtreme(item.axis, 'minus1')}
+                                    className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-amber-600 text-md-on-surface hover:text-white cursor-pointer"
+                                  >
+                                    −1
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => snapToKeyExtreme(item.axis, 'zero')}
                                     className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer"
                                   >
                                     0
                                   </button>
-                                  {!sceneGestureSession && (
-                                    <button
-                                      type="button"
-                                      onClick={() => snapToKeyExtreme(item.axis, 'plus1')}
-                                      className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-md-primary text-md-on-surface hover:text-md-on-primary cursor-pointer"
-                                    >
-                                      +1
-                                    </button>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => snapToKeyExtreme(item.axis, 'plus1')}
+                                    className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-md-primary text-md-on-surface hover:text-md-on-primary cursor-pointer"
+                                  >
+                                    +1
+                                  </button>
                                   <span
                                     className={`w-11 text-right ${
                                       isBp ? 'text-emerald-700 dark:text-emerald-300' : 'text-md-primary'
@@ -8469,7 +8651,7 @@ export default function App() {
             })()}
           </main>
 
-          {/* Right Inspector */}
+          {/* Right Inspector (Estudio = PoseInspector | Actuación = Expresiones/Posturas/IA or Ficha) */}
           <aside
             className={`${
               mobilePanel === 'inspector'
@@ -8477,116 +8659,147 @@ export default function App() {
                 : 'hidden'
             } lg:flex lg:order-3 lg:w-[356px] lg:rounded-none lg:border-t-0 lg:border-l lg:border-md-outline-variant shrink-0 bg-md-surface-low flex-col min-h-0`}
           >
-            <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
-              {/* Direct Work Mode Switch (mirrors desktop StudioModeToggle) */}
-              <div className="min-w-0 flex items-center gap-1.5">
-                {!sceneGestureSession ? (
-                  <StudioModeToggle
-                    mode={studioWorkMode}
-                    onChange={handleChangeStudioWorkMode}
-                    compact
-                  />
-                ) : (
-                  <span className="text-xs font-semibold text-md-primary truncate">
-                    Actuación de Escena
+            {isStudioSection ? (
+              <>
+                {/* Mobile Estudio Inspector Header */}
+                <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-md-on-surface truncate">
+                    Poses Clave
                   </span>
-                )}
-              </div>
-
-              {/* Right tools cluster: Undo/Redo · Expand · Capas · Lienzo */}
-              <div className="flex items-center gap-1 shrink-0">
-                <div className="flex items-center rounded-lg border border-md-outline-variant bg-md-surface-container overflow-hidden mr-0.5">
-                  <button
-                    type="button"
-                    disabled={historyPast.length === 0}
-                    onClick={handleUndo}
-                    title="Deshacer"
-                    aria-label="Deshacer"
-                    className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer border-r border-md-outline-variant"
-                  >
-                    <Undo2 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={historyFuture.length === 0}
-                    onClick={handleRedo}
-                    title="Rehacer"
-                    aria-label="Rehacer"
-                    className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
-                  >
-                    <Redo2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center rounded-lg border border-md-outline-variant bg-md-surface-container overflow-hidden mr-0.5">
+                      <button
+                        type="button"
+                        disabled={historyPast.length === 0}
+                        onClick={handleUndo}
+                        title="Deshacer"
+                        aria-label="Deshacer"
+                        className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer border-r border-md-outline-variant"
+                      >
+                        <Undo2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={historyFuture.length === 0}
+                        onClick={handleRedo}
+                        title="Rehacer"
+                        aria-label="Rehacer"
+                        className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                      >
+                        <Redo2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMobileSheetExpanded((v) => !v)}
+                      title={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
+                      aria-label={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                    >
+                      {mobileSheetExpanded ? (
+                        <>
+                          <Minimize2 className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Ver personaje</span>
+                        </>
+                      ) : (
+                        <>
+                          <Maximize2 className="w-3.5 h-3.5" />
+                          <span className="hidden sm:inline">Expandir</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileSheetExpanded(false);
+                        setMobilePanel('layers');
+                      }}
+                      title="Ir a Capas"
+                      aria-label="Ir a Capas"
+                      className="p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                    >
+                      <Layers className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileSheetExpanded(false);
+                        setMobilePanel('canvas');
+                      }}
+                      className="px-2 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer"
+                    >
+                      Lienzo
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setMobileSheetExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
-                >
-                  {mobileSheetExpanded ? (
-                    <>
-                      <Minimize2 className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Ver personaje</span>
-                    </>
-                  ) : (
-                    <>
-                      <Maximize2 className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">Expandir</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileSheetExpanded(false);
-                    setMobilePanel('layers');
-                  }}
-                  title="Ir a Capas"
-                  aria-label="Ir a Capas"
-                  className="p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
-                >
-                  <Layers className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileSheetExpanded(false);
-                    setMobilePanel('canvas');
-                  }}
-                  className="px-2 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer"
-                >
-                  Lienzo
-                </button>
-              </div>
-            </div>
-            {/* Mobile Segmented Module Tabs (mirrors desktop tabs) */}
-            {(() => {
-              const mobileTabs: Array<[InspectorTab, string]> = sceneGestureSession
-                ? [
-                    ['expressions', 'Expresiones'],
-                    ['bodyPhysics', 'Posturas'],
-                  ]
-                : studioWorkMode === 'acting'
-                  ? [
-                      ['expressions', 'Expresiones'],
-                      ['bodyPhysics', 'Posturas'],
-                      ['ai', 'IA Estudio'],
-                    ]
-                  : [
-                      ['poses', 'Poses Clave'],
-                      ['expressions', 'Expresiones'],
-                      ['bodyPhysics', 'Posturas'],
-                      ['ai', 'IA Estudio'],
-                    ];
-              const mobileGridCols =
-                mobileTabs.length >= 4
-                  ? 'grid-cols-4'
-                  : mobileTabs.length === 3
-                    ? 'grid-cols-3'
-                    : 'grid-cols-2';
-              return (
-                <div className="lg:hidden shrink-0 px-2.5 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest">
-                  <div className={`grid gap-1 p-0.5 bg-md-surface-container border border-md-outline-variant rounded-lg ${mobileGridCols}`}>
-                    {mobileTabs.map(([id, lbl]) => (
+
+                {/* Compact inline turn probe kept reachable while editing keyposes on mobile */}
+                {!mobileSheetExpanded && (
+                  <div className="lg:hidden px-3 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest/70 flex items-center gap-2 text-[10px]">
+                    <span className="font-mono text-md-on-surface-variant shrink-0">
+                      {studioAxis === 'pitch' ? 'Pitch' : 'Yaw'}
+                    </span>
+                    <input
+                      type="range"
+                      min={-1}
+                      max={1}
+                      step={0.05}
+                      value={
+                        inspectorMode === 'groups'
+                          ? getCurrentUnifiedMagnitude(studioAxis, previewScope)
+                          : getCurrentAxisMagnitude(editAxis)
+                      }
+                      aria-label="Prueba rápida de giro"
+                      onChange={(e) => {
+                        setTurntablePlaying(false);
+                        const v = parseFloat(e.target.value);
+                        if (inspectorMode === 'groups') {
+                          updateExpr(buildUnifiedAxisPreviewPatch(studioAxis, v, previewScope, false));
+                        } else {
+                          updateExpr(buildAxisPreviewPatch(editAxis, v, false));
+                        }
+                      }}
+                      className="studio-slider flex-1"
+                    />
+                    <div className="flex items-center gap-0.5 shrink-0 font-mono tabular-nums">
+                      {(['minus1', 'zero', 'plus1'] as const).map((ext) => (
+                        <button
+                          key={ext}
+                          type="button"
+                          onClick={() =>
+                            inspectorMode === 'groups'
+                              ? handleStudioExtremeChange(ext)
+                              : snapToKeyExtreme(editAxis, ext)
+                          }
+                          className="min-w-[26px] min-h-[26px] rounded bg-md-surface-high text-md-on-surface cursor-pointer"
+                        >
+                          {ext === 'minus1' ? '−1' : ext === 'zero' ? '0' : '+1'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Desktop Estudio Inspector Header */}
+                <div className="hidden lg:flex items-center justify-between gap-2 px-4 py-2.5 border-b border-md-outline-variant shrink-0">
+                  <span className="text-xs font-semibold text-md-on-surface">Poses Clave</span>
+                  <span className="text-[11px] text-md-on-surface-variant">
+                    Movimiento, ±1 y pivotes
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                {/* Mobile Actuación Single-Row Header: [Expresiones | Posturas | IA] · Expandir · Lienzo */}
+                <div className="lg:hidden shrink-0 px-2.5 py-2 border-b border-md-outline-variant flex items-center justify-between gap-1.5">
+                  <div className="flex-1 min-w-0 grid grid-cols-3 gap-1 p-0.5 bg-md-surface-container border border-md-outline-variant rounded-lg">
+                    {(
+                      [
+                        ['expressions', 'Expresiones'],
+                        ['bodyPhysics', 'Posturas'],
+                        ['ai', 'IA'],
+                      ] as const
+                    ).map(([id, lbl]) => (
                       <button
                         key={id}
                         type="button"
@@ -8599,100 +8812,47 @@ export default function App() {
                             : 'text-md-on-surface-variant hover:text-md-on-surface'
                         }`}
                       >
-                        {id === 'ai' ? 'IA' : lbl}
+                        {lbl}
                       </button>
                     ))}
                   </div>
-                </div>
-              );
-            })()}
-            {/* Compact inline turn probe kept reachable on Poses tab while Ajustes sheet is open */}
-            {inspectorTab === 'poses' && studioWorkMode === 'rigging' && !mobileSheetExpanded && !sceneGestureSession && (
-              <div className="lg:hidden px-3 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest/70 flex items-center gap-2 text-[10px]">
-                <span className="font-mono text-md-on-surface-variant shrink-0">
-                  {studioAxis === 'pitch' ? 'Pitch' : 'Yaw'}
-                </span>
-                <input
-                  type="range"
-                  min={-1}
-                  max={1}
-                  step={0.05}
-                  value={
-                    inspectorMode === 'groups'
-                      ? getCurrentUnifiedMagnitude(studioAxis, previewScope)
-                      : getCurrentAxisMagnitude(editAxis)
-                  }
-                  aria-label="Prueba rápida de giro"
-                  onChange={(e) => {
-                    setTurntablePlaying(false);
-                    const v = parseFloat(e.target.value);
-                    if (inspectorMode === 'groups') {
-                      updateExpr(buildUnifiedAxisPreviewPatch(studioAxis, v, previewScope, false));
-                    } else {
-                      updateExpr(buildAxisPreviewPatch(editAxis, v, false));
-                    }
-                  }}
-                  className="studio-slider flex-1"
-                />
-                <div className="flex items-center gap-0.5 shrink-0 font-mono tabular-nums">
-                  {(['minus1', 'zero', 'plus1'] as const).map((ext) => (
+                  <div className="flex items-center gap-1 shrink-0">
                     <button
-                      key={ext}
                       type="button"
-                      onClick={() =>
-                        inspectorMode === 'groups'
-                          ? handleStudioExtremeChange(ext)
-                          : snapToKeyExtreme(editAxis, ext)
-                      }
-                      className="min-w-[26px] min-h-[26px] rounded bg-md-surface-high text-md-on-surface cursor-pointer"
+                      onClick={() => setMobileSheetExpanded((v) => !v)}
+                      title={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
+                      aria-label={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
+                      className="p-2 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
                     >
-                      {ext === 'minus1' ? '−1' : ext === 'zero' ? '0' : '+1'}
+                      {mobileSheetExpanded ? (
+                        <Minimize2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      )}
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileSheetExpanded(false);
+                        setMobilePanel('canvas');
+                      }}
+                      className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer whitespace-nowrap"
+                    >
+                      Lienzo
+                    </button>
+                  </div>
                 </div>
-              </div>
-            )}
-            {/* Desktop Tabs & StudioModeToggle */}
-            {(() => {
-              const visibleInspectorTabs: Array<[InspectorTab, string]> = sceneGestureSession
-                ? [
-                    ['expressions', 'Expresiones'],
-                    ['bodyPhysics', 'Posturas y Física'],
-                  ]
-                : studioWorkMode === 'acting'
-                  ? [
-                      ['expressions', 'Expresiones'],
-                      ['bodyPhysics', 'Posturas'],
-                      ['ai', 'IA Estudio'],
-                    ]
-                  : [
-                      ['poses', 'Poses Clave'],
-                      ['expressions', 'Expresiones'],
-                      ['bodyPhysics', 'Posturas'],
-                      ['ai', 'IA Estudio'],
-                    ];
-              const gridColsClass =
-                visibleInspectorTabs.length >= 4
-                  ? 'grid-cols-4'
-                  : visibleInspectorTabs.length === 3
-                    ? 'grid-cols-3'
-                    : 'grid-cols-2';
-              return (
-                <div className="hidden lg:block p-2.5 border-b border-md-outline-variant space-y-2">
-                  {!sceneGestureSession && (
-                    <div className="flex items-center justify-between gap-2">
-                      <StudioModeToggle
-                        mode={studioWorkMode}
-                        onChange={handleChangeStudioWorkMode}
-                        compact
-                      />
-                      <span className="text-[10px] text-md-on-surface-variant truncate">
-                        {studioWorkMode === 'acting' ? 'Vista simple' : 'Ajustes técnicos'}
-                      </span>
-                    </div>
-                  )}
-                  <div className={`grid gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg ${gridColsClass}`}>
-                    {visibleInspectorTabs.map(([id, lbl]) => (
+
+                {/* Desktop Actuación Clean Segmented Tabs */}
+                <div className="hidden lg:block p-2.5 border-b border-md-outline-variant shrink-0">
+                  <div className="grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
+                    {(
+                      [
+                        ['expressions', 'Expresiones'],
+                        ['bodyPhysics', 'Posturas'],
+                        ['ai', 'IA'],
+                      ] as const
+                    ).map(([id, lbl]) => (
                       <button
                         key={id}
                         type="button"
@@ -8706,7 +8866,7 @@ export default function App() {
                         }`}
                       >
                         {id === 'ai' ? (
-                          <span className="inline-flex items-center gap-1">
+                          <span className="inline-flex items-center justify-center gap-1">
                             <Sparkles className="w-3 h-3 shrink-0" />
                             <span>IA</span>
                           </span>
@@ -8717,18 +8877,11 @@ export default function App() {
                     ))}
                   </div>
                 </div>
-              );
-            })()}
+              </>
+            )}
 
             <div className="flex-1 overflow-y-auto studio-scroll p-3 lg:p-4">
-              {inspectorTab === 'ai' && !sceneGestureSession ? (
-                <StudioAiAssistant
-                  bundle={bundle}
-                  expr={expr}
-                  onPreviewExpression={(patch) => setExpr((prev) => ({ ...prev, ...patch }))}
-                  onSaveToLibrary={handleUpsertLibraryItem}
-                />
-              ) : inspectorTab === 'poses' && studioWorkMode === 'rigging' && !sceneGestureSession ? (
+              {isStudioSection ? (
                 <PoseInspector
                   ang={expr.ang}
                   axis={editAxis}
@@ -8763,13 +8916,35 @@ export default function App() {
                   onUpdateHierarchyMode={handleUpdateHierarchyMode}
                   onUpdateClipToHeadBase={handleUpdateClipToHeadBase}
                   onUpdateArmConfig={handleUpdateArmConfig}
+                  onUpdateFacialRigRules={handleUpdateFacialRigRules}
+                  onUpdateShadowRigRules={handleUpdateShadowRigRules}
                   onUpdateBridgePoses={handleUpdateBridgePoses}
                   onUpdateTurnCalibrationProfile={handleUpdateTurnCalibrationProfile}
                   onChangeExpr={updateExpr}
                   armEditTarget={armEditTarget}
                   onArmEditTargetChange={setArmEditTarget}
                   pickingElbowPivot={pickingElbowPivot}
-                  onTogglePickingElbowPivot={() => setPickingElbowPivot((p) => !p)}
+                  pickingElbowSide={
+                    pickingElbowPivot && (selectedSlot === 'armLeft' || selectedSlot === 'armRight')
+                      ? selectedSlot === 'armLeft'
+                        ? 'Left'
+                        : 'Right'
+                      : null
+                  }
+                  onTogglePickingElbowPivot={() => {
+                    if (pickingElbowPivot) {
+                      setPickingElbowPivot(false);
+                      elbowDragRef.current = false;
+                      if (prePickArmEditTargetRef.current) {
+                        setArmEditTarget(prePickArmEditTargetRef.current);
+                        prePickArmEditTargetRef.current = null;
+                      }
+                    } else {
+                      prePickArmEditTargetRef.current = armEditTarget;
+                      setPickingElbowPivot(true);
+                    }
+                  }}
+                  onStartPickingElbowPivot={handleStartPickingElbowPivot}
                   onMirrorToOpposite={handleMirrorToOpposite}
                   onSuggestFullPose={handleSuggestFullPose}
                   onResetSlot={handleResetSlot}
@@ -8786,7 +8961,12 @@ export default function App() {
                   onRestoreLayerOrigin={handleRestoreSelectedLayerOrigin}
                   onOpenAddArmCombo={(ctx) => setAddArmComboContext(ctx)}
                   onSelectGroupSlots={handleSelectGroupSlots}
-                  onJumpToPhysicsTab={() => setInspectorTab('bodyPhysics')}
+                  onJumpToPhysicsTab={() => {
+                    setInspectorTab('bodyPhysics');
+                    setMobileSheetExpanded(false);
+                    setWorkshopMode('acting');
+                    setSection('workshop');
+                  }}
                   inspectorMode={inspectorMode}
                   onInspectorModeChange={(nextMode) => {
                     setInspectorMode(nextMode);
@@ -8805,105 +8985,145 @@ export default function App() {
                   liveAxis={turntablePlaying ? liveTurntableState.targetAxis : undefined}
                   onUpdateBodyPitchForearmOverlap={handleUpdateBodyPitchForearmOverlap}
                 />
+              ) : inspectorTab === 'ai' ? (
+                <StudioAiAssistant
+                  bundle={bundle}
+                  expr={expr}
+                  onPreviewExpression={(patch) => setExpr((prev) => ({ ...prev, ...patch }))}
+                  onSaveToLibrary={handleUpsertLibraryItem}
+                />
               ) : (
                 <ExpressionControls
                   bundle={bundle}
                   expr={expr}
-                  mode={
-                    inspectorTab === 'poses' || inspectorTab === 'ai'
-                      ? 'expressions'
-                      : inspectorTab
-                  }
+                  mode={inspectorTab === 'bodyPhysics' ? 'bodyPhysics' : 'expressions'}
                   expressionLibrary={expressionLibrary}
                   onChange={updateExpr}
                   onApplyPreset={(patch) => setExpr((prev) => ({ ...prev, ...patch }))}
                   onSaveToLibrary={handleUpsertLibraryItem}
                   onSaveBodyPose={handleSaveBodyPose}
-                  onUpdateArmConfig={handleUpdateArmConfig}
-                  variantAiNotes={bundle.rigDefinition.variantAiNotes}
-                  onUpdateVariantAiNote={handleUpdateVariantAiNote}
                   onOpenShowcase={() => {
-                    setWorkshopAreaReq((prev) => ({ area: 'sheet', seq: prev.seq + 1 }));
+                    setWorkshopMode('sheet');
                     navigateSection('workshop');
                   }}
                   onRandomize={handleRandomizeExpr}
                   onResetExpression={() =>
                     setExpr((prev) => {
-                      const targetAng = sceneGestureSession ? prev.ang : DEFAULT_EXPRESSION.ang;
+                      const targetAng = DEFAULT_EXPRESSION.ang;
                       const nextBase: ExpressionState = {
                         ...DEFAULT_EXPRESSION,
                         armR: resolveArmPoseId(bundle.capabilities, 'Right', DEFAULT_EXPRESSION.armR, targetAng),
                         armL: resolveArmPoseId(bundle.capabilities, 'Left', DEFAULT_EXPRESSION.armL, targetAng),
-                        ...(sceneGestureSession
-                          ? {
-                              ang: prev.ang,
-                              view: prev.view,
-                              flipX: prev.flipX,
-                              preserveMoleSide: prev.preserveMoleSide,
-                            }
-                          : {}),
                       };
                       return clampExpressionForBundle(nextBase, bundle);
                     })
                   }
-                  hideLibrarySaver={Boolean(sceneGestureSession)}
                 />
               )}
             </div>
           </aside>
 
-          {/* Fixed Bottom M3 Navigation Bar (Mobile < lg) — visible on Lienzo, hidden during immersive Capas/Ajustes editing */}
+          {/* Fixed Bottom M3 Navigation Bar (Mobile < lg) — visible on Lienzo */}
           <nav
-            aria-label="Navegación del Estudio"
+            aria-label={isStudioSection ? 'Navegación de Estudio' : 'Navegación de Actuación'}
             className={`${
               mobilePanel === 'canvas' ? 'block' : 'hidden'
             } lg:hidden order-4 shrink-0 bg-md-surface-container/95 backdrop-blur-md border-t border-md-outline-variant pb-safe z-30`}
           >
-            <div className="grid grid-cols-3 h-15">
-              {(
-                [
-                  { id: 'canvas' as const, label: 'Lienzo', Icon: Maximize2 },
-                  { id: 'layers' as const, label: 'Capas', Icon: Layers },
-                  { id: 'inspector' as const, label: 'Ajustes', Icon: SlidersHorizontal },
-                ] as const
-              ).map(({ id, label, Icon }) => {
-                const active = mobilePanel === id;
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => {
-                      if (id === 'canvas' || mobilePanel === id) {
-                        setMobileSheetExpanded(false);
-                      }
-                      setMobilePanel(id);
-                    }}
-                    className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
-                      active ? 'text-md-on-surface font-semibold' : 'text-md-on-surface-variant'
-                    }`}
-                  >
-                    <span
-                      className={`px-3.5 py-0.5 rounded-full transition-colors ${
-                        active
-                          ? 'bg-md-secondary-container text-md-on-secondary-container'
-                          : ''
+            {isStudioSection ? (
+              <div className="grid grid-cols-3 h-15">
+                {(
+                  [
+                    { id: 'canvas' as const, label: 'Lienzo', Icon: Maximize2 },
+                    { id: 'layers' as const, label: 'Capas', Icon: Layers },
+                    { id: 'inspector' as const, label: 'Poses', Icon: SlidersHorizontal },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active = mobilePanel === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        if (id === 'canvas' || mobilePanel === id) {
+                          setMobileSheetExpanded(false);
+                        }
+                        setMobilePanel(id);
+                      }}
+                      className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                        active ? 'text-md-on-surface font-semibold' : 'text-md-on-surface-variant'
                       }`}
                     >
-                      <Icon className="w-4 h-4" />
-                    </span>
-                    <span>{label}</span>
-                  </button>
-                );
-              })}
-            </div>
+                      <span
+                        className={`px-3.5 py-0.5 rounded-full transition-colors ${
+                          active
+                            ? 'bg-md-secondary-container text-md-on-secondary-container'
+                            : ''
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="grid grid-cols-4 h-15">
+                {(
+                  [
+                    { id: 'canvas' as const, label: 'Lienzo', Icon: Maximize2 },
+                    { id: 'expressions' as const, label: 'Expresiones', Icon: Smile },
+                    { id: 'bodyPhysics' as const, label: 'Posturas', Icon: User },
+                    { id: 'ai' as const, label: 'IA', Icon: Sparkles },
+                  ] as const
+                ).map(({ id, label, Icon }) => {
+                  const active =
+                    id === 'canvas'
+                      ? mobilePanel === 'canvas'
+                      : mobilePanel === 'inspector' && inspectorTab === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setMobileSheetExpanded(false);
+                        if (id === 'canvas') {
+                          setMobilePanel('canvas');
+                        } else {
+                          setInspectorTab(id);
+                          setMobilePanel('inspector');
+                        }
+                      }}
+                      className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors cursor-pointer ${
+                        active ? 'text-md-on-surface font-semibold' : 'text-md-on-surface-variant'
+                      }`}
+                    >
+                      <span
+                        className={`px-3 py-0.5 rounded-full transition-colors ${
+                          active
+                            ? 'bg-md-secondary-container text-md-on-secondary-container'
+                            : ''
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <span className="truncate max-w-full px-1">{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </nav>
+        </div>
         </div>
         <StudioShortcutsModal
           isOpen={showStudioShortcuts}
           onClose={() => setShowStudioShortcuts(false)}
         />
         </ReferenceCompareProvider>
-      )}
+        );
+      })()}
 
       {bundle && selectedOutlinerMapping && (
         <LayerPickerModal

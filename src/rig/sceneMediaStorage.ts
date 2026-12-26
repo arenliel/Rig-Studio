@@ -60,52 +60,111 @@ async function withDb<T>(fn: (db: IDBDatabase) => Promise<T>): Promise<T> {
   }
 }
 
+export interface MediaStorageWriteResult {
+  ok: boolean;
+  error?: 'quota' | 'unknown';
+}
+
+function classifyStorageError(err: unknown): 'quota' | 'unknown' {
+  if (err && typeof err === 'object') {
+    const name = 'name' in err ? String((err as { name?: unknown }).name || '') : '';
+    const message = 'message' in err ? String((err as { message?: unknown }).message || '') : '';
+    if (
+      name === 'QuotaExceededError' ||
+      name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      /quota/i.test(message)
+    ) {
+      return 'quota';
+    }
+  }
+  return 'unknown';
+}
+
+function normalizeCubemapFields(
+  blobs?: Partial<Record<CubemapFaceId, Blob | null>>,
+  names?: Partial<Record<CubemapFaceId, string | null>>
+): {
+  cubemapFaceBlobs: Partial<Record<CubemapFaceId, Blob>>;
+  cubemapFaceNames: Partial<Record<CubemapFaceId, string>>;
+} {
+  const cubemapFaceBlobs: Partial<Record<CubemapFaceId, Blob>> = {};
+  const cubemapFaceNames: Partial<Record<CubemapFaceId, string>> = {};
+  if (blobs) {
+    for (const [k, b] of Object.entries(blobs) as Array<
+      [CubemapFaceId, Blob | null | undefined]
+    >) {
+      if (b) {
+        cubemapFaceBlobs[k] = b;
+        const name = names?.[k];
+        if (name) cubemapFaceNames[k] = name;
+      }
+    }
+  }
+  return { cubemapFaceBlobs, cubemapFaceNames };
+}
+
 let writeQueue: Promise<void> = Promise.resolve();
 
-function enqueueUpdate(
-  mutator: (current: PersistedSceneMediaRecord) => PersistedSceneMediaRecord
-): Promise<void> {
-  if (typeof indexedDB === 'undefined') return Promise.resolve();
+function enqueueDbTask<T>(
+  task: (db: IDBDatabase) => Promise<T>,
+  onError: (err: unknown) => T
+): Promise<T> {
+  if (typeof indexedDB === 'undefined') {
+    return Promise.resolve(onError(new Error('IndexedDB unavailable')));
+  }
   const next = writeQueue.then(async () => {
     try {
-      await withDb(async (db) => {
-        const existing = await new Promise<PersistedSceneMediaRecord | undefined>((resolve, reject) => {
-          const tx = db.transaction(STORE_NAME, 'readonly');
-          const req = tx.objectStore(STORE_NAME).get(ACTIVE_KEY);
-          req.onsuccess = () => resolve(req.result as PersistedSceneMediaRecord | undefined);
-          req.onerror = () => reject(req.error);
-        });
-        const base: PersistedSceneMediaRecord = existing
-          ? {
-              ...emptyRecord(),
-              ...existing,
-              cubemapFaceBlobs: { ...(existing.cubemapFaceBlobs || {}) },
-              cubemapFaceNames: { ...(existing.cubemapFaceNames || {}) },
-            }
-          : emptyRecord();
-        const updated = mutator(base);
-        updated.id = ACTIVE_KEY;
-        updated.updatedAt = new Date().toISOString();
-        await new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(STORE_NAME, 'readwrite');
-          tx.objectStore(STORE_NAME).put(updated);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        });
-      });
-    } catch {
-      // ignore IndexedDB quota or private browsing errors
+      return await withDb(task);
+    } catch (err) {
+      return onError(err);
     }
   });
-  writeQueue = next.catch(() => {});
+  writeQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
   return next;
 }
 
-export async function loadActiveSceneMedia(): Promise<PersistedSceneMediaRecord | null> {
-  if (typeof indexedDB === 'undefined') return null;
-  await writeQueue;
-  try {
-    return await withDb(async (db) => {
+function enqueueUpdate(
+  mutator: (current: PersistedSceneMediaRecord) => PersistedSceneMediaRecord
+): Promise<MediaStorageWriteResult> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve({ ok: true });
+  return enqueueDbTask<MediaStorageWriteResult>(
+    async (db) => {
+      const existing = await new Promise<PersistedSceneMediaRecord | undefined>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(ACTIVE_KEY);
+        req.onsuccess = () => resolve(req.result as PersistedSceneMediaRecord | undefined);
+        req.onerror = () => reject(req.error);
+      });
+      const base: PersistedSceneMediaRecord = existing
+        ? {
+            ...emptyRecord(),
+            ...existing,
+            cubemapFaceBlobs: { ...(existing.cubemapFaceBlobs || {}) },
+            cubemapFaceNames: { ...(existing.cubemapFaceNames || {}) },
+          }
+        : emptyRecord();
+      const updated = mutator(base);
+      updated.id = ACTIVE_KEY;
+      updated.updatedAt = new Date().toISOString();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(updated);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      return { ok: true };
+    },
+    (err) => ({ ok: false, error: classifyStorageError(err) })
+  );
+}
+
+export function loadActiveSceneMedia(): Promise<PersistedSceneMediaRecord | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return enqueueDbTask<PersistedSceneMediaRecord | null>(
+    async (db) => {
       const rec = await new Promise<PersistedSceneMediaRecord | undefined>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const req = tx.objectStore(STORE_NAME).get(ACTIVE_KEY);
@@ -113,16 +172,15 @@ export async function loadActiveSceneMedia(): Promise<PersistedSceneMediaRecord 
         req.onerror = () => reject(req.error);
       });
       return rec || null;
-    });
-  } catch {
-    return null;
-  }
+    },
+    () => null
+  );
 }
 
 export function saveActiveSceneAudio(
   audioBlob: Blob | null,
   audioName: string | null = null
-): Promise<void> {
+): Promise<MediaStorageWriteResult> {
   return enqueueUpdate((cur) => ({
     ...cur,
     audioBlob,
@@ -133,7 +191,7 @@ export function saveActiveSceneAudio(
 export function saveActiveSceneSecondaryAudio(
   secondaryAudioBlob: Blob | null,
   secondaryAudioName: string | null = null
-): Promise<void> {
+): Promise<MediaStorageWriteResult> {
   return enqueueUpdate((cur) => ({
     ...cur,
     secondaryAudioBlob,
@@ -144,7 +202,7 @@ export function saveActiveSceneSecondaryAudio(
 export function saveActiveSceneBackground(
   backgroundImageBlob: Blob | null,
   backgroundImageName: string | null = null
-): Promise<void> {
+): Promise<MediaStorageWriteResult> {
   return enqueueUpdate((cur) => ({
     ...cur,
     backgroundImageBlob,
@@ -155,21 +213,13 @@ export function saveActiveSceneBackground(
 export function saveActiveSceneCubemapFaces(
   faces: Partial<Record<CubemapFaceId, Blob | null>>,
   names?: Partial<Record<CubemapFaceId, string | null>>
-): Promise<void> {
+): Promise<MediaStorageWriteResult> {
   return enqueueUpdate((cur) => {
-    const nextBlobs: Partial<Record<CubemapFaceId, Blob>> = {};
-    const nextNames: Partial<Record<CubemapFaceId, string>> = {};
-    for (const [k, b] of Object.entries(faces) as Array<[CubemapFaceId, Blob | null | undefined]>) {
-      if (b) {
-        nextBlobs[k] = b;
-        const name = names?.[k];
-        if (name) nextNames[k] = name;
-      }
-    }
+    const { cubemapFaceBlobs, cubemapFaceNames } = normalizeCubemapFields(faces, names);
     return {
       ...cur,
-      cubemapFaceBlobs: nextBlobs,
-      cubemapFaceNames: nextNames,
+      cubemapFaceBlobs,
+      cubemapFaceNames,
     };
   });
 }
@@ -183,21 +233,12 @@ export function replaceAllActiveSceneMedia(params: {
   backgroundImageName: string | null;
   cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   cubemapFaceNames?: Partial<Record<CubemapFaceId, string | null>>;
-}): Promise<void> {
+}): Promise<MediaStorageWriteResult> {
   return enqueueUpdate(() => {
-    const nextBlobs: Partial<Record<CubemapFaceId, Blob>> = {};
-    const nextNames: Partial<Record<CubemapFaceId, string>> = {};
-    if (params.cubemapFaceBlobs) {
-      for (const [k, b] of Object.entries(params.cubemapFaceBlobs) as Array<
-        [CubemapFaceId, Blob | null | undefined]
-      >) {
-        if (b) {
-          nextBlobs[k] = b;
-          const name = params.cubemapFaceNames?.[k];
-          if (name) nextNames[k] = name;
-        }
-      }
-    }
+    const { cubemapFaceBlobs, cubemapFaceNames } = normalizeCubemapFields(
+      params.cubemapFaceBlobs,
+      params.cubemapFaceNames
+    );
     return {
       id: ACTIVE_KEY,
       audioBlob: params.audioBlob,
@@ -206,8 +247,8 @@ export function replaceAllActiveSceneMedia(params: {
       secondaryAudioName: params.secondaryAudioBlob ? (params.secondaryAudioName ?? null) : null,
       backgroundImageBlob: params.backgroundImageBlob,
       backgroundImageName: params.backgroundImageBlob ? params.backgroundImageName : null,
-      cubemapFaceBlobs: nextBlobs,
-      cubemapFaceNames: nextNames,
+      cubemapFaceBlobs,
+      cubemapFaceNames,
       updatedAt: new Date().toISOString(),
     };
   });
@@ -217,7 +258,7 @@ function sceneKey(sceneId: string): string {
   return `scene:${sceneId}`;
 }
 
-export async function saveSceneMediaById(
+export function saveSceneMediaById(
   sceneId: string,
   params: {
     audioBlob: Blob | null;
@@ -229,53 +270,44 @@ export async function saveSceneMediaById(
     cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
     cubemapFaceNames?: Partial<Record<CubemapFaceId, string | null>>;
   }
-): Promise<void> {
-  if (typeof indexedDB === 'undefined') return;
-  try {
-    const nextBlobs: Partial<Record<CubemapFaceId, Blob>> = {};
-    const nextNames: Partial<Record<CubemapFaceId, string>> = {};
-    if (params.cubemapFaceBlobs) {
-      for (const [k, b] of Object.entries(params.cubemapFaceBlobs) as Array<
-        [CubemapFaceId, Blob | null | undefined]
-      >) {
-        if (b) {
-          nextBlobs[k] = b;
-          const name = params.cubemapFaceNames?.[k];
-          if (name) nextNames[k] = name;
-        }
-      }
-    }
-    const record: PersistedSceneMediaRecord = {
-      id: sceneKey(sceneId),
-      audioBlob: params.audioBlob,
-      audioName: params.audioBlob ? params.audioName : null,
-      secondaryAudioBlob: params.secondaryAudioBlob ?? null,
-      secondaryAudioName: params.secondaryAudioBlob ? (params.secondaryAudioName ?? null) : null,
-      backgroundImageBlob: params.backgroundImageBlob,
-      backgroundImageName: params.backgroundImageBlob ? params.backgroundImageName : null,
-      cubemapFaceBlobs: nextBlobs,
-      cubemapFaceNames: nextNames,
-      updatedAt: new Date().toISOString(),
-    };
-    await withDb(async (db) => {
+): Promise<MediaStorageWriteResult> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve({ ok: true });
+  return enqueueDbTask<MediaStorageWriteResult>(
+    async (db) => {
+      const { cubemapFaceBlobs, cubemapFaceNames } = normalizeCubemapFields(
+        params.cubemapFaceBlobs,
+        params.cubemapFaceNames
+      );
+      const record: PersistedSceneMediaRecord = {
+        id: sceneKey(sceneId),
+        audioBlob: params.audioBlob,
+        audioName: params.audioBlob ? params.audioName : null,
+        secondaryAudioBlob: params.secondaryAudioBlob ?? null,
+        secondaryAudioName: params.secondaryAudioBlob ? (params.secondaryAudioName ?? null) : null,
+        backgroundImageBlob: params.backgroundImageBlob,
+        backgroundImageName: params.backgroundImageBlob ? params.backgroundImageName : null,
+        cubemapFaceBlobs,
+        cubemapFaceNames,
+        updatedAt: new Date().toISOString(),
+      };
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).put(record);
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
-    });
-  } catch {
-    // ignore quota errors
-  }
+      return { ok: true };
+    },
+    (err) => ({ ok: false, error: classifyStorageError(err) })
+  );
 }
 
-export async function loadSceneMediaById(
+export function loadSceneMediaById(
   sceneId: string
 ): Promise<PersistedSceneMediaRecord | null> {
-  if (typeof indexedDB === 'undefined') return null;
-  try {
-    return await withDb(async (db) => {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return enqueueDbTask<PersistedSceneMediaRecord | null>(
+    async (db) => {
       const rec = await new Promise<PersistedSceneMediaRecord | undefined>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const req = tx.objectStore(STORE_NAME).get(sceneKey(sceneId));
@@ -283,39 +315,65 @@ export async function loadSceneMediaById(
         req.onerror = () => reject(req.error);
       });
       return rec || null;
-    });
-  } catch {
-    return null;
-  }
+    },
+    () => null
+  );
 }
 
-export async function deleteSceneMediaById(sceneId: string): Promise<void> {
-  if (typeof indexedDB === 'undefined') return;
-  try {
-    await withDb(async (db) => {
+export function deleteSceneMediaById(sceneId: string): Promise<MediaStorageWriteResult> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve({ ok: true });
+  return enqueueDbTask<MediaStorageWriteResult>(
+    async (db) => {
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).delete(sceneKey(sceneId));
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
-    });
-  } catch {
-    // ignore
-  }
+      return { ok: true };
+    },
+    (err) => ({ ok: false, error: classifyStorageError(err) })
+  );
 }
 
-export async function copySceneMediaById(fromId: string, toId: string): Promise<void> {
-  const existing = await loadSceneMediaById(fromId);
-  if (!existing) return;
-  await saveSceneMediaById(toId, {
-    audioBlob: existing.audioBlob,
-    audioName: existing.audioName,
-    secondaryAudioBlob: existing.secondaryAudioBlob ?? null,
-    secondaryAudioName: existing.secondaryAudioName ?? null,
-    backgroundImageBlob: existing.backgroundImageBlob,
-    backgroundImageName: existing.backgroundImageName,
-    cubemapFaceBlobs: existing.cubemapFaceBlobs,
-    cubemapFaceNames: existing.cubemapFaceNames,
-  });
+export function copySceneMediaById(
+  fromId: string,
+  toId: string
+): Promise<MediaStorageWriteResult> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve({ ok: true });
+  return enqueueDbTask<MediaStorageWriteResult>(
+    async (db) => {
+      const existing = await new Promise<PersistedSceneMediaRecord | undefined>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(sceneKey(fromId));
+        req.onsuccess = () => resolve(req.result as PersistedSceneMediaRecord | undefined);
+        req.onerror = () => reject(req.error);
+      });
+      if (!existing) return { ok: true };
+      const { cubemapFaceBlobs, cubemapFaceNames } = normalizeCubemapFields(
+        existing.cubemapFaceBlobs,
+        existing.cubemapFaceNames
+      );
+      const copy: PersistedSceneMediaRecord = {
+        id: sceneKey(toId),
+        audioBlob: existing.audioBlob,
+        audioName: existing.audioName,
+        secondaryAudioBlob: existing.secondaryAudioBlob ?? null,
+        secondaryAudioName: existing.secondaryAudioBlob ? (existing.secondaryAudioName ?? null) : null,
+        backgroundImageBlob: existing.backgroundImageBlob,
+        backgroundImageName: existing.backgroundImageBlob ? existing.backgroundImageName : null,
+        cubemapFaceBlobs,
+        cubemapFaceNames,
+        updatedAt: new Date().toISOString(),
+      };
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(copy);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      return { ok: true };
+    },
+    (err) => ({ ok: false, error: classifyStorageError(err) })
+  );
 }

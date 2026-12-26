@@ -9,10 +9,7 @@ import type {
   StudioPreviewScope,
 } from '../types/rig';
 
-import type { StudioWorkMode } from './StudioModeToggleAndShortcuts';
-
 interface StudioMobileProbeDockProps {
-  workMode?: StudioWorkMode;
   expr: ExpressionState;
   expanded: boolean;
   onToggleExpand: () => void;
@@ -38,12 +35,11 @@ interface StudioMobileProbeDockProps {
 }
 
 /**
- * Compact floating bottom dock over the mobile Studio canvas.
+ * Compact floating bottom dock over the mobile Estudio canvas.
  * Keeps the character visible (collapsed height stays well under 15% of viewport)
  * while offering live scrubbing, −1/0/+1 extremes, continuous playback, and expand.
  */
 export function StudioMobileProbeDock({
-  workMode = 'rigging',
   expr,
   expanded,
   onToggleExpand,
@@ -67,7 +63,7 @@ export function StudioMobileProbeDock({
   onSetActiveAxisValue,
   onSnapActiveExtreme,
 }: StudioMobileProbeDockProps) {
-  const hideRiggingCalibration = sceneGestureActive || workMode === 'acting';
+  const hideRiggingCalibration = sceneGestureActive;
   const fmt = (v: number) => (v >= 0 ? `+${v.toFixed(2)}` : v.toFixed(2));
   const headMaxDeg = expr.ang === 'profile' ? 20 : 22;
   const bodyMaxDeg = expr.ang === 'profile' ? 11 : 14;

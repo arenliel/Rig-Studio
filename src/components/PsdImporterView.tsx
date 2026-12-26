@@ -37,6 +37,7 @@ import {
   ARM_INTENT_LABELS,
   auditStandardArmIntents,
   getAvailableAnglesFromCapabilities,
+  getDefaultAngleFromCapabilities,
   resolveArmPoseForIntent,
 } from '../rig/armResolver';
 import { DEFAULT_EXPRESSION, HEAD_ANGLE_LABELS } from '../rig/defaultProfiles';
@@ -77,6 +78,7 @@ import {
 } from '../rig/psdImporter';
 import { paintRigStage } from '../rig/renderer';
 import {
+  autoComputePivotsForView,
   autoComputePivotsFromNodes,
   buildRigBundleFromRaw,
   createEmptyPngRigBundle,
@@ -374,7 +376,7 @@ export function PsdImporterView({
     if (!bundle) return;
     const available = getAvailableAnglesFromCapabilities(bundle.capabilities);
     if (!available.includes(previewAng)) {
-      setPreviewAng(available[0]);
+      setPreviewAng(getDefaultAngleFromCapabilities(bundle.capabilities));
     }
   }, [bundle, previewAng]);
 
@@ -589,6 +591,9 @@ export function PsdImporterView({
       });
 
       setCharacterNameInput(result.characterName);
+      if (effectiveMode === 'new_character' || !bundle) {
+        setPreviewAng(getDefaultAngleFromCapabilities(result.bundle.capabilities));
+      }
       onImportComplete(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Error al procesar el archivo PSD.');
@@ -754,11 +759,33 @@ export function PsdImporterView({
       bundle.canvasWidth,
       bundle.canvasHeight
     );
+    const nextPivotsByView: NonNullable<RigDefinition['pivotsByView']> = {};
+    const pairs: Array<[HeadAngle, string]> = [
+      ['fr', 'Frt'],
+      ['q3', 'Aren'],
+      ['profile', 'Prof'],
+      ['back34', 'Back34'],
+      ['back0', 'Back0'],
+    ];
+    for (const [ang, pfx] of pairs) {
+      const vp = autoComputePivotsForView(
+        bundle.nodes,
+        ang,
+        pfx,
+        bundle.canvasWidth,
+        bundle.canvasHeight,
+        computed
+      );
+      if (vp) nextPivotsByView[ang] = vp;
+    }
     applyDefinitionUpdate({
       ...bundle.rigDefinition,
       headPivot: computed.headPivot,
       neckPivot: computed.neckPivot,
       bodySquashPivot: computed.bodySquashPivot,
+      ...(Object.keys(nextPivotsByView).length > 0
+        ? { pivotsByView: nextPivotsByView }
+        : { pivotsByView: undefined }),
     });
   };
 
@@ -1320,6 +1347,24 @@ export function PsdImporterView({
         </div>
       )}
 
+      {bundle.capabilities.importWarnings && bundle.capabilities.importWarnings.length > 0 && (
+        <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/35 text-xs text-amber-800 dark:text-amber-200">
+          <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-medium">
+              Advertencias de importación ({bundle.capabilities.importWarnings.length})
+            </div>
+            <ul className="space-y-0.5 text-[11px] opacity-90 list-disc pl-4">
+              {bundle.capabilities.importWarnings.map((w) => (
+                <li key={`${w.code}:${w.view}`}>
+                  <span className="font-medium">{HEAD_ANGLE_LABELS[w.view]}:</span> {w.message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
       {saveFeedback && (
         <div className="flex items-center gap-2.5 p-3 rounded-lg bg-emerald-500/12 border border-emerald-600/35 dark:border-emerald-500/30 text-xs text-emerald-800 dark:text-emerald-200">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -1722,6 +1767,36 @@ export function PsdImporterView({
                 </div>
               );
             })()}
+
+            {bundle.rigDefinition.rigMode === 'flexible_standard' && (
+              <details className="pt-2 border-t border-md-outline-variant group">
+                <summary className="text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer select-none inline-flex items-center gap-1">
+                  <ChevronRight className="w-3 h-3 transition-transform group-open:rotate-90" />
+                  Opciones avanzadas de montaje
+                </summary>
+                <div className="mt-2 p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant">
+                  <label className="flex items-start gap-2 text-[11px] text-md-on-surface cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(bundle.rigDefinition.disableFrontalAutoMirror)}
+                      onChange={(e) =>
+                        applyDefinitionUpdate({
+                          ...bundle.rigDefinition,
+                          disableFrontalAutoMirror: e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 accent-md-primary"
+                    />
+                    <span>
+                      <span className="font-medium">Personaje asimétrico</span>
+                      <span className="block text-[10px] text-md-on-surface-variant">
+                        Desactiva el espejado automático Left ↔ Right en vista Frontal (ojos, cejas, orejas, brazos y manos).
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </details>
+            )}
           </div>
 
           {/* Center Tabs Container */}

@@ -160,45 +160,66 @@ export function setActiveCharacterId(id: string): void {
   }
 }
 
-export async function saveCustomCharacter(
+export interface SaveCustomCharacterOptions {
+  /** Reutiliza layerBlobs existentes en IndexedDB cuando las imágenes/capas no cambiaron. */
+  reuseBlobsIfUnchanged?: boolean;
+}
+
+const characterWriteQueues = new Map<string, Promise<unknown>>();
+const characterWriteSeq = new Map<string, number>();
+
+function nextWriteSeq(id: string): number {
+  const next = (characterWriteSeq.get(id) || 0) + 1;
+  characterWriteSeq.set(id, next);
+  return next;
+}
+
+function isLatestWriteSeq(id: string, seq: number): boolean {
+  return (characterWriteSeq.get(id) || 0) === seq;
+}
+
+function enqueueCharacterWrite<T>(id: string, task: () => Promise<T>): Promise<T> {
+  const previous = characterWriteQueues.get(id) || Promise.resolve();
+  const run = previous.catch(() => undefined).then(task);
+  const tracked = run.finally(() => {
+    if (characterWriteQueues.get(id) === tracked) {
+      characterWriteQueues.delete(id);
+    }
+  });
+  characterWriteQueues.set(id, tracked);
+  return run;
+}
+
+function buildMetaFromRecord(record: StoredCharacterRecord): CharacterLibraryEntry {
+  return {
+    id: record.id,
+    name: record.name,
+    sourceName: record.sourceName,
+    isSystemDefault: false,
+    updatedAt: record.updatedAt,
+    canvasWidth: record.canvasWidth,
+    canvasHeight: record.canvasHeight,
+  };
+}
+
+function buildMetaFromBundle(
   id: string,
   name: string,
   bundle: RigAssetBundle,
-  profile: RigPoseProfile
-): Promise<CharacterLibraryEntry> {
-  const layerBlobs: Record<string, Blob> = {};
-  const entries = Object.entries(bundle.rawImages);
-  const SAVE_BATCH_SIZE = 8;
-  for (let i = 0; i < entries.length; i += SAVE_BATCH_SIZE) {
-    const batch = entries.slice(i, i + SAVE_BATCH_SIZE);
-    await Promise.all(
-      batch.map(async ([path, img]) => {
-        if (!bundle.rawLayers[path]) return;
-        const blob = await imageToPngBlob(img);
-        if (blob) layerBlobs[path] = blob;
-      })
-    );
-  }
-
-  const now = new Date().toISOString();
-  const record: StoredCharacterRecord = {
+  updatedAt = new Date().toISOString()
+): CharacterLibraryEntry {
+  return {
     id,
     name: name.trim() || bundle.rigDefinition.name || 'Nuevo Personaje',
     sourceName: bundle.sourceName,
-    updatedAt: now,
+    isSystemDefault: false,
+    updatedAt,
     canvasWidth: bundle.canvasWidth,
     canvasHeight: bundle.canvasHeight,
-    rawLayers: bundle.rawLayers,
-    layerBlobs,
-    slotMap: bundle.slotMap,
-    rigDefinition: { ...bundle.rigDefinition, id, name: name.trim() || bundle.rigDefinition.name },
-    profile: { ...profile, updatedAt: now },
   };
-
-  return saveStoredCharacterRecord(record);
 }
 
-export async function saveStoredCharacterRecord(
+async function putStoredCharacterRecordUnlocked(
   record: StoredCharacterRecord
 ): Promise<CharacterLibraryEntry> {
   await withDb(async (db) => {
@@ -210,16 +231,7 @@ export async function saveStoredCharacterRecord(
     });
   });
 
-  const meta: CharacterLibraryEntry = {
-    id: record.id,
-    name: record.name,
-    sourceName: record.sourceName,
-    isSystemDefault: false,
-    updatedAt: record.updatedAt,
-    canvasWidth: record.canvasWidth,
-    canvasHeight: record.canvasHeight,
-  };
-
+  const meta = buildMetaFromRecord(record);
   const currentIndex = loadCharacterIndex();
   const exists = currentIndex.some((c) => c.id === record.id);
   const nextIndex = exists
@@ -229,40 +241,144 @@ export async function saveStoredCharacterRecord(
   return meta;
 }
 
+async function readExistingLayerBlobs(id: string): Promise<Record<string, Blob> | null> {
+  const existing = await withDb(async (db) => {
+    return new Promise<StoredCharacterRecord | undefined>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(id);
+      req.onsuccess = () => resolve(req.result as StoredCharacterRecord | undefined);
+      req.onerror = () => reject(req.error);
+    });
+  });
+  if (!existing?.layerBlobs || Object.keys(existing.layerBlobs).length === 0) {
+    return null;
+  }
+  return existing.layerBlobs;
+}
+
+export async function saveCustomCharacter(
+  id: string,
+  name: string,
+  bundle: RigAssetBundle,
+  profile: RigPoseProfile,
+  options?: SaveCustomCharacterOptions
+): Promise<CharacterLibraryEntry> {
+  const seq = nextWriteSeq(id);
+  const resolvedName = name.trim() || bundle.rigDefinition.name || 'Nuevo Personaje';
+
+  return enqueueCharacterWrite(id, async () => {
+    if (!isLatestWriteSeq(id, seq)) {
+      const existingMeta = loadCharacterIndex().find((c) => c.id === id);
+      return existingMeta || buildMetaFromBundle(id, resolvedName, bundle);
+    }
+
+    let layerBlobs: Record<string, Blob> | null = null;
+    if (options?.reuseBlobsIfUnchanged) {
+      layerBlobs = await readExistingLayerBlobs(id);
+      if (!isLatestWriteSeq(id, seq)) {
+        const existingMeta = loadCharacterIndex().find((c) => c.id === id);
+        return existingMeta || buildMetaFromBundle(id, resolvedName, bundle);
+      }
+    }
+
+    if (!layerBlobs) {
+      const encodedBlobs: Record<string, Blob> = {};
+      const entries = Object.entries(bundle.rawImages);
+      const SAVE_BATCH_SIZE = 8;
+      for (let i = 0; i < entries.length; i += SAVE_BATCH_SIZE) {
+        if (!isLatestWriteSeq(id, seq)) {
+          const existingMeta = loadCharacterIndex().find((c) => c.id === id);
+          return existingMeta || buildMetaFromBundle(id, resolvedName, bundle);
+        }
+        const batch = entries.slice(i, i + SAVE_BATCH_SIZE);
+        await Promise.all(
+          batch.map(async ([path, img]) => {
+            if (!bundle.rawLayers[path]) return;
+            const blob = await imageToPngBlob(img);
+            if (blob) encodedBlobs[path] = blob;
+          })
+        );
+      }
+      layerBlobs = encodedBlobs;
+    }
+
+    if (!isLatestWriteSeq(id, seq)) {
+      const existingMeta = loadCharacterIndex().find((c) => c.id === id);
+      return existingMeta || buildMetaFromBundle(id, resolvedName, bundle);
+    }
+
+    const now = new Date().toISOString();
+    const record: StoredCharacterRecord = {
+      id,
+      name: resolvedName,
+      sourceName: bundle.sourceName,
+      updatedAt: now,
+      canvasWidth: bundle.canvasWidth,
+      canvasHeight: bundle.canvasHeight,
+      rawLayers: bundle.rawLayers,
+      layerBlobs,
+      slotMap: bundle.slotMap,
+      rigDefinition: { ...bundle.rigDefinition, id, name: name.trim() || bundle.rigDefinition.name },
+      profile: { ...profile, updatedAt: now },
+    };
+
+    return putStoredCharacterRecordUnlocked(record);
+  });
+}
+
+export async function saveStoredCharacterRecord(
+  record: StoredCharacterRecord
+): Promise<CharacterLibraryEntry> {
+  const seq = nextWriteSeq(record.id);
+  return enqueueCharacterWrite(record.id, async () => {
+    if (!isLatestWriteSeq(record.id, seq)) {
+      const existingMeta = loadCharacterIndex().find((c) => c.id === record.id);
+      return existingMeta || buildMetaFromRecord(record);
+    }
+    return putStoredCharacterRecordUnlocked(record);
+  });
+}
+
 export async function updateCustomCharacterProfileOnly(
   id: string,
   profile: RigPoseProfile
 ): Promise<void> {
   if (id === AREN_SYSTEM_ID) return;
+  const seqAtSchedule = characterWriteSeq.get(id) || 0;
   try {
-    let updatedAt: string | null = null;
-    await withDb(async (db) => {
-      const record = await new Promise<StoredCharacterRecord | undefined>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const req = tx.objectStore(STORE_NAME).get(id);
-        req.onsuccess = () => resolve(req.result as StoredCharacterRecord | undefined);
-        req.onerror = () => reject(req.error);
+    await enqueueCharacterWrite(id, async () => {
+      // Si ya se encoló una escritura completa más reciente para este id, ella ya lleva el profile nuevo.
+      if ((characterWriteSeq.get(id) || 0) > seqAtSchedule) return;
+
+      let updatedAt: string | null = null;
+      await withDb(async (db) => {
+        const record = await new Promise<StoredCharacterRecord | undefined>((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readonly');
+          const req = tx.objectStore(STORE_NAME).get(id);
+          req.onsuccess = () => resolve(req.result as StoredCharacterRecord | undefined);
+          req.onerror = () => reject(req.error);
+        });
+        if (!record) return;
+        const now = new Date().toISOString();
+        record.profile = profile;
+        record.updatedAt = now;
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.objectStore(STORE_NAME).put(record);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        updatedAt = now;
       });
-      if (!record) return;
-      const now = new Date().toISOString();
-      record.profile = profile;
-      record.updatedAt = now;
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(record);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-      updatedAt = now;
-    });
-    if (updatedAt) {
-      const currentIndex = loadCharacterIndex();
-      if (currentIndex.some((c) => c.id === id)) {
-        saveCharacterIndex(
-          currentIndex.map((c) => (c.id === id ? { ...c, updatedAt: updatedAt! } : c))
-        );
+      if (updatedAt) {
+        const currentIndex = loadCharacterIndex();
+        if (currentIndex.some((c) => c.id === id)) {
+          saveCharacterIndex(
+            currentIndex.map((c) => (c.id === id ? { ...c, updatedAt: updatedAt! } : c))
+          );
+        }
       }
-    }
+    });
   } catch (err) {
     console.warn('[characterStorage] No se pudo actualizar el perfil del personaje:', err);
   }
@@ -312,13 +428,17 @@ export async function loadCustomCharacter(id: string): Promise<LoadedCharacterDa
 
 export async function deleteCustomCharacter(id: string): Promise<void> {
   if (id === AREN_SYSTEM_ID) return;
+  const seq = nextWriteSeq(id);
   try {
-    await withDb(async (db) => {
-      await new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).delete(id);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
+    await enqueueCharacterWrite(id, async () => {
+      if (!isLatestWriteSeq(id, seq)) return;
+      await withDb(async (db) => {
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          tx.objectStore(STORE_NAME).delete(id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
       });
     });
   } catch {

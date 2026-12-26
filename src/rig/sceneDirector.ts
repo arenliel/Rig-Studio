@@ -4347,9 +4347,12 @@ export function evaluateSceneFrame(
   const gElapsedHead = activeGestureBeat ? Math.max(0, t - activeGestureBeat.startSec) : 1;
   const gElapsedBody = activeGestureBeat ? Math.max(0, tBody - activeGestureBeat.startSec) : 1;
   const gElapsedHair = activeGestureBeat ? Math.max(0, tHair - activeGestureBeat.startSec) : 1;
-  const gEntryDur = Math.max(0.04, (activeGesture.entryFrames || 4) / BASE_SCENE_FPS);
-  const gProgressHead = clamp01(gElapsedHead / gEntryDur);
-  const gProgressBody = clamp01(gElapsedBody / gEntryDur);
+  const rawEntryFrames = Number.isFinite(activeGesture.entryFrames)
+    ? Math.max(0, activeGesture.entryFrames)
+    : 4;
+  const gEntryDur = rawEntryFrames / BASE_SCENE_FPS;
+  const gProgressHead = gEntryDur <= 0 ? 1 : clamp01(gElapsedHead / gEntryDur);
+  const gProgressBody = gEntryDur <= 0 ? 1 : clamp01(gElapsedBody / gEntryDur);
   const gEaseHead = activeGestureBeat?.easing
     ? applyEasing(gProgressHead, activeGestureBeat.easing)
     : isLimited

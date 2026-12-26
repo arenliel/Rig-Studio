@@ -118,6 +118,10 @@ export interface ProjectArchiveMediaManifest {
   audioName?: string | null;
   audioMime?: string | null;
   audioOmittedReason?: string | null;
+  secondaryAudioFile?: string | null;
+  secondaryAudioName?: string | null;
+  secondaryAudioMime?: string | null;
+  secondaryAudioOmittedReason?: string | null;
 }
 
 export interface ProjectArchiveStudioGuides {
@@ -163,6 +167,7 @@ export interface BuildProjectArchiveInput {
   backgroundImage?: ProjectArchiveBinaryEntry | null;
   cubemapFaces?: Partial<Record<CubemapFaceId, ProjectArchiveBinaryEntry | null>>;
   audio?: ProjectArchiveBinaryEntry | null;
+  secondaryAudio?: ProjectArchiveBinaryEntry | null;
 }
 
 export interface BuiltProjectArchiveResult {
@@ -203,6 +208,7 @@ export interface ParsedProjectArchive {
   backgroundImageData: Uint8Array | null;
   cubemapFaceData?: Partial<Record<CubemapFaceId, Uint8Array>>;
   audioData: Uint8Array | null;
+  secondaryAudioData?: Uint8Array | null;
   summary: ParsedProjectArchiveSummary;
 }
 
@@ -211,6 +217,7 @@ export interface LiveSceneMediaSnapshot {
   backgroundImageBlob: Blob | null;
   cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   audioBlob: Blob | null;
+  secondaryAudioBlob?: Blob | null;
 }
 
 export type ProjectImportConflictMode = 'create_copy' | 'update_current';
@@ -376,6 +383,26 @@ export async function buildProjectArchiveBytes(
     }
   }
 
+  if (input.secondaryAudio) {
+    const size = toByteSize(input.secondaryAudio.data);
+    if (size <= MAX_EMBEDDED_AUDIO_BYTES) {
+      const mime =
+        input.secondaryAudio.mimeType ||
+        mimeForFilename(input.scene.secondaryAudio?.name, 'audio/mpeg');
+      const ext = extensionForMime(mime, 'mp3');
+      const secPath = `media/secondary_audio.${ext}`;
+      zip.file(secPath, await toZipInput(input.secondaryAudio.data));
+      mediaManifest.secondaryAudioFile = secPath;
+      mediaManifest.secondaryAudioName =
+        input.scene.secondaryAudio?.name || `secondary_audio.${ext}`;
+      mediaManifest.secondaryAudioMime = mime;
+    } else {
+      const maxMb = Math.round(MAX_EMBEDDED_AUDIO_BYTES / (1024 * 1024));
+      mediaManifest.secondaryAudioName = input.scene.secondaryAudio?.name || null;
+      mediaManifest.secondaryAudioOmittedReason = `El audio secundario superaba ${maxMb} MB y se omitió del paquete portátil.`;
+    }
+  }
+
   const customAnimatedGestures = (input.customAnimatedGestures || []).filter(
     (g) => !g.isBuiltIn
   );
@@ -429,6 +456,7 @@ export async function exportProjectToZipBlob(params: {
   backgroundImageBlob?: Blob | null;
   cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   audioBlob?: Blob | null;
+  secondaryAudioBlob?: Blob | null;
 }): Promise<{
   blob: Blob;
   filename: string;
@@ -491,6 +519,14 @@ export async function exportProjectToZipBlob(params: {
     audio: params.audioBlob
       ? { data: params.audioBlob, mimeType: params.audioBlob.type }
       : null,
+    ...(params.secondaryAudioBlob
+      ? {
+          secondaryAudio: {
+            data: params.secondaryAudioBlob,
+            mimeType: params.secondaryAudioBlob.type,
+          },
+        }
+      : {}),
   });
 
   const arrayBufferCopy = new ArrayBuffer(built.bytes.byteLength);
@@ -661,6 +697,20 @@ export async function parseProjectArchiveInput(
     }
   }
 
+  let secondaryAudioData: Uint8Array | null = null;
+  if (manifest.media?.secondaryAudioFile) {
+    const secPath = manifest.media.secondaryAudioFile;
+    if (typeof secPath !== 'string' || !isSafeZipPath(secPath, 'media/')) {
+      throw new Error('La ruta de audio secundario dentro del proyecto no es válida.');
+    }
+    const secEntry = zip.file(secPath);
+    if (secEntry) {
+      const data = await secEntry.async('uint8array');
+      addExtractedBytes(data.byteLength);
+      secondaryAudioData = data;
+    }
+  }
+
   const expressionLibrary = Array.isArray(manifest.expressionLibrary)
     ? manifest.expressionLibrary
     : [];
@@ -716,6 +766,7 @@ export async function parseProjectArchiveInput(
     backgroundImageData,
     ...(Object.keys(cubemapFaceData).length > 0 ? { cubemapFaceData } : {}),
     audioData,
+    ...(secondaryAudioData ? { secondaryAudioData } : {}),
     summary,
   };
 }
@@ -997,6 +1048,7 @@ export interface HydratedProjectImportResult {
   backgroundImageBlob: Blob | null;
   cubemapFaceBlobs?: Partial<Record<CubemapFaceId, Blob | null>>;
   audioBlob: Blob | null;
+  secondaryAudioBlob?: Blob | null;
 }
 
 export async function applyParsedProjectArchive(params: {
@@ -1126,6 +1178,13 @@ export async function applyParsedProjectArchive(params: {
     ? uint8ToBlob(audioData, manifest.media?.audioMime || 'audio/mpeg')
     : null;
 
+  const secondaryAudioBlob = parsed.secondaryAudioData
+    ? uint8ToBlob(
+        parsed.secondaryAudioData,
+        manifest.media?.secondaryAudioMime || 'audio/mpeg'
+      )
+    : null;
+
   return {
     bundle: hydratedBundle,
     profile: hydratedProfile,
@@ -1138,5 +1197,6 @@ export async function applyParsedProjectArchive(params: {
     backgroundImageBlob,
     ...(Object.keys(cubemapFaceBlobs).length > 0 ? { cubemapFaceBlobs } : {}),
     audioBlob,
+    ...(secondaryAudioBlob ? { secondaryAudioBlob } : {}),
   };
 }

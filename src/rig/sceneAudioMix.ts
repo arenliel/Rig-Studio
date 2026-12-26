@@ -159,25 +159,18 @@ export async function mixAudioBlobsToWav(params: {
       src.loop = cfg.loop;
 
       const gain = offline.createGain();
-      const startAt = Math.min(durationSec, Math.max(0, cfg.offsetSec));
-      const peak = cfg.volume;
-
+      const envelope = computeSecondaryAudioEnvelopePoints(durationSec, cfg);
       gain.gain.setValueAtTime(0, 0);
-      if (cfg.fadeInSec > 0) {
-        gain.gain.setValueAtTime(0, startAt);
-        gain.gain.linearRampToValueAtTime(peak, Math.min(durationSec, startAt + cfg.fadeInSec));
-      } else {
-        gain.gain.setValueAtTime(peak, startAt);
-      }
-
-      if (cfg.fadeOutSec > 0 && durationSec > startAt) {
-        const fadeOutStart = Math.max(startAt, durationSec - cfg.fadeOutSec);
-        gain.gain.setValueAtTime(peak, fadeOutStart);
-        gain.gain.linearRampToValueAtTime(0, durationSec);
+      if (envelope.length > 0) {
+        gain.gain.setValueAtTime(envelope[0].gain, envelope[0].timeSec);
+        for (let i = 1; i < envelope.length; i++) {
+          gain.gain.linearRampToValueAtTime(envelope[i].gain, envelope[i].timeSec);
+        }
       }
 
       src.connect(gain);
       gain.connect(offline.destination);
+      const startAt = Math.min(durationSec, Math.max(0, cfg.offsetSec));
       src.start(startAt);
     } catch {
       // ignore undecodable secondary audio
@@ -186,4 +179,59 @@ export async function mixAudioBlobsToWav(params: {
 
   const rendered = await offline.startRendering();
   return encodeAudioBufferToWav(rendered);
+}
+
+/**
+ * Returns chronological piecewise-linear gain vertices [0..durationSec] matching
+ * computeSecondaryAudioGainAtTime, avoiding abrupt jumps when fadeIn + fadeOut > span.
+ */
+export function computeSecondaryAudioEnvelopePoints(
+  durationSec: number,
+  config: SecondaryAudioConfig
+): Array<{ timeSec: number; gain: number }> {
+  const safeDur = Math.max(0, durationSec);
+  if (config.muted || config.volume <= 0 || safeDur <= 0) return [];
+  const startAt = Math.min(safeDur, Math.max(0, config.offsetSec));
+  const span = safeDur - startAt;
+  if (span <= 0) return [{ timeSec: safeDur, gain: 0 }];
+
+  const peak = Math.max(0, Math.min(1, config.volume));
+  const fadeIn = config.fadeInSec > 0 ? config.fadeInSec : 0;
+  const fadeOut = config.fadeOutSec > 0 ? config.fadeOutSec : 0;
+
+  if (fadeIn + fadeOut > span) {
+    // Two linear ramps intersect where elapsed / fadeIn === remaining / fadeOut.
+    const ratio = fadeIn / (fadeIn + fadeOut);
+    const tCross = startAt + span * ratio;
+    const crossGain = peak * (span / (fadeIn + fadeOut));
+    const pts: Array<{ timeSec: number; gain: number }> = [
+      { timeSec: startAt, gain: fadeIn > 0 ? 0 : crossGain },
+    ];
+    if (tCross > startAt && tCross < safeDur) {
+      pts.push({ timeSec: tCross, gain: crossGain });
+    }
+    pts.push({ timeSec: safeDur, gain: fadeOut > 0 ? 0 : crossGain });
+    return pts;
+  }
+
+  const pts: Array<{ timeSec: number; gain: number }> = [];
+  if (fadeIn > 0) {
+    pts.push({ timeSec: startAt, gain: 0 });
+    pts.push({ timeSec: startAt + fadeIn, gain: peak });
+  } else {
+    pts.push({ timeSec: startAt, gain: peak });
+  }
+
+  const tOutStart = safeDur - fadeOut;
+  const last = pts[pts.length - 1];
+  if (tOutStart > last.timeSec) {
+    pts.push({ timeSec: tOutStart, gain: peak });
+  }
+  if (fadeOut > 0) {
+    pts.push({ timeSec: safeDur, gain: 0 });
+  } else if (safeDur > last.timeSec) {
+    pts.push({ timeSec: safeDur, gain: peak });
+  }
+
+  return pts;
 }
