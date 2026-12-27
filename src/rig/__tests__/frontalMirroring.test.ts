@@ -235,3 +235,60 @@ test('Explicit Left/Right folders always take precedence over side-less fallback
   assert.equal(detected.shared.eyesLeftFolder, 'Shared/Eye-Left');
   assert.equal(detected.shared.eyesRightFolder, undefined);
 });
+
+test('Side-less Arm-Under and Arm-Over always couple to one character side and mirror into 3/4 far side behind torso (Option A)', () => {
+  const rawLayers: Record<string, PsdLayerSummary> = {
+    'View-Front/Head-Base': makeLayer('View-Front/Head-Base', 380, 120, 240, 200, 1),
+    'View-3Q/Head-Base': makeLayer('View-3Q/Head-Base', 380, 120, 240, 200, 2),
+    'View-3Q/Body/Torso/Base': makeLayer('View-3Q/Body/Torso/Base', 400, 320, 200, 260, 3),
+    // Slightly offset on opposite sides of x=500 — MUST STILL couple to the SAME side!
+    'Shared/Arm-Under/Full/Resting-Down-0°': makeLayer('Shared/Arm-Under/Full/Resting-Down-0°', 560, 340, 60, 210, 4),
+    'Shared/Arm-Over/Full/Resting-Down-0°': makeLayer('Shared/Arm-Over/Full/Resting-Down-0°', 410, 340, 60, 210, 5),
+    'Shared/Arm-Over/Full/On-Waist-75°': makeLayer('Shared/Arm-Over/Full/On-Waist-75°', 570, 340, 60, 210, 6),
+    'Shared/Arm-Over/Hands/Fist': makeLayer('Shared/Arm-Over/Hands/Fist', 575, 510, 36, 40, 7),
+  };
+
+  const detected = autoDetectVariantFoldersByView(rawLayers, { rawLayers, canvasWidth: 1000 });
+  // Combined bounds favor Left (character's left = viewer's right)
+  assert.equal(detected.shared.armsLeftBehindFolder, 'Shared/Arm-Under');
+  assert.equal(detected.shared.armsLeftFrontFolder, 'Shared/Arm-Over');
+  assert.equal(detected.shared.armsRightBehindFolder, undefined);
+  assert.equal(detected.shared.armsRightFrontFolder, undefined);
+  assert.equal(detected.shared.handsLeftFolder, 'Shared/Arm-Over/Hands');
+  assert.ok(detected.inferredSideNotes.some((n) => n.includes('mismo brazo')));
+
+  const bundle = buildMiniFlexibleRig(
+    [
+      { path: 'Frt/Head-Base', x: 380, y: 120, w: 240, h: 200 },
+      { path: 'Aren/Head-Base', x: 380, y: 120, w: 240, h: 200 },
+      { path: 'Aren/Body/Torso/Base', x: 400, y: 320, w: 200, h: 260 },
+      { path: 'Shared/Arm-Under/Full/Resting-Down-0°', x: 560, y: 340, w: 60, h: 210 },
+      { path: 'Shared/Arm-Over/Full/Resting-Down-0°', x: 410, y: 340, w: 60, h: 210 },
+      { path: 'Shared/Arm-Over/Full/On-Waist-75°', x: 570, y: 340, w: 60, h: 210 },
+      { path: 'Shared/Arm-Over/Hands/Fist', x: 575, y: 510, w: 36, h: 40 },
+    ],
+    detected.shared as Record<string, string | undefined>
+  );
+
+  // In 3/4 (Aren/), Right is the FAR side -> ALL mirrored poses live under Right-Arm-Behind (Option A)
+  assert.ok(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/Resting-Down-0°']);
+  assert.equal(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/Resting-Down-0°'].provenance, 'mirrored');
+  assert.equal(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/Resting-Down-0°'].x, 2 * 500 - (560 + 60));
+  // Front-only pose On-Waist-75° is also forced behind torso on the far side
+  assert.ok(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/On-Waist-75°']);
+  assert.equal(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/On-Waist-75°'].provenance, 'mirrored');
+  assert.equal(bundle.nodes['Aren/Body/Right-Arm-Front/Full/On-Waist-75°'], undefined);
+  assert.equal(bundle.nodes['Aren/Body/Right-Arm-Front/Full/Resting-Down-0°'], undefined);
+  // Hand mirrored as well
+  assert.ok(bundle.nodes['Aren/Body/Right-Hand/Fist']);
+  // Never leaks into shared Body/
+  assert.equal(bundle.nodes['Body/Right-Arm-Behind/Full/Resting-Down-0°'], undefined);
+  assert.equal(bundle.nodes['Body/Right-Arm-Front/Full/On-Waist-75°'], undefined);
+  // Capabilities expose both Right and Left arms; Right has q3 poses under Behind
+  assert.ok(bundle.capabilities.armPosesLeft.length > 0);
+  const q3RightPoses = bundle.capabilities.armPosesRight.filter(
+    (p) => !p.availableViews || p.availableViews.includes('q3')
+  );
+  assert.ok(q3RightPoses.length > 0);
+  assert.ok(q3RightPoses.every((p) => p.pass === 'Behind'));
+});

@@ -505,9 +505,12 @@ test('face uniform compression scales toward shared anchor, isolates reactions, 
   );
 
   const yaw = getHeadAxisKeys(profile, 'q3', 'yaw').plus1;
-  // Eyes contract symmetrically toward anchor X = 500 (+6 / -6), plus parallax (-5 on farEye, 0 on nearEye)
-  assert.equal(yaw.farEye.scaleX, 0.9);
+  // Shared positional contraction toward anchor X = 500 (+6 / -6), plus parallax (-5 on farEye, 0 on nearEye)
+  // Silhouette protection: farEye compresses more (0.875), nearEye standard (0.9), nose (0.975) & faceGroup (0.965) protected
+  assert.equal(yaw.farEye.scaleX, 0.875);
   assert.equal(yaw.nearEye.scaleX, 0.9);
+  assert.equal(yaw.nose.scaleX, 0.975);
+  assert.equal(yaw.faceGroup.scaleX, 0.965);
   assert.equal(yaw.farEye.dx, 1); // +6 (compression) - 5 (back parallax)
   assert.equal(yaw.nearEye.dx, -6); // -6 (compression) + 0 (mid)
   assert.equal(yaw.nose.dx, 5); // 0 (on anchor) + 5 (front parallax)
@@ -523,6 +526,22 @@ test('face uniform compression scales toward shared anchor, isolates reactions, 
   assert.equal(yaw.farEar.scaleX, 1);
   assert.equal(yaw.nearEar.scaleX, 1);
 
+  // Neutral anatomical pivots established by default
+  const neutralYaw = getHeadAxisKeys(createNeutralPoseProfile('pivots'), 'q3', 'yaw').zero;
+  assert.ok(neutralYaw);
+  assert.equal(neutralYaw.headBase.pivot9, 'bottom-center');
+  assert.equal(neutralYaw.neck.pivot9, 'bottom-center');
+  assert.equal(neutralYaw.neckShadow.pivot9, 'top-center');
+  assert.equal(neutralYaw.backHair.pivot9, 'bottom-center');
+  assert.equal(neutralYaw.frontHair.pivot9, 'top-center');
+  assert.equal(neutralYaw.nose.pivot9, 'top-center');
+  assert.equal(neutralYaw.farEar.pivot9, 'middle-right');
+  assert.equal(neutralYaw.nearEar.pivot9, 'middle-left');
+  assert.equal(neutralYaw.foreheadShadow.pivot9, 'top-center');
+  const neutralBodyZero = getBodyPoseKeys(createNeutralPoseProfile('pivots'), 'q3').zero;
+  assert.ok(neutralBodyZero);
+  assert.equal(neutralBodyZero.torsoShadow.pivot9, 'bottom-center');
+
   // Torso vs cloak parallax
   profile = applyGroupDeltaToProfile(
     profile,
@@ -537,5 +556,3 @@ test('face uniform compression scales toward shared anchor, isolates reactions, 
   assert.equal(bodyYaw.torso.dx, 6);
   assert.equal(bodyYaw.cloak.dx, -6);
 });
-
-

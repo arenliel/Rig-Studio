@@ -1258,7 +1258,7 @@ test('(r) native headBase pitch foreshortening writes directly to headBase.scale
 
   // Children scale proportionally around neckPivotY=300 without losing individual overrides
   assert.equal(updated.head3qPitch.plus1.frontHair.scaleY, 0.765); // 0.9 * 0.85
-  assert.equal(updated.head3qPitch.plus1.frontHair.dy, 24); // (300 + (140-300)*0.85) - 140 = +24
+  assert.equal(updated.head3qPitch.plus1.frontHair.dy, 33); // pivot top-center (y=80): (300 + (80-300)*0.85) - 80 = +33
   assert.equal(updated.head3qPitch.plus1.faceGroup.scaleY, 0.85);
   assert.equal(updated.head3qPitch.plus1.faceGroup.dy, 10.5); // (300 + (230-300)*0.85) - 230 = +10.5
   assert.equal(updated.head3qPitch.plus1.farEar.scaleY, 0.85);
@@ -1284,7 +1284,7 @@ test('(r) native headBase pitch foreshortening writes directly to headBase.scale
     headBase: { x: 400, y: 100, w: 200, h: 200 }, // center X = 500
     frontHair: { x: 390, y: 80, w: 220, h: 120 }, // center X = 500 -> dx = 0
     faceGroup: { x: 450, y: 180, w: 120, h: 100 }, // center X = 510
-    farEar: { x: 380, y: 170, w: 40, h: 60 }, // center X = 400
+    farEar: { x: 380, y: 170, w: 40, h: 60 }, // pivot middle-right X = 420
   };
   const yawUpdated = applyGroupDeltaToProfile(
     baseProfile,
@@ -1296,9 +1296,9 @@ test('(r) native headBase pitch foreshortening writes directly to headBase.scale
     sampleBundle.capabilities
   );
   assert.equal(yawUpdated.head3qYaw.plus1.headBase.scaleX, 0.9);
-  assert.equal(yawUpdated.head3qYaw.plus1.headBase.pivot9, 'middle-center');
+  assert.equal(yawUpdated.head3qYaw.plus1.headBase.pivot9, 'bottom-center');
   assert.equal(yawUpdated.head3qYaw.plus1.farEar.scaleX, 0.9);
-  assert.equal(yawUpdated.head3qYaw.plus1.farEar.dx, 10); // (500 + (400-500)*0.9) - 400 = +10
+  assert.equal(yawUpdated.head3qYaw.plus1.farEar.dx, 8); // pivot middle-right (x=420): (500 + (420-500)*0.9) - 420 = +8
   assert.equal(yawUpdated.head3qYaw.plus1.faceGroup.scaleX, 0.9);
   assert.equal(yawUpdated.head3qYaw.plus1.faceGroup.dx, -1); // (500 + (510-500)*0.9) - 510 = -1
 

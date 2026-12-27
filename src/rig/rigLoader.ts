@@ -1859,6 +1859,166 @@ export function buildRigBundleFromRaw(
       mirrorFrontalBodyExact((s) => `${s}-Upper-Arm`, 'Upper-Arm');
       mirrorFrontalBodyExact((s) => `${s}-Forearm`, 'Forearm');
     }
+
+    // 3/4 (q3) and Back-3Q (back34) single-arm mirror fallback (Option A):
+    // When only one arm side exists across the view or Shared Body, mirror it into
+    // the missing opposite side inside that view's own prefix (never overwriting own assets).
+    // When mirroring onto the FAR side (Right in q3, Left in back34), ALWAYS place mirrored
+    // arm layers into Behind (Under torso), falling back to Over poses rendered behind torso
+    // so the far arm never vanishes.
+    const mirrorAngledViewArms = (
+      ang: 'q3' | 'back34',
+      pfx: 'Aren' | 'Back34',
+      farSide: 'Right' | 'Left'
+    ) => {
+      const hasAngView = Boolean(
+        nodes[`${pfx}/Head-Base`] ||
+          nodes[`${pfx}/Body/Torso/Base`] ||
+          Object.keys(nodes).some((k) => k.startsWith(`${pfx}/`))
+      );
+      if (!hasAngView) return;
+
+      const viewTorso = nodes[`${pfx}/Body/Torso/Base`] || nodes['Body/Torso/Base'];
+      const viewHead = nodes[`${pfx}/Head-Base`] || nodes[`${pfx}/Front-Hair`];
+      const viewBodyAxisX = viewTorso
+        ? viewTorso.x + viewTorso.w * 0.5
+        : viewHead
+          ? viewHead.x + viewHead.w * 0.5
+          : canvasWidth * 0.5;
+      const viewOv = rigDefinition.viewOverrides?.[ang] || {};
+      const isBlockedInView = (key: string): boolean => {
+        const exact = viewOv[key];
+        const base = viewOv[`${key}/Base`];
+        return Boolean(exact?.hidden || base?.hidden || exact?.sourceRawPath || base?.sourceRawPath);
+      };
+      const mirrorNodeInView = (srcKey: string, dstKey: string, detail: string) => {
+        const srcNode = nodes[srcKey];
+        if (!srcNode || nodes[dstKey] || isBlockedInView(dstKey)) return;
+        const mirroredImg = createHorizontallyMirroredCanvas(srcNode.image, srcNode.w, srcNode.h);
+        nodes[dstKey] = {
+          ...srcNode,
+          path: dstKey,
+          x: Math.round(2 * viewBodyAxisX - (srcNode.x + srcNode.w)),
+          image: mirroredImg,
+          provenance: 'mirrored',
+          provenanceDetail: detail,
+          isMirroredX: true,
+        };
+      };
+
+      const snapshotKeys = Object.keys(nodes);
+      const collectArmPass = (
+        side: 'Left' | 'Right',
+        pass: 'Behind' | 'Front'
+      ): Array<{ key: string; rel: string }> => {
+        const viewPfx = `${pfx}/Body/${side}-Arm-${pass}/`;
+        const sharedPfx = `Body/${side}-Arm-${pass}/`;
+        const own = snapshotKeys
+          .filter((k) => k.startsWith(viewPfx))
+          .map((k) => ({ key: k, rel: k.slice(viewPfx.length) }));
+        if (own.length > 0) return own;
+        return snapshotKeys
+          .filter((k) => k.startsWith(sharedPfx))
+          .map((k) => ({ key: k, rel: k.slice(sharedPfx.length) }));
+      };
+
+      const leftBehind = collectArmPass('Left', 'Behind');
+      const leftFront = collectArmPass('Left', 'Front');
+      const rightBehind = collectArmPass('Right', 'Behind');
+      const rightFront = collectArmPass('Right', 'Front');
+
+      const hasLeftArm = leftBehind.length > 0 || leftFront.length > 0;
+      const hasRightArm = rightBehind.length > 0 || rightFront.length > 0;
+      if (hasLeftArm === hasRightArm) return; // both exist or neither exists
+
+      const srcSide: 'Left' | 'Right' = hasLeftArm ? 'Left' : 'Right';
+      const dstSide: 'Left' | 'Right' = hasLeftArm ? 'Right' : 'Left';
+      const srcBehind = srcSide === 'Left' ? leftBehind : rightBehind;
+      const srcFront = srcSide === 'Left' ? leftFront : rightFront;
+      const isDstFar = dstSide === farSide;
+      const viewLabel = ang === 'q3' ? '3/4' : 'Espalda 3/4';
+
+      if (isDstFar) {
+        const placedBehindRels = new Set<string>();
+        for (const entry of srcBehind) {
+          const dstKey = `${pfx}/Body/${dstSide}-Arm-Behind/${entry.rel}`;
+          mirrorNodeInView(
+            entry.key,
+            dstKey,
+            `Espejado automático hacia lado far (Under/Behind) en ${viewLabel}`
+          );
+          placedBehindRels.add(entry.rel);
+        }
+        // Option A: poses that only exist in Arm-Over are also mirrored behind torso on the far side
+        for (const entry of srcFront) {
+          if (placedBehindRels.has(entry.rel)) continue;
+          const dstKey = `${pfx}/Body/${dstSide}-Arm-Behind/${entry.rel}`;
+          mirrorNodeInView(
+            entry.key,
+            dstKey,
+            `Espejado automático desde Arm-Over forzado detrás del torso (far) en ${viewLabel}`
+          );
+        }
+      } else {
+        for (const entry of srcBehind) {
+          mirrorNodeInView(
+            entry.key,
+            `${pfx}/Body/${dstSide}-Arm-Behind/${entry.rel}`,
+            `Espejado automático hacia lado near (Under) en ${viewLabel}`
+          );
+        }
+        for (const entry of srcFront) {
+          mirrorNodeInView(
+            entry.key,
+            `${pfx}/Body/${dstSide}-Arm-Front/${entry.rel}`,
+            `Espejado automático hacia lado near (Over) en ${viewLabel}`
+          );
+        }
+      }
+
+      // Mirror Hands / Upper-Arm / Forearm only when missing on dstSide in this view
+      const collectPrefix = (side: 'Left' | 'Right', suffix: string) => {
+        const viewPfx = `${pfx}/Body/${side}-${suffix}/`;
+        const sharedPfx = `Body/${side}-${suffix}/`;
+        const own = snapshotKeys
+          .filter((k) => k.startsWith(viewPfx))
+          .map((k) => ({ key: k, rel: k.slice(viewPfx.length) }));
+        if (own.length > 0) return own;
+        return snapshotKeys
+          .filter((k) => k.startsWith(sharedPfx))
+          .map((k) => ({ key: k, rel: k.slice(sharedPfx.length) }));
+      };
+      const srcHands = collectPrefix(srcSide, 'Hand');
+      const dstHands = collectPrefix(dstSide, 'Hand');
+      if (srcHands.length > 0 && dstHands.length === 0) {
+        for (const entry of srcHands) {
+          mirrorNodeInView(
+            entry.key,
+            `${pfx}/Body/${dstSide}-Hand/${entry.rel}`,
+            `Espejado automático de mano en ${viewLabel}`
+          );
+        }
+      }
+
+      for (const suffix of ['Upper-Arm', 'Forearm'] as const) {
+        const srcKey = nodes[`${pfx}/Body/${srcSide}-${suffix}`]
+          ? `${pfx}/Body/${srcSide}-${suffix}`
+          : nodes[`Body/${srcSide}-${suffix}`]
+            ? `Body/${srcSide}-${suffix}`
+            : null;
+        const dstKey = `${pfx}/Body/${dstSide}-${suffix}`;
+        if (srcKey && !nodes[dstKey] && !nodes[`Body/${dstSide}-${suffix}`]) {
+          mirrorNodeInView(
+            srcKey,
+            dstKey,
+            `Espejado automático de ${suffix} en ${viewLabel}`
+          );
+        }
+      }
+    };
+
+    mirrorAngledViewArms('q3', 'Aren', 'Right');
+    mirrorAngledViewArms('back34', 'Back34', 'Left');
   }
 
   // Also ensure any explicit slotMap mappings for Profile or custom face paths work

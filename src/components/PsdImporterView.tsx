@@ -2118,6 +2118,26 @@ export function PsdImporterView({
                   </button>
                 </div>
 
+                {(() => {
+                  const sidelessReport = autoDetectVariantFoldersByView(bundle.rawLayers, {
+                    rawLayers: bundle.rawLayers,
+                    canvasWidth: bundle.canvasWidth,
+                  });
+                  if (sidelessReport.inferredSideNotes.length === 0) return null;
+                  return (
+                    <div className="p-2.5 rounded-lg bg-md-tertiary-container/40 border border-md-tertiary/40 space-y-1">
+                      <p className="text-[11px] font-medium text-md-on-surface">
+                        Carpetas sin lado explícito detectadas automáticamente
+                      </p>
+                      <ul className="space-y-0.5 text-[10.5px] text-md-on-surface-variant list-disc pl-4">
+                        {sidelessReport.inferredSideNotes.map((note, idx) => (
+                          <li key={idx}>{note}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  );
+                })()}
+
                 <div className="max-h-[580px] overflow-y-auto studio-scroll space-y-3 pr-0.5">
                   {VARIANT_CARDS.map((card) => {
                     const folderPath = bundle.rigDefinition.variantFolders[card.field] || '';

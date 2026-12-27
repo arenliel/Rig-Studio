@@ -247,7 +247,7 @@ test('built-in legacy gestures infer named bodyPoseId and respect frontal view r
 test('Auto-rig head keeps zero hair arc rotation, anchors faceHair to headBase with gentle jaw follow, and avoids mole double-displacement', () => {
   const bundle = buildTestBundle();
 
-  assert.equal(DEFAULT_PARENT_HIERARCHY.mole.parentSlotId, 'faceGroup');
+  assert.equal(DEFAULT_PARENT_HIERARCHY.mole.parentSlotId, 'headBase');
   assert.equal(DEFAULT_PARENT_HIERARCHY.faceHair.parentSlotId, 'headBase');
 
   const yawPlus = suggestFullHeadPose(bundle, 'q3', 'yaw', 'plus1');
@@ -351,8 +351,11 @@ test('Torso Yaw Auto-rig compresses horizontally (<1), uses opposite-side pivot 
     assert.ok(minus.armLeft.scaleX > 1, `${ang} -1 advancing armLeft scaleX > 1`);
     assert.ok(minus.armRight.scaleX < 1, `${ang} -1 receding armRight scaleX < 1`);
 
-    assert.equal(minus.torsoShadow.dx, 0, `${ang}: torsoShadow follows torso (-1)`);
-    assert.equal(plus.torsoShadow.dx, 0, `${ang}: torsoShadow follows torso (+1)`);
+    const expectedSign = ang === 'back34' || ang === 'back0' ? 1 : -1;
+    assert.ok(minus.torsoShadow.dx * expectedSign < 0, `${ang}: torsoShadow counter-shifts softly (-1)`);
+    assert.ok(plus.torsoShadow.dx * expectedSign > 0, `${ang}: torsoShadow counter-shifts softly (+1)`);
+    assert.equal(minus.torsoShadow.pivot9, 'bottom-center');
+    assert.equal(plus.torsoShadow.pivot9, 'bottom-center');
   }
 
   // Test clavicle neck anchoring with hierarchy solver:

@@ -1242,32 +1242,44 @@ export function applyGroupDeltaToProfile(
       }
 
       if (input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5) {
+        const faceScaleWeight =
+          group.id === 'face'
+            ? slot === 'nose'
+              ? 0.25
+              : slot === 'faceGroup'
+                ? 0.35
+                : studioAxis === 'yaw' && (slot === 'farEye' || slot === 'farBrow')
+                  ? 1.25
+                  : 1
+            : 1;
+        const slotScaleFactor = 1 + (input.scaleFactor - 1) * faceScaleWeight;
+
         if (studioAxis === 'yaw') {
           const prevSX = cur.scaleX || 1;
-          updated.scaleX = round3(clamp(prevSX * input.scaleFactor, 0.55, 1.45));
+          updated.scaleX = round3(clamp(prevSX * slotScaleFactor, 0.55, 1.45));
           if (slot === 'headBase') {
-            updated.pivot9 = 'middle-center';
+            updated.pivot9 = 'bottom-center';
             nextHeadBaseScaleX = updated.scaleX;
           } else if (useUniformAnchorScale && slotBound && uniformAnchorX !== null && prevSX > 1e-4) {
-            const actualF = updated.scaleX / prevSX;
+            const actualPosF = group.id === 'face' ? input.scaleFactor : updated.scaleX / prevSX;
             const pivX = getPivotPointPx(slotBound, updated.pivot9).x;
             const curPosX = pivX + (updated.dx ?? cur.dx);
-            const nextPosX = uniformAnchorX + (curPosX - uniformAnchorX) * actualF;
+            const nextPosX = uniformAnchorX + (curPosX - uniformAnchorX) * actualPosF;
             updated.dx = round2(clamp((updated.dx ?? cur.dx) + (nextPosX - curPosX), -120, 120));
           }
         } else {
           const prevSY = cur.scaleY || 1;
-          updated.scaleY = round3(clamp(prevSY * input.scaleFactor, 0.65, 1.35));
+          updated.scaleY = round3(clamp(prevSY * slotScaleFactor, 0.65, 1.35));
           // Anchor head vertical foreshortening directly to the neck joint (bottom-center)
           // so children inheriting headBase scale compress naturally onto the neck.
           if (slot === 'headBase') {
             updated.pivot9 = 'bottom-center';
             nextHeadBaseScaleY = updated.scaleY;
           } else if (useUniformAnchorScale && slotBound && uniformAnchorY !== null && prevSY > 1e-4) {
-            const actualF = updated.scaleY / prevSY;
+            const actualPosF = group.id === 'face' ? input.scaleFactor : updated.scaleY / prevSY;
             const pivY = getPivotPointPx(slotBound, updated.pivot9).y;
             const curPosY = pivY + (updated.dy ?? cur.dy);
-            const nextPosY = uniformAnchorY + (curPosY - uniformAnchorY) * actualF;
+            const nextPosY = uniformAnchorY + (curPosY - uniformAnchorY) * actualPosF;
             updated.dy = round2(clamp((updated.dy ?? cur.dy) + (nextPosY - curPosY), -120, 120));
           }
         }

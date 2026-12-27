@@ -1335,40 +1335,100 @@ function detectVariantFoldersInScope(
           n.endsWith('/cejas'),
       ]
     );
-    assignSideless(
-      'Brazo Detrás (Under)',
-      'armsLeftBehindFolder',
-      'armsRightBehindFolder',
-      ['shared/arm-under', 'arm-under', 'arm-behind', 'arms-under', 'arms-behind', 'brazo-detras'],
-      [
-        (n) =>
-          n.endsWith('/arm-under') ||
+    const underCandidates = ['shared/arm-under', 'arm-under', 'arm-behind', 'arms-under', 'arms-behind', 'brazo-detras'];
+    const underPreds: Array<(norm: string) => boolean> = [
+      (n) =>
+        !isExplicitlySidedFolder(n) &&
+        (n.endsWith('/arm-under') ||
           n.endsWith('/arm-behind') ||
           n.endsWith('/arms-under') ||
           n.endsWith('/arms-behind') ||
           n.endsWith('/brazo-detras') ||
-          n.endsWith('/arm'),
-      ]
-    );
-    assignSideless(
-      'Brazo Delante (Over)',
-      'armsLeftFrontFolder',
-      'armsRightFrontFolder',
-      ['shared/arm-over', 'arm-over', 'arm-front', 'arms-over', 'arms-front', 'brazo-frente'],
-      [
-        (n) =>
-          n.endsWith('/arm-over') ||
+          n.endsWith('/arm')),
+    ];
+    const overCandidates = ['shared/arm-over', 'arm-over', 'arm-front', 'arms-over', 'arms-front', 'brazo-frente'];
+    const overPreds: Array<(norm: string) => boolean> = [
+      (n) =>
+        !isExplicitlySidedFolder(n) &&
+        (n.endsWith('/arm-over') ||
           n.endsWith('/arm-front') ||
           n.endsWith('/arms-over') ||
           n.endsWith('/arms-front') ||
-          n.endsWith('/brazo-frente'),
-      ]
-    );
-    assignSideless(
-      'Manos',
-      'handsLeftFolder',
-      'handsRightFolder',
-      [
+          n.endsWith('/brazo-frente')),
+    ];
+
+    const hasBehindExplicit = Boolean(result.armsLeftBehindFolder || result.armsRightBehindFolder);
+    const hasFrontExplicit = Boolean(result.armsLeftFrontFolder || result.armsRightFrontFolder);
+    const sidelessUnder = !hasBehindExplicit ? findFolder(underCandidates, underPreds) : undefined;
+    const sidelessOver = !hasFrontExplicit ? findFolder(overCandidates, overPreds) : undefined;
+    const validSidelessUnder =
+      sidelessUnder && !isExplicitlySidedFolder(normalizeToken(sidelessUnder))
+        ? sidelessUnder
+        : undefined;
+    const validSidelessOver =
+      sidelessOver && !isExplicitlySidedFolder(normalizeToken(sidelessOver))
+        ? sidelessOver
+        : undefined;
+
+    if (validSidelessUnder || validSidelessOver) {
+      const explicitLeftOnly =
+        Boolean(result.armsLeftBehindFolder || result.armsLeftFrontFolder) &&
+        !result.armsRightBehindFolder &&
+        !result.armsRightFrontFolder;
+      const explicitRightOnly =
+        Boolean(result.armsRightBehindFolder || result.armsRightFrontFolder) &&
+        !result.armsLeftBehindFolder &&
+        !result.armsLeftFrontFolder;
+
+      const uBounds = validSidelessUnder
+        ? getFolderBoundsX(sideInference.rawLayers, validSidelessUnder)
+        : null;
+      const oBounds = validSidelessOver
+        ? getFolderBoundsX(sideInference.rawLayers, validSidelessOver)
+        : null;
+      const combinedBounds =
+        uBounds && oBounds
+          ? {
+              x: Math.min(uBounds.x, oBounds.x),
+              w: Math.max(uBounds.x + uBounds.w, oBounds.x + oBounds.w) - Math.min(uBounds.x, oBounds.x),
+            }
+          : uBounds || oBounds;
+      const inferred = combinedBounds ? inferSideFromAxisX(combinedBounds, sideInference.axisX) : null;
+      const chosenSide: 'left' | 'right' = explicitLeftOnly
+        ? 'left'
+        : explicitRightOnly
+          ? 'right'
+          : (inferred ?? 'left');
+
+      if (validSidelessUnder) {
+        if (chosenSide === 'left') result.armsLeftBehindFolder = validSidelessUnder;
+        else result.armsRightBehindFolder = validSidelessUnder;
+      }
+      if (validSidelessOver) {
+        if (chosenSide === 'left') result.armsLeftFrontFolder = validSidelessOver;
+        else result.armsRightFrontFolder = validSidelessOver;
+      }
+
+      if (inferredSideNotes) {
+        const sideLabel = chosenSide === 'left' ? 'Izquierdo (Left)' : 'Derecho (Right)';
+        const reason = explicitLeftOnly || explicitRightOnly
+          ? 'alineado al mismo lado del brazo ya asignado'
+          : inferred
+            ? 'por posición combinada respecto al eje central'
+            : `centrado en el eje (se usó ${sideLabel} por defecto)`;
+        const names = [validSidelessUnder, validSidelessOver]
+          .filter(Boolean)
+          .map((f) => `«${f}»`)
+          .join(' y ');
+        inferredSideNotes.push(
+          `Brazos (Over/Under): ${names} sin lado explícito → tratados como el mismo brazo ${sideLabel} ${reason}; se espejará al lado opuesto en Frontal y en 3/4 (forzando Behind/Under en el lado far).`
+        );
+      }
+    }
+
+    // Side-less Hands follow single resolved arm side if present, else infer from axisX
+    if (!result.handsLeftFolder && !result.handsRightFolder) {
+      const handsCandidates = [
         'shared/hands',
         'hands',
         'hand',
@@ -1378,9 +1438,41 @@ function detectVariantFoldersInScope(
         'shared/arm-under/hands',
         'arm-over/hands',
         'arm-under/hands',
-      ],
-      [(n) => n.endsWith('/hands') || n.endsWith('/manos')]
-    );
+      ];
+      const handsFolder = findFolder(handsCandidates, [
+        (n) => !isExplicitlySidedFolder(n) && (n.endsWith('/hands') || n.endsWith('/manos')),
+      ]);
+      if (handsFolder && !isExplicitlySidedFolder(normalizeToken(handsFolder))) {
+        const hasOnlyLeftArm =
+          Boolean(result.armsLeftBehindFolder || result.armsLeftFrontFolder) &&
+          !result.armsRightBehindFolder &&
+          !result.armsRightFrontFolder;
+        const hasOnlyRightArm =
+          Boolean(result.armsRightBehindFolder || result.armsRightFrontFolder) &&
+          !result.armsLeftBehindFolder &&
+          !result.armsLeftFrontFolder;
+        const bounds = getFolderBoundsX(sideInference.rawLayers, handsFolder);
+        const inferred = bounds ? inferSideFromAxisX(bounds, sideInference.axisX) : null;
+        const chosenSide: 'left' | 'right' = hasOnlyLeftArm
+          ? 'left'
+          : hasOnlyRightArm
+            ? 'right'
+            : (inferred ?? 'left');
+        if (chosenSide === 'left') result.handsLeftFolder = handsFolder;
+        else result.handsRightFolder = handsFolder;
+        if (inferredSideNotes) {
+          const sideLabel = chosenSide === 'left' ? 'Izquierdo (Left)' : 'Derecho (Right)';
+          const reason = hasOnlyLeftArm || hasOnlyRightArm
+            ? 'alineado al brazo único detectado'
+            : inferred
+              ? 'por posición respecto al eje central'
+              : `centrado en el eje (se usó ${sideLabel} por defecto)`;
+          inferredSideNotes.push(
+            `Manos: «${handsFolder}» sin lado explícito → asignado a ${sideLabel} ${reason}; se espejará en Frontal y 3/4.`
+          );
+        }
+      }
+    }
   }
 
   return result;

@@ -194,16 +194,16 @@ export function k(
 
 export function neutralHeadMap(): HeadKeyMap {
   return {
-    backHair: k(0, 0),
-    farEar: k(0, 0),
-    headBase: k(0, 0),
-    frontHair: k(0, 0),
+    backHair: k(0, 0, 1, 1, 0, 'bottom-center'),
+    farEar: k(0, 0, 1, 1, 0, 'middle-right'),
+    headBase: k(0, 0, 1, 1, 0, 'bottom-center'),
+    frontHair: k(0, 0, 1, 1, 0, 'top-center'),
     middleLock: k(0, 0),
-    nearEar: k(0, 0),
+    nearEar: k(0, 0, 1, 1, 0, 'middle-left'),
     faceGroup: k(0, 0),
     mole: k(0, 0),
     faceHair: k(0, 0),
-    nose: k(0, 0),
+    nose: k(0, 0, 1, 1, 0, 'top-center'),
     farEye: k(0, 0),
     nearEye: k(0, 0),
     farBrow: k(0, 0),
@@ -211,18 +211,18 @@ export function neutralHeadMap(): HeadKeyMap {
     sideHairRight: k(0, 0),
     sideHairLeft: k(0, 0),
     blush: k(0, 0),
-    foreheadShadow: k(0, 0),
+    foreheadShadow: k(0, 0, 1, 1, 0, 'top-center'),
     sweatDrop: k(0, 0),
     angerVein: k(0, 0),
-    neck: k(0, 0),
-    neckShadow: k(0, 0),
+    neck: k(0, 0, 1, 1, 0, 'bottom-center'),
+    neckShadow: k(0, 0, 1, 1, 0, 'top-center'),
   };
 }
 
 export function neutralBodyMap(): BodyKeyMap {
   return {
     torso: k(0, 0, 1, 1, 0, 'bottom-center'),
-    torsoShadow: k(0, 0, 1, 1, 0, 'middle-center'),
+    torsoShadow: k(0, 0, 1, 1, 0, 'bottom-center'),
     armRight: k(0, 0, 1, 1, 0, 'top-right'),
     armLeft: k(0, 0, 1, 1, 0, 'top-left'),
     legs: k(0, 0, 1, 1, 0, 'top-center'),

@@ -706,7 +706,7 @@ export interface RigDefinition {
   /** Calibración relativa de giro por personaje (global y por grupo anatómico) */
   turnCalibrationProfile?: TurnCalibrationProfile;
   /** Máscara de recorte contra la silueta de headBase (por defecto faceHair: true, mole: false) */
-  clipToHeadBase?: Partial<Record<'faceHair' | 'mole', boolean>>;
+  clipToHeadBase?: Partial<Record<'faceHair' | 'mole' | 'foreheadShadow', boolean>>;
   /** Reglas constructivas del rostro calibradas en Estudio (pivote de cejas y recorte de pupilas) */
   facialRigRules?: FacialRigRules;
   /** Reglas constructivas de sombras calibradas en Estudio */

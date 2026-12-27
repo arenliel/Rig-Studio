@@ -2875,14 +2875,23 @@ function drawRigScene(
       if (!s.reactions?.[flag] || !rNode) return;
       const rb: LayerBounds = { x: rNode.x, y: rNode.y, w: rNode.w, h: rNode.h };
       const solvedRx = solvedHierarchy[slotId];
-      ctx.save();
-      if (solvedRx) applyMat2DToCanvas(ctx, solvedRx.worldMatrix);
-      else if (solvedFace) applyMat2DToCanvas(ctx, solvedFace.worldMatrix);
-      else {
-        applyHeadGlobal(ctx, bundle, P, 1, headSqX, headSqY, s.ang);
-        applyPivotTransform(ctx, faceBounds, tFaceGroup);
+      const paintRx = (targetCtx: CanvasRenderingContext2D) => {
+        if (solvedRx) applyMat2DToCanvas(targetCtx, solvedRx.worldMatrix);
+        else if (solvedFace) applyMat2DToCanvas(targetCtx, solvedFace.worldMatrix);
+        else {
+          applyHeadGlobal(targetCtx, bundle, P, 1, headSqX, headSqY, s.ang);
+          applyPivotTransform(targetCtx, faceBounds, tFaceGroup);
+        }
+        drawNode(targetCtx, bundle, path);
+      };
+      const shouldClipForehead =
+        entryId === 'foreheadShadow' && (bundle.rigDefinition?.clipToHeadBase?.foreheadShadow ?? true);
+      if (shouldClipForehead && drawClippedToHeadBase(rb, solvedRx?.worldMatrix, paintRx)) {
+        recordSlotFromSolved(slotId, rb, localT, solvedRx);
+        return;
       }
-      drawNode(ctx, bundle, path);
+      ctx.save();
+      paintRx(ctx);
       ctx.restore();
       recordSlotFromSolved(slotId, rb, localT, solvedRx);
     }

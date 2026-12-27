@@ -119,7 +119,7 @@ export const DEFAULT_PARENT_HIERARCHY: Record<string, SlotParentRule> = {
     socket: { mode: 'auto' },
   },
   mole: {
-    parentSlotId: 'faceGroup',
+    parentSlotId: 'headBase',
     inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: true },
     socket: { mode: 'auto' },
   },
