@@ -23,7 +23,6 @@ import {
 import { resolveArmLayerPaths } from '../rig/renderer';
 import {
   getBodyPitchKeys,
-  getBodyPoseKeys,
   getSlotMeta,
   HEAD_ANGLE_LABELS,
   resolveEffectiveBrowPivot,
@@ -262,7 +261,6 @@ export function UnifiedGroupsInspector({
   onMirrorGroup,
   onResetGroup,
   onUpdateNeckHeadTransform,
-  onUpdateBodyYawNeck,
   onUpdateBodyPitchCervical,
   onUpdateBodyPitchForearmOverlap,
   onUpdateSlotTransform,
@@ -281,8 +279,6 @@ export function UnifiedGroupsInspector({
   const groups = resolveStudioGroups(capabilities, ang);
   const filter = getVisibleControlsForAxis(studioAxis, extreme);
   const customSlots = capabilities?.customSlots || [];
-  const [showNeckFineTune, setShowNeckFineTune] = useState(false);
-  const [propagateHeadChildren, setPropagateHeadChildren] = useState(true);
   const [armsCalibSide, setArmsCalibSide] = useState<'Right' | 'Left'>('Right');
   const handleArmsCalibSideChange = (nextSide: 'Right' | 'Left') => {
     setArmsCalibSide(nextSide);
@@ -589,10 +585,6 @@ export function UnifiedGroupsInspector({
         const neckHeadT =
           group.id === 'neck'
             ? readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'neck', capabilities)
-            : null;
-        const bodyYawNeck =
-          group.id === 'neck' && studioAxis === 'yaw'
-            ? getBodyPoseKeys(profile, ang).bodyNeckAdjust?.[extreme] || {}
             : null;
         const bodyPitchCerv =
           group.id === 'neck' && studioAxis === 'pitch'
@@ -950,9 +942,38 @@ export function UnifiedGroupsInspector({
                       )}
                     </div>
 
-                    {/* Shirt collar (Front / Back) moved into Cuello */}
-                    {onUpdateSlotTransform &&
-                      (group.slots.includes('neckBody') || group.slots.includes('shirtBack')) && (
+                    {/* Shirt collar (Front + Back unified as a single piece) */}
+                    {(() => {
+                      const collarSlots = (['neckBody', 'shirtBack'] as const).filter((s) =>
+                        group.slots.includes(s)
+                      );
+                      if (collarSlots.length === 0) return null;
+                      const collarTransforms = collarSlots.map((s) =>
+                        readSlotTransformFromProfile(profile, ang, studioAxis, extreme, s, capabilities)
+                      );
+                      const avgDx =
+                        collarTransforms.reduce((acc, t) => acc + t.dx, 0) / collarTransforms.length;
+                      const avgDy =
+                        collarTransforms.reduce((acc, t) => acc + t.dy, 0) / collarTransforms.length;
+                      const avgScaleX =
+                        collarTransforms.reduce((acc, t) => acc + t.scaleX, 0) / collarTransforms.length;
+                      const avgScaleY =
+                        collarTransforms.reduce((acc, t) => acc + t.scaleY, 0) / collarTransforms.length;
+                      const collarGroup: StudioGroupDescriptor = {
+                        id: 'neck',
+                        label: 'Cuello de camisa',
+                        description: '',
+                        slots: [...collarSlots],
+                        headSlots: [],
+                        bodySlots: [...collarSlots],
+                        frontSlots: [],
+                        midSlots: [...collarSlots],
+                        backSlots: [],
+                        hasParallax: false,
+                        isBodyGroup: true,
+                        isHeadGroup: false,
+                      };
+                      return (
                         <div
                           className={`${
                             isMobileViewport && (mobileSubTab ?? 'neck') !== 'collar' ? 'hidden' : 'block'
@@ -960,265 +981,73 @@ export function UnifiedGroupsInspector({
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-semibold text-md-on-surface">
-                              Cuello de camisa (Front / Back)
+                              Cuello de camisa (Front + Back)
                             </span>
                             <span className="text-[10px] text-md-on-surface-variant">
-                              {studioAxis === 'pitch' ? 'comprimir / cubrir' : 'sigue clavículas'}
+                              pieza única
                             </span>
                           </div>
-                          {(['neckBody', 'shirtBack'] as const)
-                            .filter((s) => group.slots.includes(s))
-                            .map((collarSlot) => {
-                              const ct = readSlotTransformFromProfile(
-                                profile,
-                                ang,
-                                studioAxis,
-                                extreme,
-                                collarSlot,
-                                capabilities
-                              );
-                              const cLabel =
-                                collarSlot === 'neckBody' ? 'Cuello frontal' : 'Cuello trasero';
-                              return (
-                                <div key={collarSlot} className="space-y-1.5 pt-1 first:pt-0 border-t border-md-outline-variant first:border-t-0">
-                                  <span className="text-[10px] font-medium text-md-on-surface-variant block">
-                                    {cLabel}
-                                  </span>
-                                  {filter.showHorizontal && (
-                                    <>
-                                      <GroupSlider
-                                        label={`${cLabel} (ΔX)`}
-                                        value={ct.dx}
-                                        min={-60}
-                                        max={60}
-                                        step={0.5}
-                                        unit="px"
-                                        onChange={(dx) =>
-                                          onUpdateSlotTransform(collarSlot, { dx, editedManually: true })
-                                        }
-                                        comparison={
-                                          compareEnabled
-                                            ? buildSlotSliderComparison({
-                                                id: `grp:${collarSlot}:dx`,
-                                                label: `${cLabel} (ΔX)`,
-                                                slot: collarSlot,
-                                                field: 'dx',
-                                                activeAng: ang,
-                                                refAng: referenceAng,
-                                                studioAxis,
-                                                extreme,
-                                                profile,
-                                                currentDisplayVal: ct.dx,
-                                                min: -60,
-                                                max: 60,
-                                                unit: 'px',
-                                                capabilities,
-                                                bundle,
-                                                onApplyRaw: (dx) =>
-                                                  onUpdateSlotTransform(collarSlot, {
-                                                    dx,
-                                                    editedManually: true,
-                                                  }),
-                                              })
-                                            : undefined
-                                        }
-                                      />
-                                      <GroupSlider
-                                        label={`${cLabel} (W%)`}
-                                        value={ct.scaleX}
-                                        min={0.65}
-                                        max={1.35}
-                                        step={0.01}
-                                        unit="%"
-                                        displayValue={(ct.scaleX * 100).toFixed(0)}
-                                        onChange={(scaleX) =>
-                                          onUpdateSlotTransform(collarSlot, { scaleX, editedManually: true })
-                                        }
-                                        comparison={
-                                          compareEnabled
-                                            ? buildSlotSliderComparison({
-                                                id: `grp:${collarSlot}:sx`,
-                                                label: `${cLabel} (W%)`,
-                                                slot: collarSlot,
-                                                field: 'scaleX',
-                                                activeAng: ang,
-                                                refAng: referenceAng,
-                                                studioAxis,
-                                                extreme,
-                                                profile,
-                                                currentDisplayVal: ct.scaleX * 100,
-                                                min: 0.65,
-                                                max: 1.35,
-                                                unit: '%',
-                                                decimals: 0,
-                                                capabilities,
-                                                bundle,
-                                                onApplyRaw: (scaleX) =>
-                                                  onUpdateSlotTransform(collarSlot, {
-                                                    scaleX,
-                                                    editedManually: true,
-                                                  }),
-                                              })
-                                            : undefined
-                                        }
-                                      />
-                                    </>
-                                  )}
-                                  {filter.showVertical && (
-                                    <>
-                                      <GroupSlider
-                                        label={`${cLabel} (ΔY)`}
-                                        value={ct.dy}
-                                        min={-60}
-                                        max={60}
-                                        step={0.5}
-                                        unit="px"
-                                        onChange={(dy) =>
-                                          onUpdateSlotTransform(collarSlot, { dy, editedManually: true })
-                                        }
-                                        comparison={
-                                          compareEnabled
-                                            ? buildSlotSliderComparison({
-                                                id: `grp:${collarSlot}:dy`,
-                                                label: `${cLabel} (ΔY)`,
-                                                slot: collarSlot,
-                                                field: 'dy',
-                                                activeAng: ang,
-                                                refAng: referenceAng,
-                                                studioAxis,
-                                                extreme,
-                                                profile,
-                                                currentDisplayVal: ct.dy,
-                                                min: -60,
-                                                max: 60,
-                                                unit: 'px',
-                                                capabilities,
-                                                bundle,
-                                                onApplyRaw: (dy) =>
-                                                  onUpdateSlotTransform(collarSlot, {
-                                                    dy,
-                                                    editedManually: true,
-                                                  }),
-                                              })
-                                            : undefined
-                                        }
-                                      />
-                                      <GroupSlider
-                                        label={`${cLabel} (H%)`}
-                                        value={ct.scaleY}
-                                        min={0.65}
-                                        max={1.3}
-                                        step={0.01}
-                                        unit="%"
-                                        displayValue={(ct.scaleY * 100).toFixed(0)}
-                                        onChange={(scaleY) =>
-                                          onUpdateSlotTransform(collarSlot, { scaleY, editedManually: true })
-                                        }
-                                        comparison={
-                                          compareEnabled
-                                            ? buildSlotSliderComparison({
-                                                id: `grp:${collarSlot}:sy`,
-                                                label: `${cLabel} (H%)`,
-                                                slot: collarSlot,
-                                                field: 'scaleY',
-                                                activeAng: ang,
-                                                refAng: referenceAng,
-                                                studioAxis,
-                                                extreme,
-                                                profile,
-                                                currentDisplayVal: ct.scaleY * 100,
-                                                min: 0.65,
-                                                max: 1.3,
-                                                unit: '%',
-                                                decimals: 0,
-                                                capabilities,
-                                                bundle,
-                                                onApplyRaw: (scaleY) =>
-                                                  onUpdateSlotTransform(collarSlot, {
-                                                    scaleY,
-                                                    editedManually: true,
-                                                  }),
-                                              })
-                                            : undefined
-                                        }
-                                      />
-                                    </>
-                                  )}
-                                </div>
-                              );
-                            })}
-                        </div>
-                      )}
-
-                    {/* Collapsible advanced dual-channel fine-tune (closed by default) */}
-                    <div className="rounded-lg bg-md-surface-container border border-md-outline-variant overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => setShowNeckFineTune((v) => !v)}
-                        aria-expanded={showNeckFineTune}
-                        className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
-                      >
-                        <span className="flex items-center gap-1.5">
-                          {showNeckFineTune ? (
-                            <ChevronDown className="w-3.5 h-3.5" />
-                          ) : (
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          )}
-                          Ajuste fino canal Cuerpo (avanzado)
-                        </span>
-                        <span className="text-[10px] font-mono text-md-on-surface-variant">independiente</span>
-                      </button>
-                      {showNeckFineTune && (
-                        <div className="px-2.5 pb-2.5 pt-1 border-t border-md-outline-variant space-y-2.5">
-                          {studioAxis === 'yaw' && bodyYawNeck && (
+                          {filter.showHorizontal && (
                             <>
                               <GroupSlider
-                                label="Seguimiento clavicular (ΔX)"
-                                value={bodyYawNeck.dx ?? 0}
-                                min={-35}
-                                max={35}
-                                step={0.5}
-                                unit="px"
-                                onChange={(dx) => onUpdateBodyYawNeck(extreme, { dx })}
-                              />
-                              <GroupSlider
-                                label="Compresión cuello corporal (W%)"
-                                value={bodyYawNeck.scaleX ?? 1}
-                                min={0.75}
-                                max={1.25}
-                                step={0.01}
-                                unit="%"
-                                displayValue={((bodyYawNeck.scaleX ?? 1) * 100).toFixed(0)}
-                                onChange={(scaleX) => onUpdateBodyYawNeck(extreme, { scaleX })}
-                              />
-                            </>
-                          )}
-                          {studioAxis === 'pitch' && bodyPitchCerv && (
-                            <>
-                              <GroupSlider
-                                label="Subir / hundir cuello + cabeza (ΔY)"
-                                value={bodyPitchCerv.dy ?? 0}
+                                label="Desplazamiento camisa (ΔX)"
+                                value={avgDx}
                                 min={-60}
                                 max={60}
                                 step={0.5}
                                 unit="px"
-                                onChange={(dy) => onUpdateBodyPitchCervical(extreme, { dy })}
+                                onChange={(nextDx) =>
+                                  onApplyGroupDelta(collarGroup, { dispDelta: nextDx - avgDx })
+                                }
                               />
                               <GroupSlider
-                                label="Acortamiento / exposición (H%)"
-                                value={bodyPitchCerv.scaleY ?? 1}
-                                min={0.7}
-                                max={1.25}
+                                label="Compresión / anchura (W%)"
+                                value={avgScaleX}
+                                min={0.65}
+                                max={1.35}
                                 step={0.01}
                                 unit="%"
-                                displayValue={((bodyPitchCerv.scaleY ?? 1) * 100).toFixed(0)}
-                                onChange={(scaleY) => onUpdateBodyPitchCervical(extreme, { scaleY })}
+                                displayValue={(avgScaleX * 100).toFixed(0)}
+                                onChange={(nextSX) => {
+                                  const cur = Math.max(0.1, avgScaleX);
+                                  const next = Math.max(0.65, Math.min(1.35, nextSX));
+                                  onApplyGroupDelta(collarGroup, { scaleFactor: next / cur });
+                                }}
+                              />
+                            </>
+                          )}
+                          {filter.showVertical && (
+                            <>
+                              <GroupSlider
+                                label="Desplazamiento camisa (ΔY)"
+                                value={avgDy}
+                                min={-60}
+                                max={60}
+                                step={0.5}
+                                unit="px"
+                                onChange={(nextDy) =>
+                                  onApplyGroupDelta(collarGroup, { dispDelta: nextDy - avgDy })
+                                }
+                              />
+                              <GroupSlider
+                                label="Altura / escorzo (H%)"
+                                value={avgScaleY}
+                                min={0.65}
+                                max={1.3}
+                                step={0.01}
+                                unit="%"
+                                displayValue={(avgScaleY * 100).toFixed(0)}
+                                onChange={(nextSY) => {
+                                  const cur = Math.max(0.1, avgScaleY);
+                                  const next = Math.max(0.65, Math.min(1.3, nextSY));
+                                  onApplyGroupDelta(collarGroup, { scaleFactor: next / cur });
+                                }}
                               />
                             </>
                           )}
                         </div>
-                      )}
-                    </div>
+                      );
+                    })()}
                   </div>
                 ) : group.id === 'shadows' && onUpdateSlotTransform ? (
                   /* SHADOWS: each shadow element edited separately without mode labels */
@@ -1420,59 +1249,6 @@ export function UnifiedGroupsInspector({
                             </>
                           )}
 
-                          {shSlot === 'neckShadow' && onUpdateShadowRigRules && (
-                            <label className="flex items-center gap-2 pt-1.5 border-t border-md-outline-variant text-[11px] text-md-on-surface cursor-pointer select-none">
-                              <input
-                                type="checkbox"
-                                checked={resolveEffectiveShadowFollow(rigDefinition, expr)}
-                                onChange={(e) =>
-                                  onUpdateShadowRigRules({ neckShadowFollowHead: e.target.checked })
-                                }
-                                className="accent-md-primary w-3.5 h-3.5"
-                              />
-                              <span>Sombra del cuello sigue a la cabeza (todo el rig)</span>
-                            </label>
-                          )}
-
-                          {shSlot === 'torsoShadow' && onUpdateShadowRigRules && (() => {
-                            const effTsh = resolveEffectiveTorsoShadowOffsetX(rigDefinition, expr) ?? 0;
-                            const hasManual = rigDefinition?.shadowRigRules?.torsoShadowOffsetX != null;
-                            return (
-                              <div className="space-y-1.5 pt-2 border-t border-md-outline-variant">
-                                <div className="flex items-center justify-between gap-2 text-[11px]">
-                                  <span className="text-md-on-surface-variant">
-                                    Sombra base del torso (X · todo el rig)
-                                  </span>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <span className="font-mono tabular-nums text-md-on-surface">
-                                      {effTsh > 0 ? `+${effTsh}` : effTsh}px
-                                      {!hasManual ? ' (auto)' : ''}
-                                    </span>
-                                    {hasManual && (
-                                      <button
-                                        type="button"
-                                        onClick={() => onUpdateShadowRigRules({ torsoShadowOffsetX: null })}
-                                        className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
-                                      >
-                                        Auto
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-                                <input
-                                  type="range"
-                                  min={-180}
-                                  max={180}
-                                  step={1}
-                                  value={effTsh}
-                                  onChange={(e) =>
-                                    onUpdateShadowRigRules({ torsoShadowOffsetX: parseFloat(e.target.value) })
-                                  }
-                                  className="studio-slider"
-                                />
-                              </div>
-                            );
-                          })()}
                         </div>
                       );
                     })}
@@ -1489,47 +1265,45 @@ export function UnifiedGroupsInspector({
                     >
                     {filter.showHorizontal && (
                       <>
-                        <GroupSlider
-                          label={
-                            group.id === 'arms'
-                              ? 'Desplazamiento lateral conjunto (ΔX)'
-                              : 'Recorrido horizontal (ΔX)'
-                          }
-                          value={summary.avgDisplacement}
-                          min={-80}
-                          max={80}
-                          step={0.5}
-                          unit="px"
-                          onChange={(nextDisp) =>
-                            onApplyGroupDelta(group, {
-                              dispDelta: nextDisp - summary.avgDisplacement,
-                            })
-                          }
-                          comparison={
-                            compareEnabled
-                              ? buildGroupSliderComparison({
-                                  id: `grp:${group.id}:dispX`,
-                                  label: `${group.label} · Recorrido (ΔX)`,
-                                  group,
-                                  field: 'avgDisplacement',
-                                  activeAng: ang,
-                                  refAng: referenceAng,
-                                  studioAxis,
-                                  extreme,
-                                  profile,
-                                  currentDisplayVal: summary.avgDisplacement,
-                                  min: -80,
-                                  max: 80,
-                                  unit: 'px',
-                                  capabilities,
-                                  onApplyVal: (refVal) =>
-                                    onApplyGroupDelta(group, {
-                                      dispDelta: refVal - summary.avgDisplacement,
-                                    }),
-                                })
-                              : undefined
-                          }
-                        />
+                        {group.id !== 'arms' && group.id !== 'hair' && (
+                          <GroupSlider
+                            label="Recorrido horizontal (ΔX)"
+                            value={summary.avgDisplacement}
+                            min={-80}
+                            max={80}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextDisp) =>
+                              onApplyGroupDelta(group, {
+                                dispDelta: nextDisp - summary.avgDisplacement,
+                              })
+                            }
+                            comparison={
+                              compareEnabled
+                                ? buildGroupSliderComparison({
+                                    id: `grp:${group.id}:dispX`,
+                                    label: `${group.label} · Recorrido (ΔX)`,
+                                    group,
+                                    field: 'avgDisplacement',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: summary.avgDisplacement,
+                                    min: -80,
+                                    max: 80,
+                                    unit: 'px',
+                                    capabilities,
+                                    onApplyVal: (refVal) =>
+                                      onApplyGroupDelta(group, {
+                                        dispDelta: refVal - summary.avgDisplacement,
+                                      }),
+                                  })
+                                : undefined
+                            }
+                          />
+                        )}
 
                         {group.id === 'arms' && (
                           <>
@@ -1620,45 +1394,47 @@ export function UnifiedGroupsInspector({
                           </>
                         )}
 
-                        <GroupSlider
-                          label="Compresión horizontal (W%)"
-                          value={summary.avgScalePct}
-                          min={65}
-                          max={135}
-                          step={0.5}
-                          unit="%"
-                          displayValue={summary.avgScalePct.toFixed(1)}
-                          onChange={(nextPct) => {
-                            const curFrac = Math.max(0.1, summary.avgScalePct / 100);
-                            const nextFrac = Math.max(0.55, Math.min(1.45, nextPct / 100));
-                            onApplyGroupDelta(group, { scaleFactor: nextFrac / curFrac });
-                          }}
-                          comparison={
-                            compareEnabled
-                              ? buildGroupSliderComparison({
-                                  id: `grp:${group.id}:scaleX`,
-                                  label: `${group.label} · Compresión (W%)`,
-                                  group,
-                                  field: 'avgScalePct',
-                                  activeAng: ang,
-                                  refAng: referenceAng,
-                                  studioAxis,
-                                  extreme,
-                                  profile,
-                                  currentDisplayVal: summary.avgScalePct,
-                                  min: 65,
-                                  max: 135,
-                                  unit: '%',
-                                  capabilities,
-                                  onApplyVal: (refPct) => {
-                                    const curFrac = Math.max(0.1, summary.avgScalePct / 100);
-                                    const nextFrac = Math.max(0.55, Math.min(1.45, refPct / 100));
-                                    onApplyGroupDelta(group, { scaleFactor: nextFrac / curFrac });
-                                  },
-                                })
-                              : undefined
-                          }
-                        />
+                        {group.id !== 'arms' && (
+                          <GroupSlider
+                            label="Compresión horizontal (W%)"
+                            value={summary.avgScalePct}
+                            min={65}
+                            max={135}
+                            step={0.5}
+                            unit="%"
+                            displayValue={summary.avgScalePct.toFixed(1)}
+                            onChange={(nextPct) => {
+                              const curFrac = Math.max(0.1, summary.avgScalePct / 100);
+                              const nextFrac = Math.max(0.55, Math.min(1.45, nextPct / 100));
+                              onApplyGroupDelta(group, { scaleFactor: nextFrac / curFrac });
+                            }}
+                            comparison={
+                              compareEnabled
+                                ? buildGroupSliderComparison({
+                                    id: `grp:${group.id}:scaleX`,
+                                    label: `${group.label} · Compresión (W%)`,
+                                    group,
+                                    field: 'avgScalePct',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: summary.avgScalePct,
+                                    min: 65,
+                                    max: 135,
+                                    unit: '%',
+                                    capabilities,
+                                    onApplyVal: (refPct) => {
+                                      const curFrac = Math.max(0.1, summary.avgScalePct / 100);
+                                      const nextFrac = Math.max(0.55, Math.min(1.45, refPct / 100));
+                                      onApplyGroupDelta(group, { scaleFactor: nextFrac / curFrac });
+                                    },
+                                  })
+                                : undefined
+                            }
+                          />
+                        )}
 
                         {filter.showParallaxX && group.hasParallax && (
                           <GroupSlider
@@ -1704,122 +1480,103 @@ export function UnifiedGroupsInspector({
 
                     {filter.showVertical && (
                       <>
-                        <GroupSlider
-                          label={
-                            group.id === 'arms'
-                              ? 'Caída / subida hombros (ΔY)'
-                              : 'Recorrido vertical (ΔY)'
-                          }
-                          value={summary.avgDisplacement}
-                          min={-80}
-                          max={80}
-                          step={0.5}
-                          unit="px"
-                          onChange={(nextDisp) =>
-                            onApplyGroupDelta(group, {
-                              dispDelta: nextDisp - summary.avgDisplacement,
-                            })
-                          }
-                          comparison={
-                            compareEnabled
-                              ? buildGroupSliderComparison({
-                                  id: `grp:${group.id}:dispY`,
-                                  label: `${group.label} · Recorrido (ΔY)`,
-                                  group,
-                                  field: 'avgDisplacement',
-                                  activeAng: ang,
-                                  refAng: referenceAng,
-                                  studioAxis,
-                                  extreme,
-                                  profile,
-                                  currentDisplayVal: summary.avgDisplacement,
-                                  min: -80,
-                                  max: 80,
-                                  unit: 'px',
-                                  capabilities,
-                                  onApplyVal: (refVal) =>
-                                    onApplyGroupDelta(group, {
-                                      dispDelta: refVal - summary.avgDisplacement,
-                                    }),
-                                })
-                              : undefined
-                          }
-                        />
+                        {group.id !== 'hair' && group.id !== 'body' && (
+                          <GroupSlider
+                            label={
+                              group.id === 'arms'
+                                ? 'Caída / subida hombros (ΔY)'
+                                : 'Recorrido vertical (ΔY)'
+                            }
+                            value={summary.avgDisplacement}
+                            min={-80}
+                            max={80}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextDisp) =>
+                              onApplyGroupDelta(group, {
+                                dispDelta: nextDisp - summary.avgDisplacement,
+                              })
+                            }
+                            comparison={
+                              compareEnabled
+                                ? buildGroupSliderComparison({
+                                    id: `grp:${group.id}:dispY`,
+                                    label: `${group.label} · Recorrido (ΔY)`,
+                                    group,
+                                    field: 'avgDisplacement',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: summary.avgDisplacement,
+                                    min: -80,
+                                    max: 80,
+                                    unit: 'px',
+                                    capabilities,
+                                    onApplyVal: (refVal) =>
+                                      onApplyGroupDelta(group, {
+                                        dispDelta: refVal - summary.avgDisplacement,
+                                      }),
+                                  })
+                                : undefined
+                            }
+                          />
+                        )}
 
-                        <GroupSlider
-                          label={
-                            group.id === 'headBase'
-                              ? 'Escorzo vertical cabeza (H% · cuello)'
-                              : 'Escorzo / compresión vertical (H%)'
-                          }
-                          value={summary.avgScalePct}
-                          min={70}
-                          max={130}
-                          step={0.5}
-                          unit="%"
-                          displayValue={summary.avgScalePct.toFixed(1)}
-                          onChange={(nextPct) => {
-                            const curFrac = Math.max(0.1, summary.avgScalePct / 100);
-                            const nextFrac = Math.max(0.65, Math.min(1.35, nextPct / 100));
-                            onApplyGroupDelta(group, {
-                              scaleFactor: nextFrac / curFrac,
-                              ...(group.id === 'headBase'
-                                ? { propagateHeadChildren }
-                                : {}),
-                            });
-                          }}
-                          comparison={
-                            compareEnabled
-                              ? buildGroupSliderComparison({
-                                  id: `grp:${group.id}:scaleY`,
-                                  label: `${group.label} · Escorzo (H%)`,
-                                  group,
-                                  field: 'avgScalePct',
-                                  activeAng: ang,
-                                  refAng: referenceAng,
-                                  studioAxis,
-                                  extreme,
-                                  profile,
-                                  currentDisplayVal: summary.avgScalePct,
-                                  min: 70,
-                                  max: 130,
-                                  unit: '%',
-                                  capabilities,
-                                  onApplyVal: (refPct) => {
-                                    const curFrac = Math.max(0.1, summary.avgScalePct / 100);
-                                    const nextFrac = Math.max(0.65, Math.min(1.35, refPct / 100));
-                                    onApplyGroupDelta(group, {
-                                      scaleFactor: nextFrac / curFrac,
-                                      ...(group.id === 'headBase'
-                                        ? { propagateHeadChildren }
-                                        : {}),
-                                    });
-                                  },
-                                })
-                              : undefined
-                          }
-                        />
+                        {group.id !== 'arms' && (
+                          <GroupSlider
+                            label={
+                              group.id === 'headBase'
+                                ? 'Escorzo vertical cabeza (H% · cuello)'
+                                : 'Escorzo / compresión vertical (H%)'
+                            }
+                            value={summary.avgScalePct}
+                            min={70}
+                            max={130}
+                            step={0.5}
+                            unit="%"
+                            displayValue={summary.avgScalePct.toFixed(1)}
+                            onChange={(nextPct) => {
+                              const curFrac = Math.max(0.1, summary.avgScalePct / 100);
+                              const nextFrac = Math.max(0.65, Math.min(1.35, nextPct / 100));
+                              onApplyGroupDelta(group, {
+                                scaleFactor: nextFrac / curFrac,
+                              });
+                            }}
+                            comparison={
+                              compareEnabled
+                                ? buildGroupSliderComparison({
+                                    id: `grp:${group.id}:scaleY`,
+                                    label: `${group.label} · Escorzo (H%)`,
+                                    group,
+                                    field: 'avgScalePct',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: summary.avgScalePct,
+                                    min: 70,
+                                    max: 130,
+                                    unit: '%',
+                                    capabilities,
+                                    onApplyVal: (refPct) => {
+                                      const curFrac = Math.max(0.1, summary.avgScalePct / 100);
+                                      const nextFrac = Math.max(0.65, Math.min(1.35, refPct / 100));
+                                      onApplyGroupDelta(group, {
+                                        scaleFactor: nextFrac / curFrac,
+                                      });
+                                    },
+                                  })
+                                : undefined
+                            }
+                          />
+                        )}
                         {group.id === 'headBase' && (
-                          <div className="space-y-1 -mt-1">
-                            {bundle?.rigDefinition?.hierarchyCompensation !== 'additive_from_bind' && (
-                              <label className="flex items-center gap-1.5 text-[11px] text-md-on-surface cursor-pointer select-none">
-                                <input
-                                  type="checkbox"
-                                  checked={propagateHeadChildren}
-                                  onChange={(e) => setPropagateHeadChildren(e.target.checked)}
-                                  className="accent-md-primary w-3.5 h-3.5"
-                                />
-                                <span>Aplicar también a piezas hijas (cabello, rostro, orejas)</span>
-                              </label>
-                            )}
-                            <p className="text-[10px] text-md-on-surface-variant leading-snug">
-                              {bundle?.rigDefinition?.hierarchyCompensation === 'additive_from_bind'
-                                ? 'Actúa sobre Cabeza base con pivote en el cuello; cabello, rostro y orejas lo heredan automáticamente.'
-                                : propagateHeadChildren
-                                  ? 'Actualiza Cabeza base (pivote cuello) y propaga el escorzo real a sus hijas conservando sus ajustes individuales.'
-                                  : 'Solo modifica Cabeza base (pivote cuello) sin tocar sus piezas hijas.'}
-                            </p>
-                          </div>
+                          <p className="text-[10px] text-md-on-surface-variant leading-snug -mt-1">
+                            El escorzo de Cabeza Base se propaga siempre a cabello, rostro y orejas en Yaw y Pitch.
+                          </p>
                         )}
 
                         {group.id === 'arms' && filter.showArmFollowRot && (
@@ -1924,36 +1681,29 @@ export function UnifiedGroupsInspector({
                                 : overlapRec?.left ?? 0;
                           const targetSide: 'right' | 'left' | 'both' =
                             canCoverRight && canCoverLeft ? 'both' : canCoverRight ? 'right' : 'left';
+                          if (!canCoverRight && !canCoverLeft) return null;
                           return (
                             <div className="pt-1.5 border-t border-md-outline-variant space-y-1">
-                              {canCoverRight || canCoverLeft ? (
-                                <>
-                                  <GroupSlider
-                                    label="Cobertura superior ↔ antebrazo (ΔY)"
-                                    value={avgOverlap}
-                                    min={-40}
-                                    max={40}
-                                    step={0.5}
-                                    unit="px"
-                                    onChange={(val) =>
-                                      onUpdateBodyPitchForearmOverlap(extreme, targetSide, val)
-                                    }
-                                  />
-                                  <p className="text-[10px] text-md-on-surface-variant">
-                                    Negativo mete el antebrazo bajo el brazo superior (
-                                    {targetSide === 'both'
-                                      ? 'ambos brazos'
-                                      : targetSide === 'right'
-                                        ? 'brazo der.'
-                                        : 'brazo izq.'}
-                                    ).
-                                  </p>
-                                </>
-                              ) : (
-                                <p className="text-[10px] text-md-on-surface-variant leading-snug">
-                                  Cobertura superior ↔ antebrazo no aplica en las poses actuales (antebrazo al frente o brazo unido).
-                                </p>
-                              )}
+                              <GroupSlider
+                                label="Cobertura superior ↔ antebrazo (ΔY)"
+                                value={avgOverlap}
+                                min={-40}
+                                max={40}
+                                step={0.5}
+                                unit="px"
+                                onChange={(val) =>
+                                  onUpdateBodyPitchForearmOverlap(extreme, targetSide, val)
+                                }
+                              />
+                              <p className="text-[10px] text-md-on-surface-variant">
+                                Negativo mete el antebrazo bajo el brazo superior (
+                                {targetSide === 'both'
+                                  ? 'ambos brazos'
+                                  : targetSide === 'right'
+                                    ? 'brazo der.'
+                                    : 'brazo izq.'}
+                                ).
+                              </p>
                             </div>
                           );
                         })()}
@@ -2029,101 +1779,7 @@ export function UnifiedGroupsInspector({
                       </div>
                     )}
 
-                    {/* Legs selector inside Cuerpo card */}
-                    {group.id === 'body' && expr && onChangeExpr && (
-                      <div className="space-y-1.5 pt-1 border-t border-md-outline-variant">
-                        <span className="text-[11px] text-md-on-surface-variant block">Vista de Piernas</span>
-                        <div className="flex flex-wrap gap-1 p-1 bg-md-surface-container border border-md-outline-variant rounded-lg">
-                          {(
-                            [
-                              { id: 'auto' as const, lbl: 'Auto', show: true },
-                              { id: 'front' as const, lbl: 'Frontal', show: true },
-                              { id: 'q3' as const, lbl: '3/4', show: true },
-                              { id: 'side' as const, lbl: 'Perfil', show: Boolean(capabilities?.hasLegsSide) },
-                              {
-                                id: 'back34' as const,
-                                lbl: 'Esp. 3/4',
-                                show: Boolean(
-                                  bundle?.nodes['Body/Legs-Back-3Q'] ||
-                                    bundle?.nodes['Back34/Body/Legs-Back-3Q']
-                                ),
-                              },
-                              {
-                                id: 'back0' as const,
-                                lbl: 'Esp. 0',
-                                show: Boolean(
-                                  bundle?.nodes['Body/Legs-Back-0'] ||
-                                    bundle?.nodes['Back0/Body/Legs-Back-0']
-                                ),
-                              },
-                            ] as const
-                          )
-                            .filter((o) => o.show)
-                            .map((opt) => (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => onChangeExpr({ legsMode: opt.id })}
-                                className={`flex-1 min-w-[48px] py-1 px-1.5 text-[11px] rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                                  expr.legsMode === opt.id
-                                    ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
-                                    : 'text-md-on-surface-variant hover:text-md-on-surface'
-                                }`}
-                              >
-                                {opt.lbl}
-                              </button>
-                            ))}
-                        </div>
-                      </div>
-                    )}
                     </div>
-
-                    {/* Structural facial rig rules inside Rostro */}
-                    {group.id === 'face' && onUpdateFacialRigRules && (
-                      <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2">
-                        <span className="text-[11px] font-semibold text-md-on-surface block">
-                          Reglas del rostro (todo el rig)
-                        </span>
-                        <div className="space-y-1">
-                          <span className="text-[10px] text-md-on-surface-variant block">
-                            Pivote de inclinación de cejas
-                          </span>
-                          <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
-                            {(
-                              [
-                                ['center', 'Centro'],
-                                ['inner', 'Interno (hacia nariz)'],
-                              ] as const
-                            ).map(([pv, lbl]) => {
-                              const activePivot = resolveEffectiveBrowPivot(rigDefinition, expr);
-                              return (
-                                <button
-                                  key={pv}
-                                  type="button"
-                                  onClick={() => onUpdateFacialRigRules({ browPivot: pv })}
-                                  className={`min-h-[34px] lg:min-h-[28px] px-2 py-1 text-[10px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
-                                    activePivot === pv
-                                      ? 'bg-md-primary text-md-on-primary'
-                                      : 'text-md-on-surface-variant hover:text-md-on-surface'
-                                  }`}
-                                >
-                                  {lbl}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                        <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer select-none pt-0.5">
-                          <input
-                            type="checkbox"
-                            checked={resolveEffectiveClipPupils(rigDefinition, expr)}
-                            onChange={(e) => onUpdateFacialRigRules({ clipPupils: e.target.checked })}
-                            className="accent-md-primary w-3.5 h-3.5"
-                          />
-                          <span>Recortar pupilas dentro de la esclerótica</span>
-                        </label>
-                      </div>
-                    )}
 
                     {/* All-poses Arm Calibration inside Brazos (on Mobile toggled by sub-tab 'poses', on Desktop visible) */}
                     {group.id === 'arms' && onUpdateArmConfig && (

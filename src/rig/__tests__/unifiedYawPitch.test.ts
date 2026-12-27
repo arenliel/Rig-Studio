@@ -103,6 +103,23 @@ test('resolveStudioGroups exposes the 7 canonical anatomical groups with paralla
   assert.equal(body.slots.includes('neckBody'), false);
   assert.equal(body.slots.includes('shirtBack'), false);
   assert.equal(body.slots.includes('legs'), true);
+  assert.ok(body.frontSlots.includes('torso'));
+
+  const headBase = groups.find((g) => g.id === 'headBase')!;
+  assert.ok(headBase.slots.includes('farEar'));
+  assert.ok(headBase.slots.includes('nearEar'));
+  assert.equal(headBase.hasParallax, false);
+
+  const face = groups.find((g) => g.id === 'face')!;
+  assert.equal(face.slots.includes('farEar'), false);
+  assert.equal(face.slots.includes('nearEar'), false);
+  assert.ok(face.frontSlots.includes('nose'));
+  assert.ok(face.frontSlots.includes('faceGroup'));
+  assert.ok(face.midSlots.includes('nearEye'));
+  assert.ok(face.midSlots.includes('nearBrow'));
+  assert.ok(face.backSlots.includes('farEye'));
+  assert.ok(face.backSlots.includes('farBrow'));
+  assert.equal(face.hasParallax, true);
 });
 
 test('getVisibleControlsForAxis hides vertical sliders on Yaw -1/+1 and hides horizontal sliders on Pitch -1/+1', () => {
@@ -457,4 +474,68 @@ test('snapValueToKeyExtreme and resolveLiveTurntableExtreme highlight and snap t
     { extreme: 'minus1', targetAxis: 'pitch' }
   );
 });
+
+test('face uniform compression scales toward shared anchor, isolates reactions, and body supports torso-cloak parallax', () => {
+  const caps = makeTestCapabilities();
+  const q3Groups = resolveStudioGroups(caps, 'q3');
+  const faceGroup = q3Groups.find((g) => g.id === 'face')!;
+  const bodyGroup = q3Groups.find((g) => g.id === 'body')!;
+
+  assert.equal(bodyGroup.hasParallax, true);
+  assert.ok(bodyGroup.frontSlots.includes('torso'));
+  assert.ok(bodyGroup.backSlots.includes('cloak'));
+
+  // Uniform compression on face with explicit bounds (anchor X = (420 + 580)/2 = 500)
+  const slotSourceBounds = {
+    farEye: { x: 420, y: 180, w: 40, h: 30 }, // center X = 440
+    nearEye: { x: 540, y: 180, w: 40, h: 30 }, // center X = 560
+    nose: { x: 490, y: 210, w: 20, h: 25 }, // center X = 500
+    faceGroup: { x: 470, y: 245, w: 60, h: 20 }, // center X = 500
+  };
+
+  let profile = createNeutralPoseProfile('uniform_face_test');
+  profile = applyGroupDeltaToProfile(
+    profile,
+    faceGroup,
+    'q3',
+    'yaw',
+    'plus1',
+    { scaleFactor: 0.9, parallaxDelta: 10, slotSourceBounds },
+    caps
+  );
+
+  const yaw = getHeadAxisKeys(profile, 'q3', 'yaw').plus1;
+  // Eyes contract symmetrically toward anchor X = 500 (+6 / -6), plus parallax (-5 on farEye, 0 on nearEye)
+  assert.equal(yaw.farEye.scaleX, 0.9);
+  assert.equal(yaw.nearEye.scaleX, 0.9);
+  assert.equal(yaw.farEye.dx, 1); // +6 (compression) - 5 (back parallax)
+  assert.equal(yaw.nearEye.dx, -6); // -6 (compression) + 0 (mid)
+  assert.equal(yaw.nose.dx, 5); // 0 (on anchor) + 5 (front parallax)
+  assert.equal(yaw.faceGroup.dx, 5); // 0 (on anchor) + 5 (front parallax)
+
+  // Reaction overlays stay completely untouched
+  assert.equal(yaw.blush.scaleX, 1);
+  assert.equal(yaw.blush.dx, 0);
+  assert.equal(yaw.sweatDrop.scaleX, 1);
+  assert.equal(yaw.angerVein.scaleX, 1);
+
+  // Ears are NOT touched by face group edits
+  assert.equal(yaw.farEar.scaleX, 1);
+  assert.equal(yaw.nearEar.scaleX, 1);
+
+  // Torso vs cloak parallax
+  profile = applyGroupDeltaToProfile(
+    profile,
+    bodyGroup,
+    'q3',
+    'yaw',
+    'plus1',
+    { parallaxDelta: 12 },
+    caps
+  );
+  const bodyYaw = getBodyPoseKeys(profile, 'q3').plus1;
+  assert.equal(bodyYaw.torso.dx, 6);
+  assert.equal(bodyYaw.cloak.dx, -6);
+});
+
 

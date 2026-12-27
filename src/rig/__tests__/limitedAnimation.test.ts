@@ -1279,24 +1279,28 @@ test('(r) native headBase pitch foreshortening writes directly to headBase.scale
   assert.equal(reverted.head3qPitch.plus1.frontHair.dy, 0);
   assert.equal(reverted.head3qPitch.plus1.faceGroup.dy, 0);
 
-  // Opt-out leaves children untouched
-  const headOnly = applyGroupDeltaToProfile(
+  // Yaw also propagates headBase foreshortening to children around skull center X
+  const yawBounds = {
+    headBase: { x: 400, y: 100, w: 200, h: 200 }, // center X = 500
+    frontHair: { x: 390, y: 80, w: 220, h: 120 }, // center X = 500 -> dx = 0
+    faceGroup: { x: 450, y: 180, w: 120, h: 100 }, // center X = 510
+    farEar: { x: 380, y: 170, w: 40, h: 60 }, // center X = 400
+  };
+  const yawUpdated = applyGroupDeltaToProfile(
     baseProfile,
     headBaseGroup,
     'q3',
-    'pitch',
+    'yaw',
     'plus1',
-    {
-      scaleFactor: 0.85,
-      propagateHeadChildren: false,
-      bundle: sampleBundle,
-      slotSourceBounds,
-    },
+    { scaleFactor: 0.9, bundle: sampleBundle, slotSourceBounds: yawBounds },
     sampleBundle.capabilities
   );
-  assert.equal(headOnly.head3qPitch.plus1.headBase.scaleY, 0.85);
-  assert.equal(headOnly.head3qPitch.plus1.frontHair.scaleY, 0.9);
-  assert.equal(headOnly.head3qPitch.plus1.faceGroup.scaleY, 1);
+  assert.equal(yawUpdated.head3qYaw.plus1.headBase.scaleX, 0.9);
+  assert.equal(yawUpdated.head3qYaw.plus1.headBase.pivot9, 'middle-center');
+  assert.equal(yawUpdated.head3qYaw.plus1.farEar.scaleX, 0.9);
+  assert.equal(yawUpdated.head3qYaw.plus1.farEar.dx, 10); // (500 + (400-500)*0.9) - 400 = +10
+  assert.equal(yawUpdated.head3qYaw.plus1.faceGroup.scaleX, 0.9);
+  assert.equal(yawUpdated.head3qYaw.plus1.faceGroup.dx, -1); // (500 + (510-500)*0.9) - 510 = -1
 
   // additive_from_bind rigs must NOT double-scale children (renderer inherits headBase live)
   const additiveBundle = {

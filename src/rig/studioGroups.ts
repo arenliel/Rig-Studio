@@ -70,15 +70,15 @@ const GROUP_BASE_DEFS: Record<
 > = {
   headBase: {
     label: 'Cabeza Base',
-    description: 'Cráneo, silueta y volumen general de la cabeza.',
-    slots: ['headBase'],
+    description: 'Cráneo, orejas, silueta y volumen general de la cabeza.',
+    slots: ['headBase', 'farEar', 'nearEar'],
     frontSlots: [],
     midSlots: ['headBase'],
-    backSlots: [],
+    backSlots: ['farEar', 'nearEar'],
   },
   hair: {
     label: 'Cabello',
-    description: 'Flequillo, mechones laterales y melena trasera con paralaje Front–Mid–Back.',
+    description: 'Flequillo, mechones laterales y melena trasera con paralaje Front–Mid–Back y compresión uniforme.',
     slots: ['frontHair', 'middleLock', 'sideHairRight', 'sideHairLeft', 'backHair'],
     frontSlots: ['frontHair', 'sideHairRight', 'sideHairLeft'],
     midSlots: ['middleLock'],
@@ -86,7 +86,7 @@ const GROUP_BASE_DEFS: Record<
   },
   face: {
     label: 'Rasgos de la cara',
-    description: 'Ojos, cejas, nariz, orejas, detalles faciales y reacciones.',
+    description: 'Ojos, cejas, nariz y boca con paralaje Front–Mid–Back y compresión uniforme. Las reacciones quedan aisladas.',
     slots: [
       'faceGroup',
       'farEye',
@@ -94,8 +94,6 @@ const GROUP_BASE_DEFS: Record<
       'farBrow',
       'nearBrow',
       'nose',
-      'farEar',
-      'nearEar',
       'mole',
       'faceHair',
       'blush',
@@ -103,8 +101,8 @@ const GROUP_BASE_DEFS: Record<
       'angerVein',
     ],
     frontSlots: ['nose', 'faceGroup'],
-    midSlots: ['farEye', 'nearEye', 'farBrow', 'nearBrow', 'mole', 'faceHair', 'blush', 'sweatDrop', 'angerVein'],
-    backSlots: ['farEar', 'nearEar'],
+    midSlots: ['nearEye', 'nearBrow', 'mole', 'faceHair'],
+    backSlots: ['farEye', 'farBrow'],
   },
   shadows: {
     label: 'Sombras',
@@ -116,7 +114,7 @@ const GROUP_BASE_DEFS: Record<
   },
   neck: {
     label: 'Cuello',
-    description: 'Cuello principal y cuellos de camisa (Front / Back) sincronizados; ajuste fino Cabeza/Cuerpo opcional.',
+    description: 'Cuello principal y cuello de camisa (Front + Back unificado).',
     slots: ['neck', 'neckBody', 'shirtBack'],
     frontSlots: ['neckBody'],
     midSlots: ['neck'],
@@ -124,15 +122,15 @@ const GROUP_BASE_DEFS: Record<
   },
   body: {
     label: 'Cuerpo',
-    description: 'Torso, capa trasera y piernas independientes (fijas en Pitch).',
+    description: 'Torso y capa trasera (paralaje Front–Back). Piernas independientes en Yaw y fijas en Pitch.',
     slots: ['torso', 'legs', 'cloak'],
-    frontSlots: [],
-    midSlots: ['torso'],
+    frontSlots: ['torso'],
+    midSlots: [],
     backSlots: ['cloak'],
   },
   arms: {
     label: 'Brazos',
-    description: 'Hombros y brazos con profundidad en giro y follow-through al inclinar.',
+    description: 'Paralaje y escorzo relativo en giro; follow-through en inclinación vertical.',
     slots: ['armRight', 'armLeft'],
     frontSlots: [],
     midSlots: [],
@@ -649,15 +647,19 @@ function classifyCustomSlotToGroup(
     return 'hair';
   }
   if (
+    parentSlotId === 'farEar' ||
+    parentSlotId === 'nearEar' ||
+    hay.includes('ear') ||
+    hay.includes('oreja')
+  ) {
+    return 'headBase';
+  }
+  if (
     parentSlotId === 'faceGroup' ||
     parentSlotId === 'nose' ||
     parentSlotId === 'farEye' ||
     parentSlotId === 'nearEye' ||
-    parentSlotId === 'farEar' ||
-    parentSlotId === 'nearEar' ||
     hay.includes('oj') ||
-    hay.includes('ear') ||
-    hay.includes('oreja') ||
     hay.includes('nariz') ||
     hay.includes('lente') ||
     hay.includes('gafa')
@@ -806,6 +808,31 @@ export interface StudioGroupSummary {
   editableSlots: RigSlotId[];
 }
 
+export const FACE_REACTION_SLOTS: ReadonlySet<RigSlotId> = new Set<RigSlotId>([
+  'blush',
+  'sweatDrop',
+  'angerVein',
+]);
+
+/**
+ * Returns the slots directly edited by group-level sliders (excluding:
+ * - `legs` in `body` so legs stay independent,
+ * - `farEar`/`nearEar` in `headBase` so ears follow headBase without double-scaling,
+ * - reaction overlays `blush`/`sweatDrop`/`angerVein` in `face` so they aren't distorted).
+ */
+export function getGroupEditableSlots(group: StudioGroupDescriptor): RigSlotId[] {
+  if (group.id === 'body') {
+    return group.slots.filter((s) => s !== 'legs');
+  }
+  if (group.id === 'headBase') {
+    return group.slots.includes('headBase') ? ['headBase'] : group.slots;
+  }
+  if (group.id === 'face') {
+    return group.slots.filter((s) => !FACE_REACTION_SLOTS.has(s));
+  }
+  return group.slots;
+}
+
 export function computeGroupSummary(
   group: StudioGroupDescriptor,
   profile: RigPoseProfile,
@@ -814,10 +841,7 @@ export function computeGroupSummary(
   extreme: KeyExtreme,
   capabilities?: RigCapabilities
 ): StudioGroupSummary {
-  const editableSlots =
-    group.id === 'body'
-      ? group.slots.filter((s) => s !== 'legs')
-      : group.slots;
+  const editableSlots = getGroupEditableSlots(group);
   const list = editableSlots.length > 0 ? editableSlots : group.slots;
   const transforms = list.map((s) =>
     readSlotTransformFromProfile(profile, ang, studioAxis, extreme, s, capabilities)
@@ -1154,22 +1178,58 @@ export function applyGroupDeltaToProfile(
   capabilities?: RigCapabilities
 ): RigPoseProfile {
   let next = profile;
-  const editable =
-    group.id === 'body'
-      ? group.slots.filter((s) => s !== 'legs')
-      : group.slots;
+  const editable = getGroupEditableSlots(group);
 
   const frontSet = new Set<RigSlotId>(group.frontSlots);
   const backSet = new Set<RigSlotId>(group.backSlots);
 
-  const prevHeadBaseScaleY =
-    group.id === 'headBase' && studioAxis === 'pitch'
-      ? readSlotTransformFromProfile(profile, ang, 'pitch', extreme, 'headBase', capabilities).scaleY
-      : 1;
-  let nextHeadBaseScaleY = prevHeadBaseScaleY;
+  const prevHeadBaseScale =
+    group.id === 'headBase'
+      ? readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'headBase', capabilities)
+      : null;
+  let nextHeadBaseScaleX = prevHeadBaseScale?.scaleX ?? 1;
+  let nextHeadBaseScaleY = prevHeadBaseScale?.scaleY ?? 1;
+
+  // Shared anchor-aware uniform compression for `face` and `hair` (both Yaw & Pitch)
+  const useUniformAnchorScale =
+    (group.id === 'face' || group.id === 'hair') &&
+    input.scaleFactor !== undefined &&
+    Math.abs(input.scaleFactor - 1) > 1e-5;
+  const boundsForUniform =
+    useUniformAnchorScale ||
+    (group.id === 'headBase' &&
+      input.scaleFactor !== undefined &&
+      Math.abs(input.scaleFactor - 1) > 1e-5)
+      ? collectHeadSlotSourceBounds(input.bundle, ang, input.slotSourceBounds)
+      : undefined;
+
+  let uniformAnchorX: number | null = null;
+  let uniformAnchorY: number | null = null;
+  if (useUniformAnchorScale && boundsForUniform) {
+    if (group.id === 'hair' && boundsForUniform.headBase) {
+      uniformAnchorX = boundsForUniform.headBase.x + boundsForUniform.headBase.w * 0.5;
+      uniformAnchorY = boundsForUniform.headBase.y + boundsForUniform.headBase.h * 0.5;
+    } else {
+      const slotBounds = editable
+        .map((s) => boundsForUniform[s])
+        .filter((b): b is LayerBounds => Boolean(b));
+      if (slotBounds.length > 0) {
+        const minX = Math.min(...slotBounds.map((b) => b.x));
+        const maxX = Math.max(...slotBounds.map((b) => b.x + b.w));
+        const minY = Math.min(...slotBounds.map((b) => b.y));
+        const maxY = Math.max(...slotBounds.map((b) => b.y + b.h));
+        uniformAnchorX = (minX + maxX) * 0.5;
+        uniformAnchorY = (minY + maxY) * 0.5;
+      } else if (boundsForUniform.headBase) {
+        uniformAnchorX = boundsForUniform.headBase.x + boundsForUniform.headBase.w * 0.5;
+        uniformAnchorY = boundsForUniform.headBase.y + boundsForUniform.headBase.h * 0.5;
+      }
+    }
+  }
 
   for (const slot of editable) {
     const axis = getStorageAxisForSlot(slot, studioAxis, capabilities);
+    const slotBound = boundsForUniform?.[slot];
     next = updateSlotMapInProfile(next, ang, axis, extreme, slot, capabilities, (cur) => {
       const updated: LayerKeyTransform = { ...cur, editedManually: true };
 
@@ -1183,14 +1243,32 @@ export function applyGroupDeltaToProfile(
 
       if (input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5) {
         if (studioAxis === 'yaw') {
-          updated.scaleX = round3(clamp(cur.scaleX * input.scaleFactor, 0.55, 1.45));
+          const prevSX = cur.scaleX || 1;
+          updated.scaleX = round3(clamp(prevSX * input.scaleFactor, 0.55, 1.45));
+          if (slot === 'headBase') {
+            updated.pivot9 = 'middle-center';
+            nextHeadBaseScaleX = updated.scaleX;
+          } else if (useUniformAnchorScale && slotBound && uniformAnchorX !== null && prevSX > 1e-4) {
+            const actualF = updated.scaleX / prevSX;
+            const pivX = getPivotPointPx(slotBound, updated.pivot9).x;
+            const curPosX = pivX + (updated.dx ?? cur.dx);
+            const nextPosX = uniformAnchorX + (curPosX - uniformAnchorX) * actualF;
+            updated.dx = round2(clamp((updated.dx ?? cur.dx) + (nextPosX - curPosX), -120, 120));
+          }
         } else {
-          updated.scaleY = round3(clamp(cur.scaleY * input.scaleFactor, 0.65, 1.35));
+          const prevSY = cur.scaleY || 1;
+          updated.scaleY = round3(clamp(prevSY * input.scaleFactor, 0.65, 1.35));
           // Anchor head vertical foreshortening directly to the neck joint (bottom-center)
           // so children inheriting headBase scale compress naturally onto the neck.
           if (slot === 'headBase') {
             updated.pivot9 = 'bottom-center';
             nextHeadBaseScaleY = updated.scaleY;
+          } else if (useUniformAnchorScale && slotBound && uniformAnchorY !== null && prevSY > 1e-4) {
+            const actualF = updated.scaleY / prevSY;
+            const pivY = getPivotPointPx(slotBound, updated.pivot9).y;
+            const curPosY = pivY + (updated.dy ?? cur.dy);
+            const nextPosY = uniformAnchorY + (curPosY - uniformAnchorY) * actualF;
+            updated.dy = round2(clamp((updated.dy ?? cur.dy) + (nextPosY - curPosY), -120, 120));
           }
         }
       }
@@ -1238,50 +1316,69 @@ export function applyGroupDeltaToProfile(
     });
   }
 
-  // Propagate real headBase Pitch foreshortening to head children in compat rigs
+  // Always propagate real headBase foreshortening to head children in BOTH Yaw & Pitch on compat rigs
   // (additive_from_bind rigs already inherit headBase scale live in renderer.ts).
   const isFullAdditiveMode =
     input.bundle?.rigDefinition?.hierarchyCompensation === 'additive_from_bind';
   const shouldPropagateHead =
     group.id === 'headBase' &&
-    studioAxis === 'pitch' &&
     input.scaleFactor !== undefined &&
     Math.abs(input.scaleFactor - 1) > 1e-5 &&
-    input.propagateHeadChildren !== false &&
     !isFullAdditiveMode;
 
-  if (shouldPropagateHead && prevHeadBaseScaleY > 1e-4) {
-    const actualFactor = nextHeadBaseScaleY / prevHeadBaseScaleY;
-    if (Math.abs(actualFactor - 1) > 1e-5) {
-      const boundsMap = collectHeadSlotSourceBounds(input.bundle, ang, input.slotSourceBounds);
-      const headBounds = boundsMap.headBase;
-      const neckPivotY = headBounds ? headBounds.y + headBounds.h : null;
-      const customHeadSlots = (capabilities?.customSlots || [])
-        .filter((cs) => cs.axisGroup === 'head' && (cs.views === 'all' || cs.views.includes(ang)))
-        .map((cs) => cs.id as RigSlotId);
-      const childSlots: RigSlotId[] = [
-        ...HEAD_CHILD_SLOTS_FOR_FORESHORTEN,
-        ...customHeadSlots,
-      ];
+  if (shouldPropagateHead && prevHeadBaseScale) {
+    const prevBase = studioAxis === 'yaw' ? prevHeadBaseScale.scaleX : prevHeadBaseScale.scaleY;
+    const nextBase = studioAxis === 'yaw' ? nextHeadBaseScaleX : nextHeadBaseScaleY;
+    if (prevBase > 1e-4) {
+      const actualFactor = nextBase / prevBase;
+      if (Math.abs(actualFactor - 1) > 1e-5) {
+        const boundsMap = boundsForUniform || collectHeadSlotSourceBounds(input.bundle, ang, input.slotSourceBounds);
+        const headBounds = boundsMap.headBase;
+        const neckPivotY = headBounds ? headBounds.y + headBounds.h : null;
+        const skullCenterX = headBounds ? headBounds.x + headBounds.w * 0.5 : null;
+        const customHeadSlots = (capabilities?.customSlots || [])
+          .filter((cs) => cs.axisGroup === 'head' && (cs.views === 'all' || cs.views.includes(ang)))
+          .map((cs) => cs.id as RigSlotId);
+        const childSlots: RigSlotId[] = [
+          ...HEAD_CHILD_SLOTS_FOR_FORESHORTEN,
+          ...customHeadSlots,
+        ];
+        const targetAxis: PoseAxis = studioAxis === 'yaw' ? 'yaw' : 'pitch';
 
-      for (const childSlot of childSlots) {
-        const childBounds = boundsMap[childSlot];
-        if (!childBounds && input.bundle) continue;
-        next = updateSlotMapInProfile(next, ang, 'pitch', extreme, childSlot, capabilities, (cur) => {
-          const nextScaleY = round3(clamp(cur.scaleY * actualFactor, 0.55, 1.45));
-          let nextDy = cur.dy;
-          if (childBounds && neckPivotY !== null) {
-            const childPivotY = getPivotPointPx(childBounds, cur.pivot9).y + cur.dy;
-            const contractedPivotY = neckPivotY + (childPivotY - neckPivotY) * actualFactor;
-            nextDy = round2(clamp(cur.dy + (contractedPivotY - childPivotY), -120, 120));
-          }
-          return {
-            ...cur,
-            scaleY: nextScaleY,
-            dy: nextDy,
-            editedManually: true,
-          };
-        });
+        for (const childSlot of childSlots) {
+          const childBounds = boundsMap[childSlot];
+          if (!childBounds && input.bundle) continue;
+          next = updateSlotMapInProfile(next, ang, targetAxis, extreme, childSlot, capabilities, (cur) => {
+            if (studioAxis === 'yaw') {
+              const nextScaleX = round3(clamp(cur.scaleX * actualFactor, 0.55, 1.45));
+              let nextDx = cur.dx;
+              if (childBounds && skullCenterX !== null) {
+                const childPivotX = getPivotPointPx(childBounds, cur.pivot9).x + cur.dx;
+                const contractedPivotX = skullCenterX + (childPivotX - skullCenterX) * actualFactor;
+                nextDx = round2(clamp(cur.dx + (contractedPivotX - childPivotX), -120, 120));
+              }
+              return {
+                ...cur,
+                scaleX: nextScaleX,
+                dx: nextDx,
+                editedManually: true,
+              };
+            }
+            const nextScaleY = round3(clamp(cur.scaleY * actualFactor, 0.55, 1.45));
+            let nextDy = cur.dy;
+            if (childBounds && neckPivotY !== null) {
+              const childPivotY = getPivotPointPx(childBounds, cur.pivot9).y + cur.dy;
+              const contractedPivotY = neckPivotY + (childPivotY - neckPivotY) * actualFactor;
+              nextDy = round2(clamp(cur.dy + (contractedPivotY - childPivotY), -120, 120));
+            }
+            return {
+              ...cur,
+              scaleY: nextScaleY,
+              dy: nextDy,
+              editedManually: true,
+            };
+          });
+        }
       }
     }
   }

@@ -1472,7 +1472,6 @@ export function PoseInspector({
           activeList.some((s) => s === 'neckBody' || s === 'shirtBack');
         const hasTorsoShadow = Boolean(capabilities?.availableBodySlots.includes('torsoShadow'));
         const showGroupTorsoShadow = showTorsoOpts && hasTorsoShadow;
-        const showLegsOpts = activeList.includes('legs');
         const showHairOpts = activeList.some(
           (s) =>
             s === 'frontHair' ||
@@ -1504,7 +1503,6 @@ export function PoseInspector({
           !showGroupShirtParallax &&
           !showGroupTorsoShadow &&
           !showBodyPitchCervical &&
-          !showLegsOpts &&
           !hasPhysicsShortcut
         ) {
           return null;
@@ -1549,15 +1547,13 @@ export function PoseInspector({
               <span className="text-[11px] font-semibold text-md-on-surface">
                 {isGroupEdit
                   ? 'Ajustes generales del grupo'
-                  : showLegsOpts
-                    ? 'Opciones de Piernas'
-                    : showFacialOpts
-                      ? 'Reglas del rostro (todo el rig)'
-                      : showNeckOpts
-                        ? 'Opciones de Cuello'
-                        : showGroupTorsoShadow
-                          ? 'Opciones de Torso'
-                          : 'Pruebas y física en vivo'}
+                  : showFacialOpts
+                    ? 'Reglas del rostro (todo el rig)'
+                    : showNeckOpts
+                      ? 'Opciones de Cuello'
+                      : showGroupTorsoShadow
+                        ? 'Opciones de Torso'
+                        : 'Pruebas y física en vivo'}
               </span>
               {isGroupEdit && (
                 <span className="text-[10px] text-md-on-surface-variant">Edición conjunta</span>
@@ -1853,54 +1849,6 @@ export function PoseInspector({
                       />
                     </div>
                   )}
-                </div>
-              </div>
-            )}
-
-            {showLegsOpts && (
-              <div className="space-y-1.5 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
-                <span className="text-[11px] text-md-on-surface block">Vista de Piernas</span>
-                <div className="flex flex-wrap gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-md">
-                  {(
-                    [
-                      { id: 'auto' as const, lbl: 'Auto', show: true },
-                      { id: 'front' as const, lbl: 'Frontal 0', show: true },
-                      { id: 'q3' as const, lbl: '3/4', show: true },
-                      { id: 'side' as const, lbl: 'Perfil 90°', show: Boolean(capabilities?.hasLegsSide) },
-                      {
-                        id: 'back34' as const,
-                        lbl: 'Esp. 3/4',
-                        show: Boolean(
-                          bundle?.nodes['Body/Legs-Back-3Q'] ||
-                            bundle?.nodes['Back34/Body/Legs-Back-3Q']
-                        ),
-                      },
-                      {
-                        id: 'back0' as const,
-                        lbl: 'Esp. 0',
-                        show: Boolean(
-                          bundle?.nodes['Body/Legs-Back-0'] ||
-                            bundle?.nodes['Back0/Body/Legs-Back-0']
-                        ),
-                      },
-                    ] as const
-                  )
-                    .filter((o) => o.show)
-                    .map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => onChangeExpr({ legsMode: opt.id })}
-                        className={`flex-1 min-w-[54px] py-1 px-1.5 text-[11px] rounded transition-colors cursor-pointer whitespace-nowrap ${
-                          expr.legsMode === opt.id ||
-                          (opt.id === 'q3' && expr.legsMode === 'side' && !capabilities?.hasLegsSide)
-                            ? 'bg-md-primary text-md-on-primary font-medium'
-                            : 'text-md-on-surface-variant hover:text-md-on-surface'
-                        }`}
-                      >
-                        {opt.lbl}
-                      </button>
-                    ))}
                 </div>
               </div>
             )}
