@@ -306,9 +306,13 @@ function getPreferredPassForView(
   legacyCanonicalId: string,
   view?: CharacterView
 ): 'Behind' | 'Front' {
-  if (view === 'fr') return 'Behind';
-  if (view === 'q3') return side === 'Left' ? 'Front' : 'Behind';
-  if (view === 'back34') return side === 'Right' ? 'Front' : 'Behind';
+  if (view) {
+    const role = getArmPerspectiveRole(view, side);
+    if (role.passFilter) return role.passFilter;
+    // In Frontal, default/neutral arm poses prefer Behind (Under) when available;
+    // explicit Over selections still render in Front via resolveArmDepthPolicy.
+    if (view === 'fr') return 'Behind';
+  }
   return legacyCanonicalId.startsWith('B.') ? 'Behind' : 'Front';
 }
 
@@ -367,7 +371,7 @@ export function resolveArmPoseForIntent(
     return canonicalId;
   }
   if (view) {
-    const exact = list.find((p) => p.id === canonicalId);
+    const exact = viewPool.find((p) => p.id === canonicalId);
     if (exact && exact.pass === preferredPass) return exact.id;
   }
 
@@ -680,6 +684,47 @@ export function formatArmPoseLabelClean(pose: Pick<DiscoveredArmPose, 'pass' | '
   return cleaned || pose.label;
 }
 
+/**
+ * Single source of truth for deterministic arm Z-depth pass (`Front` over torso vs `Behind` under torso)
+ * given the active view, character side, and the pose's asset variant (`baseAssetPass`).
+ *
+ * Contract:
+ * - `q3` / `back34`: perspective role strictly governs depth (`near` -> `Front`, `far` -> `Behind`),
+ *   even when falling back to an `Over`/`Front` artwork on the `far` arm or `Under`/`Behind` on `near`.
+ * - `fr`: respects the pose's actual artwork pass (`Over` -> `Front`, `Under` -> `Behind`).
+ * - `back0`: arms stay behind/in front consistently relative to the back torso.
+ * - Explicit manual overrides in `armRigConfig` (`upperPass`/`forearmPass`) always take precedence.
+ */
+export function resolveArmDepthPolicy(
+  view: CharacterView,
+  side: 'Right' | 'Left' | undefined,
+  baseAssetPass: 'Behind' | 'Front',
+  hasOwnBehindPass = false
+): 'Behind' | 'Front' {
+  if (view === 'q3' || view === 'back34') {
+    if (side) {
+      const role = getArmPerspectiveRole(view, side);
+      if (role.passFilter) return role.passFilter;
+    }
+    if (view === 'back34') {
+      return hasOwnBehindPass
+        ? baseAssetPass
+        : baseAssetPass === 'Front'
+          ? 'Behind'
+          : 'Front';
+    }
+    return baseAssetPass;
+  }
+  if (view === 'back0') {
+    return hasOwnBehindPass
+      ? baseAssetPass
+      : baseAssetPass === 'Front'
+        ? 'Behind'
+        : 'Front';
+  }
+  return baseAssetPass;
+}
+
 /** Filtra las poses disponibles de un brazo según las reglas deterministas de la vista y existencia real en esa vista */
 export function filterArmPosesForView(
   caps: RigCapabilities | undefined,
@@ -694,6 +739,72 @@ export function filterArmPosesForView(
   if (!passFilter) return byView;
   const filtered = byView.filter((p) => p.pass === passFilter);
   return filtered.length > 0 ? filtered : byView;
+}
+
+function getArmPoseMatchKey(pose: Pick<DiscoveredArmPose, 'id' | 'label'>): string {
+  if (pose.id.startsWith('ext:')) {
+    return `ext:${pose.id.replace(/^ext:(?:Front|Behind):/i, '').toLowerCase()}`;
+  }
+  if (pose.id.startsWith('split:')) {
+    return `split:${pose.id.replace(/^split:(?:Front|Behind):/i, '').toLowerCase()}`;
+  }
+  if (/^[BF]\./.test(pose.id)) {
+    return `canon:${pose.id.slice(2).toLowerCase()}`;
+  }
+  return `label:${normalizeToken(formatArmPoseLabelClean({ pass: 'Front', label: pose.label }))}`;
+}
+
+/**
+ * Ensures an arm pose ID is valid for the target view, translating `Over`/`Under`
+ * artwork variants seamlessly when switching views (e.g. `fr` -> `q3` keeps the same pose
+ * on the `far` arm using its `Behind` variant instead of carrying over a stale `Front` ID).
+ */
+export function resolveArmPoseForView(
+  caps: RigCapabilities | undefined,
+  side: 'Right' | 'Left',
+  requestedId: string | undefined,
+  view: CharacterView
+): string {
+  const all = getArmList(caps, side);
+  if (all.length === 0) return resolveArmPoseId(caps, side, requestedId, view);
+
+  const allowed = filterArmPosesForView(caps, side, view);
+  if (requestedId && allowed.some((p) => p.id === requestedId)) {
+    return requestedId;
+  }
+
+  const resolvedId = resolveArmPoseId(caps, side, requestedId, view);
+  if (allowed.some((p) => p.id === resolvedId)) {
+    return resolvedId;
+  }
+
+  if (allowed.length === 0) return resolvedId;
+
+  const sourcePose =
+    (requestedId ? all.find((p) => p.id === requestedId) : undefined) ||
+    all.find((p) => p.id === resolvedId);
+  if (sourcePose) {
+    const sourceKey = getArmPoseMatchKey(sourcePose);
+    const samePoseVariant = allowed.find((p) => getArmPoseMatchKey(p) === sourceKey);
+    if (samePoseVariant) return samePoseVariant.id;
+
+    const cleanLabel = normalizeToken(formatArmPoseLabelClean(sourcePose));
+    if (cleanLabel) {
+      const sameLabel = allowed.find(
+        (p) => normalizeToken(formatArmPoseLabelClean(p)) === cleanLabel
+      );
+      if (sameLabel) return sameLabel.id;
+    }
+
+    if (sourcePose.intent) {
+      const sameIntent = allowed.find((p) => p.intent === sourcePose.intent);
+      if (sameIntent) return sameIntent.id;
+    }
+  }
+
+  const restCandidate = resolveArmPoseForIntent(caps, side, 'rest', undefined, view);
+  if (allowed.some((p) => p.id === restCandidate)) return restCandidate;
+  return allowed[0].id;
 }
 
 export interface ResolvedArmEffectiveRule extends ArmPoseSegmentRule {
@@ -950,25 +1061,14 @@ export function resolveArmEffectiveRule(
       : {}),
   };
 
-  // Regla determinista de profundidad por vista:
-  // - Los assets de Shared/ no pertenecen a ninguna vista: cada vista define su paso por defecto.
-  // - En Frontal (flexible_standard), los brazos parten detrás del torso ('Behind') aunque su carpeta
-  //   original sea Over/Front, salvo poses explícitas frente al torso o override manual del usuario.
-  // - Los overrides explícitos upperPass/forearmPass ('Behind' | 'Front') en armRigConfig siempre ganan.
-  const isExplicitFrontTorsoPose = /(chest|pecho|cross|cruz|front-chest|on-chest|heart|coraz[oó]n|hug|abraz|hold|sosten|prayer|rez)/i.test(
-    `${armPoseId || ''} ${forearmPath || ''} ${poseLabel || ''}`
+  // Fuente única de verdad de profundidad por vista y rol (ver resolveArmDepthPolicy).
+  // Los overrides explícitos upperPass/forearmPass ('Behind' | 'Front') en armRigConfig siempre ganan.
+  const deterministicPass = resolveArmDepthPolicy(
+    view,
+    side,
+    baseAssetPass,
+    hasOwnBehindPass || (isBackView && baseAssetPass === 'Behind')
   );
-  const deterministicPass: 'Behind' | 'Front' = isBackView
-    ? hasOwnBehindPass
-      ? baseAssetPass
-      : baseAssetPass === 'Front'
-        ? 'Behind'
-        : 'Front'
-    : view === 'fr' &&
-        !isExplicitFrontTorsoPose &&
-        rigDef?.rigMode !== 'aren_legacy'
-      ? 'Behind'
-      : baseAssetPass;
 
   const resolvedUpperPass: 'Behind' | 'Front' =
     merged.upperPass && merged.upperPass !== 'auto_view'
@@ -1364,24 +1464,8 @@ export function bodyPoseToExpressionPatch(
   view: CharacterView = 'q3'
 ): Partial<ExpressionState> {
   const resolved = resolveBodyPoseForView(pose, view);
-  let armR = resolveArmPoseId(caps, 'Right', resolved.armR, view);
-  let armL = resolveArmPoseId(caps, 'Left', resolved.armL, view);
-
-  // Regla determinista #3: en 3/4 y back34 respetar estrictamente Brazo Lejano (Under) y Cercano (Over)
-  const roleR = getArmPerspectiveRole(view, 'Right');
-  const roleL = getArmPerspectiveRole(view, 'Left');
-  if (roleR.passFilter) {
-    const allowedR = filterArmPosesForView(caps, 'Right', view);
-    if (allowedR.length > 0 && !allowedR.some((p) => p.id === armR)) {
-      armR = allowedR[0].id;
-    }
-  }
-  if (roleL.passFilter) {
-    const allowedL = filterArmPosesForView(caps, 'Left', view);
-    if (allowedL.length > 0 && !allowedL.some((p) => p.id === armL)) {
-      armL = allowedL[0].id;
-    }
-  }
+  const armR = resolveArmPoseForView(caps, 'Right', resolved.armR, view);
+  const armL = resolveArmPoseForView(caps, 'Left', resolved.armL, view);
 
   const armRInfo = caps?.armPosesRight.find((a) => a.id === armR);
   const armLInfo = caps?.armPosesLeft.find((a) => a.id === armL);

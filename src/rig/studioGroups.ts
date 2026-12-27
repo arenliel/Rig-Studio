@@ -1258,7 +1258,9 @@ export function applyGroupDeltaToProfile(
           const prevSX = cur.scaleX || 1;
           updated.scaleX = round3(clamp(prevSX * slotScaleFactor, 0.55, 1.45));
           if (slot === 'headBase') {
-            updated.pivot9 = 'bottom-center';
+            if (!cur.pivot9) {
+              updated.pivot9 = extreme === 'plus1' ? 'middle-left' : extreme === 'minus1' ? 'middle-right' : 'bottom-center';
+            }
             nextHeadBaseScaleX = updated.scaleX;
           } else if (useUniformAnchorScale && slotBound && uniformAnchorX !== null && prevSX > 1e-4) {
             const actualPosF = group.id === 'face' ? input.scaleFactor : updated.scaleX / prevSX;
@@ -1270,10 +1272,10 @@ export function applyGroupDeltaToProfile(
         } else {
           const prevSY = cur.scaleY || 1;
           updated.scaleY = round3(clamp(prevSY * slotScaleFactor, 0.65, 1.35));
-          // Anchor head vertical foreshortening directly to the neck joint (bottom-center)
-          // so children inheriting headBase scale compress naturally onto the neck.
           if (slot === 'headBase') {
-            updated.pivot9 = 'bottom-center';
+            if (!cur.pivot9) {
+              updated.pivot9 = 'middle-center';
+            }
             nextHeadBaseScaleY = updated.scaleY;
           } else if (useUniformAnchorScale && slotBound && uniformAnchorY !== null && prevSY > 1e-4) {
             const actualPosF = group.id === 'face' ? input.scaleFactor : updated.scaleY / prevSY;

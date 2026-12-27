@@ -1780,3 +1780,101 @@ test('cervical pitch adjustments and mirror clamp strictly to CERVICAL_PITCH_LIM
   assert.equal(minus1?.dy, 60);
 });
 
+test('Task 3: Yaw brows share symmetric 0.8 damping factor and nose uses top-center pivot with scaleX 1', () => {
+  const bundle = buildTestBundle();
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+
+  for (const ang of ['fr', 'q3'] as const) {
+    for (const extreme of ['minus1', 'plus1'] as const) {
+      const pose = suggestFullHeadPose(bundle, ang, 'yaw', extreme);
+      assert.ok(pose.farEye && pose.farBrow && pose.nearEye && pose.nearBrow && pose.nose);
+
+      assert.equal(
+        pose.farBrow.scaleX,
+        round2(1 + (pose.farEye.scaleX - 1) * 0.8),
+        `${ang} yaw ${extreme}: farBrow must damp farEye scaleX delta by 0.8`
+      );
+      assert.equal(
+        pose.nearBrow.scaleX,
+        round2(1 + (pose.nearEye.scaleX - 1) * 0.8),
+        `${ang} yaw ${extreme}: nearBrow must damp nearEye scaleX delta by 0.8`
+      );
+      assert.equal(
+        pose.nose.scaleX,
+        1,
+        `${ang} yaw ${extreme}: nose must not widen or compress horizontally (scaleX === 1)`
+      );
+      assert.equal(
+        pose.nose.pivot9,
+        'top-center',
+        `${ang} yaw ${extreme}: nose must anchor at top-center`
+      );
+    }
+  }
+});
+
+test('Task 4 (measure only): print Pitch vertical displacements for headBase, ears, eyes, and brows', () => {
+  const bundle = buildTestBundle();
+  const slots = ['headBase', 'farEar', 'nearEar', 'farEye', 'nearEye', 'farBrow', 'nearBrow'] as const;
+
+  for (const ang of ['fr', 'q3'] as const) {
+    for (const extreme of ['minus1', 'zero', 'plus1'] as const) {
+      const pose = suggestFullHeadPose(bundle, ang, 'pitch', extreme);
+      const hbDy = pose.headBase.dy;
+      const fEarDy = pose.farEar.dy;
+      const nEarDy = pose.nearEar.dy;
+      const fEyeDy = pose.farEye.dy;
+      const nEyeDy = pose.nearEye.dy;
+      const fBrowDy = pose.farBrow.dy;
+      const nBrowDy = pose.nearBrow.dy;
+
+      for (const s of slots) {
+        assert.ok(Number.isFinite(pose[s].dy), `${ang} pitch ${extreme} ${s}.dy must be finite`);
+        if (extreme === 'zero') {
+          assert.equal(pose[s].dy, 0, `${ang} pitch zero ${s}.dy must be 0`);
+        }
+      }
+
+      console.log(
+        `[PITCH_MEASURE] ${ang} ${extreme}: ` +
+          `headBase=${hbDy} | ` +
+          `farEar=${fEarDy} (rel=${Math.round((fEarDy - hbDy) * 100) / 100}) | ` +
+          `nearEar=${nEarDy} (rel=${Math.round((nEarDy - hbDy) * 100) / 100}) | ` +
+          `farEye=${fEyeDy} (rel=${Math.round((fEyeDy - hbDy) * 100) / 100}) | ` +
+          `farBrow=${fBrowDy} (rel=${Math.round((fBrowDy - hbDy) * 100) / 100}, brow-eye=${Math.round((fBrowDy - fEyeDy) * 100) / 100}) | ` +
+          `nearEye=${nEyeDy} (rel=${Math.round((nEyeDy - hbDy) * 100) / 100}) | ` +
+          `nearBrow=${nBrowDy} (rel=${Math.round((nBrowDy - hbDy) * 100) / 100}, brow-eye=${Math.round((nBrowDy - nEyeDy) * 100) / 100})`
+      );
+    }
+  }
+});
+
+test('Anatomical anchor slots keep identical pivot9 across zero, Yaw, and Pitch in fr and q3', () => {
+  const bundle = buildTestBundle();
+  const expectedPivots = {
+    nose: 'top-center',
+    farEar: 'middle-right',
+    nearEar: 'middle-left',
+    neck: 'bottom-center',
+    neckShadow: 'top-center',
+    foreheadShadow: 'top-center',
+  } as const;
+
+  for (const ang of ['fr', 'q3'] as const) {
+    for (const axis of ['yaw', 'pitch'] as const) {
+      for (const extreme of ['minus1', 'zero', 'plus1'] as const) {
+        const pose = suggestFullHeadPose(bundle, ang, axis, extreme);
+        for (const [slot, expected] of Object.entries(expectedPivots) as Array<
+          [keyof typeof expectedPivots, string]
+        >) {
+          assert.equal(
+            pose[slot].pivot9,
+            expected,
+            `${ang} ${axis} ${extreme}: ${slot}.pivot9 must remain ${expected}`
+          );
+        }
+      }
+    }
+  }
+});
+

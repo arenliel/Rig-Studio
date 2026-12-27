@@ -556,3 +556,56 @@ test('face uniform compression scales toward shared anchor, isolates reactions, 
   assert.equal(bodyYaw.torso.dx, 6);
   assert.equal(bodyYaw.cloak.dx, -6);
 });
+
+test('Task 1: headBase group scaling preserves calibrated pivot9 and does not shift headBase dx/dy', () => {
+  const caps = makeTestCapabilities();
+  const q3Groups = resolveStudioGroups(caps, 'q3');
+  const headBaseGroup = q3Groups.find((g) => g.id === 'headBase')!;
+
+  let profile = createNeutralPoseProfile('preserve_head_pivot');
+  // Simulate a rig already calibrated with non-bottom-center pivots from auto-rig or rigger
+  profile.head3qYaw.plus1.headBase = {
+    ...profile.head3qYaw.plus1.headBase,
+    pivot9: 'middle-right',
+    dx: 4,
+    dy: 0,
+    scaleX: 1,
+  };
+  profile.head3qPitch.plus1.headBase = {
+    ...profile.head3qPitch.plus1.headBase,
+    pivot9: 'middle-center',
+    dx: 0,
+    dy: 6,
+    scaleY: 1,
+  };
+
+  profile = applyGroupDeltaToProfile(
+    profile,
+    headBaseGroup,
+    'q3',
+    'yaw',
+    'plus1',
+    { scaleFactor: 0.92 },
+    caps
+  );
+  profile = applyGroupDeltaToProfile(
+    profile,
+    headBaseGroup,
+    'q3',
+    'pitch',
+    'plus1',
+    { scaleFactor: 0.9 },
+    caps
+  );
+
+  const yawHead = getHeadAxisKeys(profile, 'q3', 'yaw').plus1.headBase;
+  assert.equal(yawHead.pivot9, 'middle-right', 'Yaw group scaling must not overwrite existing pivot9');
+  assert.equal(yawHead.dx, 4, 'Yaw headBase dx must not shift due to pivot change');
+  assert.equal(yawHead.scaleX, 0.92);
+
+  const pitchHead = getHeadAxisKeys(profile, 'q3', 'pitch').plus1.headBase;
+  assert.equal(pitchHead.pivot9, 'middle-center', 'Pitch group scaling must not overwrite existing pivot9');
+  assert.equal(pitchHead.dy, 6, 'Pitch headBase dy must not shift due to pivot change');
+  assert.equal(pitchHead.scaleY, 0.9);
+});
+

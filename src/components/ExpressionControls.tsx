@@ -532,9 +532,7 @@ export function ExpressionControls({
                           {arm.role.label}
                         </span>
                         <span className="text-[10px] text-md-on-surface-variant font-mono truncate">
-                          {arm.role.passFilter
-                            ? arm.role.hint
-                            : describeArmRuleShort(arm.rule)}
+                          {describeArmRuleShort(arm.rule)}
                         </span>
                       </div>
                       <select

@@ -98,7 +98,7 @@ import {
   getArmPoseRuleKey,
   getAvailableAnglesFromCapabilities,
   getDefaultAngleFromCapabilities,
-  resolveArmPoseForIntent,
+  resolveArmPoseForView,
   resolveArmPoseId,
   resolveBodyPosesForRig,
   resolveBrowForBundle,
@@ -388,8 +388,8 @@ function clampExpressionForBundle(prev: ExpressionState, nextBundle: RigAssetBun
       ? prev.letter
       : caps.mouthLetters[0];
 
-  const armROk = caps.armPosesRight.some((a) => a.id === prev.armR);
-  const armLOk = caps.armPosesLeft.some((a) => a.id === prev.armL);
+  const nextArmR = resolveArmPoseForView(caps, 'Right', prev.armR, nextAng);
+  const nextArmL = resolveArmPoseForView(caps, 'Left', prev.armL, nextAng);
 
   return {
     ...prev,
@@ -401,8 +401,8 @@ function clampExpressionForBundle(prev: ExpressionState, nextBundle: RigAssetBun
     rest: nextRest,
     mouthMode: nextMouthMode,
     letter: nextLetter,
-    armR: armROk ? prev.armR : resolveArmPoseForIntent(caps, 'Right', 'rest', undefined, nextAng),
-    armL: armLOk ? prev.armL : resolveArmPoseForIntent(caps, 'Left', 'rest', undefined, nextAng),
+    armR: nextArmR,
+    armL: nextArmL,
   };
 }
 

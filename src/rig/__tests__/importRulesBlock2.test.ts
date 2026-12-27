@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getArmPoseRuleKey, resolveArmEffectiveRule } from '../armResolver';
+import {
+  getArmPoseRuleKey,
+  resolveArmDepthPolicy,
+  resolveArmEffectiveRule,
+  resolveArmPoseForView,
+} from '../armResolver';
 import { createNeutralPoseProfile } from '../defaultProfiles';
 import { parseRefAnchorLayer } from '../nomenclature';
 import {
@@ -56,13 +61,13 @@ function buildRig(
   return buildRigBundleFromRaw('block2_test.psd', true, 1000, 1000, rawLayers, rawImages, slotMap, rigDef);
 }
 
-test('Block 2 (#7): Frontal places shared/mirrored Over resting arms Behind torso by default', () => {
+test('Block 2 (#7): Frontal respects each pose assetPass (Over -> Front, Under -> Behind) without regex heuristics', () => {
   const rigDef = createFlexibleRigDefinition('b2_arms', 'B2 Arms');
 
-  const resting = resolveArmEffectiveRule(
+  const restingOver = resolveArmEffectiveRule(
     rigDef,
     'fr',
-    'Resting-Down-0°',
+    'ext:Front:Full/Resting-Down-0°',
     'Shared/Arm-Left-Over/Full/Resting-Down-0°',
     'Front',
     false,
@@ -71,13 +76,13 @@ test('Block 2 (#7): Frontal places shared/mirrored Over resting arms Behind tors
     'Left',
     'Resting Down'
   );
-  assert.equal(resting.resolvedUpperPass, 'Behind');
-  assert.equal(resting.resolvedForearmPass, 'Behind');
+  assert.equal(restingOver.resolvedUpperPass, 'Front');
+  assert.equal(restingOver.resolvedForearmPass, 'Front');
 
-  const mirroredRight = resolveArmEffectiveRule(
+  const waveOver = resolveArmEffectiveRule(
     rigDef,
     'fr',
-    'Wave-Up',
+    'ext:Front:Full/Wave-Up',
     'Shared/Arm-Left-Over/Full/Wave-Up',
     'Front',
     false,
@@ -86,68 +91,68 @@ test('Block 2 (#7): Frontal places shared/mirrored Over resting arms Behind tors
     'Right',
     'Wave'
   );
-  assert.equal(mirroredRight.resolvedUpperPass, 'Behind');
-  assert.equal(mirroredRight.resolvedForearmPass, 'Behind');
-});
+  assert.equal(waveOver.resolvedUpperPass, 'Front');
+  assert.equal(waveOver.resolvedForearmPass, 'Front');
 
-test('Block 2 (#7): Explicit front-of-torso poses stay Front in Frontal, and q3/aren_legacy keep baseAssetPass', () => {
-  const rigDef = createFlexibleRigDefinition('b2_arms_pose', 'B2 Arms Pose');
-
-  const handOnChest = resolveArmEffectiveRule(
+  const restingUnder = resolveArmEffectiveRule(
     rigDef,
     'fr',
-    'Hand-On-Chest',
-    'Shared/Arm-Left-Over/Full/Hand-On-Chest',
-    'Front',
+    'ext:Behind:Full/Resting-Down-0°',
+    'Shared/Arm-Left-Under/Full/Resting-Down-0°',
+    'Behind',
     false,
-    false,
+    true,
     undefined,
     'Left',
-    'Hand On Chest'
+    'Resting Down'
   );
-  assert.equal(handOnChest.resolvedUpperPass, 'Front');
-  assert.equal(handOnChest.resolvedForearmPass, 'Front');
+  assert.equal(restingUnder.resolvedUpperPass, 'Behind');
+  assert.equal(restingUnder.resolvedForearmPass, 'Behind');
+});
 
-  const crossed = resolveArmEffectiveRule(
+test('Block 2 (#7): q3 and back34 strictly enforce near=Front and far=Behind via resolveArmDepthPolicy, even on Over artwork', () => {
+  const rigDef = createFlexibleRigDefinition('b2_arms_pose', 'B2 Arms Pose');
+
+  // Truth table
+  assert.equal(resolveArmDepthPolicy('fr', 'Left', 'Front'), 'Front');
+  assert.equal(resolveArmDepthPolicy('fr', 'Right', 'Behind'), 'Behind');
+  assert.equal(resolveArmDepthPolicy('q3', 'Left', 'Behind'), 'Front');
+  assert.equal(resolveArmDepthPolicy('q3', 'Right', 'Front'), 'Behind');
+  assert.equal(resolveArmDepthPolicy('back34', 'Right', 'Behind'), 'Front');
+  assert.equal(resolveArmDepthPolicy('back34', 'Left', 'Front'), 'Behind');
+
+  // Even when a Front/Over pose reaches q3 far (Right), it MUST render Behind torso
+  const q3FarFromOver = resolveArmEffectiveRule(
     rigDef,
-    'fr',
-    'Arms-Crossed',
-    'Shared/Arm-Left-Over/Full/Arms-Crossed',
+    'q3',
+    'ext:Front:Full/Wave-Up',
+    'Shared/Arm-Left-Over/Full/Wave-Up',
     'Front',
     false,
     false,
     undefined,
     'Right',
-    'Brazos Cruzados'
+    'Wave'
   );
-  assert.equal(crossed.resolvedUpperPass, 'Front');
-  assert.equal(crossed.resolvedForearmPass, 'Front');
+  assert.equal(q3FarFromOver.resolvedUpperPass, 'Behind');
+  assert.equal(q3FarFromOver.resolvedForearmPass, 'Behind');
 
-  const q3Left = resolveArmEffectiveRule(
+  // Near arm in q3 (Left) resolves Front even if base asset pass is Behind
+  const q3NearFromUnder = resolveArmEffectiveRule(
     rigDef,
     'q3',
-    'Resting-Down-0°',
-    'Shared/Arm-Left-Over/Full/Resting-Down-0°',
-    'Front',
-    false,
-    false,
-    undefined,
-    'Left'
-  );
-  const q3Right = resolveArmEffectiveRule(
-    rigDef,
-    'q3',
-    'Resting-Down-0°',
-    'Shared/Arm-Right-Behind/Full/Resting-Down-0°',
+    'ext:Behind:Full/Resting-Down-0°',
+    'Shared/Arm-Left-Under/Full/Resting-Down-0°',
     'Behind',
     false,
     true,
     undefined,
-    'Right'
+    'Left'
   );
-  assert.equal(q3Left.resolvedUpperPass, 'Front');
-  assert.equal(q3Right.resolvedUpperPass, 'Behind');
+  assert.equal(q3NearFromUnder.resolvedUpperPass, 'Front');
+  assert.equal(q3NearFromUnder.resolvedForearmPass, 'Front');
 
+  // Legacy Aren rig follows the same consistent Frontal rule (Over -> Front)
   const legacyAren = createDefaultArenRigDefinition();
   const legacyFrontal = resolveArmEffectiveRule(
     legacyAren,
@@ -162,6 +167,99 @@ test('Block 2 (#7): Explicit front-of-torso poses stay Front in Frontal, and q3/
   );
   assert.equal(legacyFrontal.resolvedUpperPass, 'Front');
   assert.equal(legacyFrontal.resolvedForearmPass, 'Front');
+
+  // Manual override on q3 far MUST still win over perspective default
+  const q3FarOverride = createFlexibleRigDefinition('b2_q3_ov', 'B2 Q3 Ov', {}, [], {
+    armRigConfig: {
+      byViewAndPose: {
+        q3: {
+          [getArmPoseRuleKey('Right', 'ext:Front:Full/Wave-Up')]: {
+            elbowOrder: 'auto',
+            upperPass: 'Front',
+            forearmPass: 'Front',
+          },
+        },
+      },
+    },
+  });
+  const overriddenFar = resolveArmEffectiveRule(
+    q3FarOverride,
+    'q3',
+    'ext:Front:Full/Wave-Up',
+    'Shared/Arm-Left-Over/Full/Wave-Up',
+    'Front',
+    false,
+    false,
+    undefined,
+    'Right'
+  );
+  assert.equal(overriddenFar.resolvedUpperPass, 'Front');
+  assert.equal(overriddenFar.resolvedForearmPass, 'Front');
+});
+
+test('Block 2 (#7): resolveArmPoseForView translates Over/Under variants cleanly when switching fr -> q3', () => {
+  const caps = {
+    availableViews: ['fr', 'q3'],
+    hasSplitArmsRight: false,
+    hasSplitArmsLeft: false,
+    armPosesRight: [
+      {
+        id: 'ext:Front:Full/Wave-Up',
+        side: 'Right' as const,
+        pass: 'Front' as const,
+        label: 'Wave Up (completo)',
+        layerPaths: ['Body/Right-Arm-Front/Full/Wave-Up'],
+        isExtra: true,
+        availableViews: ['fr' as const],
+      },
+      {
+        id: 'ext:Behind:Full/Wave-Up',
+        side: 'Right' as const,
+        pass: 'Behind' as const,
+        label: 'Wave Up (completo)',
+        layerPaths: ['Body/Right-Arm-Behind/Full/Wave-Up'],
+        isExtra: true,
+        availableViews: ['fr' as const, 'q3' as const],
+      },
+      {
+        id: 'ext:Behind:Full/Resting-Down-0°',
+        side: 'Right' as const,
+        pass: 'Behind' as const,
+        label: 'Resting Down (completo)',
+        layerPaths: ['Body/Right-Arm-Behind/Full/Resting-Down-0°'],
+        isExtra: true,
+      },
+    ],
+    armPosesLeft: [],
+    handsRight: [],
+    handsLeft: [],
+    mouthCharts: [],
+    restingMouths: [],
+    mouthLetters: [],
+    eyeStates: [],
+    closedEyeStates: [],
+    browStates: [],
+    pupilTypes: [],
+    hasSecondaryBlush: false,
+    hasSecondaryForeheadShadow: false,
+    hasSecondarySweatDrop: false,
+    hasSecondaryAngerVein: false,
+    hasNeckShadow: false,
+    hasTorsoShadow: false,
+    hasTears: false,
+    hasReactions: false,
+    availableHeadSlots: [],
+    availableBodySlots: [],
+  } as unknown as Parameters<typeof resolveArmPoseForView>[0];
+
+  assert.equal(
+    resolveArmPoseForView(caps, 'Right', 'ext:Front:Full/Wave-Up', 'fr'),
+    'ext:Front:Full/Wave-Up'
+  );
+  assert.equal(
+    resolveArmPoseForView(caps, 'Right', 'ext:Front:Full/Wave-Up', 'q3'),
+    'ext:Behind:Full/Wave-Up'
+  );
 });
 
 test('Block 2 (#7): Explicit upperPass/forearmPass overrides in armRigConfig take precedence over Frontal default', () => {

@@ -871,17 +871,16 @@ function suggestHeadLayerTransformBase(
       case 'nose': {
         const noseOffset = noseBox.w * cYaw.noseTipOffsetFrac;
         const dx = round2(sign * (cYaw.noseShiftZ * R * sinT + noseOffset));
-        const scaleX = ang === 'q3' && extreme === 'minus1' ? 1.04 : 1;
         return {
           dx,
           dy: 0,
-          scaleX,
+          scaleX: 1,
           scaleY: 1,
           rotation: 0,
-          pivot9: ang === 'q3' && extreme === 'minus1' ? 'middle-right' : 'middle-center',
+          pivot9: 'top-center',
           curve: 'smoothstep',
           midRatio: 0.5,
-          note: 'Nariz con mayor radio Z: supera el recorrido del plano facial en proporción al ancho nasal.',
+          note: 'Nariz con mayor radio Z: supera el recorrido del plano facial anclada al puente nasal sin ensancharse.',
         };
       }
 
@@ -964,7 +963,8 @@ function suggestHeadLayerTransformBase(
         const eyeT = suggestHeadLayerTransformBase(bundle, ang, 'yaw', extreme, 'nearEye');
         return {
           ...eyeT,
-          note: 'Ceja cercana acompaña la curvatura superior de la frente.',
+          scaleX: round2(1 + (eyeT.scaleX - 1) * 0.8),
+          note: 'Ceja cercana acompaña la curvatura superior de la frente con amortiguación simétrica (0.8×).',
         };
       }
 
@@ -1015,10 +1015,10 @@ function suggestHeadLayerTransformBase(
         scaleX: 1,
         scaleY: round2(1 - (1 - cosP) * cPitch.earCompressFactor),
         rotation: 0,
-        pivot9: 'middle-center',
+        pivot9: slot === 'farEar' ? 'middle-right' : 'middle-left',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Contramovimiento esférico simétrico de orejas: bajan al mirar arriba y suben al mirar abajo.',
+        note: 'Contramovimiento esférico simétrico de orejas: bajan al mirar arriba y suben al mirar abajo, conservando su anclaje craneal.',
       };
     case 'headBase':
       return {
@@ -1065,10 +1065,10 @@ function suggestHeadLayerTransformBase(
         scaleX: 1,
         scaleY: round2(cosP * 0.96),
         rotation: 0,
-        pivot9: 'middle-center',
+        pivot9: 'top-center',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Paralaje vertical simétrico de la nariz por su proyección frontal sobre la esfera.',
+        note: 'Paralaje vertical simétrico de la nariz anclada al puente nasal (top-center) igual que en Pose 0 y Yaw.',
       };
     case 'faceGroup':
       return {
