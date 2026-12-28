@@ -152,6 +152,24 @@ export function evaluateStrictOfficialPath(rawPath: string, isFolder = false): S
       issue: 'Usa sufijos oficiales en inglés (Over/Under o Front/Mid/Back).',
     };
   }
+  const flatNeckShirt = rawPath.match(/^(.*\/Neck)\/Shirt-(Under|Over)$/i);
+  if (flatNeckShirt) {
+    return {
+      rawPath,
+      ok: false,
+      issue: 'Separa el cuello de camisa en la subcarpeta oficial Neck/Shirt/[Under, Over].',
+      suggestedPath: `${flatNeckShirt[1]}/Shirt/${flatNeckShirt[2]}`,
+    };
+  }
+  const flatNeckBase = rawPath.match(/^(.*\/Neck)\/(Color|Base|Shadow|Line)$/i);
+  if (flatNeckBase) {
+    return {
+      rawPath,
+      ok: false,
+      issue: 'Separa el cuello base en la subcarpeta oficial Neck/Base/[Color, Shadow, Line].',
+      suggestedPath: `${flatNeckBase[1]}/Base/${flatNeckBase[2]}`,
+    };
+  }
   return { rawPath, ok: true };
 }
 

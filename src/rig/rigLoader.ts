@@ -231,9 +231,9 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
         dy: 0,
         optional: true,
       },
-      { internalPath: `${prefix}/Neck/Shirt-Back`, defaultRawPath: `${viewFolder}/Neck/Shirt-Under`, label: `${cat} · Cuello Camisa Detrás (Shirt-Under)`, category: cat, dx, dy: 0, optional: true },
-      { internalPath: `${prefix}/Neck/Base/Color`, defaultRawPath: `${viewFolder}/Neck/Color`, label: `${cat} · Cuello Base [C·S·L] (Neck)`, category: cat, dx, dy: 0, optional: true },
-      { internalPath: `${prefix}/Neck/Shirt-Front`, defaultRawPath: `${viewFolder}/Neck/Shirt-Over`, label: `${cat} · Cuello Camisa Delante (Shirt-Over)`, category: cat, dx, dy: 0, optional: true },
+      { internalPath: `${prefix}/Neck/Shirt-Back`, defaultRawPath: `${viewFolder}/Neck/Shirt/Under`, label: `${cat} · Cuello Camisa · Under`, category: cat, dx, dy: 0, optional: true },
+      { internalPath: `${prefix}/Neck/Base/Color`, defaultRawPath: `${viewFolder}/Neck/Base/Color`, label: `${cat} · Cuello Base [C·S·L]`, category: cat, dx, dy: 0, optional: true },
+      { internalPath: `${prefix}/Neck/Shirt-Front`, defaultRawPath: `${viewFolder}/Neck/Shirt/Over`, label: `${cat} · Cuello Camisa · Over`, category: cat, dx, dy: 0, optional: true },
       { internalPath: `${prefix}/Body/Torso/Base`, defaultRawPath: `${viewFolder}/Torso/Color`, label: `${cat} · Torso Propio [C·S·L] (Opcional vs Shared)`, category: cat, dx, dy: 0, optional: true },
       { internalPath: `${prefix}/Body/${legsKey}`, defaultRawPath: `${viewFolder}/Legs`, label: `${cat} · Piernas Propias (Opcional vs Shared)`, category: cat, dx, dy: 0, optional: true }
     );
@@ -273,9 +273,9 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
   // Cuerpo y Rasgos Compartidos (Shared Base)
   slots.push(
     { internalPath: 'Body/Torso/Base', defaultRawPath: 'Shared/Torso/Color', label: 'Shared · Torso Base [C·S·L]', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, isMinimumViable: true },
-    { internalPath: 'Shared/Neck/Base/Color', defaultRawPath: 'Shared/Neck/Color', label: 'Shared · Cuello Base [C·S·L]', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
-    { internalPath: 'Shared/Neck/Shirt-Back', defaultRawPath: 'Shared/Neck/Shirt-Under', label: 'Shared · Cuello Camisa Detrás (Shirt-Under)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
-    { internalPath: 'Shared/Neck/Shirt-Front', defaultRawPath: 'Shared/Neck/Shirt-Over', label: 'Shared · Cuello Camisa Delante (Shirt-Over)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
+    { internalPath: 'Shared/Neck/Base/Color', defaultRawPath: 'Shared/Neck/Base/Color', label: 'Shared · Cuello Base [C·S·L]', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
+    { internalPath: 'Shared/Neck/Shirt-Back', defaultRawPath: 'Shared/Neck/Shirt/Under', label: 'Shared · Cuello Camisa · Under', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
+    { internalPath: 'Shared/Neck/Shirt-Front', defaultRawPath: 'Shared/Neck/Shirt/Over', label: 'Shared · Cuello Camisa · Over', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
     { internalPath: 'Body/Legs-F', defaultRawPath: 'Shared/Legs-Front', label: 'Shared · Piernas Frontal (Legs-Front)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
     { internalPath: 'Body/Legs-S', defaultRawPath: 'Shared/Legs-3Q', label: 'Shared · Piernas 3/4 (Legs-3Q)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
     { internalPath: 'Body/Legs-Side', defaultRawPath: 'Shared/Legs-Side', label: 'Shared · Piernas Perfil 90° (Legs-Side)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
@@ -1260,11 +1260,11 @@ export function buildRigBundleFromRaw(
     );
 
     const sharedNeckCandidates: Array<[string, string[]]> = [
-      ['Neck/Base/Color', ['Shared/Neck/Color', 'Shared/Neck/Base/Color', 'Shared/Neck/Base', 'Neck/Color', 'Neck/Base']],
-      ['Neck/Base/Shadow', ['Shared/Neck/Shadow', 'Shared/Neck/Base/Shadow', 'Neck/Shadow']],
-      ['Neck/Base/Line', ['Shared/Neck/Line', 'Shared/Neck/Base/Line', 'Neck/Line']],
-      ['Neck/Shirt-Back', ['Shared/Neck/Shirt-Under', 'Shared/Shirt-Under', 'Neck/Shirt-Under']],
-      ['Neck/Shirt-Front', ['Shared/Neck/Shirt-Over', 'Shared/Shirt-Over', 'Neck/Shirt-Over']],
+      ['Neck/Base/Color', ['Shared/Neck/Base/Color', 'Shared/Neck/Base', 'Neck/Base/Color', 'Neck/Base']],
+      ['Neck/Base/Shadow', ['Shared/Neck/Base/Shadow', 'Neck/Base/Shadow']],
+      ['Neck/Base/Line', ['Shared/Neck/Base/Line', 'Neck/Base/Line']],
+      ['Neck/Shirt-Back', ['Shared/Neck/Shirt/Under', 'Shared/Shirt/Under', 'Neck/Shirt/Under']],
+      ['Neck/Shirt-Front', ['Shared/Neck/Shirt/Over', 'Shared/Shirt/Over', 'Neck/Shirt/Over']],
     ];
     for (const [neckSuffix, rawCands] of sharedNeckCandidates) {
       const sharedNodeKey = `Shared/${neckSuffix}`;

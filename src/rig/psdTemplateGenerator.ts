@@ -151,11 +151,8 @@ export function buildOfficialPsdTemplateDocument(
       armPassFolder('Arm-Right-Over'),
       armPassFolder('Arm-Left-Over'),
       folder('Neck', [
-        emptyLayer('Shirt-Under'),
-        emptyLayer('Color'),
-        emptyLayer('Shadow'),
-        emptyLayer('Line'),
-        emptyLayer('Shirt-Over'),
+        folder('Shirt', [emptyLayer('Under'), emptyLayer('Over')]),
+        tripletFolder('Base'),
       ]),
       mouthSystemFolder('Mouth', true),
       eyeGroupFolder('Eye-Left'),

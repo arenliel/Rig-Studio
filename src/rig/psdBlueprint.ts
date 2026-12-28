@@ -30,11 +30,11 @@ export const PSD_BLUEPRINT_TIERS: BlueprintTier[] = [
         matchPrefixes: ['Shared/Torso/Color', 'Shared/Torso/Line', 'Shared/Torso'],
       },
       {
-        path: 'Shared/Neck/[Shirt-Under, Color, Shadow, Line, Shirt-Over]',
-        tag: 'Shared/Neck',
-        purpose: 'Cuello y camisa con planos Over/Under separados.',
-        economyTip: 'Si una vista necesita un cuello distinto, añade Neck/ dentro de esa vista como override.',
-        matchPrefixes: ['Shared/Neck/Color', 'Shared/Neck/Line', 'Shared/Neck'],
+        path: 'Shared/Neck/Base/[Color, Shadow, Line] + Shared/Neck/Shirt/[Under, Over]',
+        tag: 'Shared/Neck (Base + Shirt)',
+        purpose: 'Cuello base (C·S·L) y cuello de camisa (Over/Under) separados en subgrupos claros.',
+        economyTip: 'Si una vista necesita un cuello distinto, añade Neck/Base o Neck/Shirt dentro de esa vista como override.',
+        matchPrefixes: ['Shared/Neck/Base', 'Shared/Neck/Shirt'],
       },
       {
         path: 'View-Front/Legs-Front · View-3Q/Legs-3Q · View-Side/Legs-Side',
@@ -171,7 +171,7 @@ export function buildPsdFolderChecklistText(): string {
 
 Reglas de oro:
 • Lienzo recomendado: 2048 × 2048 px, perfil de color sRGB, margen de seguridad del 5% alrededor del personaje.
-• Tripletes de acabado (orden de abajo hacia arriba en Photoshop): Color → Shadow → Line.
+• Tripletes de acabado (orden inferior→superior en Photoshop): Color → Shadow → Line. Una sombra independiente superpuesta (p. ej. Forehead-Shadow) NO es un canal C·S·L.
 • Paridad de lip-sync obligatoria: TODOS los mouth charts (Neutral, Smirk, Teeth, Wide-Open, Downward) deben contener las 8 letras A–H.
   - A: m, b, p (labios cerrados)
   - B: d, t, s, z, c, k, g, n, r, j, ch, y, ñ, ll, i (dientes cercanos)
@@ -182,12 +182,14 @@ Reglas de oro:
   - G: f, v (labio inferior bajo dientes)
   - H: l (lengua visible)
 • Pupilas estándar: Pupil (normal), Narrow-Pupils (tensión/impacto), Wide-Pupils (sorpresa).
-• Nomenclatura estricta: usa solo Left/Right (Frontal y Espalda 0), Near/Far (3/4 y Espalda 3/4) y Over/Under (Brazos).
+• Nomenclatura estricta: usa solo Left/Right (Frontal y Espalda 0), Near/Far (3/4 y Espalda 3/4) y Over/Under (apilado físico).
 
 Estructura de carpetas:
 Shared/
   Torso/[Color, Shadow, Line]
-  Neck/[Shirt-Under, Color, Shadow, Line, Shirt-Over]
+  Neck/
+    Base/[Color, Shadow, Line]
+    Shirt/[Under, Over]
   Mouth/
     Resting/[Neutral, Smirk, Smile-Teeth, Downward-Smile, Downturned-Lips, Open-Jaw-Drop, Wide-Open-Jaw-Drop]
     Neutral/[A, B, C, D, E, F, G, H]

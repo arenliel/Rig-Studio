@@ -50,10 +50,10 @@ test('PSD Importer: collectAssignedRawPaths elimina falsos "Sin asignar" en herm
     'Shared/Brow-Left/Neutral',
     'Shared/Mouth/Resting/Neutral',
     'Shared/Mouth/Chart-Neutral/A',
-    // Cuello compartido heredado automáticamente
-    'Shared/Neck/Color',
-    'Shared/Neck/Shadow',
-    'Shared/Neck/Line',
+    // Cuello compartido heredado automáticamente (nueva estructura Neck/Base)
+    'Shared/Neck/Base/Color',
+    'Shared/Neck/Base/Shadow',
+    'Shared/Neck/Base/Line',
     // Locator Ref-* de View-3Q
     'View-3Q/Ref-Mouth',
     // Brazos y combinación personalizada
@@ -103,8 +103,8 @@ test('PSD Importer: collectAssignedRawPaths elimina falsos "Sin asignar" en herm
   assert.equal(assigned.has('View-Front/Head/Line'), true, 'Line hermana debe estar asignada');
   assert.equal(assigned.has('View-3Q/Eye-Far/Open'), true, 'Eye-Far de 3Q debe estar asignado');
   assert.equal(assigned.has('View-3Q/Brow-Far/Neutral'), true, 'Brow-Far de 3Q debe estar asignado');
-  assert.equal(assigned.has('Shared/Neck/Shadow'), true, 'Cuello Shadow compartido debe estar asignado');
-  assert.equal(assigned.has('Shared/Neck/Line'), true, 'Cuello Line compartido debe estar asignado');
+  assert.equal(assigned.has('Shared/Neck/Base/Shadow'), true, 'Cuello Shadow compartido debe estar asignado');
+  assert.equal(assigned.has('Shared/Neck/Base/Line'), true, 'Cuello Line compartido debe estar asignado');
   assert.equal(assigned.has('View-3Q/Ref-Mouth'), true, 'Ref-* locator debe considerarse asignado');
   assert.deepEqual(unassigned, ['Extras/Boceto-Sin-Usar']);
 });
