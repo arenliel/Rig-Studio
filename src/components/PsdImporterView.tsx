@@ -74,6 +74,7 @@ import {
   inferDefaultCustomParent,
   listViewVariantAssignmentsForField,
   mergeTouchedVariantFolders,
+  resolveSlotInheritanceInfo,
   VARIANT_FIELD_GROUPS,
   VIEW_LABELS,
 } from '../rig/contextualSlotPicker';
@@ -119,7 +120,7 @@ import {
   createEmptyPngRigBundle,
   getCanonicalSlots,
 } from '../rig/rigLoader';
-import { hasNodeTriplet } from '../rig/slotMapping';
+import { getNodeTripletInfo, hasNodeTriplet } from '../rig/slotMapping';
 import type {
   CameraViewId,
   CustomRigSlotDef,
@@ -265,8 +266,24 @@ const VARIANT_CARDS: Array<{
   },
 ];
 
-function inferCanonicalSlotFilterHint(defaultRawPath: string, label: string): LayerPickerFilterHint {
+function inferCanonicalSlotFilterHint(
+  internalPath: string,
+  defaultRawPath: string,
+  label: string,
+  allowShared = false
+): LayerPickerFilterHint {
   const parsed = parseLayerNomenclature(defaultRawPath);
+  const view: RigLayerViewScope = internalPath.startsWith('Frt/')
+    ? 'fr'
+    : internalPath.startsWith('Aren/')
+      ? 'q3'
+      : internalPath.startsWith('Prof/')
+        ? 'profile'
+        : internalPath.startsWith('Back34/')
+          ? 'back34'
+          : internalPath.startsWith('Back0/')
+            ? 'back0'
+            : 'shared';
   const side: LayerPickerFilterHint['side'] =
     parsed.side === 'left' || parsed.side === 'near'
       ? 'Left'
@@ -282,6 +299,8 @@ function inferCanonicalSlotFilterHint(defaultRawPath: string, label: string): La
           : [parsed.role]
       : undefined;
   return {
+    view,
+    allowShared,
     ...(roles ? { roles } : {}),
     ...(side ? { side } : {}),
     label: label.split(' (')[0],
@@ -357,7 +376,7 @@ export function PsdImporterView({
 
   const [centerTab, setCenterTab] = useState<CenterTab>('summary');
   const [summaryTab, setSummaryTab] = useState<SummarySubTab>('base');
-  const [baseOnlyPending, setBaseOnlyPending] = useState(true);
+  const [baseOnlyPending, setBaseOnlyPending] = useState(false);
   const [expandedVariantCards, setExpandedVariantCards] = useState<Record<string, boolean>>({});
   const [quickAssignBaseSlot, setQuickAssignBaseSlot] = useState('');
   const [quickAssignVariantField, setQuickAssignVariantField] = useState<
@@ -3726,19 +3745,13 @@ export function PsdImporterView({
                     ))}
                   </div>
 
-                  {/* SUB-TAB 1: BASE SLOTS (defaults to pending-only) */}
+                  {/* SUB-TAB 1: BASE SLOTS */}
                   {summaryTab === 'base' && (() => {
                     const displaySlots = baseOnlyPending
-                      ? filteredSlots.filter((slot) => {
-                          const mapped =
-                            bundle.slotMap[slot.internalPath] ||
-                            (slot.internalPath.startsWith('Body/')
-                              ? bundle.slotMap[`Frt/${slot.internalPath}`] ||
-                                bundle.slotMap[`Aren/${slot.internalPath}`]
-                              : '') ||
-                            '';
-                          return !mapped;
-                        })
+                      ? filteredSlots.filter(
+                          (slot) =>
+                            resolveSlotInheritanceInfo(slot, bundle.slotMap, bundle.nodes).status === 'empty'
+                        )
                       : filteredSlots;
 
                     return (
@@ -3758,14 +3771,14 @@ export function PsdImporterView({
                           <button
                             type="button"
                             onClick={() => setBaseOnlyPending((v) => !v)}
-                            title={baseOnlyPending ? 'Mostrando solo slots aún vacíos. Clic para ver todos los slots (vacíos y asignados).' : 'Mostrando todos los slots. Clic para ver solo los que faltan por asignar.'}
+                            title={baseOnlyPending ? 'Mostrando solo slots sin asignación ni herencia Shared. Clic para ver todos los slots.' : 'Mostrando todos los slots (propios, heredados de Shared y vacíos). Clic para filtrar solo los faltantes.'}
                             className={`px-2 py-1 text-[10px] rounded border cursor-pointer whitespace-nowrap ${
                               baseOnlyPending
                                 ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
                                 : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
                             }`}
                           >
-                            {baseOnlyPending ? 'Solo vacíos' : 'Mostrando todos'}
+                            {baseOnlyPending ? 'Solo faltantes' : 'Mostrando todos'}
                           </button>
                         </div>
 
@@ -3784,7 +3797,7 @@ export function PsdImporterView({
                           <div className="p-4 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-center text-[11px] text-md-on-surface-variant space-y-1.5">
                             <div>
                               {baseOnlyPending
-                                ? 'Todos los slots de este filtro ya están asignados.'
+                                ? 'Todos los slots de este filtro ya están cubiertos.'
                                 : 'Ningún slot coincide con la búsqueda.'}
                             </div>
                             {baseOnlyPending && (
@@ -3800,20 +3813,68 @@ export function PsdImporterView({
                         ) : (() => {
                           const { required, optionalGroups } = groupSlotsForSummary(
                             displaySlots,
-                            bundle.slotMap
+                            bundle.slotMap,
+                            bundle.nodes
                           );
                           const renderSlotRow = (slot: (typeof displaySlots)[number], stripPrefix = false) => {
-                            const mapped =
-                              bundle.slotMap[slot.internalPath] ||
-                              (slot.internalPath.startsWith('Body/')
-                                ? bundle.slotMap[`Frt/${slot.internalPath}`] ||
-                                  bundle.slotMap[`Aren/${slot.internalPath}`]
-                                : '') ||
-                              '';
-                            const thumb = mapped ? thumbnails[mapped] : undefined;
+                            const inheritance = resolveSlotInheritanceInfo(
+                              slot,
+                              bundle.slotMap,
+                              bundle.nodes
+                            );
+                            const mapped = inheritance.mappedRawPath || '';
+                            const thumb = inheritance.effectiveRawPath
+                              ? thumbnails[inheritance.effectiveRawPath]
+                              : undefined;
                             const cleanLabel = stripPrefix && slot.label.includes(' · ')
                               ? slot.label.slice(slot.label.indexOf(' · ') + 3)
                               : slot.label;
+                            const tripletTargetKey =
+                              inheritance.status === 'inherited_shared' && inheritance.sharedSourceSlot
+                                ? inheritance.sharedSourceSlot
+                                : slot.internalPath;
+                            const tripletInfo = getNodeTripletInfo(bundle.nodes, tripletTargetKey);
+                            const hasSharedSource = Boolean(
+                              inheritance.inheritableSharedSlot &&
+                                (bundle.slotMap[inheritance.inheritableSharedSlot] ||
+                                  bundle.nodes[inheritance.inheritableSharedSlot])
+                            );
+
+                            const statusLabel =
+                              inheritance.status === 'own'
+                                ? tripletInfo.hasTriplet
+                                  ? 'OK · C·S·L'
+                                  : 'OK'
+                                : inheritance.status === 'inherited_shared'
+                                  ? tripletInfo.hasTriplet
+                                    ? 'Shared · C·S·L'
+                                    : 'Shared'
+                                  : inheritance.status === 'mirrored'
+                                    ? 'Espejo'
+                                    : slot.optional
+                                      ? 'Opcional'
+                                      : 'Vacío';
+
+                            const statusTitle =
+                              inheritance.status === 'own'
+                                ? tripletInfo.hasTriplet
+                                  ? 'Componente completo detectado (Color / Sombra / Línea)'
+                                  : 'Capa propia asignada'
+                                : inheritance.status === 'inherited_shared'
+                                  ? `Heredado automáticamente de ${inheritance.sharedSourceSlot}`
+                                  : inheritance.status === 'mirrored'
+                                    ? inheritance.sourceLabel || 'Generado por simetría'
+                                    : slot.optional
+                                      ? 'Pieza opcional'
+                                      : 'Obligatorio para animar';
+
+                            const subPathText =
+                              inheritance.status === 'inherited_shared'
+                                ? `Hereda: ${inheritance.effectiveRawPath || inheritance.sharedSourceSlot}`
+                                : inheritance.status === 'mirrored'
+                                  ? `Espejo de: ${inheritance.effectiveRawPath || slot.defaultRawPath}`
+                                  : mapped || slot.defaultRawPath;
+
                             return (
                               <div key={slot.internalPath} className="p-2 space-y-1.5">
                                 <div className="flex items-center justify-between gap-2">
@@ -3834,15 +3895,23 @@ export function PsdImporterView({
                                         {cleanLabel}
                                       </div>
                                       <div className="text-[9px] font-mono text-md-on-surface-variant truncate">
-                                        {mapped || slot.defaultRawPath}
+                                        {subPathText}
                                       </div>
                                     </div>
                                   </div>
                                   <span
-                                    title={mapped ? 'Slot cubierto' : slot.optional ? 'Pieza opcional' : 'Obligatorio para animar'}
-                                    className="text-[10px] font-mono text-md-on-surface-variant shrink-0"
+                                    title={statusTitle}
+                                    className={`text-[10px] font-mono shrink-0 ${
+                                      inheritance.status === 'own'
+                                        ? 'text-emerald-700 dark:text-emerald-300'
+                                        : inheritance.status === 'inherited_shared'
+                                          ? 'text-md-primary'
+                                          : inheritance.status === 'mirrored'
+                                            ? 'text-cyan-700 dark:text-cyan-300'
+                                            : 'text-md-on-surface-variant'
+                                    }`}
                                   >
-                                    {mapped ? 'OK' : slot.optional ? 'Opcional' : 'Vacío'}
+                                    {statusLabel}
                                   </span>
                                 </div>
                                 <div className="flex items-center gap-1">
@@ -3852,19 +3921,45 @@ export function PsdImporterView({
                                       setPickerState({
                                         kind: 'base',
                                         title: slot.label,
-                                        targetDescription: `Reemplazará: ${slot.label} (${slot.defaultRawPath})`,
+                                        targetDescription:
+                                          inheritance.status === 'inherited_shared'
+                                            ? `Crear override propio para ${slot.label} (actualmente hereda de Shared)`
+                                            : `Asignar: ${slot.label} (${slot.defaultRawPath})`,
                                         currentPath: mapped,
                                         mode: 'layer',
-                                        filterHint: inferCanonicalSlotFilterHint(slot.defaultRawPath, slot.label),
+                                        filterHint: inferCanonicalSlotFilterHint(
+                                          slot.internalPath,
+                                          slot.defaultRawPath,
+                                          slot.label,
+                                          false
+                                        ),
                                         internalPath: slot.internalPath,
                                         defaultRawPath: slot.defaultRawPath,
                                       })
                                     }
-                                    title="Asigna o cambia la capa del árbol conectada a este slot"
+                                    title={
+                                      inheritance.status === 'inherited_shared'
+                                        ? 'Asignar una capa propia de esta vista para reemplazar la herencia de Shared'
+                                        : 'Asigna o cambia la capa del árbol conectada a este slot'
+                                    }
                                     className="flex-1 min-w-0 px-2 py-1 text-[10px] bg-md-surface-low hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer text-left truncate"
                                   >
-                                    {mapped ? 'Cambiar capa…' : 'Elegir capa…'}
+                                    {inheritance.status === 'inherited_shared'
+                                      ? 'Usar propio en esta vista…'
+                                      : mapped
+                                        ? 'Cambiar capa…'
+                                        : 'Elegir capa…'}
                                   </button>
+                                  {inheritance.status === 'own' && hasSharedSource && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemapChange(slot.internalPath, '')}
+                                      title="Quitar override de esta vista y volver a heredar desde Shared"
+                                      className="px-2 py-1 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-primary cursor-pointer shrink-0 whitespace-nowrap"
+                                    >
+                                      Volver a Shared
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
                                     onClick={() => handleTriggerSlotPngUpload(slot.internalPath, slot.defaultRawPath)}

@@ -1064,8 +1064,14 @@ export function findSharedTargetSlot(internalPath: string): string | null {
   const m = internalPath.match(/^(?:Frt|Aren|Prof|Back34|Back0)\/(.+)$/);
   if (!m) return null;
   const rest = m[1];
-  if (rest.startsWith('Body/') || rest.startsWith('Neck/') || rest.startsWith('Face/')) {
+  if (rest.startsWith('Body/')) {
     return rest;
+  }
+  if (rest.startsWith('Neck/')) {
+    return `Shared/${rest}`;
+  }
+  if (rest === 'Face/Nose' || rest === 'Mole' || rest === 'Face/Resting-Mouth/Face-Hair') {
+    return `Shared/${rest}`;
   }
   return null;
 }

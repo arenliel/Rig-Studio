@@ -10,6 +10,7 @@ import type {
   CustomSlotParent,
   HeadAngle,
   RigDefinition,
+  RigLayerAsset,
   RigLayerViewScope,
   RigRole,
   RigSide,
@@ -226,13 +227,101 @@ function getSlotShortLabel(slot: RemapSlotSpec, stripViewPrefix: boolean): strin
 }
 
 function isSlotMapped(slot: RemapSlotSpec, slotMap: Record<string, string>): boolean {
-  if (slotMap[slot.internalPath]) return true;
-  if (slot.internalPath.startsWith('Body/')) {
-    return Boolean(
-      slotMap[`Frt/${slot.internalPath}`] || slotMap[`Aren/${slot.internalPath}`]
-    );
+  return Boolean(slotMap[slot.internalPath]);
+}
+
+export type SlotInheritanceStatus =
+  | 'own'
+  | 'inherited_shared'
+  | 'mirrored'
+  | 'empty';
+
+export interface SlotInheritanceInfo {
+  status: SlotInheritanceStatus;
+  mappedRawPath?: string;
+  sharedSourceSlot?: string;
+  effectiveRawPath?: string;
+  sourceLabel?: string;
+  canInheritShared: boolean;
+  inheritableSharedSlot?: string;
+}
+
+export function getInheritableSharedSlot(internalPath: string): string | undefined {
+  const m = internalPath.match(/^(?:Frt|Aren|Prof|Back34|Back0)\/(.+)$/);
+  if (!m) return undefined;
+  const rest = m[1];
+  if (rest === 'Body/Torso/Base' || rest.startsWith('Body/Legs')) {
+    return rest;
   }
-  return false;
+  if (rest === 'Neck/Base/Color' || rest === 'Neck/Shirt-Back' || rest === 'Neck/Shirt-Front') {
+    return `Shared/${rest}`;
+  }
+  if (rest === 'Face/Nose' || rest === 'Mole' || rest === 'Face/Resting-Mouth/Face-Hair') {
+    return `Shared/${rest}`;
+  }
+  return undefined;
+}
+
+export function resolveSlotInheritanceInfo(
+  slot: Pick<RemapSlotSpec, 'internalPath'>,
+  slotMap: Record<string, string>,
+  nodes?: Record<string, RigLayerAsset>
+): SlotInheritanceInfo {
+  const inheritableSharedSlot = getInheritableSharedSlot(slot.internalPath);
+  const canInheritShared = Boolean(inheritableSharedSlot);
+  const directMapped = slotMap[slot.internalPath];
+  const node = nodes?.[slot.internalPath];
+
+  if (directMapped) {
+    return {
+      status: 'own',
+      mappedRawPath: directMapped,
+      effectiveRawPath: directMapped,
+      canInheritShared,
+      inheritableSharedSlot,
+    };
+  }
+
+  if (node?.provenance === 'mirrored') {
+    return {
+      status: 'mirrored',
+      effectiveRawPath: node.sourcePath,
+      sourceLabel: node.provenanceDetail || 'Espejado automático',
+      canInheritShared,
+      inheritableSharedSlot,
+    };
+  }
+
+  if (inheritableSharedSlot) {
+    const sharedRaw =
+      slotMap[inheritableSharedSlot] || nodes?.[inheritableSharedSlot]?.sourcePath;
+    if (sharedRaw || node?.provenance === 'shared') {
+      return {
+        status: 'inherited_shared',
+        sharedSourceSlot: inheritableSharedSlot,
+        effectiveRawPath: sharedRaw || node?.sourcePath,
+        sourceLabel: `Shared (${inheritableSharedSlot})`,
+        canInheritShared: true,
+        inheritableSharedSlot,
+      };
+    }
+  }
+
+  if (node) {
+    return {
+      status: node.provenance === 'shared' ? 'inherited_shared' : 'own',
+      mappedRawPath: node.sourcePath,
+      effectiveRawPath: node.sourcePath,
+      canInheritShared,
+      inheritableSharedSlot,
+    };
+  }
+
+  return {
+    status: 'empty',
+    canInheritShared,
+    inheritableSharedSlot,
+  };
 }
 
 function doesSlotMatchRole(slot: RemapSlotSpec, role: RigRole): boolean {
@@ -364,6 +453,24 @@ export function getContextualBaseSlotGroups(
   let stripViewPrefix = false;
 
   if (hasSpecificView && targetView) {
+    if (
+      effectiveRole === 'arm' ||
+      effectiveRole === 'upperArm' ||
+      effectiveRole === 'forearm' ||
+      effectiveRole === 'hand'
+    ) {
+      return {
+        contextLabel,
+        isFiltered: true,
+        groups: [],
+        shownCount: 0,
+        totalCount: canonicalSlots.length,
+        hiddenCount: canonicalSlots.length,
+        contextHint:
+          'Los brazos y manos se asignan seleccionando su carpeta padre como Carpeta de Variantes.',
+      };
+    }
+
     if (targetView === 'shared') {
       if (effectiveRole === 'mouth' || effectiveRole === 'eye' || effectiveRole === 'brow') {
         return {
@@ -385,28 +492,12 @@ export function getContextualBaseSlotGroups(
       } else if (effectiveRole === 'secondary') {
         const onlySec = scopedSlots.filter((s) => classifySlotContextGroup(s) === 'secondary');
         if (onlySec.length > 0) scopedSlots = onlySec;
-      } else if (effectiveRole === 'hand') {
-        const onlyHands = scopedSlots.filter((s) => {
-          if (classifySlotContextGroup(s) !== 'hands') return false;
-          const sSide = getSlotSide(s);
-          return !normSide || !sSide || sSide === normSide;
-        });
-        if (onlyHands.length > 0) scopedSlots = onlyHands;
-      } else if (effectiveRole === 'arm' || effectiveRole === 'upperArm' || effectiveRole === 'forearm') {
-        const onlyArms = scopedSlots.filter((s) => {
-          const grp = classifySlotContextGroup(s);
-          if (grp !== 'arms' && grp !== 'hands') return false;
-          const sSide = getSlotSide(s);
-          if (normSide && sSide && sSide !== normSide) return false;
-          if (isArmUnder && grp === 'arms') {
-            return s.internalPath.includes('Behind') || s.internalPath.includes('Under');
-          }
-          if (isArmOver && grp === 'arms') {
-            return !s.internalPath.includes('Behind') && !s.internalPath.includes('Under');
-          }
-          return true;
-        });
-        if (onlyArms.length > 0) scopedSlots = onlyArms;
+      } else if (effectiveRole === 'neck' || effectiveRole === 'shirt') {
+        const onlyNeck = scopedSlots.filter((s) => classifySlotContextGroup(s) === 'neck');
+        if (onlyNeck.length > 0) scopedSlots = onlyNeck;
+      } else if (effectiveRole === 'nose' || effectiveRole === 'mole' || effectiveRole === 'faceHair') {
+        const onlyFace = scopedSlots.filter((s) => classifySlotContextGroup(s) === 'face');
+        if (onlyFace.length > 0) scopedSlots = onlyFace;
       } else if (effectiveRole === 'torso' || effectiveRole === 'legs') {
         const onlyBody = scopedSlots.filter((s) => classifySlotContextGroup(s) === 'torso_legs');
         if (onlyBody.length > 0) scopedSlots = onlyBody;
@@ -662,7 +753,6 @@ export type SummaryOptionalGroupId =
   | 'view_back34'
   | 'view_back0'
   | 'shared_body'
-  | 'shared_arms'
   | 'shared_extras';
 
 export interface SummaryOptionalGroup {
@@ -710,14 +800,8 @@ const SUMMARY_OPTIONAL_GROUP_META: Record<
     isViewGroup: true,
   },
   shared_body: {
-    label: 'Compartido · Cuerpo (Torso y piernas)',
-    hint: 'Piezas compartidas entre todas las vistas desde la carpeta Shared/.',
-    targetPsdFolder: 'Shared',
-    isViewGroup: false,
-  },
-  shared_arms: {
-    label: 'Compartido · Brazos y manos',
-    hint: 'Poses base de brazos (Over/Under), brazo articulado y formas de manos en Shared/.',
+    label: 'Compartido · Cuerpo, Cuello y Rasgos',
+    hint: 'Piezas compartidas entre todas las vistas desde Shared/ (torso, cuello, piernas, nariz, lunar y vello facial).',
     targetPsdFolder: 'Shared',
     isViewGroup: false,
   },
@@ -744,7 +828,6 @@ function classifySummaryOptionalGroup(slot: RemapSlotSpec): SummaryOptionalGroup
       return 'view_back0';
     default: {
       const grp = classifySlotContextGroup(slot);
-      if (grp === 'arms' || grp === 'hands') return 'shared_arms';
       if (grp === 'reactions' || grp === 'secondary') return 'shared_extras';
       return 'shared_body';
     }
@@ -753,7 +836,8 @@ function classifySummaryOptionalGroup(slot: RemapSlotSpec): SummaryOptionalGroup
 
 export function groupSlotsForSummary(
   slots: RemapSlotSpec[],
-  slotMap: Record<string, string>
+  slotMap: Record<string, string>,
+  nodes?: Record<string, RigLayerAsset>
 ): {
   required: RemapSlotSpec[];
   optionalGroups: SummaryOptionalGroup[];
@@ -779,7 +863,6 @@ export function groupSlotsForSummary(
     'view_back34',
     'view_back0',
     'shared_body',
-    'shared_arms',
     'shared_extras',
   ];
 
@@ -795,7 +878,9 @@ export function groupSlotsForSummary(
         targetPsdFolder: meta.targetPsdFolder,
         isViewGroup: meta.isViewGroup,
         slots: list,
-        emptyCount: list.filter((s) => !isSlotMapped(s, slotMap)).length,
+        emptyCount: list.filter(
+          (s) => resolveSlotInheritanceInfo(s, slotMap, nodes).status === 'empty'
+        ).length,
       };
     })
     .filter((g): g is SummaryOptionalGroup => g !== null);

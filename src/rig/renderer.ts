@@ -1180,9 +1180,16 @@ function drawRigScene(
     getBodyNode(bundle, pfx, 'Body/Legs-F') ||
     getBodyNode(bundle, pfx, 'Body/Legs-S');
 
+  const hasViewTorso = Boolean(
+    bundle.nodes[`${pfx}/Body/Torso/Base`] || bundle.nodes[`${pfx}/Body/Torso/Line`]
+  );
   const torsoBase = getBodyNode(bundle, pfx, 'Body/Torso/Base');
-  const torsoShadow = getBodyNode(bundle, pfx, 'Body/Torso/Shadow');
-  const torsoLine = getBodyNode(bundle, pfx, 'Body/Torso/Line');
+  const torsoShadow = hasViewTorso
+    ? bundle.nodes[`${pfx}/Body/Torso/Shadow`] || null
+    : getBodyNode(bundle, pfx, 'Body/Torso/Shadow');
+  const torsoLine = hasViewTorso
+    ? bundle.nodes[`${pfx}/Body/Torso/Line`] || null
+    : getBodyNode(bundle, pfx, 'Body/Torso/Line');
   const torsoShadowOffsetOverride = resolveEffectiveTorsoShadowOffsetX(bundle.rigDefinition, s);
   const baseTsh =
     torsoShadowOffsetOverride !== null
@@ -1192,17 +1199,20 @@ function drawRigScene(
         : bodyKeys.torsoShadowBaseQ3;
 
   const legacyArenFallback = bundle.rigDefinition?.rigMode === 'aren_legacy';
+  const hasViewNeckBase = Boolean(
+    bundle.nodes[`${pfx}/Neck/Base/Color`] || bundle.nodes[`${pfx}/Neck/Base/Line`]
+  );
   const neckColor =
     bundle.nodes[`${pfx}/Neck/Base/Color`] ||
-    bundle.nodes['Shared/Neck/Base/Color'] ||
+    (!hasViewNeckBase ? bundle.nodes['Shared/Neck/Base/Color'] : undefined) ||
     (legacyArenFallback ? bundle.nodes['Aren/Neck/Base/Color'] : undefined);
   const neckShadow =
     bundle.nodes[`${pfx}/Neck/Base/Shadow`] ||
-    bundle.nodes['Shared/Neck/Base/Shadow'] ||
+    (!hasViewNeckBase ? bundle.nodes['Shared/Neck/Base/Shadow'] : undefined) ||
     (legacyArenFallback ? bundle.nodes['Aren/Neck/Base/Shadow'] : undefined);
   const neckLine =
     bundle.nodes[`${pfx}/Neck/Base/Line`] ||
-    bundle.nodes['Shared/Neck/Base/Line'] ||
+    (!hasViewNeckBase ? bundle.nodes['Shared/Neck/Base/Line'] : undefined) ||
     (legacyArenFallback ? bundle.nodes['Aren/Neck/Base/Line'] : undefined);
   const neckBackShirt =
     bundle.nodes[`${pfx}/Neck/Shirt-Back`] ||

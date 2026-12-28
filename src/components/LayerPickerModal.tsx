@@ -14,8 +14,8 @@ import {
 } from '../rig/nomenclature';
 import { buildThumbnailsMap } from '../rig/psdImporter';
 import type {
-  HeadAngle,
   RigAssetBundle,
+  RigLayerViewScope,
   RigRole,
 } from '../types/rig';
 
@@ -23,7 +23,8 @@ export interface LayerPickerFilterHint {
   roles?: RigRole[];
   side?: 'Left' | 'Right' | 'Center';
   armPass?: 'Behind' | 'Front';
-  view?: HeadAngle;
+  view?: RigLayerViewScope;
+  allowShared?: boolean;
   label?: string;
 }
 
@@ -146,12 +147,23 @@ export function LayerPickerModal({
   }, [mode, bundle.rawLayers, computedThumbnails]);
 
   const hasSmartFilter = Boolean(
-    filterHint && (filterHint.roles?.length || filterHint.side || filterHint.armPass)
+    filterHint &&
+      (filterHint.roles?.length ||
+        filterHint.side ||
+        filterHint.armPass ||
+        filterHint.view)
   );
 
   const smartFilteredEntries = useMemo(() => {
     if (!hasSmartFilter || showAll || !filterHint) return allEntries;
     const matched = allEntries.filter((entry) => {
+      if (filterHint.view) {
+        const candView = entry.parsed.view;
+        const viewOk =
+          candView === filterHint.view ||
+          (Boolean(filterHint.allowShared) && candView === 'shared');
+        if (!viewOk) return false;
+      }
       if (
         filterHint.roles &&
         filterHint.roles.length > 0 &&
@@ -170,6 +182,13 @@ export function LayerPickerModal({
       }
       return true;
     });
+    if (filterHint.view && filterHint.allowShared) {
+      matched.sort((a, b) => {
+        const aExact = a.parsed.view === filterHint.view ? 0 : 1;
+        const bExact = b.parsed.view === filterHint.view ? 0 : 1;
+        return aExact - bExact;
+      });
+    }
     return matched;
   }, [allEntries, hasSmartFilter, showAll, filterHint]);
 

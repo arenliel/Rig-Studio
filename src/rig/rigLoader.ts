@@ -86,15 +86,6 @@ const PRO_ARM_LABELS: Record<string, string> = {
   'Behind-Back': 'Detrás de la Espalda',
 };
 
-const STANDARD_HAND_SHAPES: Array<{ key: string; label: string }> = [
-  { key: 'Relaxed', label: 'Relajada (Relaxed)' },
-  { key: 'Open', label: 'Palma Abierta (Open)' },
-  { key: 'Fist', label: 'Puño Cerrado (Fist)' },
-  { key: 'Point', label: 'Señalando (Point)' },
-  { key: 'Grip', label: 'Agarre / Objeto (Grip)' },
-  { key: 'Peace', label: 'Victoria / Paz (Peace)' },
-];
-
 export function createDefaultArenRigDefinition(
   canvasWidth = 2048,
   overrides?: Partial<RigDefinition>
@@ -241,13 +232,9 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
         optional: true,
       },
       { internalPath: `${prefix}/Neck/Shirt-Back`, defaultRawPath: `${viewFolder}/Neck/Shirt-Under`, label: `${cat} · Cuello Camisa Detrás (Shirt-Under)`, category: cat, dx, dy: 0, optional: true },
-      { internalPath: `${prefix}/Neck/Base/Color`, defaultRawPath: `${viewFolder}/Neck/Color`, label: `${cat} · Cuello Color (Neck/Color)`, category: cat, dx, dy: 0, optional: true },
-      { internalPath: `${prefix}/Neck/Base/Shadow`, defaultRawPath: `${viewFolder}/Neck/Shadow`, label: `${cat} · Cuello Sombra (Neck/Shadow)`, category: cat, dx, dy: 0, optional: true },
-      { internalPath: `${prefix}/Neck/Base/Line`, defaultRawPath: `${viewFolder}/Neck/Line`, label: `${cat} · Cuello Línea (Neck/Line)`, category: cat, dx, dy: 0, optional: true },
+      { internalPath: `${prefix}/Neck/Base/Color`, defaultRawPath: `${viewFolder}/Neck/Color`, label: `${cat} · Cuello Base [C·S·L] (Neck)`, category: cat, dx, dy: 0, optional: true },
       { internalPath: `${prefix}/Neck/Shirt-Front`, defaultRawPath: `${viewFolder}/Neck/Shirt-Over`, label: `${cat} · Cuello Camisa Delante (Shirt-Over)`, category: cat, dx, dy: 0, optional: true },
-      { internalPath: `${prefix}/Body/Torso/Base`, defaultRawPath: `${viewFolder}/Torso/Color`, label: `${cat} · Torso Propio (Opcional vs Shared)`, category: cat, dx, dy: 0, optional: true },
-      { internalPath: `${prefix}/Body/Torso/Shadow`, defaultRawPath: `${viewFolder}/Torso/Shadow`, label: `${cat} · Torso Sombra Propia (Opcional)`, category: cat, dx, dy: 0, optional: true },
-      { internalPath: `${prefix}/Body/Torso/Line`, defaultRawPath: `${viewFolder}/Torso/Line`, label: `${cat} · Torso Línea Propia (Opcional)`, category: cat, dx, dy: 0, optional: true },
+      { internalPath: `${prefix}/Body/Torso/Base`, defaultRawPath: `${viewFolder}/Torso/Color`, label: `${cat} · Torso Propio [C·S·L] (Opcional vs Shared)`, category: cat, dx, dy: 0, optional: true },
       { internalPath: `${prefix}/Body/${legsKey}`, defaultRawPath: `${viewFolder}/Legs`, label: `${cat} · Piernas Propias (Opcional vs Shared)`, category: cat, dx, dy: 0, optional: true }
     );
     if (!isBack) {
@@ -283,16 +270,20 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
     optional: true,
   });
 
-  // Cuerpo Compartido (Shared Base)
+  // Cuerpo y Rasgos Compartidos (Shared Base)
   slots.push(
-    { internalPath: 'Body/Torso/Base', defaultRawPath: 'Shared/Torso/Color', label: 'Shared · Torso Base (Color)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, isMinimumViable: true },
-    { internalPath: 'Body/Torso/Shadow', defaultRawPath: 'Shared/Torso/Shadow', label: 'Shared · Torso Sombra (Shadow)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
-    { internalPath: 'Body/Torso/Line', defaultRawPath: 'Shared/Torso/Line', label: 'Shared · Torso Línea (Line)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
+    { internalPath: 'Body/Torso/Base', defaultRawPath: 'Shared/Torso/Color', label: 'Shared · Torso Base [C·S·L]', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, isMinimumViable: true },
+    { internalPath: 'Shared/Neck/Base/Color', defaultRawPath: 'Shared/Neck/Color', label: 'Shared · Cuello Base [C·S·L]', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
+    { internalPath: 'Shared/Neck/Shirt-Back', defaultRawPath: 'Shared/Neck/Shirt-Under', label: 'Shared · Cuello Camisa Detrás (Shirt-Under)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
+    { internalPath: 'Shared/Neck/Shirt-Front', defaultRawPath: 'Shared/Neck/Shirt-Over', label: 'Shared · Cuello Camisa Delante (Shirt-Over)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
     { internalPath: 'Body/Legs-F', defaultRawPath: 'Shared/Legs-Front', label: 'Shared · Piernas Frontal (Legs-Front)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
     { internalPath: 'Body/Legs-S', defaultRawPath: 'Shared/Legs-3Q', label: 'Shared · Piernas 3/4 (Legs-3Q)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
     { internalPath: 'Body/Legs-Side', defaultRawPath: 'Shared/Legs-Side', label: 'Shared · Piernas Perfil 90° (Legs-Side)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
     { internalPath: 'Body/Legs-Back-3Q', defaultRawPath: 'Shared/Legs-Back-3Q', label: 'Shared · Piernas Espalda 3/4 (Opcional)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
-    { internalPath: 'Body/Legs-Back-0', defaultRawPath: 'Shared/Legs-Back-0', label: 'Shared · Piernas Espalda 0 (Opcional)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true }
+    { internalPath: 'Body/Legs-Back-0', defaultRawPath: 'Shared/Legs-Back-0', label: 'Shared · Piernas Espalda 0 (Opcional)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
+    { internalPath: 'Shared/Face/Nose', defaultRawPath: 'Shared/Nose', label: 'Shared · Nariz Compartida (Nose)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
+    { internalPath: 'Shared/Mole', defaultRawPath: 'Shared/Facial-Features/Mole', label: 'Shared · Lunar / Marca (Mole)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true },
+    { internalPath: 'Shared/Face/Resting-Mouth/Face-Hair', defaultRawPath: 'Shared/Facial-Features/Face-Hair', label: 'Shared · Vello Facial (Face-Hair)', category: 'Cuerpo Compartido (Shared)', dx: centerOffsetX, dy: 0, optional: true }
   );
 
   // Vista Perfil 90° (1 Ojo, 1 Ceja, 1 Oreja, 1 Nariz, 1 Boca)
@@ -326,28 +317,7 @@ export function getCanonicalSlots(centerOffsetX = SH, q3FarEarOffsetX?: number):
     optional: true,
   });
 
-  // Pro-Animator Optional Arm Angles, Split Forearms, Swappable Hands, Reactions & Secondary
-  (['Right', 'Left'] as const).forEach((side) => {
-    const sideEs = side === 'Right' ? 'Der' : 'Izq';
-    slots.push(
-      { internalPath: `Body/${side}-Arm-Front/Hand-On-Chest`, defaultRawPath: `Shared/Arm-${side}-Over/Hand-On-Chest`, label: `Brazos ${sideEs} · Mano en Pecho (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
-      { internalPath: `Body/${side}-Arm-Behind/Behind-Back`, defaultRawPath: `Shared/Arm-${side}-Under/Behind-Back`, label: `Brazos ${sideEs} · Detrás Espalda (Under)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
-      { internalPath: `Body/${side}-Upper-Arm`, defaultRawPath: `Shared/Arm-${side}-Over/Upper-Arm`, label: `Brazo Articulado ${sideEs} · Brazo Superior (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
-      { internalPath: `Body/${side}-Forearm`, defaultRawPath: `Shared/Arm-${side}-Over/Forearm`, label: `Brazo Articulado ${sideEs} · Antebrazo (Over)`, category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true }
-    );
-    for (const h of STANDARD_HAND_SHAPES) {
-      slots.push({
-        internalPath: `Body/${side}-Hand/${h.key}`,
-        defaultRawPath: `Shared/Arm-${side}-Over/Hands/${h.key}`,
-        label: `Manos ${sideEs} · ${h.label}`,
-        category: 'Brazos, Manos y Reacciones',
-        dx: centerOffsetX,
-        dy: 0,
-        optional: true,
-      });
-    }
-  });
-
+  // Reacciones y Secundarios compartidos (los brazos/manos se asignan por carpeta en Variantes)
   slots.push(
     { internalPath: 'Reactions/Blush', defaultRawPath: 'Shared/Reactions/Blush', label: 'Reacciones · Rubor (Blush)', category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
     { internalPath: 'Reactions/Forehead-Shadow', defaultRawPath: 'Shared/Reactions/Forehead-Shadow', label: 'Reacciones · Sombra Dramática', category: 'Brazos, Manos y Reacciones', dx: centerOffsetX, dy: 0, optional: true },
@@ -1005,15 +975,19 @@ export function buildRigBundleFromRaw(
     return { provenance: 'shared', detail: 'Base compartida' };
   };
 
-  // Build folder-level [Shadow, Line] lookup so any component folder with [Color/Base, Shadow, Line]
-  // automatically registers `${dst}__Shadow` and `${dst}__Line` sibling render assets.
-  const folderTriplets = new Map<string, { shadow?: string; line?: string }>();
+  // Build folder-level [Color/Base, Shadow, Line] lookup so any component folder with [Color/Base, Shadow, Line]
+  // automatically registers sibling render assets (canonical paths for Torso & Neck; `__Shadow`/`__Line` otherwise).
+  const folderTriplets = new Map<string, { color?: string; shadow?: string; line?: string }>();
   for (const rawKey of Object.keys(rawLayers)) {
     const slashIdx = rawKey.lastIndexOf('/');
     if (slashIdx === -1) continue;
     const parentFolder = rawKey.slice(0, slashIdx);
     const leafNorm = normalizeToken(rawLayers[rawKey].name);
-    if (leafNorm === 'shadow' || leafNorm === 'sombra') {
+    if (leafNorm === 'color' || leafNorm === 'base' || leafNorm === 'fill' || leafNorm === 'relleno') {
+      const entry = folderTriplets.get(parentFolder) || {};
+      entry.color = entry.color || rawKey;
+      folderTriplets.set(parentFolder, entry);
+    } else if (leafNorm === 'shadow' || leafNorm === 'sombra') {
       const entry = folderTriplets.get(parentFolder) || {};
       entry.shadow = entry.shadow || rawKey;
       folderTriplets.set(parentFolder, entry);
@@ -1023,6 +997,20 @@ export function buildRigBundleFromRaw(
       folderTriplets.set(parentFolder, entry);
     }
   }
+
+  const resolveEffectiveRawPath = (rawPath: string): string => {
+    if (!rawPath) return '';
+    if (rawLayers[rawPath]) return rawPath;
+    const directFolder = folderTriplets.get(rawPath);
+    if (directFolder) {
+      return directFolder.color || directFolder.line || directFolder.shadow || '';
+    }
+    const nestedBase = folderTriplets.get(`${rawPath}/Base`) || folderTriplets.get(`${rawPath}/base`);
+    if (nestedBase) {
+      return nestedBase.color || nestedBase.line || nestedBase.shadow || '';
+    }
+    return '';
+  };
 
   const attachTripletSiblings = (
     dst: string,
@@ -1037,30 +1025,54 @@ export function buildRigBundleFromRaw(
       dst.endsWith('/Shadow') ||
       dst.endsWith('/Line') ||
       dst.endsWith('/Eyelids') ||
-      dst.includes('/Neck/Base/') ||
-      dst.includes('/Torso/')
+      dst.includes('/Face/Eyes/')
     ) {
       return;
     }
+
+    const isTorsoTripletRoot = dst === 'Body/Torso/Base' || dst.endsWith('/Body/Torso/Base');
+    const isNeckTripletRoot = dst === 'Shared/Neck/Base/Color' || dst.endsWith('/Neck/Base/Color');
+
+    if (
+      !isTorsoTripletRoot &&
+      !isNeckTripletRoot &&
+      (dst.includes('/Neck/Base/') || dst.includes('/Torso/'))
+    ) {
+      return;
+    }
+
     const slashIdx = src.lastIndexOf('/');
     if (slashIdx === -1) return;
     const leafNorm = normalizeToken(rawLayers[src]?.name || '');
-    if (leafNorm !== 'color' && leafNorm !== 'base' && leafNorm !== 'fill' && leafNorm !== 'relleno') {
+    const isBaseLeaf =
+      leafNorm === 'color' || leafNorm === 'base' || leafNorm === 'fill' || leafNorm === 'relleno';
+    const isLineLeaf =
+      leafNorm === 'line' || leafNorm === 'linea' || leafNorm === 'lineart';
+    if (!isBaseLeaf && !((isTorsoTripletRoot || isNeckTripletRoot) && isLineLeaf)) {
       return;
     }
-    // Inside Eye state folders, Base is Sclera and Line/Eyelids are eyelids (already handled explicitly)
-    if (dst.includes('/Face/Eyes/')) return;
 
     const parentFolder = src.slice(0, slashIdx);
     const triplet = folderTriplets.get(parentFolder);
-    if (!triplet) return;
+    const parentSlash = parentFolder.lastIndexOf('/');
+    const grandParentFolder = parentSlash >= 0 ? parentFolder.slice(0, parentSlash) : '';
+    const parentNameLower = parentSlash >= 0 ? parentFolder.slice(parentSlash + 1).toLowerCase() : '';
+    const grandTriplet =
+      isNeckTripletRoot && grandParentFolder && parentNameLower === 'base'
+        ? folderTriplets.get(grandParentFolder)
+        : undefined;
+    if (!triplet && !grandTriplet) return;
 
-    const registerSibling = (siblingSrc: string | undefined, suffix: '__Shadow' | '__Line') => {
-      if (!siblingSrc) return;
+    const pfx = dst.split('/')[0];
+    const ang = prefixToHeadAngle(pfx);
+
+    const registerCanonicalSibling = (siblingSrc: string | undefined, sibDst: string) => {
+      if (!siblingSrc || siblingSrc === src) return;
+      const ov = ang ? rigDefinition.viewOverrides?.[ang]?.[sibDst] : undefined;
+      if (ov?.hidden || nodes[sibDst]) return;
       const sibLayer = rawLayers[siblingSrc];
       const sibImg = rawImages[siblingSrc];
       if (!sibLayer || !sibImg) return;
-      const sibDst = `${dst}${suffix}`;
       nodes[sibDst] = {
         name: sibLayer.name,
         path: sibDst,
@@ -1076,8 +1088,25 @@ export function buildRigBundleFromRaw(
       };
     };
 
-    registerSibling(triplet.shadow, '__Shadow');
-    registerSibling(triplet.line, '__Line');
+    const shadowSrc = triplet?.shadow || grandTriplet?.shadow;
+    const lineSrc = triplet?.line || grandTriplet?.line;
+
+    if (isTorsoTripletRoot) {
+      registerCanonicalSibling(shadowSrc, dst.replace(/\/Base$/, '/Shadow'));
+      registerCanonicalSibling(lineSrc, dst.replace(/\/Base$/, '/Line'));
+      return;
+    }
+
+    if (isNeckTripletRoot) {
+      registerCanonicalSibling(shadowSrc, dst.replace(/\/Color$/, '/Shadow'));
+      registerCanonicalSibling(lineSrc, dst.replace(/\/Color$/, '/Line'));
+      return;
+    }
+
+    if (triplet) {
+      registerCanonicalSibling(triplet.shadow, `${dst}__Shadow`);
+      registerCanonicalSibling(triplet.line, `${dst}__Line`);
+    }
   };
 
   const setNodeFromRaw = (
@@ -1112,11 +1141,13 @@ export function buildRigBundleFromRaw(
     const ang = prefixToHeadAngle(pfx);
     const ov = ang ? rigDefinition.viewOverrides?.[ang]?.[internalPath] : undefined;
     if (ov?.hidden) return '';
-    if (ov?.sourceRawPath && rawLayers[ov.sourceRawPath]) {
-      return ov.sourceRawPath;
+    if (ov?.sourceRawPath) {
+      const resolvedOv = resolveEffectiveRawPath(ov.sourceRawPath);
+      if (resolvedOv) return resolvedOv;
     }
-    if (slotMap[internalPath] && rawLayers[slotMap[internalPath]]) {
-      return slotMap[internalPath];
+    if (slotMap[internalPath]) {
+      const resolvedMapped = resolveEffectiveRawPath(slotMap[internalPath]);
+      if (resolvedMapped) return resolvedMapped;
     }
     if (rigMode === 'aren_legacy' && rawLayers[defaultRawPath]) {
       slotMap[internalPath] = defaultRawPath;
@@ -1151,6 +1182,46 @@ export function buildRigBundleFromRaw(
     mapNodeRecursive(slot.internalPath, slot.defaultRawPath, slot.dx, slot.dy);
   }
 
+  // 1a. Backwards compatibility: honor legacy subchannel or uncanonical entries in slotMap / aren_legacy
+  for (const [internalPath, mappedRaw] of Object.entries(slotMap)) {
+    if (nodes[internalPath]) continue;
+    const pfx = internalPath.split('/')[0];
+    const ang = prefixToHeadAngle(pfx);
+    const ov = ang ? rigDefinition.viewOverrides?.[ang]?.[internalPath] : undefined;
+    if (ov?.hidden) continue;
+    const effectiveSrc = resolveEffectiveRawPath(ov?.sourceRawPath || mappedRaw);
+    if (!effectiveSrc) continue;
+    const isLegacyOrSubchannel =
+      internalPath === 'Body/Torso/Shadow' ||
+      internalPath === 'Body/Torso/Line' ||
+      internalPath.endsWith('/Body/Torso/Shadow') ||
+      internalPath.endsWith('/Body/Torso/Line') ||
+      internalPath === 'Shared/Neck/Base/Shadow' ||
+      internalPath === 'Shared/Neck/Base/Line' ||
+      internalPath.endsWith('/Neck/Base/Shadow') ||
+      internalPath.endsWith('/Neck/Base/Line') ||
+      internalPath.startsWith('Body/');
+    if (isLegacyOrSubchannel) {
+      setNodeFromRaw(internalPath, effectiveSrc, centerOffsetX, 0);
+    }
+  }
+  if (rigMode === 'aren_legacy') {
+    mapNodeRecursive('Body/Torso/Shadow', 'Shared/Torso/Shadow', centerOffsetX, 0);
+    mapNodeRecursive('Body/Torso/Line', 'Shared/Torso/Line', centerOffsetX, 0);
+    for (const [pfx, viewFolder] of [
+      ['Frt', 'View-Front'],
+      ['Aren', 'View-3Q'],
+      ['Prof', 'View-Side'],
+      ['Back34', 'View-Back-3Q'],
+      ['Back0', 'View-Back-0'],
+    ] as const) {
+      mapNodeRecursive(`${pfx}/Neck/Base/Shadow`, `${viewFolder}/Neck/Shadow`, centerOffsetX, 0);
+      mapNodeRecursive(`${pfx}/Neck/Base/Line`, `${viewFolder}/Neck/Line`, centerOffsetX, 0);
+      mapNodeRecursive(`${pfx}/Body/Torso/Shadow`, `${viewFolder}/Torso/Shadow`, centerOffsetX, 0);
+      mapNodeRecursive(`${pfx}/Body/Torso/Line`, `${viewFolder}/Torso/Line`, centerOffsetX, 0);
+    }
+  }
+
   // 1b. Per-view Body Overrides (e.g. if user swaps/links Body/Torso/Base only for 3/4 or Frontal)
   const viewPrefixPairs: Array<[HeadAngle, 'Frt' | 'Aren' | 'Prof' | 'Back34' | 'Back0']> = [
     ['fr', 'Frt'],
@@ -1172,34 +1243,80 @@ export function buildRigBundleFromRaw(
     if (!ovMap) continue;
     for (const [slotKey, ov] of Object.entries(ovMap)) {
       if (!slotKey.startsWith('Body/') || ov.hidden || !ov.sourceRawPath) continue;
-      if (rawLayers[ov.sourceRawPath] && rawImages[ov.sourceRawPath]) {
-        const prov = resolveProvenance(slotKey, ov.sourceRawPath, ang);
-        setNodeFromRaw(`${pfx}/${slotKey}`, ov.sourceRawPath, centerOffsetX, 0, prov);
+      const effectiveOvSrc = resolveEffectiveRawPath(ov.sourceRawPath);
+      if (effectiveOvSrc && rawImages[effectiveOvSrc]) {
+        const prov = resolveProvenance(slotKey, effectiveOvSrc, ang);
+        setNodeFromRaw(`${pfx}/${slotKey}`, effectiveOvSrc, centerOffsetX, 0, prov);
       }
     }
   }
 
-  // 1c. Shared Neck base fallback: if any flexible view has no view-specific Neck, inherit Shared/Neck/*
+  // 1c. Shared Neck & Shared Facial Features fallback: if any flexible view lacks its own Neck or Nose/Mole/Face-Hair, inherit Shared/*
   if (rigMode === 'flexible_standard') {
+    const viewsWithOwnNeck = new Set(
+      viewPrefixPairs
+        .filter(([, pfx]) => Boolean(nodes[`${pfx}/Neck/Base/Color`] || nodes[`${pfx}/Neck/Base/Line`]))
+        .map(([ang]) => ang)
+    );
+
     const sharedNeckCandidates: Array<[string, string[]]> = [
-      ['Neck/Base/Color', ['Shared/Neck/Color', 'Shared/Neck/Base', 'Neck/Color', 'Neck/Base']],
-      ['Neck/Base/Shadow', ['Shared/Neck/Shadow', 'Neck/Shadow']],
-      ['Neck/Base/Line', ['Shared/Neck/Line', 'Neck/Line']],
+      ['Neck/Base/Color', ['Shared/Neck/Color', 'Shared/Neck/Base/Color', 'Shared/Neck/Base', 'Neck/Color', 'Neck/Base']],
+      ['Neck/Base/Shadow', ['Shared/Neck/Shadow', 'Shared/Neck/Base/Shadow', 'Neck/Shadow']],
+      ['Neck/Base/Line', ['Shared/Neck/Line', 'Shared/Neck/Base/Line', 'Neck/Line']],
       ['Neck/Shirt-Back', ['Shared/Neck/Shirt-Under', 'Shared/Shirt-Under', 'Neck/Shirt-Under']],
       ['Neck/Shirt-Front', ['Shared/Neck/Shirt-Over', 'Shared/Shirt-Over', 'Neck/Shirt-Over']],
     ];
     for (const [neckSuffix, rawCands] of sharedNeckCandidates) {
-      const foundRaw = rawCands.find((c) => Boolean(rawLayers[c] && rawImages[c]));
-      if (!foundRaw) continue;
-      setNodeFromRaw(`Shared/${neckSuffix}`, foundRaw, centerOffsetX, 0, {
-        provenance: 'shared',
-        detail: 'Heredada de Base Compartida',
-      });
+      const sharedNodeKey = `Shared/${neckSuffix}`;
+      let sharedSourcePath = nodes[sharedNodeKey]?.sourcePath;
+      if (!sharedSourcePath) {
+        const foundRaw = rawCands.find((c) => Boolean(rawLayers[c] && rawImages[c]));
+        if (foundRaw) {
+          sharedSourcePath = foundRaw;
+          setNodeFromRaw(sharedNodeKey, foundRaw, centerOffsetX, 0, {
+            provenance: 'shared',
+            detail: 'Heredada de Base Compartida',
+          });
+        }
+      }
+      if (!sharedSourcePath) continue;
+      const isBaseChannel = neckSuffix.startsWith('Neck/Base/');
       for (const [ang, pfx] of viewPrefixPairs) {
+        if (isBaseChannel && viewsWithOwnNeck.has(ang)) continue;
         const dstKey = `${pfx}/${neckSuffix}`;
         const ov = rigDefinition.viewOverrides?.[ang]?.[dstKey];
         if (ov?.hidden || nodes[dstKey]) continue;
-        setNodeFromRaw(dstKey, foundRaw, centerOffsetX, 0, {
+        setNodeFromRaw(dstKey, sharedSourcePath, centerOffsetX, 0, {
+          provenance: 'shared',
+          detail: 'Heredada de Base Compartida',
+        });
+      }
+    }
+
+    const sharedFaceCandidates: Array<[string, string, string[]]> = [
+      ['Shared/Face/Nose', 'Face/Nose', ['Shared/Nose', 'Shared/Nose/Color', 'Shared/Nose/Base', 'Shared/Face/Nose']],
+      ['Shared/Mole', 'Mole', ['Shared/Facial-Features/Mole', 'Shared/Mole', 'Shared/Face/Mole']],
+      ['Shared/Face/Resting-Mouth/Face-Hair', 'Face/Resting-Mouth/Face-Hair', ['Shared/Facial-Features/Face-Hair', 'Shared/Face-Hair', 'Shared/Face/Face-Hair']],
+    ];
+    for (const [sharedKey, viewSuffix, rawCands] of sharedFaceCandidates) {
+      let sharedSourcePath = nodes[sharedKey]?.sourcePath;
+      if (!sharedSourcePath) {
+        const foundRaw = rawCands.find((c) => Boolean(rawLayers[c] && rawImages[c]));
+        if (foundRaw) {
+          sharedSourcePath = foundRaw;
+          setNodeFromRaw(sharedKey, foundRaw, centerOffsetX, 0, {
+            provenance: 'shared',
+            detail: 'Heredada de Base Compartida',
+          });
+        }
+      }
+      if (!sharedSourcePath) continue;
+      for (const [ang, pfx] of viewPrefixPairs) {
+        if (ang === 'back34' || ang === 'back0') continue;
+        const dstKey = `${pfx}/${viewSuffix}`;
+        const ov = rigDefinition.viewOverrides?.[ang]?.[dstKey];
+        if (ov?.hidden || nodes[dstKey]) continue;
+        setNodeFromRaw(dstKey, sharedSourcePath, centerOffsetX, 0, {
           provenance: 'shared',
           detail: 'Heredada de Base Compartida',
         });

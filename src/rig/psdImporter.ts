@@ -339,11 +339,52 @@ export function autoMatchPsdLayers(
 
   const canonical = getCanonicalSlots(isNewCleanCharacter ? 0 : undefined);
 
-  const isSharedInheritableViewSlot = (internalPath: string): boolean =>
-    internalPath.includes('/Neck/') ||
-    internalPath.endsWith('/Face/Nose') ||
-    internalPath.endsWith('/Mole') ||
-    internalPath.endsWith('/Face/Resting-Mouth/Face-Hair');
+  const GENERIC_CHANNEL_LEAVES = new Set([
+    'color',
+    'base',
+    'fill',
+    'relleno',
+    'shadow',
+    'sombra',
+    'line',
+    'linea',
+    'lineart',
+    'over',
+    'under',
+    'front',
+    'behind',
+    'sclera',
+    'pupil',
+    'pupils',
+    'lids',
+    'eyelids',
+    'open',
+    'neutral',
+    'closed',
+    'resting',
+    'left',
+    'right',
+    'near',
+    'far',
+  ]);
+
+  const areRolesCompatible = (wantRole: string, candRole: string): boolean => {
+    if (wantRole === 'custom' || candRole === 'custom') return true;
+    if (wantRole === candRole) return true;
+    if (
+      (wantRole === 'hair' && candRole === 'middleLock') ||
+      (wantRole === 'middleLock' && candRole === 'hair')
+    ) {
+      return true;
+    }
+    if (
+      (wantRole === 'arm' || wantRole === 'upperArm' || wantRole === 'forearm') &&
+      (candRole === 'arm' || candRole === 'upperArm' || candRole === 'forearm')
+    ) {
+      return true;
+    }
+    return false;
+  };
 
   const isCandidateCompatible = (
     rawPath: string,
@@ -352,7 +393,7 @@ export function autoMatchPsdLayers(
   ): boolean => {
     const candView = parseLayerNomenclature(rawPath).view;
     if (targetView === 'shared') {
-      // Shared slots (Body/Torso/*, Body/Legs-*, Reactions/*, Secondary/*)
+      // Shared slots (Body/Torso/*, Shared/Neck/*, Body/Legs-*, Reactions/*, Secondary/*)
       // must never claim layers living inside an explicit View-* folder.
       return candView === 'shared';
     }
@@ -381,12 +422,14 @@ export function autoMatchPsdLayers(
                 ? 'back0'
                 : 'shared';
 
-    // Never auto-map Shared/ layers into a view that has no layers in the PSD
+    // Never auto-map layers into a view that has no layers in the PSD
     if (targetView !== 'shared' && !presentViews.has(targetView)) {
       return null;
     }
 
-    const allowSharedFallback = targetView !== 'shared' && isSharedInheritableViewSlot(internalPath);
+    // Shared assets always stay in Shared/* canonical slots; per-view slots only receive own View-* overrides.
+    const allowSharedFallback = false;
+    const wantToken = parseLayerNomenclature(defaultRawPath);
 
     // 1. Exact path
     if (rawLayers[defaultRawPath] && isCandidateCompatible(defaultRawPath, targetView, allowSharedFallback)) {
@@ -396,37 +439,43 @@ export function autoMatchPsdLayers(
     // 2. Standardized Nomenclature Alias Table lookup
     const aliases = SLOT_NOMENCLATURE_ALIASES[internalPath] || [];
     for (const alias of aliases) {
-      const aliasAllowsShared = allowSharedFallback || alias.startsWith('shared/');
-      if (targetView !== 'shared' && alias.startsWith('shared/') && !presentViews.has(targetView)) {
+      if (targetView !== 'shared' && alias.startsWith('shared/')) {
         continue;
       }
       const exactNormMatch = normalizedLookup.get(alias);
-      if (exactNormMatch && isCandidateCompatible(exactNormMatch, targetView, aliasAllowsShared)) {
+      if (exactNormMatch && isCandidateCompatible(exactNormMatch, targetView, allowSharedFallback)) {
         return exactNormMatch;
       }
       // Also check suffix match for nested root folders in flexible PSDs
       const suffixMatch = allRawPaths.find((rp) => {
         const nr = normalizeToken(rp);
         if (nr !== alias && !nr.endsWith(`/${alias}`)) return false;
-        return isCandidateCompatible(rp, targetView, aliasAllowsShared);
+        return isCandidateCompatible(rp, targetView, allowSharedFallback);
       });
       if (suffixMatch) return suffixMatch;
     }
 
-    // 3. Normalized default path (with/without Front-View/ and optional /color or /base triplet leaf)
+    // 3. Normalized default path (with/without Front-View/, optional /color or /base triplet leaf, or line-only fallback)
     const normDefault = normalizeToken(defaultRawPath);
-    for (const key of [normDefault, `${normDefault}/color`, `${normDefault}/base`]) {
+    const defaultFolder = normDefault.replace(/\/(?:color|base|fill|relleno)$/, '');
+    const normKeys = [normDefault, `${normDefault}/color`, `${normDefault}/base`];
+    if (defaultFolder !== normDefault) {
+      normKeys.push(`${defaultFolder}/fill`, `${defaultFolder}/relleno`, defaultFolder, `${defaultFolder}/line`);
+    }
+    for (const key of normKeys) {
       const candidate = normalizedLookup.get(key);
       if (candidate && isCandidateCompatible(candidate, targetView, allowSharedFallback)) {
         return candidate;
       }
     }
 
-    // 4. Context-aware 2-segment suffix match
+    // 4. Context-aware 2-segment suffix match (role-guarded)
     const parts = normDefault.split('/');
     const tail2 = parts.slice(-2).join('/');
-    const tail2Candidates = (tail2Lookup.get(tail2) || []).filter((c) =>
-      isCandidateCompatible(c, targetView, allowSharedFallback)
+    const tail2Candidates = (tail2Lookup.get(tail2) || []).filter(
+      (c) =>
+        isCandidateCompatible(c, targetView, allowSharedFallback) &&
+        areRolesCompatible(wantToken.role, parseLayerNomenclature(c).role)
     );
     if (tail2Candidates.length === 1) {
       return tail2Candidates[0];
@@ -477,7 +526,6 @@ export function autoMatchPsdLayers(
       return null;
     };
 
-    const wantToken = parseLayerNomenclature(defaultRawPath);
     const wantLegsTag = wantToken.role === 'legs' ? getLegsVariantTag(defaultRawPath) : null;
     if (wantToken.confidence !== 'unclassified') {
       const tokenMatches = allRawPaths.filter((rp) => {
@@ -496,35 +544,42 @@ export function autoMatchPsdLayers(
           if (!(targetView === 'profile' && pt.side === 'side' && wantToken.role === 'ear')) return false;
         }
         if (wantToken.depth && pt.depth !== wantToken.depth) {
-          // Handle neck base/color equivalence
-          if (!(wantToken.role === 'neck' && wantToken.depth === 'base' && pt.depth === 'base')) return false;
+          // Handle neck/torso base/color/line equivalence
+          const isBaseComponent = wantToken.role === 'neck' || wantToken.role === 'torso';
+          if (
+            !(
+              isBaseComponent &&
+              wantToken.depth === 'base' &&
+              (pt.depth === 'base' || pt.depth === undefined)
+            )
+          ) {
+            return false;
+          }
         }
         if (wantToken.subRole && pt.subRole !== wantToken.subRole) return false;
-        if (pt.view === targetView) return true;
-        if (
-          allowSharedFallback &&
-          pt.view === 'shared' &&
-          ['neck', 'shirt', 'nose', 'mole', 'faceHair'].includes(wantToken.role)
-        ) {
-          // Only inherit Shared/ layers into views that actually exist in the PSD
-          return presentViews.has(targetView);
-        }
-        return false;
+        return pt.view === targetView;
       });
       if (tokenMatches.length > 0) {
-        // Prefer exact view match over shared inheritance
-        const exactView = tokenMatches.find((rp) => parseLayerNomenclature(rp).view === targetView);
-        return exactView || tokenMatches[0];
+        // Prefer Color/Base over Shadow/Line when matching a unified component slot
+        const preferredBase = tokenMatches.find((rp) => {
+          const d = parseLayerNomenclature(rp).depth;
+          return d === 'base' || d === undefined;
+        });
+        return preferredBase || tokenMatches[0];
       }
     }
 
-    // 6. Unique leaf name fallback (only when single view-compatible candidate exists)
+    // 6. Unique non-generic leaf name fallback (never match generic channel names like Color/Shadow/Line/Base)
     const leaf = parts[parts.length - 1];
-    const leafCandidates = (leafLookup.get(leaf) || []).filter((c) =>
-      isCandidateCompatible(c, targetView, allowSharedFallback)
-    );
-    if (leafCandidates.length === 1 && !internalPath.startsWith('Prof/') && !internalPath.startsWith('Back')) {
-      return leafCandidates[0];
+    if (!GENERIC_CHANNEL_LEAVES.has(leaf)) {
+      const leafCandidates = (leafLookup.get(leaf) || []).filter(
+        (c) =>
+          isCandidateCompatible(c, targetView, allowSharedFallback) &&
+          areRolesCompatible(wantToken.role, parseLayerNomenclature(c).role)
+      );
+      if (leafCandidates.length === 1 && !internalPath.startsWith('Prof/') && !internalPath.startsWith('Back')) {
+        return leafCandidates[0];
+      }
     }
     return null;
   };
@@ -1039,7 +1094,8 @@ export function evaluateCharacterReadiness(bundle: RigAssetBundle): CharacterRea
     const hasOwnOrSharedNeck = Boolean(
       n[`${pfx}/Neck/Base/Color`] ||
         n[`${pfx}/Neck/Base/Line`] ||
-        n['Shared/Neck/Base/Color']
+        n['Shared/Neck/Base/Color'] ||
+        n['Shared/Neck/Base/Line']
     );
     const hasOwnOrSharedTorso = Boolean(n[`${pfx}/Body/Torso/Base`] || n['Body/Torso/Base']);
     const checks: Array<[string, boolean]> = [
