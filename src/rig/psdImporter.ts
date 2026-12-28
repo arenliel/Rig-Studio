@@ -20,6 +20,7 @@ import type {
   ParsedLayerTokens,
   RigAssetBundle,
   RigDefinition,
+  RigLayerViewScope,
   VariantGroupAssignments,
 } from '../types/rig';
 
@@ -157,24 +158,26 @@ export function buildThumbnailsMap(
 
 export function buildPsdTreeFromRawLayers(
   rawLayers: Record<string, PsdLayerSummary>,
-  thumbnails: Record<string, string> = {}
+  thumbnails: Record<string, string> = {},
+  extraFolders: string[] = []
 ): PsdTreeNode[] {
   const rootNodes: PsdTreeNode[] = [];
   const folderMap = new Map<string, PsdTreeNode>();
 
   const ensureFolder = (folderPath: string): PsdTreeNode => {
-    const existing = folderMap.get(folderPath);
+    const clean = folderPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/');
+    const existing = folderMap.get(clean);
     if (existing) return existing;
-    const parts = folderPath.split('/');
+    const parts = clean.split('/');
     const name = parts[parts.length - 1];
     const node: PsdTreeNode = {
-      id: `folder:${folderPath}`,
+      id: `folder:${clean}`,
       name,
-      path: folderPath,
+      path: clean,
       type: 'folder',
       children: [],
     };
-    folderMap.set(folderPath, node);
+    folderMap.set(clean, node);
     if (parts.length > 1) {
       const parent = ensureFolder(parts.slice(0, -1).join('/'));
       parent.children!.push(node);
@@ -204,6 +207,11 @@ export function buildPsdTreeFromRawLayers(
     } else {
       rootNodes.push(leafNode);
     }
+  }
+
+  for (const folder of extraFolders) {
+    const clean = folder.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\/{2,}/g, '/');
+    if (clean) ensureFolder(clean);
   }
 
   return rootNodes;
@@ -331,6 +339,27 @@ export function autoMatchPsdLayers(
 
   const canonical = getCanonicalSlots(isNewCleanCharacter ? 0 : undefined);
 
+  const isSharedInheritableViewSlot = (internalPath: string): boolean =>
+    internalPath.includes('/Neck/') ||
+    internalPath.endsWith('/Face/Nose') ||
+    internalPath.endsWith('/Mole') ||
+    internalPath.endsWith('/Face/Resting-Mouth/Face-Hair');
+
+  const isCandidateCompatible = (
+    rawPath: string,
+    targetView: RigLayerViewScope,
+    allowSharedFallback: boolean
+  ): boolean => {
+    const candView = parseLayerNomenclature(rawPath).view;
+    if (targetView === 'shared') {
+      // Shared slots (Body/Torso/*, Body/Legs-*, Reactions/*, Secondary/*)
+      // must never claim layers living inside an explicit View-* folder.
+      return candView === 'shared';
+    }
+    if (candView === targetView) return true;
+    return allowSharedFallback && candView === 'shared';
+  };
+
   const findBestMatch = (defaultRawPath: string, internalPath: string): string | null => {
     // 0. Exact previous mapping if updating existing character
     if (!isNewCleanCharacter) {
@@ -338,11 +367,8 @@ export function autoMatchPsdLayers(
       if (prev && rawLayers[prev]) return prev;
     }
 
-    // 1. Exact path
-    if (rawLayers[defaultRawPath]) return defaultRawPath;
-
     const targetPrefix = internalPath.split('/')[0];
-    const targetView =
+    const targetView: RigLayerViewScope =
       targetPrefix === 'Frt'
         ? 'fr'
         : targetPrefix === 'Aren'
@@ -360,39 +386,48 @@ export function autoMatchPsdLayers(
       return null;
     }
 
+    const allowSharedFallback = targetView !== 'shared' && isSharedInheritableViewSlot(internalPath);
+
+    // 1. Exact path
+    if (rawLayers[defaultRawPath] && isCandidateCompatible(defaultRawPath, targetView, allowSharedFallback)) {
+      return defaultRawPath;
+    }
+
     // 2. Standardized Nomenclature Alias Table lookup
     const aliases = SLOT_NOMENCLATURE_ALIASES[internalPath] || [];
     for (const alias of aliases) {
+      const aliasAllowsShared = allowSharedFallback || alias.startsWith('shared/');
       if (targetView !== 'shared' && alias.startsWith('shared/') && !presentViews.has(targetView)) {
         continue;
       }
-      if (normalizedLookup.has(alias)) {
-        return normalizedLookup.get(alias)!;
+      const exactNormMatch = normalizedLookup.get(alias);
+      if (exactNormMatch && isCandidateCompatible(exactNormMatch, targetView, aliasAllowsShared)) {
+        return exactNormMatch;
       }
       // Also check suffix match for nested root folders in flexible PSDs
       const suffixMatch = allRawPaths.find((rp) => {
         const nr = normalizeToken(rp);
-        return nr === alias || nr.endsWith(`/${alias}`);
+        if (nr !== alias && !nr.endsWith(`/${alias}`)) return false;
+        return isCandidateCompatible(rp, targetView, aliasAllowsShared);
       });
       if (suffixMatch) return suffixMatch;
     }
 
     // 3. Normalized default path (with/without Front-View/ and optional /color or /base triplet leaf)
     const normDefault = normalizeToken(defaultRawPath);
-    if (normalizedLookup.has(normDefault)) {
-      return normalizedLookup.get(normDefault)!;
-    }
-    if (normalizedLookup.has(`${normDefault}/color`)) {
-      return normalizedLookup.get(`${normDefault}/color`)!;
-    }
-    if (normalizedLookup.has(`${normDefault}/base`)) {
-      return normalizedLookup.get(`${normDefault}/base`)!;
+    for (const key of [normDefault, `${normDefault}/color`, `${normDefault}/base`]) {
+      const candidate = normalizedLookup.get(key);
+      if (candidate && isCandidateCompatible(candidate, targetView, allowSharedFallback)) {
+        return candidate;
+      }
     }
 
     // 4. Context-aware 2-segment suffix match
     const parts = normDefault.split('/');
     const tail2 = parts.slice(-2).join('/');
-    const tail2Candidates = tail2Lookup.get(tail2) || [];
+    const tail2Candidates = (tail2Lookup.get(tail2) || []).filter((c) =>
+      isCandidateCompatible(c, targetView, allowSharedFallback)
+    );
     if (tail2Candidates.length === 1) {
       return tail2Candidates[0];
     }
@@ -432,11 +467,27 @@ export function autoMatchPsdLayers(
     }
 
     // 5. Semantic token-based match (Role + Side + Depth + View anywhere in PSD tree)
+    const getLegsVariantTag = (rawPath: string): string | null => {
+      const n = normalizeToken(rawPath);
+      if (/(?:legs|piernas)[-_]?(?:back[-_]?3q|back3q)/.test(n)) return 'back34';
+      if (/(?:legs|piernas)[-_]?(?:back[-_]?0|back0)/.test(n)) return 'back0';
+      if (/(?:legs|piernas)[-_]?(?:side|90|perfil|lado)/.test(n)) return 'profile';
+      if (/(?:legs|piernas)[-_]?(?:3q|3-4|-s\b)/.test(n) || n.endsWith('/legs-s')) return 'q3';
+      if (/(?:legs|piernas)[-_]?(?:front|frontal|-f\b)/.test(n) || n.endsWith('/legs-f')) return 'fr';
+      return null;
+    };
+
     const wantToken = parseLayerNomenclature(defaultRawPath);
+    const wantLegsTag = wantToken.role === 'legs' ? getLegsVariantTag(defaultRawPath) : null;
     if (wantToken.confidence !== 'unclassified') {
       const tokenMatches = allRawPaths.filter((rp) => {
+        if (!isCandidateCompatible(rp, targetView, allowSharedFallback)) return false;
         const pt = parseLayerNomenclature(rp);
         if (pt.role !== wantToken.role) return false;
+        if (wantToken.role === 'legs') {
+          const candLegsTag = getLegsVariantTag(rp);
+          if (wantLegsTag && candLegsTag && wantLegsTag !== candLegsTag) return false;
+        }
         if (wantToken.side && !pt.side && targetView === 'fr' && wantToken.role === 'ear') {
           return false;
         }
@@ -451,9 +502,9 @@ export function autoMatchPsdLayers(
         if (wantToken.subRole && pt.subRole !== wantToken.subRole) return false;
         if (pt.view === targetView) return true;
         if (
-          targetView !== 'shared' &&
+          allowSharedFallback &&
           pt.view === 'shared' &&
-          ['neck', 'shirt', 'nose', 'torso', 'legs', 'reaction', 'secondary'].includes(wantToken.role)
+          ['neck', 'shirt', 'nose', 'mole', 'faceHair'].includes(wantToken.role)
         ) {
           // Only inherit Shared/ layers into views that actually exist in the PSD
           return presentViews.has(targetView);
@@ -467,9 +518,11 @@ export function autoMatchPsdLayers(
       }
     }
 
-    // 6. Unique leaf name fallback (only when single candidate exists and view isn't ambiguous)
+    // 6. Unique leaf name fallback (only when single view-compatible candidate exists)
     const leaf = parts[parts.length - 1];
-    const leafCandidates = leafLookup.get(leaf) || [];
+    const leafCandidates = (leafLookup.get(leaf) || []).filter((c) =>
+      isCandidateCompatible(c, targetView, allowSharedFallback)
+    );
     if (leafCandidates.length === 1 && !internalPath.startsWith('Prof/') && !internalPath.startsWith('Back')) {
       return leafCandidates[0];
     }
@@ -639,6 +692,66 @@ export const MAX_PSD_FILE_BYTES = 200 * 1024 * 1024;
 export const MAX_PSD_CANVAS_DIM = 8192;
 export const MAX_PSD_LAYER_COUNT = 2500;
 
+export interface PsdInspectionResult {
+  fileName: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  tree: PsdTreeNode[];
+  rawLayers: Record<string, PsdLayerSummary>;
+  rawImages: Record<string, HTMLCanvasElement>;
+  thumbnails: Record<string, string>;
+}
+
+/**
+ * Parses a .PSD file solely for browsing/selecting individual layers or folders
+ * without modifying or auto-matching the active character bundle.
+ */
+export async function inspectPsdFileLayers(file: File): Promise<PsdInspectionResult> {
+  if (file.size > MAX_PSD_FILE_BYTES) {
+    throw new Error(
+      `El archivo PSD es demasiado grande (${Math.round(file.size / (1024 * 1024))} MB). El máximo recomendado es ${Math.round(MAX_PSD_FILE_BYTES / (1024 * 1024))} MB.`
+    );
+  }
+  const buffer = await file.arrayBuffer();
+  const psd = readPsd(buffer, {
+    skipCompositeImageData: true,
+    skipThumbnail: true,
+  });
+  if (!psd || !psd.children || psd.children.length === 0) {
+    throw new Error(classifyEmptyPsdError(psd?.children));
+  }
+  const canvasWidth = psd.width || 2048;
+  const canvasHeight = psd.height || 2048;
+  if (
+    canvasWidth <= 0 ||
+    canvasHeight <= 0 ||
+    canvasWidth > MAX_PSD_CANVAS_DIM ||
+    canvasHeight > MAX_PSD_CANVAS_DIM
+  ) {
+    throw new Error(
+      `Las dimensiones del PSD (${canvasWidth}×${canvasHeight}px) superan el límite seguro de ${MAX_PSD_CANVAS_DIM}×${MAX_PSD_CANVAS_DIM}px.`
+    );
+  }
+  const rawLayers: Record<string, PsdLayerSummary> = {};
+  const rawImages: Record<string, HTMLCanvasElement> = {};
+  const thumbnails: Record<string, string> = {};
+  const tree = extractLayersRecursive(psd.children, '', rawLayers, rawImages, thumbnails, {
+    counter: 0,
+  });
+  if (Object.keys(rawLayers).length === 0) {
+    throw new Error(classifyEmptyPsdError(psd.children));
+  }
+  return {
+    fileName: file.name,
+    canvasWidth,
+    canvasHeight,
+    tree,
+    rawLayers,
+    rawImages,
+    thumbnails,
+  };
+}
+
 export async function importPsdFile(
   file: File,
   options: ImportPsdOptions
@@ -794,6 +907,8 @@ export async function importPsdFile(
         ...detectedVariantFolders,
       },
       customSlots: options.previousBundle?.rigDefinition.customSlots || [],
+      hierarchyCompensation:
+        options.previousBundle?.rigDefinition.hierarchyCompensation ?? 'additive_from_bind',
       armRigConfig: options.previousBundle?.rigDefinition.armRigConfig,
       customArmCombinations: options.previousBundle?.rigDefinition.customArmCombinations,
       bodyPoses: options.previousBundle?.rigDefinition.bodyPoses,

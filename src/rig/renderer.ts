@@ -31,6 +31,7 @@ import {
   clampForearmRotation,
   computeSmartDefaultElbowPivotNorm,
   extractForearmRuleKey,
+  hasOwnBehindArmAsset,
   resolveArmEffectiveRule,
   resolveArmPoseId,
   resolveForearmLinkRule,
@@ -55,6 +56,8 @@ import {
   evaluateCervicalAdjust,
 } from './studioEditHelpers';
 import {
+  getDrawableHeadSlotFallbackOrder,
+  headAngleToInternalPrefix,
   isSlotHiddenInPreview,
   parseArmPassEntryId,
   resolveGlobalZStackOrder,
@@ -305,55 +308,6 @@ export type DrawableHeadLayerSlot =
   | 'middleLock'
   | 'faceBlock';
 
-const BASE_HEAD_RANK_Q3: Record<DrawableHeadLayerSlot, number> = {
-  backHair: 100,
-  neck: 200,
-  farEar: 300,
-  headBase: 400,
-  frontHair: 500,
-  middleLock: 520,
-  nearEar: 560,
-  faceBlock: 700,
-};
-
-const BASE_HEAD_RANK_OTHER: Record<DrawableHeadLayerSlot, number> = {
-  backHair: 100,
-  neck: 200,
-  headBase: 400,
-  farEar: 450,
-  nearEar: 460,
-  frontHair: 500,
-  middleLock: 520,
-  faceBlock: 700,
-};
-
-const BASE_HEAD_RANK_BACK: Record<DrawableHeadLayerSlot, number> = {
-  neck: 100,
-  farEar: 220,
-  headBase: 300,
-  backHair: 400,
-  frontHair: 500,
-  middleLock: 520,
-  nearEar: 560,
-  faceBlock: 700,
-};
-
-function getAngleFolderTokens(ang: HeadAngle): string[] {
-  if (ang === 'fr') return ['View-Front', '0-Head', 'Head-Front', 'Front-Head'];
-  if (ang === 'profile') return ['View-Side', 'Profile-Head', 'Head-Side', 'Side-Head'];
-  if (ang === 'back34') return ['View-Back-3Q', '3-4-Back-Head', 'Head-Back-3Q', 'Head-Back3Q'];
-  if (ang === 'back0') return ['View-Back-0', '0-Back-Head', 'Head-Back-0', 'Head-Back0'];
-  return ['View-3Q', '3-4-Head', 'Head-3Q', '3Q-Head'];
-}
-
-function getAnglePrefix(ang: HeadAngle): 'Aren' | 'Frt' | 'Prof' | 'Back34' | 'Back0' {
-  if (ang === 'fr') return 'Frt';
-  if (ang === 'profile') return 'Prof';
-  if (ang === 'back34') return 'Back34';
-  if (ang === 'back0') return 'Back0';
-  return 'Aren';
-}
-
 function getBodyNode(
   bundle: RigAssetBundle,
   pfx: string,
@@ -362,85 +316,60 @@ function getBodyNode(
   return bundle.nodes[`${pfx}/${path}`] || bundle.nodes[path] || null;
 }
 
+const FACE_BLOCK_ENTRY_IDS = new Set([
+  'faceHair',
+  'mole',
+  'faceGroup',
+  'blush',
+  'farEye',
+  'nearEye',
+  'farBrow',
+  'nearBrow',
+  'nose',
+  'foreheadShadow',
+  'sweatDrop',
+  'angerVein',
+]);
+
 /**
- * Computes effective bottom-to-top Z-order of head layers using real PSD stacking order
- * (when layers share the active view's folder) plus manual profile.zOverrides.
+ * Projects the authoritative bottom-to-top `resolveGlobalZStackOrder` (`zStack.ts`)
+ * onto the 8 drawable head-layer buckets so Canvas and PSD export share a single Z-order source of truth.
  */
 export function getEffectiveHeadZOrder(
   bundle: RigAssetBundle,
   profile: RigPoseProfile,
   ang: HeadAngle
 ): DrawableHeadLayerSlot[] {
-  const pfx = getAnglePrefix(ang);
-  const viewFolders = getAngleFolderTokens(ang);
-  const baseRanks =
-    ang === 'q3'
-      ? BASE_HEAD_RANK_Q3
-      : ang === 'back34' || ang === 'back0'
-        ? BASE_HEAD_RANK_BACK
-        : BASE_HEAD_RANK_OTHER;
-  const overrides = profile.zOverrides?.[ang] || {};
-
-  const pickFirstNode = (paths: string[], prefixFallback?: string) => {
-    for (const p of paths) {
-      if (bundle.nodes[p]) return bundle.nodes[p];
-    }
-    if (prefixFallback) {
-      const k = Object.keys(bundle.nodes).find(
-        (key) => key.startsWith(prefixFallback) && !key.endsWith('__Shadow') && !key.endsWith('__Line')
-      );
-      if (k) return bundle.nodes[k];
-    }
-    return undefined;
+  const globalOrder = resolveGlobalZStackOrder(bundle, profile, ang);
+  const result: DrawableHeadLayerSlot[] = [];
+  const placed = new Set<DrawableHeadLayerSlot>();
+  const pushOnce = (slot: DrawableHeadLayerSlot) => {
+    if (placed.has(slot)) return;
+    placed.add(slot);
+    result.push(slot);
   };
 
-  const slotToNode: Record<DrawableHeadLayerSlot, ReturnType<typeof pickFirstNode>> = {
-    backHair: bundle.nodes[`${pfx}/Back-Hair`],
-    farEar: bundle.nodes[`${pfx}/Right-Ear`],
-    neck: pickFirstNode([
-      `${pfx}/Neck/Base/Color`,
-      `${pfx}/Neck/Base/Shadow`,
-      `${pfx}/Neck/Base/Line`,
-    ]),
-    headBase: bundle.nodes[`${pfx}/Head-Base`],
-    frontHair: bundle.nodes[`${pfx}/Front-Hair`],
-    middleLock: bundle.nodes[`${pfx}/Middle-Lock`],
-    nearEar: bundle.nodes[`${pfx}/Left-Ear`],
-    faceBlock: pickFirstNode([`${pfx}/Face/Nose`, `${pfx}/Face/Eye`, `${pfx}/Face/Mouth`], `${pfx}/Face/`),
-  };
-
-  // Check if nodes in this view come from the same PSD view group so zIndex is directly comparable
-  const entries = (Object.keys(baseRanks) as DrawableHeadLayerSlot[]).map((slot) => {
-    const node = slotToNode[slot];
-    const manualOffset = slot === 'faceBlock' ? 0 : overrides[slot as RigSlotId] ?? 0;
-    const sameView = node ? viewFolders.some((vf) => node.sourcePath.includes(vf)) : false;
-
-    // Anchor PSD relative zIndex around headBase rank when both live inside viewFolder
-    const headNode = bundle.nodes[`${pfx}/Head-Base`];
-    const headSameView = headNode ? viewFolders.some((vf) => headNode.sourcePath.includes(vf)) : false;
-    let rank = baseRanks[slot];
-    if (node && sameView && headNode && headSameView && slot !== 'faceBlock' && slot !== 'neck') {
-      rank = baseRanks.headBase + (node.zIndex - headNode.zIndex) * 8;
-      if (ang !== 'back34' && ang !== 'back0' && manualOffset === 0) {
-        if (slot === 'backHair') {
-          // Universal rigging rule: backHair always sits behind Neck unless explicitly overridden
-          rank = Math.min(rank, 190);
-        } else {
-          // Universal rigging rule: Neck always sits below Ears and Head-Base unless explicitly overridden
-          rank = Math.max(rank, 220);
-        }
-      }
+  for (const entry of globalOrder) {
+    if (entry.isCustom) continue;
+    if (
+      entry.id === 'backHair' ||
+      entry.id === 'neck' ||
+      entry.id === 'farEar' ||
+      entry.id === 'headBase' ||
+      entry.id === 'nearEar' ||
+      entry.id === 'frontHair' ||
+      entry.id === 'middleLock'
+    ) {
+      pushOnce(entry.id);
+    } else if (FACE_BLOCK_ENTRY_IDS.has(entry.id)) {
+      pushOnce('faceBlock');
     }
+  }
 
-    return {
-      slot,
-      rank: rank + manualOffset * 45,
-      baseRank: baseRanks[slot],
-    };
-  });
-
-  entries.sort((a, b) => a.rank - b.rank || a.baseRank - b.baseRank);
-  return entries.map((e) => e.slot);
+  for (const fallbackSlot of getDrawableHeadSlotFallbackOrder(ang)) {
+    pushOnce(fallbackSlot);
+  }
+  return result;
 }
 
 // Reusable offscreen scratch canvases
@@ -886,6 +815,13 @@ export function resolveArmLayerPaths(
   forearmPath?: string;
   matchAngle?: string;
 } {
+  if (!code) {
+    return {
+      pass: 'Behind',
+      paths: [],
+      isSplit: false,
+    };
+  }
   const list =
     side === 'Right' ? bundle.capabilities.armPosesRight : bundle.capabilities.armPosesLeft;
   const discoveredMatch = list.find((a) => a.id === code);
@@ -1002,7 +938,7 @@ function drawRigScene(
     recordSlots?: Partial<Record<RigSlotId, RenderedSlotInfo>>;
   }
 ): void {
-  const pfx = getAnglePrefix(s.ang);
+  const pfx = headAngleToInternalPrefix(s.ang);
   const yawKeys = getHeadAxisKeys(profile, s.ang, 'yaw');
   const pitchKeys = getHeadAxisKeys(profile, s.ang, 'pitch');
   const bodyKeys = getBodyPoseKeys(profile, s.ang);
@@ -1283,7 +1219,7 @@ function drawRigScene(
     activeCustomSlots
   );
   const isFullAdditiveMode =
-    bundle.rigDefinition?.hierarchyCompensation === 'additive_from_bind';
+    bundle.rigDefinition?.hierarchyCompensation !== 'socket_deltas_only';
   const isCompatChild = (slotId: RigSlotId): boolean =>
     !isFullAdditiveMode && !hasCustomParentOverride(bundle.rigDefinition, s.ang, slotId);
 
@@ -1379,6 +1315,33 @@ function drawRigScene(
   }
   if (torsoBase) {
     const tb: LayerBounds = { x: torsoBase.x, y: torsoBase.y, w: torsoBase.w, h: torsoBase.h };
+    const torsoPitchParams = getBodyPitchPerspectiveParams(s.ang);
+    const hasTorsoPitchWarp = Math.abs(effectiveBodyPitch) > 1e-4;
+    const torsoCenterX = tb.x + tb.w * 0.5;
+    const torsoH = Math.max(1, tb.h);
+    const torsoWarpFn = hasTorsoPitchWarp
+      ? (pt: { x: number; y: number }) => {
+          const v = Math.max(0, Math.min(1, (pt.y - tb.y) / torsoH));
+          const w = Math.pow(1 - v, 1.12);
+          const rowScaleX =
+            effectiveBodyPitch >= 0
+              ? 1 + effectiveBodyPitch * torsoPitchParams.topScaleXDelta * w
+              : 1 +
+                Math.abs(effectiveBodyPitch) *
+                  (torsoPitchParams.topScaleXDeltaBack ?? 0.03) *
+                  w;
+          const rowShiftX =
+            effectiveBodyPitch *
+            torsoPitchParams.facingSign *
+            torsoPitchParams.topShiftFracW *
+            tb.w *
+            w;
+          return {
+            x: torsoCenterX + (pt.x - torsoCenterX) * rowScaleX + rowShiftX,
+            y: pt.y,
+          };
+        }
+      : undefined;
     hierarchyInputs.torso = {
       slotId: 'torso',
       bounds: tb,
@@ -1390,6 +1353,7 @@ function drawRigScene(
         buildDualAxisMat2D(tb, torsoZeroAxes.turnT, torsoZeroAxes.pitchT)
       ),
       skipParentLocalTransform: isCompatChild('torso'),
+      parentPointWarpFn: torsoWarpFn,
     };
   }
   if (torsoShadow) {
@@ -1468,11 +1432,15 @@ function drawRigScene(
     const cervicalAdj = evaluateCervicalAdjust(bodyPitchKeys, effectiveBodyPitch);
     const cervicalRotCustomDeg = evaluateBodyPitchNeckRotation(bodyPitchKeys, effectiveBodyPitch);
     const bodyYawNeckAdj = evaluateBodyYawNeckAdjust(bodyKeys, s.bodyTurn);
+    const neckReceivesTorsoWarp = Boolean(torsoBase) && neckFollowsTorso && !isCompatChild('neck');
+    const netNeckSpineFracW = neckReceivesTorsoWarp
+      ? bodyPitchParams.spineArcDxFracW - bodyPitchParams.topShiftFracW
+      : bodyPitchParams.spineArcDxFracW;
     const cervicalExtraDx =
       (hasBodyPitch
         ? effectiveBodyPitch *
           bodyPitchParams.facingSign *
-          bodyPitchParams.spineArcDxFracW *
+          netNeckSpineFracW *
           cervicalRefW
         : 0) +
       cervicalAdj.dx +
@@ -1931,9 +1899,7 @@ function drawRigScene(
   const drawArmPass = (side: 'Left' | 'Right', pass: 'Behind' | 'Front') => {
     const code = side === 'Left' ? s.armL : s.armR;
     const resolved = resolveArmLayerPaths(bundle, side, code, s.ang);
-    const hasOwnBehind =
-      resolved.pass === 'Behind' &&
-      resolved.paths.some((p) => bundle.nodes[`${pfx}/${p}`]?.provenance === 'own');
+    const hasOwnBehind = hasOwnBehindArmAsset(bundle, s.ang, resolved.pass, resolved.paths);
     const armPoseInfo = (
       side === 'Right'
         ? bundle.capabilities.armPosesRight
@@ -3484,7 +3450,7 @@ export function paintSlotCroppedPreview(
   s: ExpressionState,
   armSegmentFilter: 'all' | 'upper' | 'forearm' = 'all'
 ): { w: number; h: number; layerCount: number } | null {
-  const pfx = getAnglePrefix(s.ang);
+  const pfx = headAngleToInternalPrefix(s.ang);
   const isProfile = s.ang === 'profile';
   const assets: RigLayerAsset[] = [];
 

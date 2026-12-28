@@ -1,5 +1,6 @@
 import { findMatchingVariantToken } from './morphologySemantics';
 import { isClosedEyeStateName, normalizeToken } from './nomenclature';
+import { headAngleToInternalPrefix } from './zStack';
 import type {
   ArmElbowOrder,
   ArmForearmLinkRule,
@@ -11,6 +12,7 @@ import type {
   DiscoveredArmPose,
   ExpressionState,
   HeadAngle,
+  RigAssetBundle,
   RigCapabilities,
   RigDefinition,
   StandardArmIntent,
@@ -286,15 +288,20 @@ export function resolveSplitArmPoseId(
   caps: RigCapabilities | undefined,
   side: 'Right' | 'Left',
   currentCode?: string,
-  preferredPass: 'Front' | 'Behind' = 'Front'
+  preferredPass: 'Front' | 'Behind' = 'Front',
+  view?: CharacterView
 ): string | null {
-  const list = getArmList(caps, side);
+  const isStrictQ3Far = view === 'q3' && side === 'Right';
+  const baseList = view ? filterArmPosesForView(caps, side, view) : getArmList(caps, side);
   if (currentCode) {
-    const cur = list.find((p) => p.id === currentCode);
+    const cur = baseList.find((p) => p.id === currentCode);
     if (cur?.isSplit) return cur.id;
   }
-  const splitPoses = list.filter((p) => Boolean(p.isSplit));
+  const splitPoses = baseList.filter((p) => Boolean(p.isSplit));
   if (splitPoses.length === 0) return null;
+  if (isStrictQ3Far) {
+    return splitPoses.find((p) => p.pass === 'Behind')?.id || null;
+  }
   return (
     splitPoses.find((p) => p.pass === preferredPass)?.id ||
     splitPoses[0].id
@@ -355,8 +362,12 @@ export function resolveArmPoseForIntent(
   const canonicalId = INTENT_LEGACY_ID[side][intent === 'split' ? 'rest' : intent];
   const preferredPass = getPreferredPassForView(side, canonicalId, view);
 
+  const isStrictQ3Far = view === 'q3' && side === 'Right';
   if (intent === 'split') {
-    return resolveSplitArmPoseId(caps, side, fallbackId, preferredPass) || list[0].id;
+    return (
+      resolveSplitArmPoseId(caps, side, fallbackId, preferredPass, view) ||
+      (isStrictQ3Far ? '' : list[0].id)
+    );
   }
 
   // 1. Explicit semantic intent tag assigned by user or loader (respecting view preferred pass)
@@ -399,7 +410,7 @@ export function resolveArmPoseForIntent(
   const byPass = viewPool.find((p) => p.pass === preferredPass);
   if (byPass) return byPass.id;
 
-  return viewPool[0]?.id || list[0].id;
+  return viewPool[0]?.id || (isStrictQ3Far ? '' : list[0].id);
 }
 
 /**
@@ -414,19 +425,24 @@ export function resolveArmPoseId(
   view?: CharacterView
 ): string {
   const list = getArmList(caps, side);
+  const isStrictQ3Far = view === 'q3' && side === 'Right';
   if (!requestedId) {
     if (view) return resolveArmPoseForIntent(caps, side, 'rest', undefined, view);
     return list[0]?.id || (side === 'Right' ? 'B.rest' : 'F.rest');
   }
-  if (list.length === 0) return requestedId;
-  if (list.some((p) => p.id === requestedId)) return requestedId;
+  if (list.length === 0) return isStrictQ3Far ? '' : requestedId;
+  const viewPool = isStrictQ3Far ? filterArmPosesForView(caps, side, view) : list;
+  if (viewPool.some((p) => p.id === requestedId)) return requestedId;
 
   if (requestedId === 'split:Front' || requestedId.startsWith('split:')) {
     const legacyPass = requestedId.startsWith('split:Behind') ? 'Behind' : 'Front';
     const preferredPass = view
       ? getPreferredPassForView(side, legacyPass === 'Behind' ? 'B.rest' : 'F.rest', view)
       : legacyPass;
-    return resolveSplitArmPoseId(caps, side, undefined, preferredPass) || list[0].id;
+    return (
+      resolveSplitArmPoseId(caps, side, undefined, preferredPass, view) ||
+      (isStrictQ3Far ? '' : list[0].id)
+    );
   }
 
   const lower = requestedId.toLowerCase();
@@ -725,6 +741,37 @@ export function resolveArmDepthPolicy(
   return baseAssetPass;
 }
 
+/**
+ * Single source of truth for inferring a pose's base artwork pass (`Behind` | `Front`)
+ * when pose metadata is missing (e.g. legacy or deleted pose IDs).
+ */
+export function inferArmBasePass(
+  poseId: string | undefined,
+  posePass?: 'Behind' | 'Front'
+): 'Behind' | 'Front' {
+  if (posePass) return posePass;
+  if (!poseId) return 'Front';
+  if (poseId.startsWith('B.') || /^ext:Behind:|^split:Behind/i.test(poseId)) {
+    return 'Behind';
+  }
+  return 'Front';
+}
+
+/**
+ * Single source of truth for checking whether a view has its own (`provenance === 'own'`)
+ * Behind artwork for the given arm pose paths.
+ */
+export function hasOwnBehindArmAsset(
+  bundle: Pick<RigAssetBundle, 'nodes'>,
+  view: CharacterView,
+  posePass: 'Behind' | 'Front',
+  layerPaths?: string[]
+): boolean {
+  if (posePass !== 'Behind' || !layerPaths || layerPaths.length === 0) return false;
+  const pfx = headAngleToInternalPrefix(view);
+  return layerPaths.some((p) => bundle.nodes[`${pfx}/${p}`]?.provenance === 'own');
+}
+
 /** Filtra las poses disponibles de un brazo según las reglas deterministas de la vista y existencia real en esa vista */
 export function filterArmPosesForView(
   caps: RigCapabilities | undefined,
@@ -738,6 +785,7 @@ export function filterArmPosesForView(
   const { passFilter } = getArmPerspectiveRole(view, side);
   if (!passFilter) return byView;
   const filtered = byView.filter((p) => p.pass === passFilter);
+  if (view === 'q3' && side === 'Right') return filtered;
   return filtered.length > 0 ? filtered : byView;
 }
 
@@ -773,17 +821,14 @@ export function resolveArmPoseForView(
     return requestedId;
   }
 
-  const resolvedId = resolveArmPoseId(caps, side, requestedId, view);
-  if (allowed.some((p) => p.id === resolvedId)) {
-    return resolvedId;
+  if (allowed.length === 0) {
+    return view === 'q3' && side === 'Right'
+      ? ''
+      : resolveArmPoseId(caps, side, requestedId, view);
   }
 
-  if (allowed.length === 0) return resolvedId;
-
-  const sourcePose =
-    (requestedId ? all.find((p) => p.id === requestedId) : undefined) ||
-    all.find((p) => p.id === resolvedId);
-  if (sourcePose) {
+  const findEquivalentAllowed = (sourcePose: DiscoveredArmPose | undefined): string | null => {
+    if (!sourcePose) return null;
     const sourceKey = getArmPoseMatchKey(sourcePose);
     const samePoseVariant = allowed.find((p) => getArmPoseMatchKey(p) === sourceKey);
     if (samePoseVariant) return samePoseVariant.id;
@@ -800,7 +845,21 @@ export function resolveArmPoseForView(
       const sameIntent = allowed.find((p) => p.intent === sourcePose.intent);
       if (sameIntent) return sameIntent.id;
     }
+    return null;
+  };
+
+  if (requestedId) {
+    const matchedRequested = findEquivalentAllowed(all.find((p) => p.id === requestedId));
+    if (matchedRequested) return matchedRequested;
   }
+
+  const resolvedId = resolveArmPoseId(caps, side, requestedId, view);
+  if (allowed.some((p) => p.id === resolvedId)) {
+    return resolvedId;
+  }
+
+  const matchedResolved = findEquivalentAllowed(all.find((p) => p.id === resolvedId));
+  if (matchedResolved) return matchedResolved;
 
   const restCandidate = resolveArmPoseForIntent(caps, side, 'rest', undefined, view);
   if (allowed.some((p) => p.id === restCandidate)) return restCandidate;
@@ -1153,7 +1212,9 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
     return (
       list.find((p) => rx.test(`${p.id} ${p.label}`))?.id ||
       list[0]?.id ||
-      resolveArmPoseForIntent(caps, side, 'rest', undefined, 'fr')
+      (side === 'Right'
+        ? ''
+        : resolveArmPoseForIntent(caps, side, 'rest', undefined, 'fr'))
     );
   };
   const findOverPose = (side: 'Right' | 'Left', rx: RegExp): string => {
@@ -1169,7 +1230,8 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
     side: 'Right' | 'Left',
     rx: RegExp,
     preferredPass?: 'Front' | 'Behind',
-    intentMatch?: StandardArmIntent
+    intentMatch?: StandardArmIntent,
+    strictPass = false
   ): DiscoveredArmPose | undefined => {
     const list = getArmList(caps, side);
     const matches = list.filter((p) => {
@@ -1178,7 +1240,8 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
     });
     if (matches.length === 0) return undefined;
     if (preferredPass) {
-      return matches.find((p) => p.pass === preferredPass) || matches[0];
+      const exact = matches.find((p) => p.pass === preferredPass);
+      return strictPass ? exact : exact || matches[0];
     }
     return matches[0];
   };
@@ -1230,9 +1293,9 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
 
   // Solo incluir posturas predefinidas respaldadas por capas reales de brazo en el .PSD.
   if (hasAnyArmLayer) {
-    const palmR = findRealArmPose('Right', STRICT_PALM_RX, 'Behind', 'palm');
+    const palmR = findRealArmPose('Right', STRICT_PALM_RX, 'Behind', 'palm', true);
     const palmL = findRealArmPose('Left', STRICT_PALM_RX, 'Front', 'palm');
-    const palmRUnder = findRealArmPose('Right', STRICT_PALM_RX, 'Behind', 'palm');
+    const palmRUnder = findRealArmPose('Right', STRICT_PALM_RX, 'Behind', 'palm', true);
     const palmLUnder = findRealArmPose('Left', STRICT_PALM_RX, 'Behind', 'palm');
     const palmLOver = findRealArmPose('Left', STRICT_PALM_RX, 'Front', 'palm');
     if (palmR || palmL) {
@@ -1269,7 +1332,7 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
       });
     }
 
-    const waistR = findRealArmPose('Right', STRICT_WAIST_RX, 'Behind');
+    const waistR = findRealArmPose('Right', STRICT_WAIST_RX, 'Behind', undefined, true);
     const waistL = findRealArmPose('Left', STRICT_WAIST_RX, 'Front');
     if (waistR || waistL) {
       const useRight = Boolean(waistR);
@@ -1291,7 +1354,7 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
         byView: {
           fr: {
             armR: useRight
-              ? findRealArmPose('Right', STRICT_WAIST_RX, 'Behind')?.id || waistR!.id
+              ? findRealArmPose('Right', STRICT_WAIST_RX, 'Behind', undefined, true)?.id || waistR!.id
               : findUnderPose('Right', INTENT_KEYWORDS.rest),
             armL: useRight
               ? findUnderPose('Left', INTENT_KEYWORDS.rest)
@@ -1302,7 +1365,7 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
           },
           q3: {
             armR: useRight
-              ? findRealArmPose('Right', STRICT_WAIST_RX, 'Behind')?.id || waistR!.id
+              ? findRealArmPose('Right', STRICT_WAIST_RX, 'Behind', undefined, true)?.id || waistR!.id
               : findUnderPose('Right', INTENT_KEYWORDS.rest),
             armL: useRight
               ? findOverPose('Left', INTENT_KEYWORDS.rest)
@@ -1317,7 +1380,7 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
       });
     }
 
-    const pointR = findRealArmPose('Right', STRICT_POINT_RX, 'Behind', 'point');
+    const pointR = findRealArmPose('Right', STRICT_POINT_RX, 'Behind', 'point', true);
     const pointL = findRealArmPose('Left', STRICT_POINT_RX, 'Front', 'point');
     if (pointR || pointL) {
       const useRight = Boolean(pointR);
@@ -1350,7 +1413,7 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
           },
           q3: {
             armR: useRight
-              ? findRealArmPose('Right', STRICT_POINT_RX, 'Behind', 'point')?.id || pointR!.id
+              ? findRealArmPose('Right', STRICT_POINT_RX, 'Behind', 'point', true)?.id || pointR!.id
               : findUnderPose('Right', INTENT_KEYWORDS.palm),
             armL: useRight
               ? findOverPose('Left', INTENT_KEYWORDS.palm)
@@ -1406,10 +1469,10 @@ export function buildDefaultBodyPoses(caps?: RigCapabilities): BodyPosePreset[] 
       category: 'open',
       isBuiltIn: true,
       armR:
-        resolveSplitArmPoseId(caps, 'Right', undefined, 'Front') ||
+        resolveSplitArmPoseId(caps, 'Right', undefined, 'Behind', 'q3') ||
         resolveArmPoseForIntent(caps, 'Right', 'palm', undefined, 'q3'),
       armL:
-        resolveSplitArmPoseId(caps, 'Left', undefined, 'Front') ||
+        resolveSplitArmPoseId(caps, 'Left', undefined, 'Front', 'q3') ||
         resolveArmPoseForIntent(caps, 'Left', 'rest', undefined, 'q3'),
       handR: findHand('Right', /(open|palm)/i),
       handL: findHand('Left', /(relax|open)/i),
@@ -1475,7 +1538,7 @@ export function bodyPoseToExpressionPatch(
     view,
     armR,
     armRInfo?.forearmPath,
-    armRInfo?.pass || 'Front',
+    inferArmBasePass(armR, armRInfo?.pass),
     view === 'back34' || view === 'back0',
     false,
     armRInfo?.upperArmPath,
@@ -1487,7 +1550,7 @@ export function bodyPoseToExpressionPatch(
     view,
     armL,
     armLInfo?.forearmPath,
-    armLInfo?.pass || 'Front',
+    inferArmBasePass(armL, armLInfo?.pass),
     view === 'back34' || view === 'back0',
     false,
     armLInfo?.upperArmPath,
@@ -1627,7 +1690,7 @@ export function pickContextualBodyArmPair(opts: {
 
   const poolR = filterArmPosesForView(caps, 'Right', view);
   const poolL = filterArmPosesForView(caps, 'Left', view);
-  const listR = poolR.length > 0 ? poolR : caps.armPosesRight;
+  const listR = poolR.length > 0 || view === 'q3' ? poolR : caps.armPosesRight;
   const listL = poolL.length > 0 ? poolL : caps.armPosesLeft;
 
   const pickByTags = (

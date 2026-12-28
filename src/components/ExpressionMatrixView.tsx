@@ -15,6 +15,8 @@ import {
   bodyPoseToExpressionPatch,
   describeArmRuleShort,
   getAvailableAnglesFromCapabilities,
+  hasOwnBehindArmAsset,
+  inferArmBasePass,
   resolveArmEffectiveRule,
   resolveArmPoseForIntent,
   resolveBodyPosesForRig,
@@ -432,14 +434,16 @@ function BodyPoseCard({
   const armLInfo = caps.armPosesLeft.find((p) => p.id === (posePatch.armL || pose.armL));
   const isBackView = previewAng === 'back34' || previewAng === 'back0';
 
+  const passR = inferArmBasePass(posePatch.armR || pose.armR, armRInfo?.pass);
+  const passL = inferArmBasePass(posePatch.armL || pose.armL, armLInfo?.pass);
   const ruleR = resolveArmEffectiveRule(
     bundle.rigDefinition,
     previewAng as CharacterView,
     posePatch.armR || pose.armR,
     armRInfo?.forearmPath,
-    armRInfo?.pass || 'Behind',
+    passR,
     isBackView,
-    armRInfo?.pass === 'Behind',
+    hasOwnBehindArmAsset(bundle, previewAng as CharacterView, passR, armRInfo?.layerPaths),
     armRInfo?.upperArmPath,
     'Right',
     armRInfo?.label
@@ -449,9 +453,9 @@ function BodyPoseCard({
     previewAng as CharacterView,
     posePatch.armL || pose.armL,
     armLInfo?.forearmPath,
-    armLInfo?.pass || 'Front',
+    passL,
     isBackView,
-    armLInfo?.pass === 'Behind',
+    hasOwnBehindArmAsset(bundle, previewAng as CharacterView, passL, armLInfo?.layerPaths),
     armLInfo?.upperArmPath,
     'Left',
     armLInfo?.label

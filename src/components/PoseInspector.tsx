@@ -56,8 +56,9 @@ import {
 } from '../rig/rigSuggestions';
 import {
   CERVICAL_PITCH_LIMITS,
+  clampNeckHorizontalToSafeRange,
+  computeDynamicNeckSafeRange,
   findGroupForSlot,
-  isBodyStudioSlot,
   mapStudioAxisFromPoseAxis,
   resolveStudioGroups,
   type GroupAxisDeltaInput,
@@ -221,6 +222,8 @@ interface PoseInspectorProps {
     side: 'right' | 'left' | 'both',
     overlapPx: number
   ) => void;
+  studioLockRestingArms?: boolean;
+  onToggleStudioLockRestingArms?: () => void;
 }
 
 function mirrorPivotX(p: Pivot9): Pivot9 {
@@ -429,6 +432,8 @@ export function PoseInspector({
   liveExtreme,
   liveAxis,
   onUpdateBodyPitchForearmOverlap,
+  studioLockRestingArms = true,
+  onToggleStudioLockRestingArms,
 }: PoseInspectorProps) {
   const { compareEnabled, referenceAng } = useReferenceCompare();
   const studioAxis: StudioAxis = mapStudioAxisFromPoseAxis(axis);
@@ -669,36 +674,38 @@ export function PoseInspector({
                   ? `Giro Corporal (${HEAD_ANGLE_LABELS[ang]})`
                   : `Eje de Cabeza (${HEAD_ANGLE_LABELS[ang]})`}
           </span>
-          {!confirmResetProfile ? (
-            <button
-              type="button"
-              onClick={() => setConfirmResetProfile(true)}
-              className="text-[11px] text-md-on-surface-variant hover:text-amber-700 dark:hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-              title="Restaurar todas las poses clave de todas las vistas al perfil neutro"
-            >
-              Restaurar perfil base
-            </button>
-          ) : (
-            <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {!confirmResetProfile ? (
               <button
                 type="button"
-                onClick={() => {
-                  setConfirmResetProfile(false);
-                  onResetProfileToDefault();
-                }}
-                className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-red-600 hover:bg-red-500 text-white cursor-pointer"
+                onClick={() => setConfirmResetProfile(true)}
+                className="text-[11px] text-md-on-surface-variant hover:text-amber-700 dark:hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                title="Restaurar todas las poses clave de todas las vistas al perfil neutro"
               >
-                Confirmar
+                Restaurar perfil base
               </button>
-              <button
-                type="button"
-                onClick={() => setConfirmResetProfile(false)}
-                className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer"
-              >
-                Cancelar
-              </button>
-            </div>
-          )}
+            ) : (
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmResetProfile(false);
+                    onResetProfileToDefault();
+                  }}
+                  className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-red-600 hover:bg-red-500 text-white cursor-pointer"
+                >
+                  Confirmar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetProfile(false)}
+                  className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                >
+                  Cancelar
+                </button>
+              </div>
+            )}
+          </div>
         </div>
 
         {/* 2-Way Unified Axis Switch: Yaw vs Pitch (desktop only; mobile uses compact 1-row bar above) */}
@@ -925,24 +932,27 @@ export function PoseInspector({
             effectiveSlot,
             resolveStudioGroups(capabilities, ang)
           )}
+          studioLockRestingArms={studioLockRestingArms}
+          onToggleStudioLockRestingArms={onToggleStudioLockRestingArms}
           onApplyGroupDelta={onApplyStudioGroupDelta!}
           onMirrorGroup={onMirrorStudioGroup!}
           onResetGroup={onResetStudioGroup!}
-          onUpdateNeckHeadTransform={(patch) =>
-            onUpdateTransform(studioAxis, extreme, 'neck', patch)
-          }
+          onUpdateNeckHeadTransform={(patch) => {
+            const safePatch =
+              studioAxis === 'yaw' && patch.dx !== undefined && bundle
+                ? {
+                    ...patch,
+                    dx: clampNeckHorizontalToSafeRange(
+                      patch.dx,
+                      computeDynamicNeckSafeRange(bundle, ang)
+                    ),
+                  }
+                : patch;
+            onUpdateTransform(studioAxis, extreme, 'neck', safePatch);
+          }}
           onUpdateBodyYawNeck={(ext, patch) => onUpdateBodyYawNeck?.(ext, patch)}
           onUpdateBodyPitchCervical={(ext, patch) => onUpdateBodyPitchCervical?.(ext, patch)}
           onUpdateBodyPitchForearmOverlap={onUpdateBodyPitchForearmOverlap}
-          onUpdateSlotTransform={(slotId, patch) => {
-            const isBodySlot = isBodyStudioSlot(slotId, capabilities);
-            const storageAxis = isBodySlot
-              ? studioAxis === 'pitch'
-                ? 'bodyPitch'
-                : 'body'
-              : studioAxis;
-            onUpdateTransform(storageAxis, extreme, slotId, patch);
-          }}
           onUpdateArmConfig={onUpdateArmConfig}
           onUpdateFacialRigRules={onUpdateFacialRigRules}
           onUpdateShadowRigRules={onUpdateShadowRigRules}
@@ -1881,7 +1891,7 @@ export function PoseInspector({
             const hasGlobalOverride = hasGlobalParentOverride(rigDefinition, effectiveSlot);
             const hasViewOverride = hasViewParentOverride(rigDefinition, ang, effectiveSlot);
             const isOverridden = hasCustomParentOverride(rigDefinition, ang, effectiveSlot);
-            const isAdditive = rigDefinition?.hierarchyCompensation === 'additive_from_bind';
+            const isAdditive = rigDefinition?.hierarchyCompensation !== 'socket_deltas_only';
             const canResetCurrentScope =
               hierarchyScope === 'view' ? hasViewOverride : hasGlobalOverride;
             const socketMode = curRule.socket?.mode === 'manual' ? 'manual' : 'auto';

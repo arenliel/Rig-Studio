@@ -1224,7 +1224,14 @@ test('(q) reference comparison helpers format values/deltas, compute tick fracti
 });
 
 test('(r) native headBase pitch foreshortening writes directly to headBase.scaleY (bottom-center neck pivot) and propagates coherently to head children', () => {
-  const sampleBundle = makeTestBundle();
+  const rawBundle = makeTestBundle();
+  const sampleBundle = {
+    ...rawBundle,
+    rigDefinition: {
+      ...rawBundle.rigDefinition,
+      hierarchyCompensation: 'socket_deltas_only' as const,
+    },
+  };
   const baseProfile = createNeutralPoseProfile();
   // Give frontHair an individual foreshortening override beforehand
   baseProfile.head3qPitch.plus1.frontHair = {
@@ -1232,7 +1239,7 @@ test('(r) native headBase pitch foreshortening writes directly to headBase.scale
     scaleY: 0.9,
   };
   const headBaseGroup = resolveStudioGroups(sampleBundle.capabilities, 'q3').find(
-    (g) => g.id === 'headBase'
+    (g) => g.id === 'headFace' || (g.id as string) === 'headBase'
   );
   assert.ok(headBaseGroup);
 
@@ -1249,7 +1256,7 @@ test('(r) native headBase pitch foreshortening writes directly to headBase.scale
     'q3',
     'pitch',
     'plus1',
-    { scaleFactor: 0.85, bundle: sampleBundle, slotSourceBounds },
+    { scaleFactor: 0.85, bundle: sampleBundle, slotSourceBounds, targetSubGroup: 'headBase' },
     sampleBundle.capabilities
   );
   assert.equal(updated.head3qPitch.plus1.headBase.scaleY, 0.85);
@@ -1271,7 +1278,7 @@ test('(r) native headBase pitch foreshortening writes directly to headBase.scale
     'q3',
     'pitch',
     'plus1',
-    { scaleFactor: 1 / 0.85, bundle: sampleBundle, slotSourceBounds },
+    { scaleFactor: 1 / 0.85, bundle: sampleBundle, slotSourceBounds, targetSubGroup: 'headBase' },
     sampleBundle.capabilities
   );
   assert.equal(reverted.head3qPitch.plus1.headBase.scaleY, 1);
@@ -1292,7 +1299,7 @@ test('(r) native headBase pitch foreshortening writes directly to headBase.scale
     'q3',
     'yaw',
     'plus1',
-    { scaleFactor: 0.9, bundle: sampleBundle, slotSourceBounds: yawBounds },
+    { scaleFactor: 0.9, bundle: sampleBundle, slotSourceBounds: yawBounds, targetSubGroup: 'headBase' },
     sampleBundle.capabilities
   );
   assert.equal(yawUpdated.head3qYaw.plus1.headBase.scaleX, 0.9);
@@ -1316,7 +1323,7 @@ test('(r) native headBase pitch foreshortening writes directly to headBase.scale
     'q3',
     'pitch',
     'plus1',
-    { scaleFactor: 0.85, bundle: additiveBundle, slotSourceBounds },
+    { scaleFactor: 0.85, bundle: additiveBundle, slotSourceBounds, targetSubGroup: 'headBase' },
     additiveBundle.capabilities
   );
   assert.equal(additiveUpdated.head3qPitch.plus1.headBase.scaleY, 0.85);

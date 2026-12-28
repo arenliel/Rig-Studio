@@ -15,6 +15,7 @@ import {
   neutralHeadMap,
 } from './defaultProfiles';
 import { getEffectiveHeadZOrder } from './renderer';
+import { headAngleToInternalPrefix } from './zStack';
 import {
   computeTransformedBounds,
   evaluateBodySlotAxes,
@@ -94,16 +95,7 @@ function getHeadSlotBoundsInPsd(
   ang: HeadAngle,
   slot: HeadSlotId
 ): { bounds: LayerBounds; internalPath: string; psdPath: string | null } | null {
-  const pfx =
-    ang === 'fr'
-      ? 'Frt'
-      : ang === 'profile'
-        ? 'Prof'
-        : ang === 'back34'
-          ? 'Back34'
-          : ang === 'back0'
-            ? 'Back0'
-            : 'Aren';
+  const pfx = headAngleToInternalPrefix(ang);
   const caps = bundle.capabilities;
   const openEye = resolveEyeForBundle(caps, 'Open');
   const neutralBrow = resolveBrowForBundle(caps, 'Neutral');
@@ -472,7 +464,7 @@ export function buildPhotoshopPoseExport(
   const exportedAt = new Date().toISOString();
 
   const isFullAdditiveMode =
-    bundle.rigDefinition?.hierarchyCompensation === 'additive_from_bind';
+    bundle.rigDefinition?.hierarchyCompensation !== 'socket_deltas_only';
 
   if (target.kind === 'head') {
     const viewLabel = HEAD_ANGLE_LABELS[target.ang];

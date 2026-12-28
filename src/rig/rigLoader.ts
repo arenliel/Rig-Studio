@@ -135,7 +135,7 @@ export function createDefaultArenRigDefinition(
     ...(overrides?.detectedViews ? { detectedViews: overrides.detectedViews } : {}),
     ...(overrides?.parentHierarchy ? { parentHierarchy: overrides.parentHierarchy } : {}),
     ...(overrides?.parentHierarchyByView ? { parentHierarchyByView: overrides.parentHierarchyByView } : {}),
-    ...(overrides?.hierarchyCompensation ? { hierarchyCompensation: overrides.hierarchyCompensation } : {}),
+    hierarchyCompensation: overrides?.hierarchyCompensation ?? 'additive_from_bind',
     ...(overrides?.armRigConfig ? { armRigConfig: overrides.armRigConfig } : {}),
     ...(overrides?.customArmCombinations ? { customArmCombinations: overrides.customArmCombinations } : {}),
     ...(overrides?.bodyPoses ? { bodyPoses: overrides.bodyPoses } : {}),
@@ -181,7 +181,7 @@ export function createFlexibleRigDefinition(
     ...(overrides?.detectedViews ? { detectedViews: overrides.detectedViews } : {}),
     ...(overrides?.parentHierarchy ? { parentHierarchy: overrides.parentHierarchy } : {}),
     ...(overrides?.parentHierarchyByView ? { parentHierarchyByView: overrides.parentHierarchyByView } : {}),
-    ...(overrides?.hierarchyCompensation ? { hierarchyCompensation: overrides.hierarchyCompensation } : {}),
+    hierarchyCompensation: overrides?.hierarchyCompensation ?? 'additive_from_bind',
     ...(overrides?.armRigConfig ? { armRigConfig: overrides.armRigConfig } : {}),
     ...(overrides?.customArmCombinations ? { customArmCombinations: overrides.customArmCombinations } : {}),
     ...(overrides?.bodyPoses ? { bodyPoses: overrides.bodyPoses } : {}),
@@ -881,15 +881,7 @@ function prefixToHeadAngle(prefix: string): HeadAngle | undefined {
   return undefined;
 }
 
-export function headAngleToInternalPrefix(
-  ang: HeadAngle
-): 'Frt' | 'Aren' | 'Prof' | 'Back34' | 'Back0' {
-  if (ang === 'fr') return 'Frt';
-  if (ang === 'profile') return 'Prof';
-  if (ang === 'back34') return 'Back34';
-  if (ang === 'back0') return 'Back0';
-  return 'Aren';
-}
+export { headAngleToInternalPrefix } from './zStack';
 
 export function buildRigBundleFromRaw(
   sourceName: string,
@@ -933,9 +925,8 @@ export function buildRigBundleFromRaw(
   if (rigDefInput?.parentHierarchyByView) {
     rigDefinition.parentHierarchyByView = rigDefInput.parentHierarchyByView;
   }
-  if (rigDefInput?.hierarchyCompensation) {
-    rigDefinition.hierarchyCompensation = rigDefInput.hierarchyCompensation;
-  }
+  rigDefinition.hierarchyCompensation =
+    rigDefInput?.hierarchyCompensation ?? 'additive_from_bind';
   if (rigDefInput?.armRigConfig) {
     rigDefinition.armRigConfig = rigDefInput.armRigConfig;
   }
@@ -1863,9 +1854,9 @@ export function buildRigBundleFromRaw(
     // 3/4 (q3) and Back-3Q (back34) single-arm mirror fallback (Option A):
     // When only one arm side exists across the view or Shared Body, mirror it into
     // the missing opposite side inside that view's own prefix (never overwriting own assets).
-    // When mirroring onto the FAR side (Right in q3, Left in back34), ALWAYS place mirrored
-    // arm layers into Behind (Under torso), falling back to Over poses rendered behind torso
-    // so the far arm never vanishes.
+    // When mirroring onto the FAR side:
+    // - In 3/4 (q3), ONLY mirror Behind/Under poses (never inherit Over/Front poses on far).
+    // - In Back-3Q (back34), fall back to Over poses rendered behind torso so the far arm never vanishes.
     const mirrorAngledViewArms = (
       ang: 'q3' | 'back34',
       pfx: 'Aren' | 'Back34',
@@ -1949,15 +1940,18 @@ export function buildRigBundleFromRaw(
           );
           placedBehindRels.add(entry.rel);
         }
-        // Option A: poses that only exist in Arm-Over are also mirrored behind torso on the far side
-        for (const entry of srcFront) {
-          if (placedBehindRels.has(entry.rel)) continue;
-          const dstKey = `${pfx}/Body/${dstSide}-Arm-Behind/${entry.rel}`;
-          mirrorNodeInView(
-            entry.key,
-            dstKey,
-            `Espejado automático desde Arm-Over forzado detrás del torso (far) en ${viewLabel}`
-          );
+        // In Back-3Q (back34), poses that only exist in Arm-Over may still mirror behind torso.
+        // In 3/4 (q3), by design decision, the far arm MUST NEVER inherit Arm-Over poses.
+        if (ang !== 'q3') {
+          for (const entry of srcFront) {
+            if (placedBehindRels.has(entry.rel)) continue;
+            const dstKey = `${pfx}/Body/${dstSide}-Arm-Behind/${entry.rel}`;
+            mirrorNodeInView(
+              entry.key,
+              dstKey,
+              `Espejado automático desde Arm-Over forzado detrás del torso (far) en ${viewLabel}`
+            );
+          }
         }
       } else {
         for (const entry of srcBehind) {

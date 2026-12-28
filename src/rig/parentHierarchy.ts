@@ -33,12 +33,12 @@ export const DEFAULT_PARENT_HIERARCHY: Record<string, SlotParentRule> = {
   },
   armRight: {
     parentSlotId: 'torso',
-    inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: true },
+    inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: false },
     socket: { mode: 'auto' },
   },
   armLeft: {
     parentSlotId: 'torso',
-    inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: true },
+    inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: false },
     socket: { mode: 'auto' },
   },
   neckBody: {
@@ -419,7 +419,8 @@ export function topologicalSortSlots(
 export function computeDefaultSocketAnchor(
   childBounds: LayerBounds,
   parentBounds: LayerBounds,
-  rule?: SlotParentRule
+  rule?: SlotParentRule,
+  childSlotId?: string
 ): { x: number; y: number } {
   if (rule?.socket?.mode === 'manual' && rule.socket.parentAnchorNorm) {
     return {
@@ -436,11 +437,28 @@ export function computeDefaultSocketAnchor(
     y: Math.max(parentBounds.y, Math.min(parentBounds.y + parentBounds.h, y)),
   });
 
+  // Hombro anatómico en la parte superior del brazo (nunca el centro/antebrazo colgante)
+  if (childSlotId === 'armRight' || childSlotId === 'armLeft') {
+    const shoulderX =
+      childSlotId === 'armRight'
+        ? childBounds.x + childBounds.w * 0.78
+        : childBounds.x + childBounds.w * 0.22;
+    const shoulderY =
+      childBounds.y + Math.min(childBounds.h * 0.14, parentBounds.h * 0.16);
+    return clampToParent(shoulderX, shoulderY);
+  }
+  if (childSlotId === 'cloak') {
+    return clampToParent(
+      childCenterX,
+      childBounds.y + Math.min(childBounds.h * 0.12, parentBounds.h * 0.14)
+    );
+  }
+
   // Unión vertical anatómica (ej. cabeza/cuello o cuello/torso)
   if (childBottom <= parentTop + parentBounds.h * 0.35) {
     return clampToParent(childCenterX, childBottom);
   }
-  // Unión estándar (rasgos faciales, pelo, brazos): centro del hijo proyectado dentro del padre
+  // Unión estándar (rasgos faciales, pelo): centro del hijo proyectado dentro del padre
   return clampToParent(childCenterX, childBounds.y + childBounds.h / 2);
 }
 
@@ -498,6 +516,11 @@ export interface HierarchicalSlotInput {
    * que evita saltos de pivote en diagonales). Si está presente, reemplaza buildPivotMat2D(bounds, localTransform).
    */
   localMatrixOverride?: Mat2D;
+  /**
+   * Deformación local opcional del espacio del padre antes de aplicar `effectiveParentMat`
+   * (ej. warp trapecial del torso en Body Pitch para alinear hombros y cuello con la silueta real).
+   */
+  parentPointWarpFn?: (pt: { x: number; y: number }) => { x: number; y: number };
 }
 
 /**
@@ -548,8 +571,12 @@ export function evaluateHierarchyChain(
         )
       : parentSolved.worldMatrix;
 
-    const socket = computeDefaultSocketAnchor(item.bounds, parentInput.bounds, rule);
-    const movedSocket = applyMat2DToPoint(effectiveParentMat, socket);
+    const socket = computeDefaultSocketAnchor(item.bounds, parentInput.bounds, rule, id);
+    const warpedLocalSocket =
+      !item.skipParentLocalTransform && parentInput.parentPointWarpFn
+        ? parentInput.parentPointWarpFn(socket)
+        : socket;
+    const movedSocket = applyMat2DToPoint(effectiveParentMat, warpedLocalSocket);
 
     const inhDx = rule.inheritance.inheritPosition ? movedSocket.x - socket.x : 0;
     const inhDy = rule.inheritance.inheritPosition ? movedSocket.y - socket.y : 0;

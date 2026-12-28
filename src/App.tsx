@@ -221,6 +221,7 @@ import {
   resetStudioGroupInProfile,
   resolveContextualTurntablePlan,
   resolveLiveTurntableExtreme,
+  resolveStudioRestingArmsForView,
   updateBodyPitchCervicalAdjustInProfile,
   updateBodyPitchForearmOverlapInProfile,
   updateBodyYawNeckAdjustInProfile,
@@ -595,6 +596,13 @@ export default function App() {
   const [syncArmsMirror, setSyncArmsMirror] = useState(true);
   const [isolateAxisPreview, setIsolateAxisPreview] = useState(true);
   const [lockZeroDrag, setLockZeroDrag] = useState(true);
+  const [studioLockRestingArms, setStudioLockRestingArms] = useState(true);
+  const savedCustomArmsRef = useRef<{
+    armR: string;
+    armL: string;
+    forearmRotR: number;
+    forearmRotL: number;
+  } | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
 
@@ -919,6 +927,7 @@ export default function App() {
         setActiveCharIdState(data.id);
         setBundle(rebuilt);
         setProfile(data.profile);
+        savedCustomArmsRef.current = null;
         resetHistoryState();
         setLastPsdImport(null);
         setExpr((prev) =>
@@ -950,6 +959,7 @@ export default function App() {
           setActiveCharacterId('');
           setActiveCharIdState('');
           setBundle(null);
+          savedCustomArmsRef.current = null;
           setLastPsdImport(null);
           setSection('psd');
         }
@@ -1796,13 +1806,65 @@ export default function App() {
     }
   };
 
+  const withStudioArmLockPatch = (
+    nextExtreme: KeyExtreme,
+    basePatch: Partial<ExpressionState>
+  ): Partial<ExpressionState> => {
+    if (!bundle) return basePatch;
+    if (nextExtreme === 'zero') {
+      if (savedCustomArmsRef.current) {
+        const saved = savedCustomArmsRef.current;
+        savedCustomArmsRef.current = null;
+        const clampedSaved = clampExpressionForBundle(
+          {
+            ...expr,
+            ...basePatch,
+            armR: saved.armR,
+            armL: saved.armL,
+            forearmRotR: saved.forearmRotR,
+            forearmRotL: saved.forearmRotL,
+          },
+          bundle
+        );
+        return {
+          ...basePatch,
+          armR: clampedSaved.armR,
+          armL: clampedSaved.armL,
+          forearmRotR: clampedSaved.forearmRotR,
+          forearmRotL: clampedSaved.forearmRotL,
+        };
+      }
+      return basePatch;
+    }
+    if (studioLockRestingArms) {
+      if (!savedCustomArmsRef.current) {
+        savedCustomArmsRef.current = {
+          armR: expr.armR,
+          armL: expr.armL,
+          forearmRotR: expr.forearmRotR ?? 0,
+          forearmRotL: expr.forearmRotL ?? 0,
+        };
+      }
+      const restArms = resolveStudioRestingArmsForView(bundle.capabilities, expr.ang);
+      return {
+        ...basePatch,
+        armR: restArms.armR,
+        armL: restArms.armL,
+        forearmRotR: 0,
+        forearmRotL: 0,
+      };
+    }
+    return basePatch;
+  };
+
   const snapToKeyExtreme = (axis: PoseAxis, extreme: KeyExtreme) => {
     setTurntablePlaying(false);
     setEditAxis(axis);
     setEditExtreme(extreme);
     setAutoRigNotice(null);
     const val = extreme === 'plus1' ? 1 : extreme === 'minus1' ? -1 : 0;
-    updateExpr(buildAxisPreviewPatch(axis, val, isolateAxisPreview));
+    const basePatch = buildAxisPreviewPatch(axis, val, isolateAxisPreview);
+    updateExpr(withStudioArmLockPatch(extreme, basePatch));
   };
 
   const handleStudioAxisChange = (nextStudioAxis: StudioAxis) => {
@@ -1832,8 +1894,56 @@ export default function App() {
     setEditExtreme(nextExtreme);
     setAutoRigNotice(null);
     const val = nextExtreme === 'plus1' ? 1 : nextExtreme === 'minus1' ? -1 : 0;
-    updateExpr(buildUnifiedAxisPreviewPatch(studioAxis, val, previewScope, isolateAxisPreview));
+    const basePatch = buildUnifiedAxisPreviewPatch(studioAxis, val, previewScope, isolateAxisPreview);
+    updateExpr(withStudioArmLockPatch(nextExtreme, basePatch));
   };
+
+  const handleToggleStudioLockRestingArms = useCallback(() => {
+    setStudioLockRestingArms((prevLock) => {
+      const nextLock = !prevLock;
+      if (bundle) {
+        if (nextLock && (editExtreme === 'minus1' || editExtreme === 'plus1')) {
+          const restArms = resolveStudioRestingArmsForView(bundle.capabilities, expr.ang);
+          setExpr((prevExpr) => {
+            if (!savedCustomArmsRef.current) {
+              savedCustomArmsRef.current = {
+                armR: prevExpr.armR,
+                armL: prevExpr.armL,
+                forearmRotR: prevExpr.forearmRotR ?? 0,
+                forearmRotL: prevExpr.forearmRotL ?? 0,
+              };
+            }
+            return clampExpressionForBundle(
+              {
+                ...prevExpr,
+                armR: restArms.armR,
+                armL: restArms.armL,
+                forearmRotR: 0,
+                forearmRotL: 0,
+              },
+              bundle
+            );
+          });
+        } else if (!nextLock && savedCustomArmsRef.current) {
+          const saved = savedCustomArmsRef.current;
+          savedCustomArmsRef.current = null;
+          setExpr((prevExpr) =>
+            clampExpressionForBundle(
+              {
+                ...prevExpr,
+                armR: saved.armR,
+                armL: saved.armL,
+                forearmRotR: saved.forearmRotR,
+                forearmRotL: saved.forearmRotL,
+              },
+              bundle
+            )
+          );
+        }
+      }
+      return nextLock;
+    });
+  }, [bundle, editExtreme, expr.ang]);
 
   const handlePreviewScopeChange = (nextScope: StudioPreviewScope) => {
     setTurntablePlaying(false);
@@ -2795,18 +2905,22 @@ export default function App() {
     setTurntablePlaying(false);
     updateExpr(buildUnifiedAxisPreviewPatch(studioAxis, val, previewScope, isolateAxisPreview));
     const coalesceKey = `${expr.ang}:group:${studioAxis}:${editExtreme}:${group.id}`;
-    const enrichedDelta: GroupAxisDeltaInput =
-      group.id === 'headBase' && studioAxis === 'pitch' && delta.scaleFactor !== undefined && bundle
-        ? {
-            ...delta,
-            bundle,
-            slotSourceBounds: Object.fromEntries(
-              Object.entries(lastRenderRef.current.slotBoxes)
-                .filter(([, info]) => Boolean(info?.sourceBounds))
-                .map(([slotId, info]) => [slotId, info!.sourceBounds])
-            ),
-          }
-        : delta;
+    const enrichedDelta: GroupAxisDeltaInput = bundle
+      ? {
+          ...delta,
+          bundle,
+          ...((group.id === 'headFace' || (group.id as string) === 'headBase') &&
+          delta.scaleFactor !== undefined
+            ? {
+                slotSourceBounds: Object.fromEntries(
+                  Object.entries(lastRenderRef.current.slotBoxes)
+                    .filter(([, info]) => Boolean(info?.sourceBounds))
+                    .map(([slotId, info]) => [slotId, info!.sourceBounds])
+                ),
+              }
+            : {}),
+        }
+      : delta;
     commitProfileChange(
       (prev) =>
         applyGroupDeltaToProfile(
@@ -3171,13 +3285,37 @@ export default function App() {
         prePickArmEditTargetRef.current = null;
       }
       setAutoRigNotice(null);
-      setExpr((prev) => clampExpressionForBundle({ ...prev, ang: angOption }, bundle));
+      setExpr((prev) => {
+        const nextClamped = clampExpressionForBundle({ ...prev, ang: angOption }, bundle);
+        if (studioLockRestingArms && (editExtreme === 'minus1' || editExtreme === 'plus1')) {
+          if (!savedCustomArmsRef.current) {
+            savedCustomArmsRef.current = {
+              armR: prev.armR,
+              armL: prev.armL,
+              forearmRotR: prev.forearmRotR ?? 0,
+              forearmRotL: prev.forearmRotL ?? 0,
+            };
+          }
+          const restArms = resolveStudioRestingArmsForView(bundle.capabilities, angOption);
+          return clampExpressionForBundle(
+            {
+              ...nextClamped,
+              armR: restArms.armR,
+              armL: restArms.armL,
+              forearmRotR: 0,
+              forearmRotL: 0,
+            },
+            bundle
+          );
+        }
+        return nextClamped;
+      });
       setReferenceAng((curRef) => {
         if (curRef !== angOption && availableAngles.includes(curRef)) return curRef;
         return availableAngles.find((a) => a !== angOption) || angOption;
       });
     },
-    [bundle, availableAngles]
+    [bundle, availableAngles, studioLockRestingArms, editExtreme]
   );
 
   const handleToggleCompareView = useCallback(() => {
@@ -3200,9 +3338,33 @@ export default function App() {
       ? referenceAng
       : availableAngles.find((a) => a !== prevActive) || prevActive;
     if (targetActive === prevActive) return;
-    setExpr((prev) => clampExpressionForBundle({ ...prev, ang: targetActive }, bundle));
+    setExpr((prev) => {
+      const nextClamped = clampExpressionForBundle({ ...prev, ang: targetActive }, bundle);
+      if (studioLockRestingArms && (editExtreme === 'minus1' || editExtreme === 'plus1')) {
+        if (!savedCustomArmsRef.current) {
+          savedCustomArmsRef.current = {
+            armR: prev.armR,
+            armL: prev.armL,
+            forearmRotR: prev.forearmRotR ?? 0,
+            forearmRotL: prev.forearmRotL ?? 0,
+          };
+        }
+        const restArms = resolveStudioRestingArmsForView(bundle.capabilities, targetActive);
+        return clampExpressionForBundle(
+          {
+            ...nextClamped,
+            armR: restArms.armR,
+            armL: restArms.armL,
+            forearmRotR: 0,
+            forearmRotL: 0,
+          },
+          bundle
+        );
+      }
+      return nextClamped;
+    });
     setReferenceAng(prevActive);
-  }, [bundle, expr.ang, referenceAng, availableAngles]);
+  }, [bundle, expr.ang, referenceAng, availableAngles, studioLockRestingArms, editExtreme]);
 
   const clampExprForReferenceAngle = useCallback(
     (baseExpr: ExpressionState, targetAng: HeadAngle) => {
@@ -3239,15 +3401,19 @@ export default function App() {
     const letters = caps?.mouthLetters.length ? caps.mouthLetters : RIG_CONSTANTS.letters;
     const charts = caps?.mouthCharts || [];
     const isLegacy = bundle?.rigDefinition.rigMode === 'aren_legacy';
+    const filteredR = caps ? filterArmPosesForView(caps, 'Right', expr.ang) : [];
+    const filteredL = caps ? filterArmPosesForView(caps, 'Left', expr.ang) : [];
     const armsR =
-      caps && caps.armPosesRight.length > 0
-        ? caps.armPosesRight.map((a) => a.id)
+      filteredR.length > 0
+        ? filteredR.map((a) => a.id)
         : isLegacy
-          ? ['B.rest', 'B.palm', 'B.point', 'F.rest', 'F.palm', 'F.waist']
+          ? expr.ang === 'q3'
+            ? ['B.rest', 'B.palm', 'B.point']
+            : ['B.rest', 'B.palm', 'B.point', 'F.rest', 'F.palm', 'F.waist']
           : [];
     const armsL =
-      caps && caps.armPosesLeft.length > 0
-        ? caps.armPosesLeft.map((a) => a.id)
+      filteredL.length > 0
+        ? filteredL.map((a) => a.id)
         : isLegacy
           ? ['B.rest', 'B.palm', 'B.point', 'F.rest', 'F.palm', 'F.waist']
           : [];
@@ -4804,8 +4970,10 @@ export default function App() {
                 latestProfileRef.current = freshProfile;
                 setProfile(freshProfile);
                 resetHistoryState();
+                savedCustomArmsRef.current = null;
                 setActiveCharIdState(res.bundle.rigDefinition.id);
               } else {
+                savedCustomArmsRef.current = null;
                 resetHistoryState();
               }
               setExpr((prev) =>
@@ -4822,6 +4990,7 @@ export default function App() {
             onUpdateBundleAndDef={(rebuilt) => {
               latestBundleRef.current = rebuilt;
               setBundle(rebuilt);
+              savedCustomArmsRef.current = null;
               resetHistoryState();
               setExpr((prev) => applyNeutralPoseForView(prev, rebuilt));
               setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
@@ -4853,6 +5022,7 @@ export default function App() {
               latestBundleRef.current = finalBundle;
               latestProfileRef.current = finalProfile;
               if (mode === 'new_character' || !activeCharacterId) {
+                savedCustomArmsRef.current = null;
                 resetHistoryState();
               }
               setBundle(finalBundle);
@@ -8984,6 +9154,8 @@ export default function App() {
                   liveExtreme={turntablePlaying ? liveTurntableState.extreme : undefined}
                   liveAxis={turntablePlaying ? liveTurntableState.targetAxis : undefined}
                   onUpdateBodyPitchForearmOverlap={handleUpdateBodyPitchForearmOverlap}
+                  studioLockRestingArms={studioLockRestingArms}
+                  onToggleStudioLockRestingArms={handleToggleStudioLockRestingArms}
                 />
               ) : inspectorTab === 'ai' ? (
                 <StudioAiAssistant

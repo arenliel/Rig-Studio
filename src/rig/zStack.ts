@@ -68,7 +68,9 @@ export function isSlotHiddenInPreview(
   return false;
 }
 
-function getAnglePrefix(ang: HeadAngle): 'Aren' | 'Frt' | 'Prof' | 'Back34' | 'Back0' {
+export function headAngleToInternalPrefix(
+  ang: HeadAngle
+): 'Frt' | 'Aren' | 'Prof' | 'Back34' | 'Back0' {
   if (ang === 'fr') return 'Frt';
   if (ang === 'profile') return 'Prof';
   if (ang === 'back34') return 'Back34';
@@ -246,7 +248,7 @@ export function buildAvailableZStackEntries(
   bundle: RigAssetBundle,
   ang: CharacterView
 ): ZStackEntryInfo[] {
-  const pfx = getAnglePrefix(ang);
+  const pfx = headAngleToInternalPrefix(ang);
   const isQ3 = ang === 'q3';
   const isBack = ang === 'back34' || ang === 'back0';
   const isProfile = ang === 'profile';
@@ -628,4 +630,25 @@ export function reorderZStackVisual(
   const insertIdx = position === 'above' ? adjustedTarget : adjustedTarget + 1;
   visual.splice(insertIdx, 0, moved);
   return visual.reverse();
+}
+
+export function getDrawableHeadSlotFallbackOrder(
+  ang: CharacterView
+): Array<'backHair' | 'neck' | 'farEar' | 'headBase' | 'nearEar' | 'frontHair' | 'middleLock' | 'faceBlock'> {
+  const ranks = getBaseGlobalRanks(ang);
+  const candidates: Array<{
+    slot: 'backHair' | 'neck' | 'farEar' | 'headBase' | 'nearEar' | 'frontHair' | 'middleLock' | 'faceBlock';
+    rank: number;
+  }> = [
+    { slot: 'backHair', rank: ranks.backHair ?? 150 },
+    { slot: 'neck', rank: ranks.neck ?? 490 },
+    { slot: 'farEar', rank: ranks.farEar ?? 580 },
+    { slot: 'headBase', rank: ranks.headBase ?? 600 },
+    { slot: 'nearEar', rank: ranks.nearEar ?? 635 },
+    { slot: 'frontHair', rank: ranks.frontHair ?? 660 },
+    { slot: 'middleLock', rank: ranks.middleLock ?? 700 },
+    { slot: 'faceBlock', rank: ranks.faceGroup ?? 800 },
+  ];
+  candidates.sort((a, b) => a.rank - b.rank);
+  return candidates.map((c) => c.slot);
 }

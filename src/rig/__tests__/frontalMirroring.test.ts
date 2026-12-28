@@ -7,6 +7,14 @@ import {
 } from '../nomenclature';
 import { autoMatchPsdLayers, type PsdLayerSummary } from '../psdImporter';
 import {
+  buildDefaultBodyPoses,
+  filterArmPosesForView,
+  resolveArmPoseForIntent,
+  resolveArmPoseForView,
+  resolveArmPoseId,
+  resolveSplitArmPoseId,
+} from '../armResolver';
+import {
   buildRigBundleFromRaw,
   createFlexibleRigDefinition,
   type RawLayerEntry,
@@ -236,7 +244,7 @@ test('Explicit Left/Right folders always take precedence over side-less fallback
   assert.equal(detected.shared.eyesRightFolder, undefined);
 });
 
-test('Side-less Arm-Under and Arm-Over always couple to one character side and mirror into 3/4 far side behind torso (Option A)', () => {
+test('Side-less Arm-Under and Arm-Over couple to one side and 3/4 far side mirrors ONLY Arm-Under behind torso', () => {
   const rawLayers: Record<string, PsdLayerSummary> = {
     'View-Front/Head-Base': makeLayer('View-Front/Head-Base', 380, 120, 240, 200, 1),
     'View-3Q/Head-Base': makeLayer('View-3Q/Head-Base', 380, 120, 240, 200, 2),
@@ -270,13 +278,12 @@ test('Side-less Arm-Under and Arm-Over always couple to one character side and m
     detected.shared as Record<string, string | undefined>
   );
 
-  // In 3/4 (Aren/), Right is the FAR side -> ALL mirrored poses live under Right-Arm-Behind (Option A)
+  // In 3/4 (Aren/), Right is the FAR side -> ONLY Arm-Under poses mirror into Right-Arm-Behind
   assert.ok(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/Resting-Down-0°']);
   assert.equal(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/Resting-Down-0°'].provenance, 'mirrored');
   assert.equal(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/Resting-Down-0°'].x, 2 * 500 - (560 + 60));
-  // Front-only pose On-Waist-75° is also forced behind torso on the far side
-  assert.ok(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/On-Waist-75°']);
-  assert.equal(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/On-Waist-75°'].provenance, 'mirrored');
+  // Front-only Arm-Over pose On-Waist-75° MUST NEVER be inherited onto q3 far
+  assert.equal(bundle.nodes['Aren/Body/Right-Arm-Behind/Full/On-Waist-75°'], undefined);
   assert.equal(bundle.nodes['Aren/Body/Right-Arm-Front/Full/On-Waist-75°'], undefined);
   assert.equal(bundle.nodes['Aren/Body/Right-Arm-Front/Full/Resting-Down-0°'], undefined);
   // Hand mirrored as well
@@ -284,11 +291,28 @@ test('Side-less Arm-Under and Arm-Over always couple to one character side and m
   // Never leaks into shared Body/
   assert.equal(bundle.nodes['Body/Right-Arm-Behind/Full/Resting-Down-0°'], undefined);
   assert.equal(bundle.nodes['Body/Right-Arm-Front/Full/On-Waist-75°'], undefined);
-  // Capabilities expose both Right and Left arms; Right has q3 poses under Behind
+  // Capabilities expose both Right and Left arms; q3 Right strictly has Behind poses and no On-Waist-75°
   assert.ok(bundle.capabilities.armPosesLeft.length > 0);
-  const q3RightPoses = bundle.capabilities.armPosesRight.filter(
-    (p) => !p.availableViews || p.availableViews.includes('q3')
-  );
+  const q3RightPoses = filterArmPosesForView(bundle.capabilities, 'Right', 'q3');
   assert.ok(q3RightPoses.length > 0);
   assert.ok(q3RightPoses.every((p) => p.pass === 'Behind'));
+  assert.ok(q3RightPoses.every((p) => !p.label.includes('On-Waist-75°') && !p.id.includes('On-Waist-75°')));
+
+  // When only Front/Over poses exist on Right, NO resolver helper may return an Over pose for q3 Right
+  const frontOnlyCaps = {
+    ...bundle.capabilities,
+    armPosesRight: bundle.capabilities.armPosesRight.filter((p) => p.pass === 'Front'),
+  };
+  assert.ok(frontOnlyCaps.armPosesRight.length > 0);
+  const frontPoseId = frontOnlyCaps.armPosesRight[0].id;
+  assert.deepEqual(filterArmPosesForView(frontOnlyCaps, 'Right', 'q3'), []);
+  assert.equal(resolveArmPoseId(frontOnlyCaps, 'Right', frontPoseId, 'q3'), '');
+  assert.equal(resolveArmPoseId(frontOnlyCaps, 'Right', undefined, 'q3'), '');
+  assert.equal(resolveArmPoseForIntent(frontOnlyCaps, 'Right', 'waist', undefined, 'q3'), '');
+  assert.equal(resolveArmPoseForView(frontOnlyCaps, 'Right', frontPoseId, 'q3'), '');
+  assert.equal(resolveSplitArmPoseId(frontOnlyCaps, 'Right', frontPoseId, 'Behind', 'q3'), null);
+  const builtPoses = buildDefaultBodyPoses(frontOnlyCaps);
+  for (const bp of builtPoses) {
+    assert.notEqual(bp.byView?.q3?.armR, frontPoseId);
+  }
 });

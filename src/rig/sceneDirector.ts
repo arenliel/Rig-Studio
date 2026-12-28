@@ -2,10 +2,12 @@ import {
   bodyPoseToExpressionPatch,
   clampForearmRotation,
   getAvailableAnglesFromCapabilities,
+  inferArmBasePass,
   inferBodyPoseIdFromLegacyArms,
   pickContextualBodyArmPair,
   resolveArmEffectiveRule,
   resolveArmPoseForIntentWithFallback,
+  resolveArmPoseForView,
   resolveArmPoseId,
   resolveBodyPosesForRig,
   resolveBrowForBundle,
@@ -2899,7 +2901,9 @@ function resolveAvailableArm(
   side: 'Right' | 'Left',
   view?: HeadAngle
 ): string {
-  return resolveArmPoseId(caps, side, preferred, view);
+  return view
+    ? resolveArmPoseForView(caps, side, preferred, view)
+    : resolveArmPoseId(caps, side, preferred, view);
 }
 
 export function resolveAvailableMouthChart(
@@ -5375,7 +5379,7 @@ export function evaluateSceneFrame(
     safeAng,
     resolvedArmR,
     armInfoR?.forearmPath,
-    armInfoR?.pass || 'Front',
+    inferArmBasePass(resolvedArmR, armInfoR?.pass),
     safeAng === 'back34' || safeAng === 'back0',
     false,
     armInfoR?.upperArmPath,
@@ -5387,7 +5391,7 @@ export function evaluateSceneFrame(
     safeAng,
     resolvedArmL,
     armInfoL?.forearmPath,
-    armInfoL?.pass || 'Front',
+    inferArmBasePass(resolvedArmL, armInfoL?.pass),
     safeAng === 'back34' || safeAng === 'back0',
     false,
     armInfoL?.upperArmPath,

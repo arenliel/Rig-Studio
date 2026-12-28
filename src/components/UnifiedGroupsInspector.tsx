@@ -5,24 +5,17 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
-  Eye,
-  HelpCircle,
-  Moon,
-  MoreHorizontal,
+  Info,
+  Lock,
   RotateCcw,
   Shirt,
   SlidersHorizontal,
   Smile,
-  Sparkles,
+  Unlock,
 } from 'lucide-react';
 import {
-  extractForearmRuleKey,
-  resolveArmEffectiveRule,
-  resolveForearmLinkRule,
-} from '../rig/armResolver';
-import { resolveArmLayerPaths } from '../rig/renderer';
-import {
   getBodyPitchKeys,
+  getBodyPoseKeys,
   getSlotMeta,
   HEAD_ANGLE_LABELS,
   resolveEffectiveBrowPivot,
@@ -31,6 +24,8 @@ import {
   resolveEffectiveTorsoShadowOffsetX,
 } from '../rig/defaultProfiles';
 import { ArmPoseCalibrationPanel } from './ArmPoseCalibrationPanel';
+
+const round2 = (n: number) => Math.round(n * 100) / 100;
 import {
   buildGroupSliderComparison,
   buildSlotSliderComparison,
@@ -41,10 +36,12 @@ import {
 } from '../rig/referenceComparison';
 import { RefGhostTick, RefMobileChip, useReferenceCompare } from './ReferenceCompareContext';
 import {
+  computeDynamicNeckSafeRange,
   computeGroupSummary,
   getVisibleControlsForAxis,
   readSlotTransformFromProfile,
   resolveStudioGroups,
+  type DynamicNeckSafeRange,
   type GroupAxisDeltaInput,
   type StudioGroupDescriptor,
 } from '../rig/studioGroups';
@@ -69,17 +66,11 @@ import type {
 
 function getGroupIcon(id: StudioGroupId) {
   switch (id) {
-    case 'headBase':
+    case 'headFace':
       return <Smile className="w-4 h-4" />;
-    case 'hair':
-      return <Sparkles className="w-4 h-4" />;
-    case 'face':
-      return <Eye className="w-4 h-4" />;
-    case 'shadows':
-      return <Moon className="w-4 h-4" />;
-    case 'neck':
+    case 'neckCollar':
       return <ArrowUpDown className="w-4 h-4" />;
-    case 'body':
+    case 'bodyLegs':
       return <Shirt className="w-4 h-4" />;
     case 'arms':
       return <Activity className="w-4 h-4" />;
@@ -90,6 +81,7 @@ function getGroupIcon(id: StudioGroupId) {
 
 interface GroupSliderProps {
   label: string;
+  hint?: string;
   value: number;
   min: number;
   max: number;
@@ -102,6 +94,7 @@ interface GroupSliderProps {
 
 function GroupSlider({
   label,
+  hint,
   value,
   min,
   max,
@@ -156,7 +149,14 @@ function GroupSlider({
   return (
     <div className="space-y-1.5">
       <div className="flex items-start lg:items-center justify-between gap-2 text-xs">
-        <span className="text-md-on-surface-variant leading-snug lg:truncate">{label}</span>
+        <div className="min-w-0">
+          <span className="text-md-on-surface-variant leading-snug lg:truncate block">{label}</span>
+          {hint && (
+            <span className="text-[10px] text-md-on-surface-variant/80 block leading-tight mt-0.5">
+              {hint}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-1 shrink-0">
           <span className="px-1.5 py-0.5 text-right font-mono tabular-nums text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface min-w-[54px]">
             {displayValue !== undefined ? displayValue : value.toFixed(step >= 1 ? 0 : 1)}
@@ -208,7 +208,7 @@ function GroupSlider({
   );
 }
 
-interface UnifiedGroupsInspectorProps {
+export interface UnifiedGroupsInspectorProps {
   ang: HeadAngle;
   studioAxis: StudioAxis;
   extreme: KeyExtreme;
@@ -218,18 +218,19 @@ interface UnifiedGroupsInspectorProps {
   bundle?: RigAssetBundle;
   expr?: ExpressionState;
   activeGroupId?: StudioGroupId;
+  studioLockRestingArms?: boolean;
+  onToggleStudioLockRestingArms?: () => void;
   onApplyGroupDelta: (group: StudioGroupDescriptor, delta: GroupAxisDeltaInput) => void;
   onMirrorGroup: (group: StudioGroupDescriptor, fromExtreme: KeyExtreme) => void;
   onResetGroup: (group: StudioGroupDescriptor) => void;
   onUpdateNeckHeadTransform: (patch: { dx?: number; dy?: number; scaleX?: number; scaleY?: number }) => void;
-  onUpdateBodyYawNeck: (extreme: 'minus1' | 'plus1', patch: Partial<CervicalBodyYawAdjust>) => void;
-  onUpdateBodyPitchCervical: (extreme: 'minus1' | 'plus1', patch: Partial<CervicalBodyPitchAdjust>) => void;
+  onUpdateBodyYawNeck?: (extreme: 'minus1' | 'plus1', patch: Partial<CervicalBodyYawAdjust>) => void;
+  onUpdateBodyPitchCervical?: (extreme: 'minus1' | 'plus1', patch: Partial<CervicalBodyPitchAdjust>) => void;
   onUpdateBodyPitchForearmOverlap?: (
     extreme: 'minus1' | 'plus1',
     side: 'right' | 'left' | 'both',
     overlapPx: number
   ) => void;
-  onUpdateSlotTransform?: (slotId: RigSlotId, patch: Partial<LayerKeyTransform>) => void;
   onUpdateArmConfig?: (armRigConfig: ArmRigConfig) => void;
   onUpdateFacialRigRules?: (patch: Partial<FacialRigRules>) => void;
   onUpdateShadowRigRules?: (patch: Partial<ShadowRigRules>) => void;
@@ -257,13 +258,15 @@ export function UnifiedGroupsInspector({
   bundle,
   expr,
   activeGroupId,
+  studioLockRestingArms = true,
+  onToggleStudioLockRestingArms,
   onApplyGroupDelta,
   onMirrorGroup,
   onResetGroup,
   onUpdateNeckHeadTransform,
+  onUpdateBodyYawNeck,
   onUpdateBodyPitchCervical,
   onUpdateBodyPitchForearmOverlap,
-  onUpdateSlotTransform,
   onUpdateArmConfig,
   onUpdateFacialRigRules,
   onUpdateShadowRigRules,
@@ -286,15 +289,19 @@ export function UnifiedGroupsInspector({
       onStartPickingElbowPivot?.(nextSide);
     }
   };
+
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
   );
   const [mobileGroupId, setMobileGroupId] = useState<StudioGroupId>(
-    () => activeGroupId ?? groups[0]?.id ?? 'headBase'
+    () => activeGroupId ?? groups[0]?.id ?? 'headFace'
   );
-  const [mobileShowHelp, setMobileShowHelp] = useState(false);
-  const [mobileShowActions, setMobileShowActions] = useState(false);
-  const [mobileSubTab, setMobileSubTab] = useState<string | null>(null);
+  const [openPiecesDrawer, setOpenPiecesDrawer] = useState<Record<StudioGroupId, boolean>>({
+    headFace: false,
+    neckCollar: false,
+    bodyLegs: false,
+    arms: false,
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -308,40 +315,50 @@ export function UnifiedGroupsInspector({
   useEffect(() => {
     if (activeGroupId && groups.some((g) => g.id === activeGroupId)) {
       setMobileGroupId(activeGroupId);
-      setMobileSubTab(null);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeGroupId]);
+  }, [activeGroupId, groups]);
 
   const resolvedMobileGroupId = groups.some((g) => g.id === mobileGroupId)
     ? mobileGroupId
-    : (groups[0]?.id ?? 'headBase');
+    : (groups[0]?.id ?? 'headFace');
 
   const SHORT_GROUP_LABELS: Record<StudioGroupId, string> = {
-    headBase: 'Cabeza',
-    hair: 'Cabello',
-    face: 'Cara',
-    shadows: 'Sombras',
-    neck: 'Cuello',
-    body: 'Cuerpo',
+    headFace: 'Cabeza',
+    neckCollar: 'Cuello',
+    bodyLegs: 'Cuerpo',
     arms: 'Brazos',
   };
 
-  const [expandedGroups, setExpandedGroups] = useState<Partial<Record<StudioGroupId, boolean>>>(() => ({
-    headBase: true,
-    hair: false,
-    face: false,
-    shadows: false,
-    neck: true,
-    body: true,
+  const [expandedGroups, setExpandedGroups] = useState<Record<StudioGroupId, boolean>>({
+    headFace: true,
+    neckCollar: true,
+    bodyLegs: true,
     arms: true,
-    ...(activeGroupId ? { [activeGroupId]: true } : {}),
-  }));
+  });
 
   const toggleGroup = (id: StudioGroupId) => {
     setExpandedGroups((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
+  const togglePieces = (id: StudioGroupId) => {
+    setOpenPiecesDrawer((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  // Dynamic geometric neck safe range computed live
+  const neckSafeRange: DynamicNeckSafeRange = computeDynamicNeckSafeRange(bundle, ang);
+
+  const armRestingRuleLabel =
+    ang === 'fr' || ang === 'back0'
+      ? 'Frontal: Ambos brazos detrás · Resting Down'
+      : ang === 'q3'
+        ? '3/4: Brazo cercano sobre torso · Lejano detrás · Resting Down'
+        : ang === 'back34'
+          ? '3/4 Trasera: Brazo lejano sobre torso · Cercano detrás · Resting Down'
+          : 'Perfil: Brazo en reposo lateral · Resting Down';
+
+  // =========================================================================
+  // POSE 0 VIEW (Structural setup, pivots, arm calibration, rules)
+  // =========================================================================
   if (extreme === 'zero') {
     return (
       <div className="space-y-3 pb-20 lg:pb-0">
@@ -350,11 +367,11 @@ export function UnifiedGroupsInspector({
             Pose neutra de referencia (0) en {HEAD_ANGLE_LABELS[ang]}
           </p>
           <p className="text-[11px] text-md-on-surface-variant leading-relaxed">
-            La edición unificada por grupos calibra los extremos{' '}
-            <span className="font-mono text-md-on-surface">−1</span> y{' '}
-            <span className="font-mono text-md-on-surface">+1</span> en{' '}
-            {studioAxis === 'yaw' ? 'Yaw (horizontal)' : 'Pitch (vertical)'}.
-            Si necesitas mover una pieza en reposo, selecciónala abajo o en Capas.
+            La calibración de giros y movimientos se realiza en los extremos{' '}
+            <span className="font-mono text-md-on-surface font-semibold">−1</span> y{' '}
+            <span className="font-mono text-md-on-surface font-semibold">+1</span> en{' '}
+            {studioAxis === 'yaw' ? 'Yaw (horizontal)' : 'Pitch (vertical)'}. En Pose 0 configuras las
+            reglas anatómicas base y los pivotes de los brazos.
           </p>
           <div className="grid grid-cols-2 gap-1.5 pt-1">
             <button
@@ -374,39 +391,24 @@ export function UnifiedGroupsInspector({
           </div>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           {groups.map((g) => (
             <div
               key={g.id}
               className={`${
                 isMobileViewport && resolvedMobileGroupId !== g.id ? 'hidden' : 'block'
-              } p-2.5 rounded-xl bg-md-surface-lowest border border-md-outline-variant space-y-2.5`}
+              } p-3 rounded-xl bg-md-surface-lowest border border-md-outline-variant space-y-3`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-md-on-surface">{g.label}</span>
-                <span className="text-[10px] font-mono text-md-on-surface-variant">{g.slots.length} pzs</span>
+              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-md-outline-variant/60">
+                <div className="flex items-center gap-2">
+                  <span className="text-md-primary">{getGroupIcon(g.id)}</span>
+                  <span className="text-xs font-semibold text-md-on-surface">{g.label}</span>
+                </div>
+                <span className="text-[10px] font-mono text-md-on-surface-variant">{g.slots.length} piezas</span>
               </div>
 
-              {g.id === 'arms' && onUpdateArmConfig && (
-                <ArmPoseCalibrationPanel
-                  ang={ang}
-                  side={armsCalibSide}
-                  onSideChange={handleArmsCalibSideChange}
-                  capabilities={capabilities}
-                  rigDefinition={rigDefinition}
-                  bundle={bundle}
-                  expr={expr}
-                  onChangeExpr={onChangeExpr}
-                  onUpdateArmConfig={onUpdateArmConfig}
-                  variant="groups"
-                  pickingElbowPivot={pickingElbowPivot}
-                  pickingElbowSide={pickingElbowSide}
-                  onStartPickingElbowPivot={onStartPickingElbowPivot}
-                  onOpenAddArmCombo={onOpenAddArmCombo}
-                />
-              )}
-
-              {g.id === 'face' && onUpdateFacialRigRules && (
+              {/* Head & Face Pose 0 rules */}
+              {g.id === 'headFace' && onUpdateFacialRigRules && (
                 <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2">
                   <span className="text-[11px] font-semibold text-md-on-surface block">
                     Reglas del rostro (todo el rig)
@@ -447,15 +449,16 @@ export function UnifiedGroupsInspector({
                       onChange={(e) => onUpdateFacialRigRules({ clipPupils: e.target.checked })}
                       className="accent-md-primary w-3.5 h-3.5"
                     />
-                    <span>Recortar pupilas dentro de la esclerótica</span>
+                    <span>Recortar pupilas con base del ojo (Clip pupils)</span>
                   </label>
                 </div>
               )}
 
-              {g.id === 'shadows' && onUpdateShadowRigRules && (
-                <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+              {/* Neck & Collar Pose 0 rules */}
+              {g.id === 'neckCollar' && onUpdateShadowRigRules && (
+                <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2">
                   <span className="text-[11px] font-semibold text-md-on-surface block">
-                    Reglas estructurales de sombras (todo el rig)
+                    Reglas de sombra de cuello
                   </span>
                   <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer select-none">
                     <input
@@ -468,35 +471,29 @@ export function UnifiedGroupsInspector({
                     />
                     <span>Sombra del cuello sigue a la cabeza</span>
                   </label>
-                  {capabilities?.availableBodySlots.includes('torsoShadow') && (() => {
-                    const effTsh = resolveEffectiveTorsoShadowOffsetX(rigDefinition, expr) ?? 0;
-                    const hasManual = rigDefinition?.shadowRigRules?.torsoShadowOffsetX != null;
+                </div>
+              )}
+
+              {/* Body & Legs Pose 0 rules */}
+              {g.id === 'bodyLegs' && onUpdateShadowRigRules && (
+                <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2">
+                  <span className="text-[11px] font-semibold text-md-on-surface block">
+                    Reglas de sombra de torso
+                  </span>
+                  {(() => {
+                    const effTsh = resolveEffectiveTorsoShadowOffsetX(rigDefinition, expr);
                     return (
-                      <div className="space-y-1 pt-1 border-t border-md-outline-variant/80">
-                        <div className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className="text-md-on-surface-variant">Sombra base del torso (X)</span>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="font-mono tabular-nums text-md-on-surface">
-                              {effTsh > 0 ? `+${effTsh}` : effTsh}px
-                              {!hasManual ? ' (auto)' : ''}
-                            </span>
-                            {hasManual && (
-                              <button
-                                type="button"
-                                onClick={() => onUpdateShadowRigRules({ torsoShadowOffsetX: null })}
-                                className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
-                              >
-                                Auto
-                              </button>
-                            )}
-                          </div>
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-md-on-surface-variant">Offset horizontal sombra torso</span>
+                          <span className="font-mono tabular-nums text-md-on-surface">{effTsh ?? 0} px</span>
                         </div>
                         <input
                           type="range"
-                          min={-180}
-                          max={180}
+                          min={-50}
+                          max={50}
                           step={1}
-                          value={effTsh}
+                          value={effTsh ?? 0}
                           onChange={(e) =>
                             onUpdateShadowRigRules({ torsoShadowOffsetX: parseFloat(e.target.value) })
                           }
@@ -508,26 +505,52 @@ export function UnifiedGroupsInspector({
                 </div>
               )}
 
-              <div className="flex flex-wrap gap-1.5">
-                {g.slots.map((slotId) => {
-                  const lbl = getSlotMeta(slotId, customSlots, ang).label.split(' (')[0];
-                  return (
-                    <button
-                      key={slotId}
-                      type="button"
-                      onClick={() => onEnterPieceMode(slotId)}
-                      className="min-h-[38px] lg:min-h-[32px] px-2.5 lg:px-2 py-1 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container hover:border-md-primary/50 hover:text-md-primary text-md-on-surface cursor-pointer transition-colors"
-                    >
-                      {lbl}
-                    </button>
-                  );
-                })}
+              {/* Arms Pose 0 calibration panel */}
+              {g.id === 'arms' && onUpdateArmConfig && (
+                <ArmPoseCalibrationPanel
+                  ang={ang}
+                  side={armsCalibSide}
+                  onSideChange={handleArmsCalibSideChange}
+                  capabilities={capabilities}
+                  rigDefinition={rigDefinition}
+                  bundle={bundle}
+                  expr={expr}
+                  onChangeExpr={onChangeExpr}
+                  onUpdateArmConfig={onUpdateArmConfig}
+                  variant="groups"
+                  pickingElbowPivot={pickingElbowPivot}
+                  pickingElbowSide={pickingElbowSide}
+                  onStartPickingElbowPivot={onStartPickingElbowPivot}
+                  onOpenAddArmCombo={onOpenAddArmCombo}
+                />
+              )}
+
+              {/* Chips to jump to individual piece mode */}
+              <div className="pt-1">
+                <span className="text-[10px] text-md-on-surface-variant block mb-1">
+                  Editar pieza individual:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {g.slots.map((slotId) => {
+                    const lbl = getSlotMeta(slotId, customSlots, ang).label.split(' (')[0];
+                    return (
+                      <button
+                        key={slotId}
+                        type="button"
+                        onClick={() => onEnterPieceMode(slotId)}
+                        className="min-h-[32px] px-2 py-1 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container hover:border-md-primary/50 hover:text-md-primary text-md-on-surface cursor-pointer transition-colors"
+                      >
+                        {lbl}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           ))}
         </div>
 
-        {/* Material 3 Bottom Navigation Bar for Groups in Pose 0 (< lg) */}
+        {/* Material 3 Bottom Navigation Bar in Pose 0 (< lg) */}
         <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-md-outline-variant bg-md-surface-container/95 backdrop-blur-md pb-safe">
           <div className="flex items-center justify-between gap-1 px-1.5 h-14 overflow-x-auto no-scrollbar">
             {groups.map((g) => {
@@ -560,38 +583,74 @@ export function UnifiedGroupsInspector({
     );
   }
 
+  // =========================================================================
+  // EXTREMES VIEW (-1 / +1)
+  // =========================================================================
   const extremeTag = extreme === 'plus1' ? '+1' : '−1';
+  const oppExtreme: KeyExtreme = extreme === 'plus1' ? 'minus1' : 'plus1';
+  const canMirror = studioAxis === 'yaw' && ang === 'fr';
 
   return (
-    <div className="space-y-2.5 pb-20 lg:pb-0">
-
+    <div className="space-y-3 pb-20 lg:pb-0">
       <div className="hidden lg:flex items-center justify-between gap-2 px-0.5 text-[11px] text-md-on-surface-variant">
         <span>
           {studioAxis === 'yaw'
-            ? `Controles horizontales (${extremeTag})`
-            : `Controles verticales (${extremeTag})`}
+            ? `Edición de Extremo Horizontal (${extremeTag})`
+            : `Edición de Extremo Vertical (${extremeTag})`}
         </span>
-        <span className="text-[10px] text-md-on-surface-variant/80">Toca una pieza para modo individual</span>
+        <span className="text-[10px] text-md-on-surface-variant/80">
+          Los cambios se guardan automáticamente
+        </span>
       </div>
 
       {groups.map((group) => {
         const isMobileSelected = resolvedMobileGroupId === group.id;
         const isOpen = isMobileViewport
           ? isMobileSelected
-          : (expandedGroups[group.id] ?? (group.id === activeGroupId));
+          : (expandedGroups[group.id] ?? true);
         const summary = computeGroupSummary(group, profile, ang, studioAxis, extreme, capabilities);
 
-        // Dual neck readouts
-        const neckHeadT =
-          group.id === 'neck'
-            ? readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'neck', capabilities)
+        // Read specific sub-block values cleanly
+        // 1. Head & Face
+        const headBaseT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'headBase', capabilities);
+        const frontHairT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'frontHair', capabilities);
+        const backHairT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'backHair', capabilities);
+        const hairParallax = round2(
+          studioAxis === 'yaw' ? frontHairT.dx - backHairT.dx : frontHairT.dy - backHairT.dy
+        );
+
+        const faceT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'faceGroup', capabilities);
+        const farEyeT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'farEye', capabilities);
+        const faceParallax = round2(
+          studioAxis === 'yaw' ? faceT.dx - farEyeT.dx : faceT.dy - farEyeT.dy
+        );
+        const shForeheadT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'foreheadShadow', capabilities);
+
+        // 2. Neck & Collar
+        const neckT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'neck', capabilities);
+        const frontCollarT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'neckBody', capabilities);
+        const backCollarT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'shirtBack', capabilities);
+        const collarParallax = round2(
+          studioAxis === 'yaw' ? frontCollarT.dx - backCollarT.dx : frontCollarT.dy - backCollarT.dy
+        );
+        const shNeckT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'neckShadow', capabilities);
+        const bodyYawNeck =
+          studioAxis === 'yaw'
+            ? getBodyPoseKeys(profile, ang).bodyNeckAdjust?.[extreme] || {}
             : null;
         const bodyPitchCerv =
-          group.id === 'neck' && studioAxis === 'pitch'
+          studioAxis === 'pitch'
             ? getBodyPitchKeys(profile, ang).cervicalAdjust?.[extreme] || {}
             : null;
 
-        const shadowSlots = group.id === 'shadows' ? group.slots : [];
+        // 3. Body & Legs
+        const torsoT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'torso', capabilities);
+        const cloakT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'cloak', capabilities);
+        const cloakParallax = round2(
+          studioAxis === 'yaw' ? torsoT.dx - cloakT.dx : torsoT.dy - cloakT.dy
+        );
+        const legsT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'legs', capabilities);
+        const shTorsoT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'torsoShadow', capabilities);
 
         return (
           <section
@@ -604,54 +663,58 @@ export function UnifiedGroupsInspector({
                 : 'bg-md-surface-lowest border-md-outline-variant'
             }`}
           >
-            {/* Desktop accordion header */}
-            <button
-              type="button"
-              onClick={() => toggleGroup(group.id)}
-              aria-expanded={isOpen}
-              className="hidden lg:flex w-full min-h-[44px] px-3 py-2 items-center justify-between gap-2 text-left cursor-pointer hover:bg-md-surface-container rounded-xl"
-            >
-              <div className="flex items-center gap-2 min-w-0">
+            {/* Desktop Header */}
+            <div className="hidden lg:flex w-full min-h-[44px] px-3 py-2 items-center justify-between gap-2 border-b border-md-outline-variant/60">
+              <button
+                type="button"
+                onClick={() => toggleGroup(group.id)}
+                aria-expanded={isOpen}
+                className="flex items-center gap-2 min-w-0 cursor-pointer text-left hover:text-md-primary"
+              >
                 {isOpen ? (
                   <ChevronDown className="w-4 h-4 text-md-on-surface-variant shrink-0" />
                 ) : (
                   <ChevronRight className="w-4 h-4 text-md-on-surface-variant shrink-0" />
                 )}
+                <span className="text-md-primary">{getGroupIcon(group.id)}</span>
                 <span className="text-xs font-semibold text-md-on-surface truncate">
                   {group.label}
                 </span>
+              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={!canMirror}
+                  onClick={() => onMirrorGroup(group, extreme)}
+                  title={
+                    canMirror
+                      ? `Simetrizar este bloque a ${oppExtreme === 'plus1' ? '+1' : '−1'}`
+                      : 'Simetría disponible solo en vista Frontal Yaw'
+                  }
+                  className={`min-h-[26px] px-2 py-0.5 text-[10px] font-medium rounded-md border flex items-center gap-1 transition-colors ${
+                    canMirror
+                      ? 'border-cyan-600/40 bg-cyan-500/12 hover:bg-cyan-500/22 text-cyan-900 dark:text-cyan-200 cursor-pointer'
+                      : 'border-md-outline-variant bg-md-surface-container/60 text-md-on-surface-variant/40 cursor-not-allowed'
+                  }`}
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>{oppExtreme === 'plus1' ? '→ +1' : '→ −1'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onResetGroup(group)}
+                  title="Restablecer este bloque en este extremo"
+                  className="min-h-[26px] px-1.5 py-0.5 text-[10px] rounded-md border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
               </div>
-              <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums text-[11px] text-md-on-surface-variant">
-                {group.id === 'neck' ? (
-                  <span>
-                    {studioAxis === 'yaw'
-                      ? `ΔX ${neckHeadT ? neckHeadT.dx.toFixed(0) : 0} · W ${Math.round((neckHeadT?.scaleX ?? 1) * 100)}%`
-                      : `ΔY ${neckHeadT ? neckHeadT.dy.toFixed(0) : 0} · H ${Math.round((neckHeadT?.scaleY ?? 1) * 100)}%`}
-                  </span>
-                ) : group.id === 'shadows' ? (
-                  <span>
-                    {shadowSlots.length} {shadowSlots.length === 1 ? 'capa' : 'capas'}
-                  </span>
-                ) : (
-                  <>
-                    <span>
-                      {studioAxis === 'yaw' ? 'ΔX' : 'ΔY'}{' '}
-                      {summary.avgDisplacement > 0
-                        ? `+${summary.avgDisplacement.toFixed(1)}`
-                        : summary.avgDisplacement.toFixed(1)}
-                    </span>
-                    <span className="text-md-outline">·</span>
-                    <span>
-                      {studioAxis === 'yaw' ? 'W' : 'H'} {summary.avgScalePct.toFixed(0)}%
-                    </span>
-                  </>
-                )}
-              </div>
-            </button>
+            </div>
 
-            {/* Mobile compact header with ? help and ⋯ actions */}
-            <div className="lg:hidden px-3 py-2 flex items-center justify-between gap-2">
+            {/* Mobile Header */}
+            <div className="lg:hidden px-3 py-2 flex items-center justify-between gap-2 border-b border-md-outline-variant/60">
               <div className="flex items-center gap-1.5 min-w-0">
+                <span className="text-md-primary">{getGroupIcon(group.id)}</span>
                 <span className="text-xs font-semibold text-md-on-surface truncate">
                   {group.label}
                 </span>
@@ -662,199 +725,126 @@ export function UnifiedGroupsInspector({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => setMobileShowHelp((v) => !v)}
-                  aria-label="Mostrar ayuda del grupo"
-                  className={`p-1.5 rounded-lg border cursor-pointer ${
-                    mobileShowHelp
-                      ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
-                      : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
+                  disabled={!canMirror}
+                  onClick={() => onMirrorGroup(group, extreme)}
+                  title="Simetrizar bloque"
+                  className={`p-1.5 rounded-lg border ${
+                    canMirror
+                      ? 'border-cyan-600/40 bg-cyan-500/12 text-cyan-900 dark:text-cyan-200 cursor-pointer'
+                      : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant/40 cursor-not-allowed'
                   }`}
                 >
-                  <HelpCircle className="w-3.5 h-3.5" />
+                  <Copy className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMobileShowActions((v) => !v)}
-                  aria-label="Más acciones del grupo"
-                  className={`p-1.5 rounded-lg border cursor-pointer ${
-                    mobileShowActions
-                      ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
-                      : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
-                  }`}
+                  onClick={() => onResetGroup(group)}
+                  title="Restablecer bloque"
+                  className="p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface-variant cursor-pointer"
                 >
-                  <MoreHorizontal className="w-3.5 h-3.5" />
+                  <RotateCcw className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
 
             {isOpen && (
-              <div className="px-3 pb-3 pt-1.5 border-t border-md-outline-variant space-y-3">
-                <p className={`${isMobileViewport && !mobileShowHelp ? 'hidden' : 'block'} text-[11px] text-md-on-surface-variant leading-snug`}>
-                  {group.description}
-                </p>
-
-                {/* Mobile-only sub-chips for Cuello and Sombras so only 1 card shows at a time */}
-                {isMobileViewport && group.id === 'neck' && (
-                  <div className="flex gap-1 overflow-x-auto no-scrollbar">
-                    {(
-                      [
-                        ['neck', 'Cuello'],
-                        ['collar', 'Camisa'],
-                      ] as const
-                    ).map(([id, lbl]) => {
-                      const active = (mobileSubTab ?? 'neck') === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => setMobileSubTab(id)}
-                          className={`px-2.5 py-1 text-[11px] rounded-lg border whitespace-nowrap cursor-pointer ${
-                            active
-                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
-                              : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {isMobileViewport && group.id === 'arms' && onUpdateArmConfig && (
-                  <div className="flex gap-1 overflow-x-auto no-scrollbar">
-                    {(
-                      [
-                        ['motion', 'Movimiento'],
-                        ['poses', 'Poses y Codos'],
-                      ] as const
-                    ).map(([id, lbl]) => {
-                      const active = (mobileSubTab ?? 'motion') === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => setMobileSubTab(id)}
-                          className={`min-h-[34px] px-3 py-1 text-[11px] rounded-lg border whitespace-nowrap cursor-pointer ${
-                            active
-                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
-                              : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {isMobileViewport && group.id === 'shadows' && shadowSlots.length > 1 && (
-                  <div className="flex gap-1 overflow-x-auto no-scrollbar">
-                    {shadowSlots.map((shSlot) => {
-                      const active = (mobileSubTab ?? shadowSlots[0]) === shSlot;
-                      const lbl =
-                        shSlot === 'torsoShadow'
-                          ? 'Pecho'
-                          : shSlot === 'neckShadow'
-                            ? 'Cuello'
-                            : shSlot === 'foreheadShadow'
-                              ? 'Frente'
-                              : getSlotMeta(shSlot, customSlots, ang).label.split(' (')[0];
-                      return (
-                        <button
-                          key={shSlot}
-                          type="button"
-                          onClick={() => setMobileSubTab(shSlot)}
-                          className={`px-2.5 py-1 text-[11px] rounded-lg border whitespace-nowrap cursor-pointer ${
-                            active
-                              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container font-medium'
-                              : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* UNIFIED NECK + SHIRT COLLAR CARD */}
-                {group.id === 'neck' && neckHeadT ? (
+              <div className="p-3 space-y-3">
+                {/* =========================================================
+                    BLOCK 1: CABEZA Y ROSTRO (headFace)
+                   ========================================================= */}
+                {group.id === 'headFace' && (
                   <div className="space-y-3">
-                    {/* Primary unified neck block */}
-                    <div
-                      className={`${
-                        isMobileViewport && (mobileSubTab ?? 'neck') !== 'neck' ? 'hidden' : 'block'
-                      } p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5`}
-                    >
+                    {/* Sub-card 1: Base de Cabeza (carries whole head) */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-semibold text-md-primary">
-                          Cuello ({studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})
+                          Base de la Cabeza
                         </span>
-                        <span className="text-[10px] font-mono text-md-on-surface-variant">principal</span>
+                        <span className="text-[10px] font-mono text-md-on-surface-variant">
+                          guía toda la cabeza
+                        </span>
                       </div>
                       {filter.showHorizontal && (
                         <>
                           <GroupSlider
-                            label="Desplazamiento cuello (ΔX)"
-                            value={neckHeadT.dx}
+                            label="Desplazamiento cabeza (ΔX)"
+                            value={headBaseT.dx}
                             min={-60}
                             max={60}
                             step={0.5}
                             unit="px"
-                            onChange={(dx) => onUpdateNeckHeadTransform({ dx })}
+                            onChange={(nextDx) =>
+                              onApplyGroupDelta(group, {
+                                dispDelta: nextDx - headBaseT.dx,
+                                targetSubGroup: 'headBase',
+                              })
+                            }
                             comparison={
                               compareEnabled
                                 ? buildSlotSliderComparison({
-                                    id: 'grp:neck:dx',
-                                    label: 'Cuello (ΔX)',
-                                    slot: 'neck',
+                                    id: 'ug:headBase:dx',
+                                    label: 'Cabeza base · ΔX',
+                                    slot: 'headBase',
                                     field: 'dx',
                                     activeAng: ang,
                                     refAng: referenceAng,
                                     studioAxis,
                                     extreme,
                                     profile,
-                                    currentDisplayVal: neckHeadT.dx,
+                                    currentDisplayVal: headBaseT.dx,
                                     min: -60,
                                     max: 60,
                                     unit: 'px',
                                     capabilities,
                                     bundle,
-                                    onApplyRaw: (dx) => onUpdateNeckHeadTransform({ dx }),
+                                    onApplyRaw: (v) =>
+                                      onApplyGroupDelta(group, {
+                                        dispDelta: v - headBaseT.dx,
+                                        targetSubGroup: 'headBase',
+                                      }),
                                   })
                                 : undefined
                             }
                           />
                           <GroupSlider
-                            label="Compresión / anchura (W%)"
-                            value={neckHeadT.scaleX}
+                            label="Compresión cabeza (W%)"
+                            value={headBaseT.scaleX}
                             min={0.65}
                             max={1.35}
                             step={0.01}
                             unit="%"
-                            displayValue={(neckHeadT.scaleX * 100).toFixed(0)}
-                            onChange={(scaleX) => onUpdateNeckHeadTransform({ scaleX })}
+                            displayValue={(headBaseT.scaleX * 100).toFixed(0)}
+                            onChange={(nextSX) => {
+                              const cur = Math.max(0.1, headBaseT.scaleX);
+                              const target = Math.max(0.65, Math.min(1.35, nextSX));
+                              onApplyGroupDelta(group, {
+                                scaleFactor: target / cur,
+                                targetSubGroup: 'headBase',
+                              });
+                            }}
                             comparison={
                               compareEnabled
                                 ? buildSlotSliderComparison({
-                                    id: 'grp:neck:sx',
-                                    label: 'Cuello (W%)',
-                                    slot: 'neck',
+                                    id: 'ug:headBase:scaleX',
+                                    label: 'Cabeza base · W%',
+                                    slot: 'headBase',
                                     field: 'scaleX',
                                     activeAng: ang,
                                     refAng: referenceAng,
                                     studioAxis,
                                     extreme,
                                     profile,
-                                    currentDisplayVal: neckHeadT.scaleX * 100,
+                                    currentDisplayVal: headBaseT.scaleX * 100,
                                     min: 0.65,
                                     max: 1.35,
                                     unit: '%',
-                                    decimals: 0,
                                     capabilities,
                                     bundle,
-                                    onApplyRaw: (scaleX) => onUpdateNeckHeadTransform({ scaleX }),
+                                    onApplyRaw: (v) =>
+                                      onApplyGroupDelta(group, {
+                                        scaleFactor: Math.max(0.65, Math.min(1.35, v)) / Math.max(0.1, headBaseT.scaleX),
+                                        targetSubGroup: 'headBase',
+                                      }),
                                   })
                                 : undefined
                             }
@@ -864,8 +854,348 @@ export function UnifiedGroupsInspector({
                       {filter.showVertical && (
                         <>
                           <GroupSlider
+                            label="Desplazamiento cabeza (ΔY)"
+                            value={headBaseT.dy}
+                            min={-60}
+                            max={60}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextDy) =>
+                              onApplyGroupDelta(group, {
+                                dispDelta: nextDy - headBaseT.dy,
+                                targetSubGroup: 'headBase',
+                              })
+                            }
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'ug:headBase:dy',
+                                    label: 'Cabeza base · ΔY',
+                                    slot: 'headBase',
+                                    field: 'dy',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: headBaseT.dy,
+                                    min: -60,
+                                    max: 60,
+                                    unit: 'px',
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (v) =>
+                                      onApplyGroupDelta(group, {
+                                        dispDelta: v - headBaseT.dy,
+                                        targetSubGroup: 'headBase',
+                                      }),
+                                  })
+                                : undefined
+                            }
+                          />
+                          <GroupSlider
+                            label="Escorzo cabeza (H%)"
+                            value={headBaseT.scaleY}
+                            min={0.65}
+                            max={1.35}
+                            step={0.01}
+                            unit="%"
+                            displayValue={(headBaseT.scaleY * 100).toFixed(0)}
+                            onChange={(nextSY) => {
+                              const cur = Math.max(0.1, headBaseT.scaleY);
+                              const target = Math.max(0.65, Math.min(1.35, nextSY));
+                              onApplyGroupDelta(group, {
+                                scaleFactor: target / cur,
+                                targetSubGroup: 'headBase',
+                              });
+                            }}
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'ug:headBase:scaleY',
+                                    label: 'Cabeza base · H%',
+                                    slot: 'headBase',
+                                    field: 'scaleY',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: headBaseT.scaleY * 100,
+                                    min: 0.65,
+                                    max: 1.35,
+                                    unit: '%',
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (v) =>
+                                      onApplyGroupDelta(group, {
+                                        scaleFactor: Math.max(0.65, Math.min(1.35, v)) / Math.max(0.1, headBaseT.scaleY),
+                                        targetSubGroup: 'headBase',
+                                      }),
+                                  })
+                                : undefined
+                            }
+                          />
+                        </>
+                      )}
+                    </div>
+
+                    {/* Sub-card 2: Cabello */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-on-surface">Cabello</span>
+                        <span className="text-[10px] text-md-on-surface-variant">Front ↔ Back</span>
+                      </div>
+                      <GroupSlider
+                        label={studioAxis === 'yaw' ? 'Paralaje cabello X' : 'Paralaje cabello Y'}
+                        value={hairParallax}
+                        min={-40}
+                        max={40}
+                        step={0.5}
+                        unit="px"
+                        onChange={(nextPx) =>
+                          onApplyGroupDelta(group, {
+                            parallaxDelta: nextPx - hairParallax,
+                            targetSubGroup: 'hair',
+                          })
+                        }
+                      />
+                    </div>
+
+                    {/* Sub-card 3: Rasgos faciales */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-on-surface">
+                          Rasgos Faciales
+                        </span>
+                        <span className="text-[10px] text-md-on-surface-variant">ojos, cejas, nariz</span>
+                      </div>
+                      {filter.showHorizontal && (
+                        <>
+                          <GroupSlider
+                            label="Desplazamiento rasgos X (ΔX)"
+                            value={faceT.dx}
+                            min={-40}
+                            max={40}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextDx) =>
+                              onApplyGroupDelta(group, {
+                                dispDelta: nextDx - faceT.dx,
+                                targetSubGroup: 'face',
+                              })
+                            }
+                          />
+                          <GroupSlider
+                            label="Paralaje rasgos X"
+                            value={faceParallax}
+                            min={-30}
+                            max={30}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextPx) =>
+                              onApplyGroupDelta(group, {
+                                parallaxDelta: nextPx - faceParallax,
+                                targetSubGroup: 'face',
+                              })
+                            }
+                          />
+                          <GroupSlider
+                            label="Compresión rasgos (W%)"
+                            value={faceT.scaleX}
+                            min={0.65}
+                            max={1.35}
+                            step={0.01}
+                            unit="%"
+                            displayValue={(faceT.scaleX * 100).toFixed(0)}
+                            onChange={(nextSX) => {
+                              const cur = Math.max(0.1, faceT.scaleX);
+                              const target = Math.max(0.65, Math.min(1.35, nextSX));
+                              onApplyGroupDelta(group, {
+                                scaleFactor: target / cur,
+                                targetSubGroup: 'face',
+                              })
+                            }}
+                          />
+                        </>
+                      )}
+                      {filter.showVertical && (
+                        <>
+                          <GroupSlider
+                            label="Desplazamiento rasgos Y (ΔY)"
+                            value={faceT.dy}
+                            min={-40}
+                            max={40}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextDy) =>
+                              onApplyGroupDelta(group, {
+                                dispDelta: nextDy - faceT.dy,
+                                targetSubGroup: 'face',
+                              })
+                            }
+                          />
+                          <GroupSlider
+                            label="Paralaje rasgos Y"
+                            value={faceParallax}
+                            min={-30}
+                            max={30}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextPx) =>
+                              onApplyGroupDelta(group, {
+                                parallaxDelta: nextPx - faceParallax,
+                                targetSubGroup: 'face',
+                              })
+                            }
+                          />
+                        </>
+                      )}
+                    </div>
+
+                    {/* Sub-card 4: Sombra frente */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-on-surface">
+                          Sombra de la Frente
+                        </span>
+                        <span className="text-[10px] text-md-on-surface-variant">sombreo</span>
+                      </div>
+                      <GroupSlider
+                        label={
+                          studioAxis === 'yaw'
+                            ? 'Desplazamiento sombra frente (ΔX)'
+                            : 'Desplazamiento sombra frente (ΔY)'
+                        }
+                        value={studioAxis === 'yaw' ? shForeheadT.dx : shForeheadT.dy}
+                        min={-30}
+                        max={30}
+                        step={0.5}
+                        unit="px"
+                        onChange={(nextVal) => {
+                          const cur = studioAxis === 'yaw' ? shForeheadT.dx : shForeheadT.dy;
+                          onApplyGroupDelta(group, {
+                            dispDelta: nextVal - cur,
+                            targetSubGroup: 'foreheadShadow',
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* =========================================================
+                    BLOCK 2: CUELLO Y CAMISA (neckCollar)
+                   ========================================================= */}
+                {group.id === 'neckCollar' && (
+                  <div className="space-y-3">
+                    {/* Sub-card 1: Cuello Base (with Dynamic Geometric Safe Range) */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-primary">
+                          Cuello ({studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <span
+                            className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border border-emerald-500/30"
+                            title={`Rango seguro dinámico calculado: [${neckSafeRange.minDx}px, ${neckSafeRange.maxDx}px]`}
+                          >
+                            Rango: {neckSafeRange.minDx} a +{neckSafeRange.maxDx}px
+                          </span>
+                        </div>
+                      </div>
+
+                      {filter.showHorizontal && (
+                        <>
+                          <GroupSlider
+                            label="Desplazamiento cuello (ΔX)"
+                            hint={
+                              neckSafeRange.hasCollarBounds
+                                ? `Acotado a abertura de camisa (${Math.round(neckSafeRange.collarW)}px vs cuello ${Math.round(neckSafeRange.neckW)}px)`
+                                : 'Acotado por proporción geométrica segura'
+                            }
+                            value={neckT.dx}
+                            min={neckSafeRange.minDx}
+                            max={neckSafeRange.maxDx}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextDx) => onUpdateNeckHeadTransform({ dx: nextDx })}
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'ug:neck:dx',
+                                    label: 'Cuello · ΔX',
+                                    slot: 'neck',
+                                    field: 'dx',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: neckT.dx,
+                                    min: neckSafeRange.minDx,
+                                    max: neckSafeRange.maxDx,
+                                    unit: 'px',
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (v) => onUpdateNeckHeadTransform({ dx: v }),
+                                  })
+                                : undefined
+                            }
+                          />
+                          <GroupSlider
+                            label="Compresión / anchura (W%)"
+                            value={neckT.scaleX}
+                            min={0.65}
+                            max={1.35}
+                            step={0.01}
+                            unit="%"
+                            displayValue={(neckT.scaleX * 100).toFixed(0)}
+                            onChange={(scaleX) => onUpdateNeckHeadTransform({ scaleX })}
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'ug:neck:scaleX',
+                                    label: 'Cuello · W%',
+                                    slot: 'neck',
+                                    field: 'scaleX',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: neckT.scaleX * 100,
+                                    min: 0.65,
+                                    max: 1.35,
+                                    unit: '%',
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (v) => onUpdateNeckHeadTransform({ scaleX: v }),
+                                  })
+                                : undefined
+                            }
+                          />
+                          {bodyYawNeck && onUpdateBodyYawNeck && (
+                            <GroupSlider
+                              label="Inclinación clavicular cuello (°)"
+                              value={bodyYawNeck.rotation ?? 0}
+                              min={-15}
+                              max={15}
+                              step={0.5}
+                              unit="°"
+                              onChange={(rotation) =>
+                                onUpdateBodyYawNeck(extreme, { rotation })
+                              }
+                            />
+                          )}
+                        </>
+                      )}
+
+                      {filter.showVertical && (
+                        <>
+                          <GroupSlider
                             label="Desplazamiento cuello (ΔY)"
-                            value={neckHeadT.dy}
+                            value={neckT.dy}
                             min={-60}
                             max={60}
                             step={0.5}
@@ -874,8 +1204,8 @@ export function UnifiedGroupsInspector({
                             comparison={
                               compareEnabled
                                 ? buildSlotSliderComparison({
-                                    id: 'grp:neck:dy',
-                                    label: 'Cuello (ΔY)',
+                                    id: 'ug:neck:dy',
+                                    label: 'Cuello · ΔY',
                                     slot: 'neck',
                                     field: 'dy',
                                     activeAng: ang,
@@ -883,31 +1213,31 @@ export function UnifiedGroupsInspector({
                                     studioAxis,
                                     extreme,
                                     profile,
-                                    currentDisplayVal: neckHeadT.dy,
+                                    currentDisplayVal: neckT.dy,
                                     min: -60,
                                     max: 60,
                                     unit: 'px',
                                     capabilities,
                                     bundle,
-                                    onApplyRaw: (dy) => onUpdateNeckHeadTransform({ dy }),
+                                    onApplyRaw: (v) => onUpdateNeckHeadTransform({ dy: v }),
                                   })
                                 : undefined
                             }
                           />
                           <GroupSlider
                             label="Altura / escorzo (H%)"
-                            value={neckHeadT.scaleY}
-                            min={0.7}
-                            max={1.3}
+                            value={neckT.scaleY}
+                            min={0.65}
+                            max={1.35}
                             step={0.01}
                             unit="%"
-                            displayValue={(neckHeadT.scaleY * 100).toFixed(0)}
+                            displayValue={(neckT.scaleY * 100).toFixed(0)}
                             onChange={(scaleY) => onUpdateNeckHeadTransform({ scaleY })}
                             comparison={
                               compareEnabled
                                 ? buildSlotSliderComparison({
-                                    id: 'grp:neck:sy',
-                                    label: 'Cuello (H%)',
+                                    id: 'ug:neck:scaleY',
+                                    label: 'Cuello · H%',
                                     slot: 'neck',
                                     field: 'scaleY',
                                     activeAng: ang,
@@ -915,581 +1245,517 @@ export function UnifiedGroupsInspector({
                                     studioAxis,
                                     extreme,
                                     profile,
-                                    currentDisplayVal: neckHeadT.scaleY * 100,
-                                    min: 0.7,
-                                    max: 1.3,
+                                    currentDisplayVal: neckT.scaleY * 100,
+                                    min: 0.65,
+                                    max: 1.35,
                                     unit: '%',
-                                    decimals: 0,
                                     capabilities,
                                     bundle,
-                                    onApplyRaw: (scaleY) => onUpdateNeckHeadTransform({ scaleY }),
+                                    onApplyRaw: (v) => onUpdateNeckHeadTransform({ scaleY: v }),
                                   })
                                 : undefined
                             }
                           />
-                          {bodyPitchCerv && (
+                          {bodyPitchCerv && onUpdateBodyPitchCervical && (
                             <GroupSlider
-                              label="Inclinación cervical (°)"
+                              label="Inclinación cervical clavicular (°)"
                               value={bodyPitchCerv.rotation ?? 0}
                               min={-15}
                               max={15}
                               step={0.5}
                               unit="°"
-                              onChange={(rotation) => onUpdateBodyPitchCervical(extreme, { rotation })}
+                              onChange={(rotation) =>
+                                onUpdateBodyPitchCervical(extreme, { rotation })
+                              }
                             />
                           )}
                         </>
                       )}
                     </div>
 
-                    {/* Shirt collar (Front + Back unified as a single piece) */}
-                    {(() => {
-                      const collarSlots = (['neckBody', 'shirtBack'] as const).filter((s) =>
-                        group.slots.includes(s)
-                      );
-                      if (collarSlots.length === 0) return null;
-                      const collarTransforms = collarSlots.map((s) =>
-                        readSlotTransformFromProfile(profile, ang, studioAxis, extreme, s, capabilities)
-                      );
-                      const avgDx =
-                        collarTransforms.reduce((acc, t) => acc + t.dx, 0) / collarTransforms.length;
-                      const avgDy =
-                        collarTransforms.reduce((acc, t) => acc + t.dy, 0) / collarTransforms.length;
-                      const avgScaleX =
-                        collarTransforms.reduce((acc, t) => acc + t.scaleX, 0) / collarTransforms.length;
-                      const avgScaleY =
-                        collarTransforms.reduce((acc, t) => acc + t.scaleY, 0) / collarTransforms.length;
-                      const collarGroup: StudioGroupDescriptor = {
-                        id: 'neck',
-                        label: 'Cuello de camisa',
-                        description: '',
-                        slots: [...collarSlots],
-                        headSlots: [],
-                        bodySlots: [...collarSlots],
-                        frontSlots: [],
-                        midSlots: [...collarSlots],
-                        backSlots: [],
-                        hasParallax: false,
-                        isBodyGroup: true,
-                        isHeadGroup: false,
-                      };
-                      return (
-                        <div
-                          className={`${
-                            isMobileViewport && (mobileSubTab ?? 'neck') !== 'collar' ? 'hidden' : 'block'
-                          } p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-semibold text-md-on-surface">
-                              Cuello de camisa (Front + Back)
-                            </span>
-                            <span className="text-[10px] text-md-on-surface-variant">
-                              pieza única
-                            </span>
-                          </div>
-                          {filter.showHorizontal && (
-                            <>
-                              <GroupSlider
-                                label="Desplazamiento camisa (ΔX)"
-                                value={avgDx}
-                                min={-60}
-                                max={60}
-                                step={0.5}
-                                unit="px"
-                                onChange={(nextDx) =>
-                                  onApplyGroupDelta(collarGroup, { dispDelta: nextDx - avgDx })
-                                }
-                              />
-                              <GroupSlider
-                                label="Compresión / anchura (W%)"
-                                value={avgScaleX}
-                                min={0.65}
-                                max={1.35}
-                                step={0.01}
-                                unit="%"
-                                displayValue={(avgScaleX * 100).toFixed(0)}
-                                onChange={(nextSX) => {
-                                  const cur = Math.max(0.1, avgScaleX);
-                                  const next = Math.max(0.65, Math.min(1.35, nextSX));
-                                  onApplyGroupDelta(collarGroup, { scaleFactor: next / cur });
-                                }}
-                              />
-                            </>
-                          )}
-                          {filter.showVertical && (
-                            <>
-                              <GroupSlider
-                                label="Desplazamiento camisa (ΔY)"
-                                value={avgDy}
-                                min={-60}
-                                max={60}
-                                step={0.5}
-                                unit="px"
-                                onChange={(nextDy) =>
-                                  onApplyGroupDelta(collarGroup, { dispDelta: nextDy - avgDy })
-                                }
-                              />
-                              <GroupSlider
-                                label="Altura / escorzo (H%)"
-                                value={avgScaleY}
-                                min={0.65}
-                                max={1.3}
-                                step={0.01}
-                                unit="%"
-                                displayValue={(avgScaleY * 100).toFixed(0)}
-                                onChange={(nextSY) => {
-                                  const cur = Math.max(0.1, avgScaleY);
-                                  const next = Math.max(0.65, Math.min(1.3, nextSY));
-                                  onApplyGroupDelta(collarGroup, { scaleFactor: next / cur });
-                                }}
-                              />
-                            </>
-                          )}
-                        </div>
-                      );
-                    })()}
+                    {/* Sub-card 2: Camisa Front ↔ Back */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-on-surface">
+                          Camisa / Cuello de Camisa
+                        </span>
+                        <span className="text-[10px] text-md-on-surface-variant">Front ↔ Back</span>
+                      </div>
+                      <GroupSlider
+                        label={studioAxis === 'yaw' ? 'Paralaje camisa X' : 'Paralaje camisa Y'}
+                        value={collarParallax}
+                        min={-30}
+                        max={30}
+                        step={0.5}
+                        unit="px"
+                        onChange={(nextPx) =>
+                          onApplyGroupDelta(group, {
+                            parallaxDelta: nextPx - collarParallax,
+                            targetSubGroup: 'collar',
+                          })
+                        }
+                      />
+                    </div>
+
+                    {/* Sub-card 3: Sombra de Cuello */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-on-surface">
+                          Sombra del Cuello
+                        </span>
+                        <span className="text-[10px] text-md-on-surface-variant">sombreo</span>
+                      </div>
+                      <GroupSlider
+                        label={
+                          studioAxis === 'yaw'
+                            ? 'Desplazamiento sombra cuello (ΔX)'
+                            : 'Desplazamiento sombra cuello (ΔY)'
+                        }
+                        value={studioAxis === 'yaw' ? shNeckT.dx : shNeckT.dy}
+                        min={-30}
+                        max={30}
+                        step={0.5}
+                        unit="px"
+                        onChange={(nextVal) => {
+                          const cur = studioAxis === 'yaw' ? shNeckT.dx : shNeckT.dy;
+                          onApplyGroupDelta(group, {
+                            dispDelta: nextVal - cur,
+                            targetSubGroup: 'neckShadow',
+                          });
+                        }}
+                      />
+                    </div>
                   </div>
-                ) : group.id === 'shadows' && onUpdateSlotTransform ? (
-                  /* SHADOWS: each shadow element edited separately without mode labels */
-                  <div className="space-y-2.5">
-                    {shadowSlots.map((shSlot) => {
-                      const shT = readSlotTransformFromProfile(
-                        profile,
-                        ang,
-                        studioAxis,
-                        extreme,
-                        shSlot,
-                        capabilities
-                      );
-                      const shLabel =
-                        shSlot === 'torsoShadow'
-                          ? 'Sombra del pecho (Torso)'
-                          : shSlot === 'neckShadow'
-                            ? 'Sombra del cuello'
-                            : shSlot === 'foreheadShadow'
-                              ? 'Sombra de la frente'
-                              : getSlotMeta(shSlot, customSlots, ang).label.split(' (')[0];
-                      return (
-                        <div
-                          key={shSlot}
-                          className={`${
-                            isMobileViewport && (mobileSubTab ?? shadowSlots[0]) !== shSlot
-                              ? 'hidden'
-                              : 'block'
-                          } p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-semibold text-md-on-surface truncate">
-                              {shLabel}
-                            </span>
-                            <span className="text-[10px] font-mono text-md-on-surface-variant shrink-0">
-                              independiente
-                            </span>
-                          </div>
+                )}
 
-                          {filter.showHorizontal && (
-                            <>
-                              <GroupSlider
-                                label="Desplazamiento (ΔX)"
-                                value={shT.dx}
-                                min={-60}
-                                max={60}
-                                step={0.5}
-                                unit="px"
-                                onChange={(dx) =>
-                                  onUpdateSlotTransform(shSlot, { dx, editedManually: true })
-                                }
-                                comparison={
-                                  compareEnabled
-                                    ? buildSlotSliderComparison({
-                                        id: `grp:${shSlot}:dx`,
-                                        label: `${shLabel} (ΔX)`,
-                                        slot: shSlot,
-                                        field: 'dx',
-                                        activeAng: ang,
-                                        refAng: referenceAng,
-                                        studioAxis,
-                                        extreme,
-                                        profile,
-                                        currentDisplayVal: shT.dx,
-                                        min: -60,
-                                        max: 60,
-                                        unit: 'px',
-                                        capabilities,
-                                        bundle,
-                                        onApplyRaw: (dx) =>
-                                          onUpdateSlotTransform(shSlot, {
-                                            dx,
-                                            editedManually: true,
-                                          }),
-                                      })
-                                    : undefined
-                                }
-                              />
-                              <GroupSlider
-                                label="Escala horizontal (W%)"
-                                value={shT.scaleX}
-                                min={0.65}
-                                max={1.35}
-                                step={0.01}
-                                unit="%"
-                                displayValue={(shT.scaleX * 100).toFixed(0)}
-                                onChange={(scaleX) =>
-                                  onUpdateSlotTransform(shSlot, { scaleX, editedManually: true })
-                                }
-                                comparison={
-                                  compareEnabled
-                                    ? buildSlotSliderComparison({
-                                        id: `grp:${shSlot}:sx`,
-                                        label: `${shLabel} (W%)`,
-                                        slot: shSlot,
-                                        field: 'scaleX',
-                                        activeAng: ang,
-                                        refAng: referenceAng,
-                                        studioAxis,
-                                        extreme,
-                                        profile,
-                                        currentDisplayVal: shT.scaleX * 100,
-                                        min: 0.65,
-                                        max: 1.35,
-                                        unit: '%',
-                                        decimals: 0,
-                                        capabilities,
-                                        bundle,
-                                        onApplyRaw: (scaleX) =>
-                                          onUpdateSlotTransform(shSlot, {
-                                            scaleX,
-                                            editedManually: true,
-                                          }),
-                                      })
-                                    : undefined
-                                }
-                              />
-                            </>
-                          )}
-
-                          {filter.showVertical && (
-                            <>
-                              <GroupSlider
-                                label="Desplazamiento (ΔY)"
-                                value={shT.dy}
-                                min={-60}
-                                max={60}
-                                step={0.5}
-                                unit="px"
-                                onChange={(dy) =>
-                                  onUpdateSlotTransform(shSlot, { dy, editedManually: true })
-                                }
-                                comparison={
-                                  compareEnabled
-                                    ? buildSlotSliderComparison({
-                                        id: `grp:${shSlot}:dy`,
-                                        label: `${shLabel} (ΔY)`,
-                                        slot: shSlot,
-                                        field: 'dy',
-                                        activeAng: ang,
-                                        refAng: referenceAng,
-                                        studioAxis,
-                                        extreme,
-                                        profile,
-                                        currentDisplayVal: shT.dy,
-                                        min: -60,
-                                        max: 60,
-                                        unit: 'px',
-                                        capabilities,
-                                        bundle,
-                                        onApplyRaw: (dy) =>
-                                          onUpdateSlotTransform(shSlot, {
-                                            dy,
-                                            editedManually: true,
-                                          }),
-                                      })
-                                    : undefined
-                                }
-                              />
-                              <GroupSlider
-                                label="Escala vertical (H%)"
-                                value={shT.scaleY}
-                                min={0.7}
-                                max={1.3}
-                                step={0.01}
-                                unit="%"
-                                displayValue={(shT.scaleY * 100).toFixed(0)}
-                                onChange={(scaleY) =>
-                                  onUpdateSlotTransform(shSlot, { scaleY, editedManually: true })
-                                }
-                                comparison={
-                                  compareEnabled
-                                    ? buildSlotSliderComparison({
-                                        id: `grp:${shSlot}:sy`,
-                                        label: `${shLabel} (H%)`,
-                                        slot: shSlot,
-                                        field: 'scaleY',
-                                        activeAng: ang,
-                                        refAng: referenceAng,
-                                        studioAxis,
-                                        extreme,
-                                        profile,
-                                        currentDisplayVal: shT.scaleY * 100,
-                                        min: 0.7,
-                                        max: 1.3,
-                                        unit: '%',
-                                        decimals: 0,
-                                        capabilities,
-                                        bundle,
-                                        onApplyRaw: (scaleY) =>
-                                          onUpdateSlotTransform(shSlot, {
-                                            scaleY,
-                                            editedManually: true,
-                                          }),
-                                      })
-                                    : undefined
-                                }
-                              />
-                            </>
-                          )}
-
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  /* STANDARD GROUP CONTROLS (STRICT AXIS FILTER) */
-                  <div className="space-y-2.5">
-                    <div
-                      className={
-                        isMobileViewport && group.id === 'arms' && (mobileSubTab ?? 'motion') !== 'motion'
-                          ? 'hidden'
-                          : 'space-y-2.5'
-                      }
-                    >
-                    {filter.showHorizontal && (
-                      <>
-                        {group.id !== 'arms' && group.id !== 'hair' && (
+                {/* =========================================================
+                    BLOCK 3: CUERPO Y PIERNAS (bodyLegs)
+                   ========================================================= */}
+                {group.id === 'bodyLegs' && (
+                  <div className="space-y-3">
+                    {/* Sub-card 1: Torso */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-primary">Torso</span>
+                        <span className="text-[10px] font-mono text-md-on-surface-variant">pecho</span>
+                      </div>
+                      {filter.showHorizontal && (
+                        <>
                           <GroupSlider
-                            label="Recorrido horizontal (ΔX)"
-                            value={summary.avgDisplacement}
-                            min={-80}
-                            max={80}
+                            label="Desplazamiento torso (ΔX)"
+                            value={torsoT.dx}
+                            min={-60}
+                            max={60}
                             step={0.5}
                             unit="px"
-                            onChange={(nextDisp) =>
+                            onChange={(nextDx) =>
                               onApplyGroupDelta(group, {
-                                dispDelta: nextDisp - summary.avgDisplacement,
+                                dispDelta: nextDx - torsoT.dx,
+                                targetSubGroup: 'torso',
                               })
                             }
                             comparison={
                               compareEnabled
-                                ? buildGroupSliderComparison({
-                                    id: `grp:${group.id}:dispX`,
-                                    label: `${group.label} · Recorrido (ΔX)`,
-                                    group,
-                                    field: 'avgDisplacement',
+                                ? buildSlotSliderComparison({
+                                    id: 'ug:torso:dx',
+                                    label: 'Torso · ΔX',
+                                    slot: 'torso',
+                                    field: 'dx',
                                     activeAng: ang,
                                     refAng: referenceAng,
                                     studioAxis,
                                     extreme,
                                     profile,
-                                    currentDisplayVal: summary.avgDisplacement,
-                                    min: -80,
-                                    max: 80,
+                                    currentDisplayVal: torsoT.dx,
+                                    min: -60,
+                                    max: 60,
                                     unit: 'px',
                                     capabilities,
-                                    onApplyVal: (refVal) =>
+                                    bundle,
+                                    onApplyRaw: (v) =>
                                       onApplyGroupDelta(group, {
-                                        dispDelta: refVal - summary.avgDisplacement,
+                                        dispDelta: v - torsoT.dx,
+                                        targetSubGroup: 'torso',
                                       }),
                                   })
                                 : undefined
                             }
                           />
-                        )}
+                          <GroupSlider
+                            label="Compresión horizontal (W%)"
+                            value={torsoT.scaleX}
+                            min={0.65}
+                            max={1.35}
+                            step={0.01}
+                            unit="%"
+                            displayValue={(torsoT.scaleX * 100).toFixed(0)}
+                            onChange={(nextSX) => {
+                              const cur = Math.max(0.1, torsoT.scaleX);
+                              const target = Math.max(0.65, Math.min(1.35, nextSX));
+                              onApplyGroupDelta(group, {
+                                scaleFactor: target / cur,
+                                targetSubGroup: 'torso',
+                              });
+                            }}
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'ug:torso:scaleX',
+                                    label: 'Torso · W%',
+                                    slot: 'torso',
+                                    field: 'scaleX',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: torsoT.scaleX * 100,
+                                    min: 0.65,
+                                    max: 1.35,
+                                    unit: '%',
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (v) =>
+                                      onApplyGroupDelta(group, {
+                                        scaleFactor: Math.max(0.65, Math.min(1.35, v)) / Math.max(0.1, torsoT.scaleX),
+                                        targetSubGroup: 'torso',
+                                      }),
+                                  })
+                                : undefined
+                            }
+                          />
+                        </>
+                      )}
+                      {filter.showVertical && (
+                        <>
+                          <GroupSlider
+                            label="Desplazamiento torso (ΔY)"
+                            value={torsoT.dy}
+                            min={-60}
+                            max={60}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextDy) =>
+                              onApplyGroupDelta(group, {
+                                dispDelta: nextDy - torsoT.dy,
+                                targetSubGroup: 'torso',
+                              })
+                            }
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'ug:torso:dy',
+                                    label: 'Torso · ΔY',
+                                    slot: 'torso',
+                                    field: 'dy',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: torsoT.dy,
+                                    min: -60,
+                                    max: 60,
+                                    unit: 'px',
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (v) =>
+                                      onApplyGroupDelta(group, {
+                                        dispDelta: v - torsoT.dy,
+                                        targetSubGroup: 'torso',
+                                      }),
+                                  })
+                                : undefined
+                            }
+                          />
+                          <GroupSlider
+                            label="Compresión vertical (H%)"
+                            value={torsoT.scaleY}
+                            min={0.65}
+                            max={1.35}
+                            step={0.01}
+                            unit="%"
+                            displayValue={(torsoT.scaleY * 100).toFixed(0)}
+                            onChange={(nextSY) => {
+                              const cur = Math.max(0.1, torsoT.scaleY);
+                              const target = Math.max(0.65, Math.min(1.35, nextSY));
+                              onApplyGroupDelta(group, {
+                                scaleFactor: target / cur,
+                                targetSubGroup: 'torso',
+                              });
+                            }}
+                            comparison={
+                              compareEnabled
+                                ? buildSlotSliderComparison({
+                                    id: 'ug:torso:scaleY',
+                                    label: 'Torso · H%',
+                                    slot: 'torso',
+                                    field: 'scaleY',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: torsoT.scaleY * 100,
+                                    min: 0.65,
+                                    max: 1.35,
+                                    unit: '%',
+                                    capabilities,
+                                    bundle,
+                                    onApplyRaw: (v) =>
+                                      onApplyGroupDelta(group, {
+                                        scaleFactor: Math.max(0.65, Math.min(1.35, v)) / Math.max(0.1, torsoT.scaleY),
+                                        targetSubGroup: 'torso',
+                                      }),
+                                  })
+                                : undefined
+                            }
+                          />
+                        </>
+                      )}
+                    </div>
 
-                        {group.id === 'arms' && (
-                          <>
+                    {/* Sub-card 2: Capa */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-on-surface">Capa</span>
+                        <span className="text-[10px] text-md-on-surface-variant">Front ↔ Back</span>
+                      </div>
+                      <GroupSlider
+                        label={studioAxis === 'yaw' ? 'Paralaje capa X' : 'Paralaje capa Y'}
+                        value={cloakParallax}
+                        min={-40}
+                        max={40}
+                        step={0.5}
+                        unit="px"
+                        onChange={(nextPx) =>
+                          onApplyGroupDelta(group, {
+                            parallaxDelta: nextPx - cloakParallax,
+                            targetSubGroup: 'cloak',
+                          })
+                        }
+                      />
+                    </div>
+
+                    {/* Sub-card 3: Piernas */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-on-surface">Piernas</span>
+                        <span className="text-[10px] text-md-on-surface-variant">independientes</span>
+                      </div>
+                      {studioAxis === 'yaw' ? (
+                        <>
+                          <GroupSlider
+                            label="Desplazamiento piernas (ΔX)"
+                            value={legsT.dx}
+                            min={-40}
+                            max={40}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextDx) =>
+                              onApplyGroupDelta(group, {
+                                dispDelta: nextDx - legsT.dx,
+                                targetSubGroup: 'legs',
+                              })
+                            }
+                          />
+                          <GroupSlider
+                            label="Escala piernas (W%)"
+                            value={legsT.scaleX}
+                            min={0.7}
+                            max={1.3}
+                            step={0.01}
+                            unit="%"
+                            displayValue={(legsT.scaleX * 100).toFixed(0)}
+                            onChange={(nextSX) => {
+                              const cur = Math.max(0.1, legsT.scaleX);
+                              const target = Math.max(0.7, Math.min(1.3, nextSX));
+                              onApplyGroupDelta(group, {
+                                scaleFactor: target / cur,
+                                targetSubGroup: 'legs',
+                              })
+                            }}
+                          />
+                        </>
+                      ) : (
+                        <div className="flex items-center gap-2 p-2 rounded-md bg-md-surface-lowest border border-md-outline-variant/60 text-[11px] text-md-on-surface-variant">
+                          <Info className="w-3.5 h-3.5 text-md-primary shrink-0" />
+                          <span>
+                            Las piernas permanecen fijas en Pitch para anclar el peso del personaje al suelo.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Sub-card 4: Sombra del torso */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-on-surface">
+                          Sombra del Torso
+                        </span>
+                        <span className="text-[10px] text-md-on-surface-variant">sombreo</span>
+                      </div>
+                      <GroupSlider
+                        label={
+                          studioAxis === 'yaw'
+                            ? 'Desplazamiento sombra torso (ΔX)'
+                            : 'Desplazamiento sombra torso (ΔY)'
+                        }
+                        value={studioAxis === 'yaw' ? shTorsoT.dx : shTorsoT.dy}
+                        min={-30}
+                        max={30}
+                        step={0.5}
+                        unit="px"
+                        onChange={(nextVal) => {
+                          const cur = studioAxis === 'yaw' ? shTorsoT.dx : shTorsoT.dy;
+                          onApplyGroupDelta(group, {
+                            dispDelta: nextVal - cur,
+                            targetSubGroup: 'torsoShadow',
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* =========================================================
+                    BLOCK 4: BRAZOS (arms) - Strict active-axis motion
+                   ========================================================= */}
+                {group.id === 'arms' && (
+                  <div className="space-y-3">
+                    {/* Resting Arms Lock Mode in -1 / +1 */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5">
+                          {studioLockRestingArms ? (
+                            <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          ) : (
+                            <Unlock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                          )}
+                          <span className="text-xs font-semibold text-md-on-surface">
+                            Brazos en Reposo al editar {extremeTag}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onToggleStudioLockRestingArms?.()}
+                          className={`min-h-[26px] px-2.5 py-0.5 text-[10px] font-medium rounded-full border transition-colors cursor-pointer ${
+                            studioLockRestingArms
+                              ? 'border-emerald-600/40 bg-emerald-500/15 text-emerald-800 dark:text-emerald-200'
+                              : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant'
+                          }`}
+                        >
+                          {studioLockRestingArms ? 'Activado' : 'Desactivado'}
+                        </button>
+                      </div>
+                      <div className="p-1.5 rounded bg-md-surface-lowest border border-md-outline-variant/60 text-[10px] text-md-on-surface-variant font-mono leading-tight">
+                        {armRestingRuleLabel}
+                      </div>
+                    </div>
+
+                    {/* ONLY active-axis motion sliders */}
+                    <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-md-primary">
+                          {studioAxis === 'yaw'
+                            ? 'Movimiento Horizontal de Brazos'
+                            : 'Movimiento Vertical / Deformación de Brazos'}
+                        </span>
+                        <span className="text-[10px] text-md-on-surface-variant">eje activo</span>
+                      </div>
+
+                      {studioAxis === 'yaw' ? (
+                        <>
+                          <GroupSlider
+                            label="Separación / Avance brazos (X)"
+                            value={summary.armDepthSpread}
+                            min={-60}
+                            max={60}
+                            step={0.5}
+                            unit="px"
+                            onChange={(nextSpread) =>
+                              onApplyGroupDelta(group, {
+                                armDepthSpreadDelta: nextSpread - summary.armDepthSpread,
+                              })
+                            }
+                            comparison={
+                              compareEnabled
+                                ? buildGroupSliderComparison({
+                                    id: 'ug:arms:spread',
+                                    label: 'Brazos · Separación X',
+                                    group,
+                                    field: 'armDepthSpread',
+                                    activeAng: ang,
+                                    refAng: referenceAng,
+                                    studioAxis,
+                                    extreme,
+                                    profile,
+                                    currentDisplayVal: summary.armDepthSpread,
+                                    min: -60,
+                                    max: 60,
+                                    unit: 'px',
+                                    capabilities,
+                                    onApplyVal: (v) =>
+                                      onApplyGroupDelta(group, {
+                                        armDepthSpreadDelta: v - summary.armDepthSpread,
+                                      }),
+                                  })
+                                : undefined
+                            }
+                          />
+                          <div className="space-y-1">
                             <GroupSlider
-                              label="Avance vs. Retroceso brazos (X)"
-                              value={summary.armDepthSpread}
-                              min={-60}
-                              max={60}
-                              step={0.5}
-                              unit="px"
-                              onChange={(nextSpread) =>
+                              label="Escorzo relativo de brazos (Izq ↔ Der)"
+                              value={summary.armForeshorten}
+                              min={-0.5}
+                              max={0.5}
+                              step={0.01}
+                              unit=""
+                              displayValue={`${summary.armForeshorten > 0 ? '+' : ''}${(summary.armForeshorten * 100).toFixed(0)}%`}
+                              onChange={(nextFs) =>
                                 onApplyGroupDelta(group, {
-                                  armDepthSpreadDelta: nextSpread - summary.armDepthSpread,
+                                  armForeshortenDelta: nextFs - summary.armForeshorten,
                                 })
                               }
                               comparison={
                                 compareEnabled
                                   ? buildGroupSliderComparison({
-                                      id: `grp:${group.id}:spreadX`,
-                                      label: 'Brazos · Avance vs. Retroceso (X)',
+                                      id: 'ug:arms:foreshorten',
+                                      label: 'Brazos · Escorzo',
                                       group,
-                                      field: 'armDepthSpread',
+                                      field: 'armForeshorten',
                                       activeAng: ang,
                                       refAng: referenceAng,
                                       studioAxis,
                                       extreme,
                                       profile,
-                                      currentDisplayVal: summary.armDepthSpread,
-                                      min: -60,
-                                      max: 60,
-                                      unit: 'px',
+                                      currentDisplayVal: summary.armForeshorten * 100,
+                                      min: -0.5,
+                                      max: 0.5,
+                                      unit: '%',
+                                      decimals: 0,
                                       capabilities,
-                                      onApplyVal: (refVal) =>
+                                      onApplyVal: (v) =>
                                         onApplyGroupDelta(group, {
-                                          armDepthSpreadDelta: refVal - summary.armDepthSpread,
+                                          armForeshortenDelta: v - summary.armForeshorten,
                                         }),
                                     })
                                   : undefined
                               }
                             />
-                            {filter.showArmForeshorten && (
-                              <div className="space-y-1">
-                                <GroupSlider
-                                  label="Escorzo relativo brazos (Izq ↔ Der)"
-                                  value={summary.armForeshorten}
-                                  min={-0.5}
-                                  max={0.5}
-                                  step={0.01}
-                                  unit=""
-                                  displayValue={`${summary.armForeshorten > 0 ? '+' : ''}${(summary.armForeshorten * 100).toFixed(0)}%`}
-                                  onChange={(nextFs) =>
-                                    onApplyGroupDelta(group, {
-                                      armForeshortenDelta: nextFs - summary.armForeshorten,
-                                    })
-                                  }
-                                  comparison={
-                                    compareEnabled
-                                      ? buildGroupSliderComparison({
-                                          id: `grp:${group.id}:foreshorten`,
-                                          label: 'Brazos · Escorzo relativo',
-                                          group,
-                                          field: 'armForeshorten',
-                                          activeAng: ang,
-                                          refAng: referenceAng,
-                                          studioAxis,
-                                          extreme,
-                                          profile,
-                                          currentDisplayVal: summary.armForeshorten * 100,
-                                          min: -0.5,
-                                          max: 0.5,
-                                          unit: '%',
-                                          decimals: 0,
-                                          capabilities,
-                                          onApplyVal: (refVal) =>
-                                            onApplyGroupDelta(group, {
-                                              armForeshortenDelta: refVal - summary.armForeshorten,
-                                            }),
-                                        })
-                                      : undefined
-                                  }
-                                />
-                                <div className="flex justify-between text-[10px] font-mono text-md-on-surface-variant px-0.5">
-                                  <span>Der {summary.armRightScaleXPct}%</span>
-                                  <span>Izq {summary.armLeftScaleXPct}%</span>
-                                </div>
-                              </div>
-                            )}
-                          </>
-                        )}
-
-                        {group.id !== 'arms' && (
+                            <div className="flex justify-between text-[10px] font-mono text-md-on-surface-variant px-0.5">
+                              <span>Der {summary.armRightScaleXPct}%</span>
+                              <span>Izq {summary.armLeftScaleXPct}%</span>
+                            </div>
+                          </div>
+                        </>
+                      ) : (
+                        <>
                           <GroupSlider
-                            label="Compresión horizontal (W%)"
-                            value={summary.avgScalePct}
-                            min={65}
-                            max={135}
-                            step={0.5}
-                            unit="%"
-                            displayValue={summary.avgScalePct.toFixed(1)}
-                            onChange={(nextPct) => {
-                              const curFrac = Math.max(0.1, summary.avgScalePct / 100);
-                              const nextFrac = Math.max(0.55, Math.min(1.45, nextPct / 100));
-                              onApplyGroupDelta(group, { scaleFactor: nextFrac / curFrac });
-                            }}
-                            comparison={
-                              compareEnabled
-                                ? buildGroupSliderComparison({
-                                    id: `grp:${group.id}:scaleX`,
-                                    label: `${group.label} · Compresión (W%)`,
-                                    group,
-                                    field: 'avgScalePct',
-                                    activeAng: ang,
-                                    refAng: referenceAng,
-                                    studioAxis,
-                                    extreme,
-                                    profile,
-                                    currentDisplayVal: summary.avgScalePct,
-                                    min: 65,
-                                    max: 135,
-                                    unit: '%',
-                                    capabilities,
-                                    onApplyVal: (refPct) => {
-                                      const curFrac = Math.max(0.1, summary.avgScalePct / 100);
-                                      const nextFrac = Math.max(0.55, Math.min(1.45, refPct / 100));
-                                      onApplyGroupDelta(group, { scaleFactor: nextFrac / curFrac });
-                                    },
-                                  })
-                                : undefined
-                            }
-                          />
-                        )}
-
-                        {filter.showParallaxX && group.hasParallax && (
-                          <GroupSlider
-                            label="Paralaje Front ↔ Mid ↔ Back (X)"
-                            value={summary.parallaxPx}
+                            label="Descenso hombro / clavícula (ΔY)"
+                            value={summary.avgDisplacement}
                             min={-60}
                             max={60}
-                            step={0.5}
-                            unit="px"
-                            onChange={(nextPx) =>
-                              onApplyGroupDelta(group, {
-                                parallaxDelta: nextPx - summary.parallaxPx,
-                              })
-                            }
-                            comparison={
-                              compareEnabled
-                                ? buildGroupSliderComparison({
-                                    id: `grp:${group.id}:parallaxX`,
-                                    label: `${group.label} · Paralaje (X)`,
-                                    group,
-                                    field: 'parallaxPx',
-                                    activeAng: ang,
-                                    refAng: referenceAng,
-                                    studioAxis,
-                                    extreme,
-                                    profile,
-                                    currentDisplayVal: summary.parallaxPx,
-                                    min: -60,
-                                    max: 60,
-                                    unit: 'px',
-                                    capabilities,
-                                    onApplyVal: (refPx) =>
-                                      onApplyGroupDelta(group, {
-                                        parallaxDelta: refPx - summary.parallaxPx,
-                                      }),
-                                  })
-                                : undefined
-                            }
-                          />
-                        )}
-                      </>
-                    )}
-
-                    {filter.showVertical && (
-                      <>
-                        {group.id !== 'hair' && group.id !== 'body' && (
-                          <GroupSlider
-                            label={
-                              group.id === 'arms'
-                                ? 'Caída / subida hombros (ΔY)'
-                                : 'Recorrido vertical (ΔY)'
-                            }
-                            value={summary.avgDisplacement}
-                            min={-80}
-                            max={80}
                             step={0.5}
                             unit="px"
                             onChange={(nextDisp) =>
@@ -1500,8 +1766,8 @@ export function UnifiedGroupsInspector({
                             comparison={
                               compareEnabled
                                 ? buildGroupSliderComparison({
-                                    id: `grp:${group.id}:dispY`,
-                                    label: `${group.label} · Recorrido (ΔY)`,
+                                    id: 'ug:arms:dispY',
+                                    label: 'Brazos · Descenso Y',
                                     group,
                                     field: 'avgDisplacement',
                                     activeAng: ang,
@@ -1510,82 +1776,24 @@ export function UnifiedGroupsInspector({
                                     extreme,
                                     profile,
                                     currentDisplayVal: summary.avgDisplacement,
-                                    min: -80,
-                                    max: 80,
+                                    min: -60,
+                                    max: 60,
                                     unit: 'px',
                                     capabilities,
-                                    onApplyVal: (refVal) =>
+                                    onApplyVal: (v) =>
                                       onApplyGroupDelta(group, {
-                                        dispDelta: refVal - summary.avgDisplacement,
+                                        dispDelta: v - summary.avgDisplacement,
                                       }),
                                   })
                                 : undefined
                             }
                           />
-                        )}
-
-                        {group.id !== 'arms' && (
                           <GroupSlider
-                            label={
-                              group.id === 'headBase'
-                                ? 'Escorzo vertical cabeza (H% · cuello)'
-                                : 'Escorzo / compresión vertical (H%)'
-                            }
-                            value={summary.avgScalePct}
-                            min={70}
-                            max={130}
-                            step={0.5}
-                            unit="%"
-                            displayValue={summary.avgScalePct.toFixed(1)}
-                            onChange={(nextPct) => {
-                              const curFrac = Math.max(0.1, summary.avgScalePct / 100);
-                              const nextFrac = Math.max(0.65, Math.min(1.35, nextPct / 100));
-                              onApplyGroupDelta(group, {
-                                scaleFactor: nextFrac / curFrac,
-                              });
-                            }}
-                            comparison={
-                              compareEnabled
-                                ? buildGroupSliderComparison({
-                                    id: `grp:${group.id}:scaleY`,
-                                    label: `${group.label} · Escorzo (H%)`,
-                                    group,
-                                    field: 'avgScalePct',
-                                    activeAng: ang,
-                                    refAng: referenceAng,
-                                    studioAxis,
-                                    extreme,
-                                    profile,
-                                    currentDisplayVal: summary.avgScalePct,
-                                    min: 70,
-                                    max: 130,
-                                    unit: '%',
-                                    capabilities,
-                                    onApplyVal: (refPct) => {
-                                      const curFrac = Math.max(0.1, summary.avgScalePct / 100);
-                                      const nextFrac = Math.max(0.65, Math.min(1.35, refPct / 100));
-                                      onApplyGroupDelta(group, {
-                                        scaleFactor: nextFrac / curFrac,
-                                      });
-                                    },
-                                  })
-                                : undefined
-                            }
-                          />
-                        )}
-                        {group.id === 'headBase' && (
-                          <p className="text-[10px] text-md-on-surface-variant leading-snug -mt-1">
-                            El escorzo de Cabeza Base se propaga siempre a cabello, rostro y orejas en Yaw y Pitch.
-                          </p>
-                        )}
-
-                        {group.id === 'arms' && filter.showArmFollowRot && (
-                          <GroupSlider
-                            label="Follow-through hombros (°)"
+                            label="Rotación compensatoria hombro (°)"
                             value={summary.armAvgRotDeg}
                             min={-20}
                             max={20}
-                            step={0.2}
+                            step={0.5}
                             unit="°"
                             onChange={(nextRot) =>
                               onApplyGroupDelta(group, {
@@ -1595,8 +1803,8 @@ export function UnifiedGroupsInspector({
                             comparison={
                               compareEnabled
                                 ? buildGroupSliderComparison({
-                                    id: `grp:${group.id}:rot`,
-                                    label: 'Brazos · Follow-through (°)',
+                                    id: 'ug:arms:rot',
+                                    label: 'Brazos · Rotación',
                                     group,
                                     field: 'armAvgRotDeg',
                                     activeAng: ang,
@@ -1609,258 +1817,69 @@ export function UnifiedGroupsInspector({
                                     max: 20,
                                     unit: '°',
                                     capabilities,
-                                    onApplyVal: (refRot) =>
+                                    onApplyVal: (v) =>
                                       onApplyGroupDelta(group, {
-                                        armFollowRotDelta: refRot - summary.armAvgRotDeg,
+                                        armFollowRotDelta: v - summary.armAvgRotDeg,
                                       }),
                                   })
                                 : undefined
                             }
                           />
-                        )}
-
-                        {group.id === 'arms' && studioAxis === 'pitch' && onUpdateBodyPitchForearmOverlap && (() => {
-                          const isBackView = ang === 'back34' || ang === 'back0';
-                          const pfx =
-                            ang === 'fr'
-                              ? 'Frt'
-                              : ang === 'q3'
-                                ? 'Aren'
-                                : ang === 'profile'
-                                  ? 'Prof'
-                                  : ang === 'back34'
-                                    ? 'Back34'
-                                    : 'Back0';
-                          const canCoverSide = (side: 'Right' | 'Left', code: string) => {
-                            if (!bundle || !expr) return false;
-                            const res = resolveArmLayerPaths(bundle, side, code, ang);
-                            if (!res.isSplit) return false;
-                            const hasOwnBehind =
-                              res.pass === 'Behind' &&
-                              res.paths.some((p) => bundle.nodes[`${pfx}/${p}`]?.provenance === 'own');
-                            const armPoseInfo = (
-                              side === 'Right'
-                                ? bundle.capabilities.armPosesRight
-                                : bundle.capabilities.armPosesLeft
-                            ).find((p) => p.id === code);
-                            const rule = resolveArmEffectiveRule(
-                              bundle.rigDefinition,
-                              ang,
-                              code,
-                              res.forearmPath,
-                              res.pass,
-                              isBackView,
-                              hasOwnBehind,
-                              res.upperArmPath,
-                              side,
-                              armPoseInfo?.label
-                            );
-                            const link = resolveForearmLinkRule(
-                              bundle.rigDefinition,
-                              ang,
-                              extractForearmRuleKey(res.forearmPath, code),
-                              res.upperArmPath,
-                              {
-                                side,
-                                armPoseId: code,
-                                forearmPath: res.forearmPath,
-                                label: armPoseInfo?.label,
-                              }
-                            );
-                            const order = link.elbowOrder || rule.resolvedElbowOrder;
-                            return order === 'upper_over_forearm';
-                          };
-                          const canCoverRight = expr ? canCoverSide('Right', expr.armR) : false;
-                          const canCoverLeft = expr ? canCoverSide('Left', expr.armL) : false;
-                          const overlapRec = getBodyPitchKeys(profile, ang).forearmPitchOverlap?.[extreme];
-                          const avgOverlap =
-                            canCoverRight && canCoverLeft
-                              ? ((overlapRec?.right ?? 0) + (overlapRec?.left ?? 0)) * 0.5
-                              : canCoverRight
-                                ? overlapRec?.right ?? 0
-                                : overlapRec?.left ?? 0;
-                          const targetSide: 'right' | 'left' | 'both' =
-                            canCoverRight && canCoverLeft ? 'both' : canCoverRight ? 'right' : 'left';
-                          if (!canCoverRight && !canCoverLeft) return null;
-                          return (
-                            <div className="pt-1.5 border-t border-md-outline-variant space-y-1">
+                          {(() => {
+                            const curOverlap =
+                              getBodyPitchKeys(profile, ang).forearmPitchOverlap?.[extreme]?.right ?? 0;
+                            return (
                               <GroupSlider
-                                label="Cobertura superior ↔ antebrazo (ΔY)"
-                                value={avgOverlap}
-                                min={-40}
-                                max={40}
+                                label="Solapamiento codo / antebrazo (px)"
+                                value={curOverlap}
+                                min={-20}
+                                max={20}
                                 step={0.5}
                                 unit="px"
-                                onChange={(val) =>
-                                  onUpdateBodyPitchForearmOverlap(extreme, targetSide, val)
-                                }
+                                onChange={(nextOv) => {
+                                  onUpdateBodyPitchForearmOverlap?.(extreme, 'both', nextOv);
+                                }}
                               />
-                              <p className="text-[10px] text-md-on-surface-variant">
-                                Negativo mete el antebrazo bajo el brazo superior (
-                                {targetSide === 'both'
-                                  ? 'ambos brazos'
-                                  : targetSide === 'right'
-                                    ? 'brazo der.'
-                                    : 'brazo izq.'}
-                                ).
-                              </p>
-                            </div>
-                          );
-                        })()}
-
-                        {filter.showParallaxY && group.hasParallax && (
-                          <GroupSlider
-                            label="Paralaje Front ↔ Mid ↔ Back (Y)"
-                            value={summary.parallaxPx}
-                            min={-60}
-                            max={60}
-                            step={0.5}
-                            unit="px"
-                            onChange={(nextPx) =>
-                              onApplyGroupDelta(group, {
-                                parallaxDelta: nextPx - summary.parallaxPx,
-                              })
-                            }
-                          />
-                        )}
-                      </>
-                    )}
-
-                    {/* Independent Legs foreshortening sub-block inside Cuerpo */}
-                    {group.id === 'body' && group.slots.includes('legs') && onUpdateSlotTransform && (
-                      <div className="p-2.5 rounded-lg bg-md-surface-container border border-md-outline-variant space-y-2">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-semibold text-md-on-surface">Piernas</span>
-                          <span className="text-[10px] text-md-on-surface-variant">
-                            {filter.showHorizontal ? 'escorzo independiente' : 'fijas en el suelo'}
-                          </span>
-                        </div>
-                        {filter.showHorizontal ? (() => {
-                          const legsT = readSlotTransformFromProfile(
-                            profile,
-                            ang,
-                            studioAxis,
-                            extreme,
-                            'legs',
-                            capabilities
-                          );
-                          return (
-                            <>
-                              <GroupSlider
-                                label="Desplazamiento piernas (ΔX)"
-                                value={legsT.dx}
-                                min={-80}
-                                max={80}
-                                step={0.5}
-                                unit="px"
-                                onChange={(dx) =>
-                                  onUpdateSlotTransform('legs', { dx, editedManually: true })
-                                }
-                              />
-                              <GroupSlider
-                                label="Compresión horizontal piernas (W%)"
-                                value={legsT.scaleX}
-                                min={0.65}
-                                max={1.35}
-                                step={0.005}
-                                unit="%"
-                                displayValue={(legsT.scaleX * 100).toFixed(1)}
-                                onChange={(scaleX) =>
-                                  onUpdateSlotTransform('legs', { scaleX, editedManually: true })
-                                }
-                              />
-                            </>
-                          );
-                        })() : (
-                          <p className="text-[10px] text-md-on-surface-variant">
-                            Las piernas permanecen ancladas durante la inclinación vertical (Pitch).
-                          </p>
-                        )}
-                      </div>
-                    )}
-
+                            );
+                          })()}
+                        </>
+                      )}
                     </div>
-
-                    {/* All-poses Arm Calibration inside Brazos (on Mobile toggled by sub-tab 'poses', on Desktop visible) */}
-                    {group.id === 'arms' && onUpdateArmConfig && (
-                      <div
-                        className={
-                          isMobileViewport && (mobileSubTab ?? 'motion') !== 'poses'
-                            ? 'hidden'
-                            : 'block'
-                        }
-                      >
-                        <ArmPoseCalibrationPanel
-                          ang={ang}
-                          side={armsCalibSide}
-                          onSideChange={handleArmsCalibSideChange}
-                          capabilities={capabilities}
-                          rigDefinition={rigDefinition}
-                          bundle={bundle}
-                          expr={expr}
-                          onChangeExpr={onChangeExpr}
-                          onUpdateArmConfig={onUpdateArmConfig}
-                          variant="groups"
-                          pickingElbowPivot={pickingElbowPivot}
-                          pickingElbowSide={pickingElbowSide}
-                          onStartPickingElbowPivot={onStartPickingElbowPivot}
-                          onOpenAddArmCombo={onOpenAddArmCombo}
-                        />
-                      </div>
-                    )}
                   </div>
                 )}
 
-                {/* Piece-by-piece drill-down chips & actions (collapsed behind ⋯ on mobile) */}
-                <div
-                  className={`${
-                    isMobileViewport && !mobileShowActions ? 'hidden' : 'block'
-                  } pt-2 border-t border-md-outline-variant space-y-2`}
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-md-on-surface-variant">
-                      <span className="flex items-center gap-1">
-                        <SlidersHorizontal className="w-3 h-3" />
-                        Ajustar pieza individual
-                      </span>
-                    </div>
-                    <div className="flex flex-wrap gap-1">
+                {/* Collapsible piece drawer for individual editing */}
+                <div className="pt-1 border-t border-md-outline-variant/60">
+                  <button
+                    type="button"
+                    onClick={() => togglePieces(group.id)}
+                    className="inline-flex items-center gap-1.5 text-[11px] text-md-on-surface-variant hover:text-md-primary cursor-pointer transition-colors"
+                  >
+                    {openPiecesDrawer[group.id] ? (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    )}
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>Editar elemento individual ({group.slots.length})</span>
+                  </button>
+                  {openPiecesDrawer[group.id] && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
                       {group.slots.map((slotId) => {
-                        const chipLabel = getSlotMeta(slotId, customSlots, ang).label.split(' (')[0];
+                        const lbl = getSlotMeta(slotId, customSlots, ang).label.split(' (')[0];
                         return (
                           <button
                             key={slotId}
                             type="button"
                             onClick={() => onEnterPieceMode(slotId)}
-                            title={`Abrir calibración individual de «${chipLabel}»`}
-                            className="min-h-[38px] lg:min-h-[30px] px-2.5 lg:px-2 py-1 lg:py-0.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container hover:border-md-primary/50 hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container cursor-pointer transition-colors"
+                            className="px-2 py-1 text-[11px] rounded-md border border-md-outline-variant bg-md-surface-lowest hover:border-md-primary text-md-on-surface cursor-pointer transition-colors"
                           >
-                            {chipLabel}
+                            {lbl}
                           </button>
                         );
                       })}
                     </div>
-                  </div>
-
-                  {/* Mirror & Reset row for this group */}
-                  <div className="grid grid-cols-2 gap-1.5 pt-1">
-                    <button
-                      type="button"
-                      onClick={() => onMirrorGroup(group, extreme)}
-                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-lg border border-cyan-600/35 dark:border-cyan-500/35 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-900 dark:text-cyan-100 cursor-pointer transition-colors"
-                    >
-                      <Copy className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-300 shrink-0" />
-                      <span>Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onResetGroup(group)}
-                      className="min-h-[36px] flex items-center justify-center gap-1.5 px-2 py-1 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer transition-colors"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 text-md-on-surface-variant shrink-0" />
-                      <span>Restablecer</span>
-                    </button>
-                  </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1868,7 +1887,7 @@ export function UnifiedGroupsInspector({
         );
       })}
 
-      {/* Material 3 Bottom Navigation Bar for Groups in Extremes (< lg) */}
+      {/* Material 3 Bottom Navigation Bar in Extremes (< lg) */}
       <div className="lg:hidden fixed bottom-0 left-0 right-0 z-30 border-t border-md-outline-variant bg-md-surface-container/95 backdrop-blur-md pb-safe">
         <div className="flex items-center justify-between gap-1 px-1.5 h-14 overflow-x-auto no-scrollbar">
           {groups.map((g) => {
@@ -1877,12 +1896,7 @@ export function UnifiedGroupsInspector({
               <button
                 key={g.id}
                 type="button"
-                onClick={() => {
-                  setMobileGroupId(g.id);
-                  setMobileShowHelp(false);
-                  setMobileShowActions(false);
-                  setMobileSubTab(null);
-                }}
+                onClick={() => setMobileGroupId(g.id)}
                 className={`min-w-[50px] min-h-[44px] flex-1 flex flex-col items-center justify-center gap-0.5 px-1 py-1 text-[10px] transition-colors cursor-pointer shrink-0 ${
                   selected ? 'text-md-on-surface font-semibold' : 'text-md-on-surface-variant'
                 }`}

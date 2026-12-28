@@ -5,6 +5,8 @@ import { evaluateBodyPitchNeckRotation, evaluateBodyYawNeckAdjust } from '../stu
 import {
   applyGroupDeltaToProfile,
   buildUnifiedAxisPreviewPatch,
+  clampNeckHorizontalToSafeRange,
+  computeDynamicNeckSafeRange,
   computeGroupSummary,
   evaluateTurntableTickPatch,
   getVisibleControlsForAxis,
@@ -12,12 +14,13 @@ import {
   resolveContextualTurntablePlan,
   resolveLiveTurntableExtreme,
   resolveStudioGroups,
+  resolveStudioRestingArmsForView,
   snapValueToKeyExtreme,
   updateBodyPitchCervicalAdjustInProfile,
   updateBodyPitchForearmOverlapInProfile,
   updateBodyYawNeckAdjustInProfile,
 } from '../studioGroups';
-import type { RigCapabilities } from '../../types/rig';
+import type { DiscoveredArmPose, RigAssetBundle, RigCapabilities } from '../../types/rig';
 
 function makeTestCapabilities(): RigCapabilities {
   return {
@@ -83,43 +86,45 @@ function makeTestCapabilities(): RigCapabilities {
   };
 }
 
-test('resolveStudioGroups exposes the 7 canonical anatomical groups with parallax classification', () => {
+test('resolveStudioGroups exposes the 4 canonical unified anatomical blocks with parallax classification', () => {
   const groups = resolveStudioGroups(makeTestCapabilities(), 'q3');
   assert.deepEqual(
     groups.map((g) => g.id),
-    ['headBase', 'hair', 'face', 'shadows', 'neck', 'body', 'arms']
+    ['headFace', 'neckCollar', 'bodyLegs', 'arms']
   );
-  const hair = groups.find((g) => g.id === 'hair')!;
-  assert.ok(hair.hasParallax);
-  assert.ok(hair.frontSlots.includes('frontHair'));
-  assert.ok(hair.midSlots.includes('middleLock'));
-  assert.ok(hair.backSlots.includes('backHair'));
 
-  const neck = groups.find((g) => g.id === 'neck')!;
-  assert.deepEqual(neck.slots, ['neck', 'neckBody', 'shirtBack']);
-  assert.equal(neck.hasParallax, true);
+  const headFace = groups.find((g) => g.id === 'headFace')!;
+  assert.ok(headFace.hasParallax);
+  assert.ok(headFace.slots.includes('headBase'));
+  assert.ok(headFace.frontSlots.includes('frontHair'));
+  assert.ok(headFace.midSlots.includes('middleLock'));
+  assert.ok(headFace.backSlots.includes('backHair'));
+  assert.ok(headFace.slots.includes('farEar'));
+  assert.ok(headFace.slots.includes('nearEar'));
+  assert.ok(headFace.frontSlots.includes('nose'));
+  assert.ok(headFace.frontSlots.includes('faceGroup'));
+  assert.ok(headFace.midSlots.includes('nearEye'));
+  assert.ok(headFace.midSlots.includes('nearBrow'));
+  assert.ok(headFace.backSlots.includes('farEye'));
+  assert.ok(headFace.backSlots.includes('farBrow'));
+  assert.ok(headFace.slots.includes('foreheadShadow'));
 
-  const body = groups.find((g) => g.id === 'body')!;
-  assert.equal(body.slots.includes('neckBody'), false);
-  assert.equal(body.slots.includes('shirtBack'), false);
-  assert.equal(body.slots.includes('legs'), true);
-  assert.ok(body.frontSlots.includes('torso'));
+  const neckCollar = groups.find((g) => g.id === 'neckCollar')!;
+  assert.deepEqual(neckCollar.slots, ['neck', 'neckBody', 'shirtBack', 'neckShadow']);
+  assert.equal(neckCollar.hasParallax, true);
+  assert.ok(neckCollar.frontSlots.includes('neckBody'));
+  assert.ok(neckCollar.backSlots.includes('shirtBack'));
 
-  const headBase = groups.find((g) => g.id === 'headBase')!;
-  assert.ok(headBase.slots.includes('farEar'));
-  assert.ok(headBase.slots.includes('nearEar'));
-  assert.equal(headBase.hasParallax, false);
+  const bodyLegs = groups.find((g) => g.id === 'bodyLegs')!;
+  assert.equal(bodyLegs.slots.includes('neckBody'), false);
+  assert.equal(bodyLegs.slots.includes('shirtBack'), false);
+  assert.equal(bodyLegs.slots.includes('legs'), true);
+  assert.ok(bodyLegs.frontSlots.includes('torso'));
+  assert.ok(bodyLegs.backSlots.includes('cloak'));
+  assert.ok(bodyLegs.slots.includes('torsoShadow'));
 
-  const face = groups.find((g) => g.id === 'face')!;
-  assert.equal(face.slots.includes('farEar'), false);
-  assert.equal(face.slots.includes('nearEar'), false);
-  assert.ok(face.frontSlots.includes('nose'));
-  assert.ok(face.frontSlots.includes('faceGroup'));
-  assert.ok(face.midSlots.includes('nearEye'));
-  assert.ok(face.midSlots.includes('nearBrow'));
-  assert.ok(face.backSlots.includes('farEye'));
-  assert.ok(face.backSlots.includes('farBrow'));
-  assert.equal(face.hasParallax, true);
+  const arms = groups.find((g) => g.id === 'arms')!;
+  assert.deepEqual(arms.slots, ['armRight', 'armLeft']);
 });
 
 test('getVisibleControlsForAxis hides vertical sliders on Yaw -1/+1 and hides horizontal sliders on Pitch -1/+1', () => {
@@ -142,7 +147,7 @@ test('getVisibleControlsForAxis hides vertical sliders on Yaw -1/+1 and hides ho
 test('applyGroupDeltaToProfile updates only visible axis without wiping perpendicular data and adjusts Front-Back parallax cleanly', () => {
   const caps = makeTestCapabilities();
   const groups = resolveStudioGroups(caps, 'q3');
-  const hairGroup = groups.find((g) => g.id === 'hair')!;
+  const headFaceGroup = groups.find((g) => g.id === 'headFace')!;
 
   let profile = createNeutralPoseProfile('unified_test');
   // Seed perpendicular Pitch values that must remain untouched when editing Yaw
@@ -161,11 +166,11 @@ test('applyGroupDeltaToProfile updates only visible axis without wiping perpendi
 
   profile = applyGroupDeltaToProfile(
     profile,
-    hairGroup,
+    headFaceGroup,
     'q3',
     'yaw',
     'plus1',
-    { dispDelta: 10, scaleFactor: 0.9, parallaxDelta: 8 },
+    { dispDelta: 10, scaleFactor: 0.9, parallaxDelta: 8, targetSubGroup: 'hair' },
     caps
   );
 
@@ -181,14 +186,11 @@ test('applyGroupDeltaToProfile updates only visible axis without wiping perpendi
   assert.equal(yawKeys.plus1.frontHair.scaleY, 0.95);
   assert.equal(yawKeys.plus1.frontHair.pivot9, 'bottom-center');
   assert.equal(pitchKeys.plus1.frontHair.dy, 14);
-
-  const summary = computeGroupSummary(hairGroup, profile, 'q3', 'yaw', 'plus1', caps);
-  assert.equal(summary.parallaxPx, 8);
 });
 
 test('Dual Additive Neck Channel preserves head neck keyframes and mirrors both channels on Cuello', () => {
   const caps = makeTestCapabilities();
-  const neckGroup = resolveStudioGroups(caps, 'q3').find((g) => g.id === 'neck')!;
+  const neckGroup = resolveStudioGroups(caps, 'q3').find((g) => g.id === 'neckCollar')!;
 
   let profile = createNeutralPoseProfile('neck_dual_test');
   profile.head3qYaw.plus1.neck = {
@@ -359,7 +361,7 @@ test('resolveContextualTurntablePlan and evaluateTurntableTickPatch adapt cleanl
 
 test('body group deltas exclude legs so Piernas stay independent on Yaw and Pitch', () => {
   const caps = makeTestCapabilities();
-  const bodyGroup = resolveStudioGroups(caps, 'fr').find((g) => g.id === 'body')!;
+  const bodyGroup = resolveStudioGroups(caps, 'fr').find((g) => g.id === 'bodyLegs')!;
   let profile = createNeutralPoseProfile('legs_isolated_test');
 
   profile = applyGroupDeltaToProfile(
@@ -478,8 +480,8 @@ test('snapValueToKeyExtreme and resolveLiveTurntableExtreme highlight and snap t
 test('face uniform compression scales toward shared anchor, isolates reactions, and body supports torso-cloak parallax', () => {
   const caps = makeTestCapabilities();
   const q3Groups = resolveStudioGroups(caps, 'q3');
-  const faceGroup = q3Groups.find((g) => g.id === 'face')!;
-  const bodyGroup = q3Groups.find((g) => g.id === 'body')!;
+  const headFaceGroup = q3Groups.find((g) => g.id === 'headFace')!;
+  const bodyGroup = q3Groups.find((g) => g.id === 'bodyLegs')!;
 
   assert.equal(bodyGroup.hasParallax, true);
   assert.ok(bodyGroup.frontSlots.includes('torso'));
@@ -496,11 +498,11 @@ test('face uniform compression scales toward shared anchor, isolates reactions, 
   let profile = createNeutralPoseProfile('uniform_face_test');
   profile = applyGroupDeltaToProfile(
     profile,
-    faceGroup,
+    headFaceGroup,
     'q3',
     'yaw',
     'plus1',
-    { scaleFactor: 0.9, parallaxDelta: 10, slotSourceBounds },
+    { scaleFactor: 0.9, parallaxDelta: 10, slotSourceBounds, targetSubGroup: 'face' },
     caps
   );
 
@@ -560,7 +562,7 @@ test('face uniform compression scales toward shared anchor, isolates reactions, 
 test('Task 1: headBase group scaling preserves calibrated pivot9 and does not shift headBase dx/dy', () => {
   const caps = makeTestCapabilities();
   const q3Groups = resolveStudioGroups(caps, 'q3');
-  const headBaseGroup = q3Groups.find((g) => g.id === 'headBase')!;
+  const headFaceGroup = q3Groups.find((g) => g.id === 'headFace')!;
 
   let profile = createNeutralPoseProfile('preserve_head_pivot');
   // Simulate a rig already calibrated with non-bottom-center pivots from auto-rig or rigger
@@ -581,20 +583,20 @@ test('Task 1: headBase group scaling preserves calibrated pivot9 and does not sh
 
   profile = applyGroupDeltaToProfile(
     profile,
-    headBaseGroup,
+    headFaceGroup,
     'q3',
     'yaw',
     'plus1',
-    { scaleFactor: 0.92 },
+    { scaleFactor: 0.92, targetSubGroup: 'headBase' },
     caps
   );
   profile = applyGroupDeltaToProfile(
     profile,
-    headBaseGroup,
+    headFaceGroup,
     'q3',
     'pitch',
     'plus1',
-    { scaleFactor: 0.9 },
+    { scaleFactor: 0.9, targetSubGroup: 'headBase' },
     caps
   );
 
@@ -607,5 +609,109 @@ test('Task 1: headBase group scaling preserves calibrated pivot9 and does not sh
   assert.equal(pitchHead.pivot9, 'middle-center', 'Pitch group scaling must not overwrite existing pivot9');
   assert.equal(pitchHead.dy, 6, 'Pitch headBase dy must not shift due to pivot change');
   assert.equal(pitchHead.scaleY, 0.9);
+});
+
+test('computeDynamicNeckSafeRange computes geometric bounds without hardcoding, respects wide lapels, and clamps dx', () => {
+  // Test bundle with known neck and shirt layers in nodes map
+  const syntheticBundle = {
+    nodes: {
+      'Aren/Neck/Base/Color': {
+        id: 'node_neck',
+        name: 'Color',
+        path: 'Aren/Head/Neck/Base/Color',
+        width: 100,
+        height: 120,
+        bounds: { x: 450, y: 300, w: 100, h: 120 },
+      },
+      'Body/Neck/Shirt-Front': {
+        id: 'node_collar_f',
+        name: 'Shirt-Front',
+        path: 'Aren/Body/Neck/Shirt-Front',
+        width: 140,
+        height: 80,
+        bounds: { x: 430, y: 320, w: 140, h: 80 },
+      },
+    },
+  } as unknown as RigAssetBundle;
+
+  const range = computeDynamicNeckSafeRange(syntheticBundle, 'q3');
+  assert.equal(range.hasCollarBounds, true);
+  assert.equal(range.collarW, 140);
+  assert.equal(range.neckW, 100);
+  // Collar slack = Math.max(0, 450 - 430) = 20, maxGap = 570 - 550 = 20
+  assert.equal(range.maxDx, 20);
+  assert.equal(range.minDx, -20);
+
+  // Clamping checks
+  assert.equal(clampNeckHorizontalToSafeRange(15, range), 15);
+  assert.equal(clampNeckHorizontalToSafeRange(25, range), 20);
+  assert.equal(clampNeckHorizontalToSafeRange(-50, range), -20);
+
+  // When collar is absent, proportional anatomical fallback is used
+  const noCollarBundle = {
+    nodes: {
+      'Aren/Neck/Base/Color': {
+        id: 'node_neck_only',
+        name: 'Color',
+        path: 'Aren/Head/Neck/Base/Color',
+        width: 100,
+        height: 120,
+        bounds: { x: 450, y: 300, w: 100, h: 120 },
+      },
+    },
+  } as unknown as RigAssetBundle;
+  const noCollarRange = computeDynamicNeckSafeRange(noCollarBundle, 'q3');
+  assert.equal(noCollarRange.hasCollarBounds, false);
+  assert.equal(noCollarRange.maxDx, 18); // 100 * 0.18
+  assert.equal(noCollarRange.minDx, -18);
+  // Shared neck/collar nodes fallback is also recognized accurately
+  const sharedBundle = {
+    nodes: {
+      'Shared/Neck/Base/Line': {
+        id: 'node_neck_shared',
+        name: 'Line',
+        path: 'Shared/Neck/Base/Line',
+        width: 80,
+        height: 100,
+        bounds: { x: 460, y: 300, w: 80, h: 100 },
+      },
+      'Shared/Neck/Shirt-Front': {
+        id: 'node_collar_shared_f',
+        name: 'Shirt-Front',
+        path: 'Shared/Neck/Shirt-Front',
+        width: 110,
+        height: 60,
+        bounds: { x: 445, y: 320, w: 110, h: 60 },
+      },
+    },
+  } as unknown as RigAssetBundle;
+  const sharedRange = computeDynamicNeckSafeRange(sharedBundle, 'fr');
+  assert.equal(sharedRange.hasCollarBounds, true);
+  assert.equal(sharedRange.neckW, 80);
+  assert.equal(sharedRange.collarW, 110);
+  assert.equal(sharedRange.maxDx, 15);
+  assert.equal(sharedRange.minDx, -15);
+});
+
+test('resolveStudioRestingArmsForView resolves view-appropriate resting poses without mutating scene state', () => {
+  const caps: RigCapabilities = {
+    ...makeTestCapabilities(),
+    armPosesRight: [
+      { id: 'rest_behind', side: 'Right', pass: 'Behind', label: 'Rest', layerPaths: [], isExtra: false },
+      { id: 'akimbo', side: 'Right', pass: 'Front', label: 'Akimbo', layerPaths: [], isExtra: false },
+    ],
+    armPosesLeft: [
+      { id: 'rest_behind', side: 'Left', pass: 'Behind', label: 'Rest', layerPaths: [], isExtra: false },
+      { id: 'rest_front', side: 'Left', pass: 'Front', label: 'Rest Front', layerPaths: [], isExtra: false },
+    ],
+  };
+
+  const frArms = resolveStudioRestingArmsForView(caps, 'fr');
+  assert.equal(frArms.armR, 'rest_behind');
+  assert.equal(frArms.armL, 'rest_behind');
+
+  const q3Arms = resolveStudioRestingArmsForView(caps, 'q3');
+  assert.equal(q3Arms.armR, 'rest_behind');
+  assert.equal(q3Arms.armL, 'rest_front');
 });
 

@@ -1707,7 +1707,14 @@ test('Frontal body yaw preserves same screen direction as head yaw (-1 left, +1 
 });
 
 test('collectHeadSlotSourceBounds resolves canonical Frt/Aren prefixes and propagates headBase Pitch foreshortening without live renderedBounds', () => {
-  const bundle = buildTestBundle();
+  const rawBundle = buildTestBundle();
+  const bundle = {
+    ...rawBundle,
+    rigDefinition: {
+      ...rawBundle.rigDefinition,
+      hierarchyCompensation: 'socket_deltas_only' as const,
+    },
+  };
 
   assert.equal(headAngleToInternalPrefix('fr'), 'Frt');
   assert.equal(headAngleToInternalPrefix('q3'), 'Aren');
@@ -1723,7 +1730,7 @@ test('collectHeadSlotSourceBounds resolves canonical Frt/Aren prefixes and propa
     assert.ok(bounds.nose, `${ang}: nose bounds must resolve from bundle.nodes`);
 
     const groups = resolveStudioGroups(bundle.capabilities, ang);
-    const headBaseGroup = groups.find((g) => g.id === 'headBase');
+    const headBaseGroup = groups.find((g) => g.id === 'headFace' || (g.id as string) === 'headBase');
     assert.ok(headBaseGroup);
     const baseProfile = createNeutralPoseProfile(`prefix_${ang}`);
     const scaled = applyGroupDeltaToProfile(
@@ -1732,7 +1739,7 @@ test('collectHeadSlotSourceBounds resolves canonical Frt/Aren prefixes and propa
       ang,
       'pitch',
       'plus1',
-      { scaleFactor: 0.9, bundle },
+      { scaleFactor: 0.9, bundle, targetSubGroup: 'headBase' },
       bundle.capabilities
     );
     const pitchKey = ang === 'fr' ? 'headFrontPitch' : 'head3qPitch';
@@ -1749,7 +1756,9 @@ test('collectHeadSlotSourceBounds resolves canonical Frt/Aren prefixes and propa
 
 test('cervical pitch adjustments and mirror clamp strictly to CERVICAL_PITCH_LIMITS ([0.70, 1.20], [-60, 60])', () => {
   const bundle = buildTestBundle();
-  const neckGroup = resolveStudioGroups(bundle.capabilities, 'q3').find((g) => g.id === 'neck');
+  const neckGroup = resolveStudioGroups(bundle.capabilities, 'q3').find(
+    (g) => g.id === 'neckCollar' || (g.id as string) === 'neck'
+  );
   assert.ok(neckGroup);
 
   let prof = createNeutralPoseProfile('cervical_clamp');

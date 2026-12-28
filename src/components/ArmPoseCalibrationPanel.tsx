@@ -10,9 +10,12 @@ import {
 import {
   computeSmartDefaultElbowPivotNorm,
   extractForearmRuleKey,
+  filterArmPosesForView,
   formatArmPoseLabelClean,
   getArmPerspectiveRole,
   getArmPoseRuleKey,
+  hasOwnBehindArmAsset,
+  inferArmBasePass,
   isSplitArmPose,
   resolveArmEffectiveRule,
   resolveForearmLinkRule,
@@ -122,9 +125,7 @@ export function ArmPoseCalibrationPanel({
   const [limitsOpen, setLimitsOpen] = useState(false);
 
   const isRightArm = side === 'Right';
-  const allPoses: DiscoveredArmPose[] = isRightArm
-    ? capabilities?.armPosesRight || []
-    : capabilities?.armPosesLeft || [];
+  const allPoses: DiscoveredArmPose[] = filterArmPosesForView(capabilities, side, ang);
 
   const activeArmCode = expr ? (isRightArm ? expr.armR : expr.armL) : allPoses[0]?.id || '';
   const activeArmPoseInfo =
@@ -138,7 +139,7 @@ export function ArmPoseCalibrationPanel({
   );
 
   const roleInfo = getArmPerspectiveRole(ang, side);
-  const pass = activeArmPoseInfo?.pass || 'Front';
+  const pass = inferArmBasePass(poseId, activeArmPoseInfo?.pass);
   const legacyForearmKey = extractForearmRuleKey(activeArmPoseInfo?.forearmPath, poseId);
   const poseRuleKey = getArmPoseRuleKey(side, poseId);
 
@@ -238,7 +239,7 @@ export function ArmPoseCalibrationPanel({
     activeArmPoseInfo?.forearmPath,
     pass,
     ang === 'back34' || ang === 'back0',
-    false,
+    bundle ? hasOwnBehindArmAsset(bundle, ang, pass, activeArmPoseInfo?.layerPaths) : false,
     activeArmPoseInfo?.upperArmPath,
     side,
     activeArmPoseInfo?.label
@@ -343,6 +344,13 @@ export function ArmPoseCalibrationPanel({
       )}
 
       {/* Direct All-Poses Selector for this Arm */}
+      {allPoses.length === 0 && onChangeExpr && (
+        <div className="px-2.5 py-2 rounded-lg border border-dashed border-md-outline-variant bg-md-surface-lowest text-[10px] text-md-on-surface-variant">
+          {roleInfo.passFilter === 'Behind'
+            ? 'Sin poses debajo del torso (Under) disponibles en esta vista.'
+            : 'Sin poses disponibles para este brazo en esta vista.'}
+        </div>
+      )}
       {allPoses.length > 0 && onChangeExpr && (
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-2 text-[10px] text-md-on-surface-variant">

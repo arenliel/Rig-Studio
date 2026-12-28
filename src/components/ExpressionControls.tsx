@@ -13,6 +13,8 @@ import {
   filterArmPosesForView,
   formatArmPoseLabelClean,
   getArmPerspectiveRole,
+  hasOwnBehindArmAsset,
+  inferArmBasePass,
   isSplitArmPose,
   resolveArmEffectiveRule,
   resolveBodyPoseForView,
@@ -161,11 +163,13 @@ export function ExpressionControls({
     passFilter: 'Behind' | 'Front' | null
   ) => {
     if (list.length === 0) {
-      return RIG_CONSTANTS.armOptions.map(([id, label]) => (
-        <option key={id} value={id}>
-          {label}
+      return (
+        <option value="" disabled>
+          {passFilter === 'Behind'
+            ? 'Sin poses debajo del torso en esta vista'
+            : 'Sin poses disponibles en esta vista'}
         </option>
-      ));
+      );
     }
     if (passFilter) {
       return list.map((a) => (
@@ -229,14 +233,16 @@ export function ExpressionControls({
     const armInfoR = caps.armPosesRight.find((a) => a.id === expr.armR);
     const armInfoL = caps.armPosesLeft.find((a) => a.id === expr.armL);
     const isBackView = expr.ang === 'back34' || expr.ang === 'back0';
+    const passR = inferArmBasePass(expr.armR, armInfoR?.pass);
+    const passL = inferArmBasePass(expr.armL, armInfoL?.pass);
     const ruleR = resolveArmEffectiveRule(
       bundle.rigDefinition,
       expr.ang,
       expr.armR,
       armInfoR?.forearmPath,
-      armInfoR?.pass || 'Front',
+      passR,
       isBackView,
-      false,
+      hasOwnBehindArmAsset(bundle, expr.ang, passR, armInfoR?.layerPaths),
       armInfoR?.upperArmPath,
       'Right',
       armInfoR?.label
@@ -246,9 +252,9 @@ export function ExpressionControls({
       expr.ang,
       expr.armL,
       armInfoL?.forearmPath,
-      armInfoL?.pass || 'Front',
+      passL,
       isBackView,
-      false,
+      hasOwnBehindArmAsset(bundle, expr.ang, passL, armInfoL?.layerPaths),
       armInfoL?.upperArmPath,
       'Left',
       armInfoL?.label
@@ -572,7 +578,8 @@ export function ExpressionControls({
                                 caps,
                                 arm.side,
                                 arm.code,
-                                arm.role.passFilter || 'Front'
+                                arm.role.passFilter || 'Front',
+                                expr.ang
                               ) || arm.code;
                             const val = parseFloat(e.target.value);
                             onChange(

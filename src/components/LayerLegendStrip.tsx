@@ -26,6 +26,16 @@ export function LayerLegendStrip({ variant, className = '' }: LayerLegendStripPr
       <span className="text-amber-700 dark:text-amber-300/90">
         {variant === 'psd' ? 'C/S/L' : 'Editada'}
       </span>
+      {variant === 'psd' && (
+        <>
+          <span aria-hidden="true" className="text-md-outline">
+            ·
+          </span>
+          <span className="text-md-on-surface-variant" title="Capa no detectada ni asignada en el rig">
+            En desuso
+          </span>
+        </>
+      )}
       {variant === 'studio' && (
         <>
           <span aria-hidden="true" className="text-md-outline">

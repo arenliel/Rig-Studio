@@ -97,6 +97,7 @@ import {
   mergeOfflineLipSyncWithTranscript,
 } from '../rig/offlineLipSync';
 import {
+  filterArmPosesForView,
   formatArmPoseLabelClean,
   getArmPoseIntentLabel,
   getAvailableAnglesFromCapabilities,
@@ -9701,71 +9702,93 @@ export function SceneDirectorView({
                     );
                   })()}
 
-                  <label className="space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Brazo Derecho</span>
-                    <select
-                      value={
-                        activeGestureBeat.overrides?.armR ??
-                        activeBaseGesture?.patch.armR ??
-                        bundle.capabilities.armPosesRight[0]?.id ??
-                        ''
-                      }
-                      onChange={(e) =>
-                        updateGestureBeat(activeGestureBeat.id, {
-                          overrides: {
-                            ...activeGestureBeat.overrides,
-                            armR: e.target.value,
-                          },
-                        })
-                      }
-                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
-                    >
-                      {bundle.capabilities.armPosesRight.map((a) => {
-                        const clean = formatArmPoseLabelClean(a);
-                        const il = getArmPoseIntentLabel(a, bundle.rigDefinition);
-                        return (
-                          <option key={a.id} value={a.id}>
-                            {il && !clean.toLowerCase().includes(il.toLowerCase())
-                              ? `${clean} · [${il}]`
-                              : clean}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </label>
+                  {(() => {
+                    const beatView =
+                      activeViewBeat?.ang ?? bundle.capabilities.detectedViews?.[0] ?? 'q3';
+                    const armOptionsR = filterArmPosesForView(bundle.capabilities, 'Right', beatView);
+                    const armOptionsL = filterArmPosesForView(bundle.capabilities, 'Left', beatView);
+                    return (
+                      <>
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-md-on-surface-variant">Brazo Derecho</span>
+                          <select
+                            value={
+                              activeGestureBeat.overrides?.armR ??
+                              activeBaseGesture?.patch.armR ??
+                              armOptionsR[0]?.id ??
+                              ''
+                            }
+                            onChange={(e) =>
+                              updateGestureBeat(activeGestureBeat.id, {
+                                overrides: {
+                                  ...activeGestureBeat.overrides,
+                                  armR: e.target.value,
+                                },
+                              })
+                            }
+                            className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
+                          >
+                            {armOptionsR.length === 0 ? (
+                              <option value="" disabled>
+                                Sin poses disponibles en esta vista
+                              </option>
+                            ) : (
+                              armOptionsR.map((a) => {
+                                const clean = formatArmPoseLabelClean(a);
+                                const il = getArmPoseIntentLabel(a, bundle.rigDefinition);
+                                return (
+                                  <option key={a.id} value={a.id}>
+                                    {il && !clean.toLowerCase().includes(il.toLowerCase())
+                                      ? `${clean} · [${il}]`
+                                      : clean}
+                                  </option>
+                                );
+                              })
+                            )}
+                          </select>
+                        </label>
 
-                  <label className="space-y-1">
-                    <span className="text-[11px] text-md-on-surface-variant">Brazo Izquierdo</span>
-                    <select
-                      value={
-                        activeGestureBeat.overrides?.armL ??
-                        activeBaseGesture?.patch.armL ??
-                        bundle.capabilities.armPosesLeft[0]?.id ??
-                        ''
-                      }
-                      onChange={(e) =>
-                        updateGestureBeat(activeGestureBeat.id, {
-                          overrides: {
-                            ...activeGestureBeat.overrides,
-                            armL: e.target.value,
-                          },
-                        })
-                      }
-                      className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
-                    >
-                      {bundle.capabilities.armPosesLeft.map((a) => {
-                        const clean = formatArmPoseLabelClean(a);
-                        const il = getArmPoseIntentLabel(a, bundle.rigDefinition);
-                        return (
-                          <option key={a.id} value={a.id}>
-                            {il && !clean.toLowerCase().includes(il.toLowerCase())
-                              ? `${clean} · [${il}]`
-                              : clean}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </label>
+                        <label className="space-y-1">
+                          <span className="text-[11px] text-md-on-surface-variant">Brazo Izquierdo</span>
+                          <select
+                            value={
+                              activeGestureBeat.overrides?.armL ??
+                              activeBaseGesture?.patch.armL ??
+                              armOptionsL[0]?.id ??
+                              ''
+                            }
+                            onChange={(e) =>
+                              updateGestureBeat(activeGestureBeat.id, {
+                                overrides: {
+                                  ...activeGestureBeat.overrides,
+                                  armL: e.target.value,
+                                },
+                              })
+                            }
+                            className="w-full px-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
+                          >
+                            {armOptionsL.length === 0 ? (
+                              <option value="" disabled>
+                                Sin poses disponibles en esta vista
+                              </option>
+                            ) : (
+                              armOptionsL.map((a) => {
+                                const clean = formatArmPoseLabelClean(a);
+                                const il = getArmPoseIntentLabel(a, bundle.rigDefinition);
+                                return (
+                                  <option key={a.id} value={a.id}>
+                                    {il && !clean.toLowerCase().includes(il.toLowerCase())
+                                      ? `${clean} · [${il}]`
+                                      : clean}
+                                  </option>
+                                );
+                              })
+                            )}
+                          </select>
+                        </label>
+                      </>
+                    );
+                  })()}
 
                   {(() => {
                     const reqIntentR =

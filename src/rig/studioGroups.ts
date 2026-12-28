@@ -1,3 +1,4 @@
+import { resolveArmPoseForIntent } from './armResolver';
 import {
   BODY_SLOT_META,
   getBodyPitchKeys,
@@ -14,6 +15,7 @@ import { detectFrontBackPairs } from './slotMapping';
 import { mirrorKeymapToOpposite, resetSlotsInKeymap } from './studioEditHelpers';
 import type {
   BodySlotId,
+  CharacterView,
   CervicalBodyPitchAdjust,
   CervicalBodyYawAdjust,
   ExpressionState,
@@ -68,26 +70,18 @@ const GROUP_BASE_DEFS: Record<
     backSlots: RigSlotId[];
   }
 > = {
-  headBase: {
-    label: 'Cabeza Base',
-    description: 'Cráneo, orejas, silueta y volumen general de la cabeza.',
-    slots: ['headBase', 'farEar', 'nearEar'],
-    frontSlots: [],
-    midSlots: ['headBase'],
-    backSlots: ['farEar', 'nearEar'],
-  },
-  hair: {
-    label: 'Cabello',
-    description: 'Flequillo, mechones laterales y melena trasera con paralaje Front–Mid–Back y compresión uniforme.',
-    slots: ['frontHair', 'middleLock', 'sideHairRight', 'sideHairLeft', 'backHair'],
-    frontSlots: ['frontHair', 'sideHairRight', 'sideHairLeft'],
-    midSlots: ['middleLock'],
-    backSlots: ['backHair'],
-  },
-  face: {
-    label: 'Rasgos de la cara',
-    description: 'Ojos, cejas, nariz y boca con paralaje Front–Mid–Back y compresión uniforme. Las reacciones quedan aisladas.',
+  headFace: {
+    label: 'Cabeza y Rostro',
+    description: 'Cráneo, cabello, orejas, rasgos faciales y sombra de la frente.',
     slots: [
+      'headBase',
+      'farEar',
+      'nearEar',
+      'frontHair',
+      'middleLock',
+      'sideHairRight',
+      'sideHairLeft',
+      'backHair',
       'faceGroup',
       'farEye',
       'nearEye',
@@ -97,40 +91,33 @@ const GROUP_BASE_DEFS: Record<
       'mole',
       'faceHair',
       'blush',
+      'foreheadShadow',
       'sweatDrop',
       'angerVein',
     ],
-    frontSlots: ['nose', 'faceGroup'],
-    midSlots: ['nearEye', 'nearBrow', 'mole', 'faceHair'],
-    backSlots: ['farEye', 'farBrow'],
+    frontSlots: ['nose', 'faceGroup', 'frontHair', 'sideHairRight', 'sideHairLeft'],
+    midSlots: ['headBase', 'middleLock', 'nearEye', 'nearBrow', 'mole', 'faceHair'],
+    backSlots: ['farEar', 'nearEar', 'backHair', 'farEye', 'farBrow'],
   },
-  shadows: {
-    label: 'Sombras',
-    description: 'Cada elemento de sombra se ajusta por separado según el eje activo.',
-    slots: ['foreheadShadow', 'neckShadow', 'torsoShadow'],
-    frontSlots: [],
-    midSlots: ['foreheadShadow', 'neckShadow', 'torsoShadow'],
-    backSlots: [],
-  },
-  neck: {
-    label: 'Cuello',
-    description: 'Cuello principal y cuello de camisa (Front + Back unificado).',
-    slots: ['neck', 'neckBody', 'shirtBack'],
+  neckCollar: {
+    label: 'Cuello y Camisa',
+    description: 'Cuello principal, cuello de camisa (Front + Back) y sombra del cuello.',
+    slots: ['neck', 'neckBody', 'shirtBack', 'neckShadow'],
     frontSlots: ['neckBody'],
-    midSlots: ['neck'],
+    midSlots: ['neck', 'neckShadow'],
     backSlots: ['shirtBack'],
   },
-  body: {
-    label: 'Cuerpo',
-    description: 'Torso y capa trasera (paralaje Front–Back). Piernas independientes en Yaw y fijas en Pitch.',
-    slots: ['torso', 'legs', 'cloak'],
+  bodyLegs: {
+    label: 'Cuerpo y Piernas',
+    description: 'Torso, capa trasera, piernas y sombra del pecho.',
+    slots: ['torso', 'legs', 'cloak', 'torsoShadow'],
     frontSlots: ['torso'],
-    midSlots: [],
+    midSlots: ['torsoShadow'],
     backSlots: ['cloak'],
   },
   arms: {
     label: 'Brazos',
-    description: 'Paralaje y escorzo relativo en giro; follow-through en inclinación vertical.',
+    description: 'Calibración en Pose 0 y deformación horizontal/vertical activa en extremos.',
     slots: ['armRight', 'armLeft'],
     frontSlots: [],
     midSlots: [],
@@ -139,12 +126,9 @@ const GROUP_BASE_DEFS: Record<
 };
 
 export const STUDIO_GROUP_ORDER: StudioGroupId[] = [
-  'headBase',
-  'hair',
-  'face',
-  'shadows',
-  'neck',
-  'body',
+  'headFace',
+  'neckCollar',
+  'bodyLegs',
   'arms',
 ];
 
@@ -624,49 +608,36 @@ function classifyCustomSlotToGroup(
   axisGroup: 'head' | 'body'
 ): StudioGroupId {
   const hay = `${slotId} ${label}`.toLowerCase();
-  if (hay.includes('shadow') || hay.includes('sombra')) return 'shadows';
-  if (hay.includes('hair') || hay.includes('cabello') || hay.includes('pelo') || hay.includes('mechon') || hay.includes('coleta')) {
-    return 'hair';
-  }
-  if (hay.includes('neck') || hay.includes('cuello') || hay.includes('collar') || hay.includes('solapa')) {
-    return 'neck';
-  }
-  if (hay.includes('arm') || hay.includes('brazo') || hay.includes('mano') || parentSlotId === 'armRight' || parentSlotId === 'armLeft') {
+  if (
+    hay.includes('arm') ||
+    hay.includes('brazo') ||
+    hay.includes('mano') ||
+    parentSlotId === 'armRight' ||
+    parentSlotId === 'armLeft'
+  ) {
     return 'arms';
   }
-  if (axisGroup === 'body' || parentSlotId === 'torso' || parentSlotId === 'legs' || parentSlotId === 'cloak') {
-    return 'body';
+  if (
+    hay.includes('neck') ||
+    hay.includes('cuello') ||
+    hay.includes('collar') ||
+    hay.includes('solapa') ||
+    parentSlotId === 'neck' ||
+    parentSlotId === 'neckBody'
+  ) {
+    return 'neckCollar';
   }
   if (
-    parentSlotId === 'frontHair' ||
-    parentSlotId === 'backHair' ||
-    parentSlotId === 'middleLock' ||
-    parentSlotId === 'sideHairRight' ||
-    parentSlotId === 'sideHairLeft'
+    axisGroup === 'body' ||
+    parentSlotId === 'torso' ||
+    parentSlotId === 'legs' ||
+    parentSlotId === 'cloak' ||
+    hay.includes('leg') ||
+    hay.includes('pierna')
   ) {
-    return 'hair';
+    return 'bodyLegs';
   }
-  if (
-    parentSlotId === 'farEar' ||
-    parentSlotId === 'nearEar' ||
-    hay.includes('ear') ||
-    hay.includes('oreja')
-  ) {
-    return 'headBase';
-  }
-  if (
-    parentSlotId === 'faceGroup' ||
-    parentSlotId === 'nose' ||
-    parentSlotId === 'farEye' ||
-    parentSlotId === 'nearEye' ||
-    hay.includes('oj') ||
-    hay.includes('nariz') ||
-    hay.includes('lente') ||
-    hay.includes('gafa')
-  ) {
-    return 'face';
-  }
-  return 'headBase';
+  return 'headFace';
 }
 
 export function resolveStudioGroups(
@@ -708,8 +679,8 @@ export function resolveStudioGroups(
       midSlots,
       backSlots,
       hasParallax: frontSlots.length > 0 && backSlots.length > 0,
-      isBodyGroup: id === 'body' || id === 'arms' || id === 'shadows',
-      isHeadGroup: id !== 'body' && id !== 'arms',
+      isBodyGroup: id === 'bodyLegs' || id === 'arms' || id === 'neckCollar',
+      isHeadGroup: id === 'headFace' || id === 'neckCollar',
     });
   }
 
@@ -760,7 +731,7 @@ export function findGroupForSlot(
   for (const g of groups) {
     if (g.slots.includes(slot)) return g.id;
   }
-  return 'headBase';
+  return 'headFace';
 }
 
 export function readSlotTransformFromProfile(
@@ -814,21 +785,129 @@ export const FACE_REACTION_SLOTS: ReadonlySet<RigSlotId> = new Set<RigSlotId>([
   'angerVein',
 ]);
 
+export interface DynamicNeckSafeRange {
+  minDx: number;
+  maxDx: number;
+  hasCollarBounds: boolean;
+  neckW: number;
+  collarW: number;
+}
+
+export function computeDynamicNeckSafeRange(
+  bundle: RigAssetBundle | undefined,
+  ang: HeadAngle
+): DynamicNeckSafeRange {
+  if (!bundle) {
+    return { minDx: -25, maxDx: 25, hasCollarBounds: false, neckW: 100, collarW: 140 };
+  }
+  const pfx = headAngleToInternalPrefix(ang);
+  const neckNode =
+    bundle.nodes[`${pfx}/Neck/Base/Color`] ||
+    bundle.nodes[`${pfx}/Neck/Base/Line`] ||
+    bundle.nodes[`${pfx}/Neck/Base`] ||
+    bundle.nodes[`${pfx}/Neck`] ||
+    bundle.nodes['Shared/Neck/Base/Color'] ||
+    bundle.nodes['Shared/Neck/Base/Line'] ||
+    bundle.nodes['Aren/Neck/Base/Color'] ||
+    bundle.nodes['Aren/Neck/Base'];
+  const neckB = nodeToBounds(neckNode);
+
+  const collarFront =
+    bundle.nodes[`${pfx}/Neck/Shirt-Front`] ||
+    bundle.nodes['Shared/Neck/Shirt-Front'] ||
+    bundle.nodes['Body/Neck/Shirt-Front'] ||
+    bundle.nodes['Aren/Neck/Shirt-Front'];
+  const collarBack =
+    bundle.nodes[`${pfx}/Neck/Shirt-Back`] ||
+    bundle.nodes['Shared/Neck/Shirt-Back'] ||
+    bundle.nodes['Body/Neck/Shirt-Back'] ||
+    bundle.nodes['Aren/Neck/Shirt-Back'];
+
+  const collarBoxes = [nodeToBounds(collarFront), nodeToBounds(collarBack)].filter(
+    (b): b is LayerBounds => Boolean(b)
+  );
+
+  if (neckB && collarBoxes.length > 0) {
+    const collarLeft = Math.min(...collarBoxes.map((b) => b.x));
+    const collarRight = Math.max(...collarBoxes.map((b) => b.x + b.w));
+    const collarW = collarRight - collarLeft;
+
+    const rawLeftGap = Math.max(0, neckB.x - collarLeft);
+    const rawRightGap = Math.max(0, collarRight - (neckB.x + neckB.w));
+
+    // Clamp gaps anatomically:
+    // Minimum slack so user can still give subtle tilt/travel even if collar is snug
+    const minSlack = Math.max(2, neckB.w * 0.08);
+    // Maximum slack caps wide-lapel runaway so neck never slides out of the collar opening
+    const maxSlack = neckB.w * 0.38;
+
+    const safeLeft = Math.max(minSlack, Math.min(maxSlack, rawLeftGap));
+    const safeRight = Math.max(minSlack, Math.min(maxSlack, rawRightGap));
+
+    return {
+      minDx: -round2(safeLeft),
+      maxDx: round2(safeRight),
+      hasCollarBounds: true,
+      neckW: neckB.w,
+      collarW,
+    };
+  }
+
+  // Fallback when collar layers are absent: proportional to neck width
+  if (neckB) {
+    const fallbackHalf = Math.max(8, round2(neckB.w * 0.18));
+    return {
+      minDx: -fallbackHalf,
+      maxDx: fallbackHalf,
+      hasCollarBounds: false,
+      neckW: neckB.w,
+      collarW: neckB.w * 1.3,
+    };
+  }
+
+  // Fallback when neck layer is also absent: proportional to canvas width
+  const cw = bundle.canvasWidth || 1000;
+  const canvasFallback = Math.max(12, round2(cw * 0.025));
+  return {
+    minDx: -canvasFallback,
+    maxDx: canvasFallback,
+    hasCollarBounds: false,
+    neckW: cw * 0.12,
+    collarW: cw * 0.16,
+  };
+}
+
+export function clampNeckHorizontalToSafeRange(
+  dx: number,
+  range: DynamicNeckSafeRange
+): number {
+  return round2(clamp(dx, range.minDx, range.maxDx));
+}
+
+export function resolveStudioRestingArmsForView(
+  caps: RigCapabilities | undefined,
+  view: CharacterView
+): { armR: string; armL: string } {
+  const armR = resolveArmPoseForIntent(caps, 'Right', 'rest', undefined, view);
+  const armL = resolveArmPoseForIntent(caps, 'Left', 'rest', undefined, view);
+  return { armR, armL };
+}
+
 /**
  * Returns the slots directly edited by group-level sliders (excluding:
- * - `legs` in `body` so legs stay independent,
- * - `farEar`/`nearEar` in `headBase` so ears follow headBase without double-scaling,
- * - reaction overlays `blush`/`sweatDrop`/`angerVein` in `face` so they aren't distorted).
+ * - `legs` and `torsoShadow` in `bodyLegs` so legs and chest shadow stay independent,
+ * - `neckShadow` in `neckCollar` so neck shadow stays independent,
+ * - reaction overlays and `foreheadShadow` in `headFace` so reactions/shadows aren't distorted).
  */
 export function getGroupEditableSlots(group: StudioGroupDescriptor): RigSlotId[] {
-  if (group.id === 'body') {
-    return group.slots.filter((s) => s !== 'legs');
+  if (group.id === 'bodyLegs') {
+    return group.slots.filter((s) => s !== 'legs' && s !== 'torsoShadow');
   }
-  if (group.id === 'headBase') {
-    return group.slots.includes('headBase') ? ['headBase'] : group.slots;
+  if (group.id === 'neckCollar') {
+    return group.slots.filter((s) => s !== 'neckShadow');
   }
-  if (group.id === 'face') {
-    return group.slots.filter((s) => !FACE_REACTION_SLOTS.has(s));
+  if (group.id === 'headFace') {
+    return group.slots.filter((s) => !FACE_REACTION_SLOTS.has(s) && s !== 'foreheadShadow');
   }
   return group.slots;
 }
@@ -1003,7 +1082,22 @@ function updateSlotMapInProfile(
   return next;
 }
 
+export type StudioSubGroupId =
+  | 'headBase'
+  | 'hair'
+  | 'face'
+  | 'foreheadShadow'
+  | 'neck'
+  | 'collar'
+  | 'neckShadow'
+  | 'torso'
+  | 'cloak'
+  | 'legs'
+  | 'torsoShadow'
+  | 'arms';
+
 export interface GroupAxisDeltaInput {
+  targetSubGroup?: StudioSubGroupId;
   dispDelta?: number;
   scaleFactor?: number;
   parallaxDelta?: number;
@@ -1049,9 +1143,25 @@ export const CERVICAL_PITCH_LIMITS = {
   scaleYMax: 1.2,
 } as const;
 
-function nodeToBounds(node?: { x: number; y: number; w: number; h: number }): LayerBounds | undefined {
-  if (!node || node.w <= 0 || node.h <= 0) return undefined;
-  return { x: node.x, y: node.y, w: node.w, h: node.h };
+function nodeToBounds(
+  node?: {
+    x?: number;
+    y?: number;
+    w?: number;
+    h?: number;
+    width?: number;
+    height?: number;
+    bounds?: { x: number; y: number; w: number; h: number };
+  }
+): LayerBounds | undefined {
+  if (!node) return undefined;
+  if (node.bounds && node.bounds.w > 0 && node.bounds.h > 0) {
+    return { x: node.bounds.x, y: node.bounds.y, w: node.bounds.w, h: node.bounds.h };
+  }
+  const w = node.w ?? node.width ?? 0;
+  const h = node.h ?? node.height ?? 0;
+  if (w <= 0 || h <= 0) return undefined;
+  return { x: node.x ?? 0, y: node.y ?? 0, w, h };
 }
 
 function findFirstMatchingNodeBounds(
@@ -1178,26 +1288,107 @@ export function applyGroupDeltaToProfile(
   capabilities?: RigCapabilities
 ): RigPoseProfile {
   let next = profile;
-  const editable = getGroupEditableSlots(group);
+  const resolveTargetSlots = (): RigSlotId[] => {
+    if (!input.targetSubGroup) return getGroupEditableSlots(group);
+    switch (input.targetSubGroup) {
+      case 'headBase':
+        return ['headBase'];
+      case 'hair':
+        return ['frontHair', 'middleLock', 'sideHairRight', 'sideHairLeft', 'backHair'].filter((s) =>
+          group.slots.includes(s as RigSlotId)
+        ) as RigSlotId[];
+      case 'face':
+        return [
+          'faceGroup',
+          'farEye',
+          'nearEye',
+          'farBrow',
+          'nearBrow',
+          'nose',
+          'mole',
+          'faceHair',
+        ].filter((s) => group.slots.includes(s as RigSlotId)) as RigSlotId[];
+      case 'foreheadShadow':
+        return ['foreheadShadow'];
+      case 'neck':
+        return ['neck'];
+      case 'collar':
+        return ['neckBody', 'shirtBack'].filter((s) => group.slots.includes(s as RigSlotId)) as RigSlotId[];
+      case 'neckShadow':
+        return ['neckShadow'];
+      case 'torso':
+        return ['torso'];
+      case 'cloak':
+        return ['cloak'];
+      case 'legs':
+        return ['legs'];
+      case 'torsoShadow':
+        return ['torsoShadow'];
+      case 'arms':
+        return ['armRight', 'armLeft'];
+    }
+  };
+  const editable = resolveTargetSlots();
 
-  const frontSet = new Set<RigSlotId>(group.frontSlots);
-  const backSet = new Set<RigSlotId>(group.backSlots);
+  const getSubGroupParallaxSets = () => {
+    if (input.targetSubGroup === 'hair') {
+      return {
+        frontSet: new Set<RigSlotId>(['frontHair', 'sideHairRight', 'sideHairLeft']),
+        backSet: new Set<RigSlotId>(['backHair']),
+      };
+    }
+    if (input.targetSubGroup === 'face') {
+      return {
+        frontSet: new Set<RigSlotId>(['nose', 'faceGroup']),
+        backSet: new Set<RigSlotId>(['farEye', 'farBrow']),
+      };
+    }
+    if (input.targetSubGroup === 'collar' || group.id === 'neckCollar' || (group.id as string) === 'neck') {
+      return {
+        frontSet: new Set<RigSlotId>(['neckBody']),
+        backSet: new Set<RigSlotId>(['shirtBack']),
+      };
+    }
+    if (
+      input.targetSubGroup === 'torso' ||
+      input.targetSubGroup === 'cloak' ||
+      group.id === 'bodyLegs' ||
+      (group.id as string) === 'body'
+    ) {
+      return {
+        frontSet: new Set<RigSlotId>(['torso']),
+        backSet: new Set<RigSlotId>(['cloak']),
+      };
+    }
+    return {
+      frontSet: new Set<RigSlotId>(group.frontSlots),
+      backSet: new Set<RigSlotId>(group.backSlots),
+    };
+  };
+  const { frontSet, backSet } = getSubGroupParallaxSets();
 
+  const isHeadGroupOrBase =
+    group.id === 'headFace' || (group.id as string) === 'headBase';
   const prevHeadBaseScale =
-    group.id === 'headBase'
+    isHeadGroupOrBase && (!input.targetSubGroup || input.targetSubGroup === 'headBase')
       ? readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'headBase', capabilities)
       : null;
   let nextHeadBaseScaleX = prevHeadBaseScale?.scaleX ?? 1;
   let nextHeadBaseScaleY = prevHeadBaseScale?.scaleY ?? 1;
 
   // Shared anchor-aware uniform compression for `face` and `hair` (both Yaw & Pitch)
+  const isFaceOrHair =
+    input.targetSubGroup === 'face' ||
+    input.targetSubGroup === 'hair' ||
+    ((group.id === 'headFace' || (group.id as string) === 'face' || (group.id as string) === 'hair') &&
+      !input.targetSubGroup);
   const useUniformAnchorScale =
-    (group.id === 'face' || group.id === 'hair') &&
+    isFaceOrHair &&
     input.scaleFactor !== undefined &&
     Math.abs(input.scaleFactor - 1) > 1e-5;
   const boundsForUniform =
     useUniformAnchorScale ||
-    (group.id === 'headBase' &&
+    (isHeadGroupOrBase &&
       input.scaleFactor !== undefined &&
       Math.abs(input.scaleFactor - 1) > 1e-5)
       ? collectHeadSlotSourceBounds(input.bundle, ang, input.slotSourceBounds)
@@ -1206,7 +1397,7 @@ export function applyGroupDeltaToProfile(
   let uniformAnchorX: number | null = null;
   let uniformAnchorY: number | null = null;
   if (useUniformAnchorScale && boundsForUniform) {
-    if (group.id === 'hair' && boundsForUniform.headBase) {
+    if ((input.targetSubGroup === 'hair' || (group.id as string) === 'hair') && boundsForUniform.headBase) {
       uniformAnchorX = boundsForUniform.headBase.x + boundsForUniform.headBase.w * 0.5;
       uniformAnchorY = boundsForUniform.headBase.y + boundsForUniform.headBase.h * 0.5;
     } else {
@@ -1235,15 +1426,29 @@ export function applyGroupDeltaToProfile(
 
       if (input.dispDelta !== undefined && input.dispDelta !== 0) {
         if (studioAxis === 'yaw') {
-          updated.dx = round2(clamp(cur.dx + input.dispDelta, -90, 90));
+          let nextDx = cur.dx + input.dispDelta;
+          if (slot === 'neck' && input.bundle) {
+            const neckRange = computeDynamicNeckSafeRange(input.bundle, ang);
+            nextDx = clampNeckHorizontalToSafeRange(nextDx, neckRange);
+          } else {
+            nextDx = clamp(nextDx, -90, 90);
+          }
+          updated.dx = round2(nextDx);
         } else {
           updated.dy = round2(clamp(cur.dy + input.dispDelta, -90, 90));
         }
       }
 
       if (input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5) {
+        const isFaceSlot =
+          slot === 'nose' ||
+          slot === 'faceGroup' ||
+          slot === 'farEye' ||
+          slot === 'farBrow' ||
+          slot === 'nearEye' ||
+          slot === 'nearBrow';
         const faceScaleWeight =
-          group.id === 'face'
+          isFaceSlot && (group.id === 'headFace' || (group.id as string) === 'face')
             ? slot === 'nose'
               ? 0.25
               : slot === 'faceGroup'
@@ -1263,7 +1468,7 @@ export function applyGroupDeltaToProfile(
             }
             nextHeadBaseScaleX = updated.scaleX;
           } else if (useUniformAnchorScale && slotBound && uniformAnchorX !== null && prevSX > 1e-4) {
-            const actualPosF = group.id === 'face' ? input.scaleFactor : updated.scaleX / prevSX;
+            const actualPosF = isFaceSlot ? input.scaleFactor : updated.scaleX / prevSX;
             const pivX = getPivotPointPx(slotBound, updated.pivot9).x;
             const curPosX = pivX + (updated.dx ?? cur.dx);
             const nextPosX = uniformAnchorX + (curPosX - uniformAnchorX) * actualPosF;
@@ -1278,7 +1483,7 @@ export function applyGroupDeltaToProfile(
             }
             nextHeadBaseScaleY = updated.scaleY;
           } else if (useUniformAnchorScale && slotBound && uniformAnchorY !== null && prevSY > 1e-4) {
-            const actualPosF = group.id === 'face' ? input.scaleFactor : updated.scaleY / prevSY;
+            const actualPosF = isFaceSlot ? input.scaleFactor : updated.scaleY / prevSY;
             const pivY = getPivotPointPx(slotBound, updated.pivot9).y;
             const curPosY = pivY + (updated.dy ?? cur.dy);
             const nextPosY = uniformAnchorY + (curPosY - uniformAnchorY) * actualPosF;
@@ -1287,7 +1492,7 @@ export function applyGroupDeltaToProfile(
         }
       }
 
-      if (input.parallaxDelta !== undefined && input.parallaxDelta !== 0 && group.hasParallax) {
+      if (input.parallaxDelta !== undefined && input.parallaxDelta !== 0 && (group.hasParallax || Boolean(input.targetSubGroup))) {
         const half = frontSet.has(slot)
           ? input.parallaxDelta * 0.5
           : backSet.has(slot)
@@ -1302,7 +1507,7 @@ export function applyGroupDeltaToProfile(
         }
       }
 
-      if (group.id === 'arms') {
+      if (group.id === 'arms' || input.targetSubGroup === 'arms') {
         if (input.armDepthSpreadDelta !== undefined && input.armDepthSpreadDelta !== 0 && studioAxis === 'yaw') {
           const sign = slot === 'armRight' ? 0.5 : slot === 'armLeft' ? -0.5 : 0;
           if (sign !== 0) {
@@ -1333,9 +1538,10 @@ export function applyGroupDeltaToProfile(
   // Always propagate real headBase foreshortening to head children in BOTH Yaw & Pitch on compat rigs
   // (additive_from_bind rigs already inherit headBase scale live in renderer.ts).
   const isFullAdditiveMode =
-    input.bundle?.rigDefinition?.hierarchyCompensation === 'additive_from_bind';
+    input.bundle?.rigDefinition?.hierarchyCompensation !== 'socket_deltas_only';
   const shouldPropagateHead =
-    group.id === 'headBase' &&
+    isHeadGroupOrBase &&
+    (!input.targetSubGroup || input.targetSubGroup === 'headBase') &&
     input.scaleFactor !== undefined &&
     Math.abs(input.scaleFactor - 1) > 1e-5 &&
     !isFullAdditiveMode;
@@ -1614,7 +1820,7 @@ export function mirrorStudioGroupInProfile(
   }
 
   // Also mirror Body Neck Channel when mirroring Cuello group
-  if (group.id === 'neck') {
+  if (group.id === 'neckCollar' || (group.id as string) === 'neck') {
     if (studioAxis === 'yaw') {
       const curBk = getBodyPoseKeys(next, ang);
       const src = curBk.bodyNeckAdjust?.[fromExtreme];
@@ -1747,7 +1953,7 @@ export function resetStudioGroupInProfile(
     }
   }
 
-  if (group.id === 'neck' && extreme !== 'zero') {
+  if ((group.id === 'neckCollar' || (group.id as string) === 'neck') && extreme !== 'zero') {
     if (studioAxis === 'yaw') {
       next = updateBodyYawNeckAdjustInProfile(next, ang, extreme, { dx: 0, scaleX: 1, rotation: 0 });
     } else {

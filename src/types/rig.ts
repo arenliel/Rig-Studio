@@ -7,12 +7,9 @@ export type StudioAxis = 'yaw' | 'pitch';
 export type StudioPreviewScope = 'both' | 'head' | 'body';
 export type StudioInspectorMode = 'groups' | 'piece';
 export type StudioGroupId =
-  | 'headBase'
-  | 'hair'
-  | 'face'
-  | 'shadows'
-  | 'neck'
-  | 'body'
+  | 'headFace'
+  | 'neckCollar'
+  | 'bodyLegs'
   | 'arms';
 
 export type KeyExtreme = 'minus1' | 'zero' | 'plus1';

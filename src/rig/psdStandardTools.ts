@@ -74,30 +74,57 @@ const LEGACY_ROOT_SUGGESTIONS: Array<[RegExp, string]> = [
   [/^Head-Back-0\//i, 'View-Back-0/'],
 ];
 
-export function evaluateStrictOfficialPath(rawPath: string): StrictPathCheck {
-  const segs = rawPath.split('/').filter(Boolean);
-  if (segs.length < 2) {
+export function evaluateStrictOfficialPath(rawPath: string, isFolder = false): StrictPathCheck {
+  const clean = normalizeLayerPath(rawPath);
+  const segs = clean.split('/').filter(Boolean);
+  if (segs.length === 0) {
+    return { rawPath, ok: true };
+  }
+  if (isFolder && segs.length === 1) {
+    const root = segs[0];
+    if (VALID_ROOT_FOLDERS.has(root)) {
+      return { rawPath: clean, ok: true };
+    }
+    let suggested: string | undefined;
+    for (const [rx, rep] of LEGACY_ROOT_SUGGESTIONS) {
+      if (rx.test(`${clean}/`)) {
+        suggested = `${clean}/`.replace(rx, rep).replace(/\/+$/, '');
+        break;
+      }
+    }
     return {
-      rawPath,
+      rawPath: clean,
+      ok: false,
+      issue: `Carpeta raíz "${root}" no sigue el estándar oficial.`,
+      ...(suggested && suggested !== clean ? { suggestedPath: suggested } : {}),
+    };
+  }
+  if (segs.length < 2) {
+    const root = segs[0];
+    if (VALID_ROOT_FOLDERS.has(root)) {
+      return { rawPath: clean, ok: true };
+    }
+    return {
+      rawPath: clean,
       ok: false,
       issue: 'Capa fuera de carpeta oficial (Shared/ o View-*).',
-      suggestedPath: `Shared/${rawPath}`,
+      suggestedPath: `Shared/${clean}`,
     };
   }
   const root = segs[0];
   if (!VALID_ROOT_FOLDERS.has(root)) {
     let suggested: string | undefined;
     for (const [rx, rep] of LEGACY_ROOT_SUGGESTIONS) {
-      if (rx.test(rawPath)) {
-        suggested = rawPath.replace(rx, rep);
+      if (rx.test(clean)) {
+        suggested = clean.replace(rx, rep);
         break;
       }
     }
     return {
-      rawPath,
+      rawPath: clean,
       ok: false,
       issue: `Carpeta raíz "${root}" no sigue el estándar oficial.`,
-      suggestedPath: suggested ?? `Shared/${rawPath}`,
+      suggestedPath: suggested ?? `Shared/${clean}`,
     };
   }
   const lower = rawPath.toLowerCase();
@@ -258,17 +285,36 @@ function replacePathPrefix(
   return value;
 }
 
+export function normalizeLayerPath(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+    .replace(/\/{2,}/g, '/');
+}
+
+function matchesPathOrPrefix(value: string, targetPath: string, isFolder: boolean): boolean {
+  if (!isFolder) return value === targetPath;
+  return value === targetPath || value.startsWith(`${targetPath}/`);
+}
+
+function buildUniqueLayerPath(existing: Record<string, unknown>, desiredPath: string): string {
+  const clean = normalizeLayerPath(desiredPath) || 'Layer';
+  if (!Object.prototype.hasOwnProperty.call(existing, clean)) return clean;
+  let idx = 2;
+  while (Object.prototype.hasOwnProperty.call(existing, `${clean}-${idx}`)) {
+    idx += 1;
+  }
+  return `${clean}-${idx}`;
+}
+
 export function applyRawPathRename(
   bundle: RigAssetBundle,
   oldPath: string,
   newPathRaw: string,
   isFolder: boolean
 ): RigAssetBundle {
-  const newPath = newPathRaw
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^\/+|\/+$/g, '')
-    .replace(/\/{2,}/g, '/');
+  const newPath = normalizeLayerPath(newPathRaw);
   if (!newPath || newPath === oldPath) return bundle;
 
   const nextRawLayers: RigAssetBundle['rawLayers'] = {};
@@ -316,12 +362,40 @@ export function applyRawPathRename(
     sourcePaths: cs.sourcePaths.map((sp) => replacePathPrefix(sp, oldPath, newPath, isFolder)),
   }));
 
+  const nextCustomArmCombos = bundle.rigDefinition.customArmCombinations?.map((combo) => ({
+    ...combo,
+    upperArmPath: combo.upperArmPath
+      ? replacePathPrefix(combo.upperArmPath, oldPath, newPath, isFolder)
+      : combo.upperArmPath,
+    forearmPath: combo.forearmPath
+      ? replacePathPrefix(combo.forearmPath, oldPath, newPath, isFolder)
+      : combo.forearmPath,
+  }));
+
+  let nextViewOverrides: RigAssetBundle['rigDefinition']['viewOverrides'] | undefined;
+  if (bundle.rigDefinition.viewOverrides) {
+    nextViewOverrides = {};
+    for (const [ang, ovMap] of Object.entries(bundle.rigDefinition.viewOverrides) as Array<
+      [HeadAngle, Record<string, { hidden?: boolean; sourceRawPath?: string }>]
+    >) {
+      const nextMap: Record<string, { hidden?: boolean; sourceRawPath?: string }> = {};
+      for (const [slotKey, ov] of Object.entries(ovMap || {})) {
+        nextMap[slotKey] = ov.sourceRawPath
+          ? { ...ov, sourceRawPath: replacePathPrefix(ov.sourceRawPath, oldPath, newPath, isFolder) }
+          : ov;
+      }
+      nextViewOverrides[ang] = nextMap;
+    }
+  }
+
   const nextDef = {
     ...bundle.rigDefinition,
     variantFolders: remapVariantObj(bundle.rigDefinition.variantFolders) || {},
     ...(Object.keys(nextViewVariantFolders).length > 0
       ? { viewVariantFolders: nextViewVariantFolders }
       : {}),
+    ...(nextCustomArmCombos ? { customArmCombinations: nextCustomArmCombos } : {}),
+    ...(nextViewOverrides ? { viewOverrides: nextViewOverrides } : {}),
     customSlots: nextCustomSlots,
   };
 
@@ -335,6 +409,623 @@ export function applyRawPathRename(
     nextSlotMap,
     nextDef
   );
+}
+
+/**
+ * Deletes one raw layer or an entire folder prefix from the bundle and cleans
+ * all references across slotMap, variantFolders, customSlots, customArmCombinations,
+ * and viewOverrides before rebuilding the rig bundle.
+ */
+export function applyRawPathDelete(
+  bundle: RigAssetBundle,
+  targetPath: string,
+  isFolder: boolean
+): RigAssetBundle {
+  const clean = normalizeLayerPath(targetPath);
+  if (!clean) return bundle;
+
+  const shouldRemove = (val: string) => matchesPathOrPrefix(val, clean, isFolder);
+  return removeRawPathsByPredicate(bundle, shouldRemove);
+}
+
+/**
+ * Deletes a batch of exact raw layer paths (e.g. "Limpiar capas en desuso").
+ */
+export function applyRawPathsDeleteBatch(
+  bundle: RigAssetBundle,
+  exactPaths: string[]
+): RigAssetBundle {
+  if (exactPaths.length === 0) return bundle;
+  const set = new Set(exactPaths.map(normalizeLayerPath).filter(Boolean));
+  return removeRawPathsByPredicate(bundle, (val) => set.has(val));
+}
+
+function removeRawPathsByPredicate(
+  bundle: RigAssetBundle,
+  shouldRemove: (path: string) => boolean
+): RigAssetBundle {
+  const nextRawLayers: RigAssetBundle['rawLayers'] = {};
+  const nextRawImages: RigAssetBundle['rawImages'] = {};
+  let removedAny = false;
+
+  for (const [k, meta] of Object.entries(bundle.rawLayers)) {
+    if (shouldRemove(k)) {
+      removedAny = true;
+      continue;
+    }
+    nextRawLayers[k] = meta;
+    const img = bundle.rawImages[k];
+    if (img) nextRawImages[k] = img;
+  }
+  if (!removedAny) return bundle;
+
+  const nextSlotMap: Record<string, string> = {};
+  for (const [slotKey, rawVal] of Object.entries(bundle.slotMap)) {
+    if (!shouldRemove(rawVal)) {
+      nextSlotMap[slotKey] = rawVal;
+    }
+  }
+
+  const pruneVariantObj = (vf?: VariantGroupAssignments): VariantGroupAssignments => {
+    const out: VariantGroupAssignments = {};
+    if (!vf) return out;
+    for (const [fk, fv] of Object.entries(vf) as Array<[keyof VariantGroupAssignments, string | undefined]>) {
+      if (typeof fv === 'string' && !shouldRemove(fv)) {
+        out[fk] = fv;
+      }
+    }
+    return out;
+  };
+
+  const nextViewVariantFolders: Partial<Record<HeadAngle, VariantGroupAssignments>> = {};
+  if (bundle.rigDefinition.viewVariantFolders) {
+    for (const [ang, vf] of Object.entries(bundle.rigDefinition.viewVariantFolders) as Array<
+      [HeadAngle, VariantGroupAssignments]
+    >) {
+      const pruned = pruneVariantObj(vf);
+      if (Object.keys(pruned).length > 0) nextViewVariantFolders[ang] = pruned;
+    }
+  }
+
+  const nextCustomSlots = bundle.rigDefinition.customSlots
+    .map((cs) => ({
+      ...cs,
+      sourcePaths: cs.sourcePaths.filter((sp) => !shouldRemove(sp)),
+    }))
+    .filter((cs) => cs.sourcePaths.length > 0);
+
+  const nextCustomArmCombos = bundle.rigDefinition.customArmCombinations?.filter(
+    (combo) =>
+      (!combo.upperArmPath || !shouldRemove(combo.upperArmPath)) &&
+      (!combo.forearmPath || !shouldRemove(combo.forearmPath))
+  );
+
+  let nextViewOverrides: RigAssetBundle['rigDefinition']['viewOverrides'] | undefined;
+  if (bundle.rigDefinition.viewOverrides) {
+    nextViewOverrides = {};
+    for (const [ang, ovMap] of Object.entries(bundle.rigDefinition.viewOverrides) as Array<
+      [HeadAngle, Record<string, { hidden?: boolean; sourceRawPath?: string }>]
+    >) {
+      const nextMap: Record<string, { hidden?: boolean; sourceRawPath?: string }> = {};
+      for (const [slotKey, ov] of Object.entries(ovMap || {})) {
+        if (ov.sourceRawPath && shouldRemove(ov.sourceRawPath)) {
+          if (ov.hidden) nextMap[slotKey] = { hidden: ov.hidden };
+          continue;
+        }
+        nextMap[slotKey] = ov;
+      }
+      if (Object.keys(nextMap).length > 0) nextViewOverrides[ang] = nextMap;
+    }
+  }
+
+  const nextDef = {
+    ...bundle.rigDefinition,
+    variantFolders: pruneVariantObj(bundle.rigDefinition.variantFolders),
+    ...(Object.keys(nextViewVariantFolders).length > 0
+      ? { viewVariantFolders: nextViewVariantFolders }
+      : { viewVariantFolders: undefined }),
+    ...(nextCustomArmCombos ? { customArmCombinations: nextCustomArmCombos } : {}),
+    ...(nextViewOverrides && Object.keys(nextViewOverrides).length > 0
+      ? { viewOverrides: nextViewOverrides }
+      : { viewOverrides: undefined }),
+    customSlots: nextCustomSlots,
+  };
+
+  return buildRigBundleFromRaw(
+    bundle.sourceName,
+    bundle.isPsd,
+    bundle.canvasWidth,
+    bundle.canvasHeight,
+    nextRawLayers,
+    nextRawImages,
+    nextSlotMap,
+    nextDef
+  );
+}
+
+/**
+ * Duplicates a single layer or folder prefix with a non-colliding `-copia` suffix.
+ */
+export function applyRawPathDuplicate(
+  bundle: RigAssetBundle,
+  targetPath: string,
+  isFolder: boolean
+): { bundle: RigAssetBundle; newPath: string } {
+  const clean = normalizeLayerPath(targetPath);
+  if (!clean) return { bundle, newPath: targetPath };
+
+  const nextRawLayers: RigAssetBundle['rawLayers'] = { ...bundle.rawLayers };
+  const nextRawImages: RigAssetBundle['rawImages'] = { ...bundle.rawImages };
+  let maxZ = Object.values(bundle.rawLayers).reduce((m, l) => Math.max(m, l.zIndex), 0);
+
+  if (!isFolder) {
+    const src = bundle.rawLayers[clean];
+    const srcImg = bundle.rawImages[clean];
+    if (!src || !srcImg) return { bundle, newPath: clean };
+    const newPath = buildUniqueLayerPath(nextRawLayers, `${clean}-copia`);
+    nextRawLayers[newPath] = {
+      ...src,
+      path: newPath,
+      name: newPath.split('/').pop() || src.name,
+      zIndex: ++maxZ,
+    };
+    nextRawImages[newPath] = srcImg;
+    return {
+      bundle: buildRigBundleFromRaw(
+        bundle.sourceName,
+        bundle.isPsd,
+        bundle.canvasWidth,
+        bundle.canvasHeight,
+        nextRawLayers,
+        nextRawImages,
+        bundle.slotMap,
+        bundle.rigDefinition
+      ),
+      newPath,
+    };
+  }
+
+  let newFolderPath = `${clean}-copia`;
+  let idx = 2;
+  const folderExists = (fp: string) =>
+    Object.keys(nextRawLayers).some((k) => k === fp || k.startsWith(`${fp}/`));
+  while (folderExists(newFolderPath)) {
+    newFolderPath = `${clean}-copia-${idx++}`;
+  }
+
+  let duplicatedAny = false;
+  for (const [k, meta] of Object.entries(bundle.rawLayers)) {
+    if (!k.startsWith(`${clean}/`)) continue;
+    const nk = `${newFolderPath}${k.slice(clean.length)}`;
+    nextRawLayers[nk] = {
+      ...meta,
+      path: nk,
+      name: nk.split('/').pop() || meta.name,
+      zIndex: ++maxZ,
+    };
+    if (bundle.rawImages[k]) nextRawImages[nk] = bundle.rawImages[k];
+    duplicatedAny = true;
+  }
+  if (!duplicatedAny) return { bundle, newPath: clean };
+
+  return {
+    bundle: buildRigBundleFromRaw(
+      bundle.sourceName,
+      bundle.isPsd,
+      bundle.canvasWidth,
+      bundle.canvasHeight,
+      nextRawLayers,
+      nextRawImages,
+      bundle.slotMap,
+      bundle.rigDefinition
+    ),
+    newPath: newFolderPath,
+  };
+}
+
+/**
+ * Replaces the image pixels (and optionally bounds) of an existing raw layer in-place,
+ * preserving its exact path, slot links, folder membership, and rig calibrations.
+ */
+export function applyReplaceRawLayerImage(
+  bundle: RigAssetBundle,
+  targetPath: string,
+  replacement: {
+    image: HTMLCanvasElement;
+    x?: number;
+    y?: number;
+    w: number;
+    h: number;
+    adoptBounds?: boolean;
+  }
+): RigAssetBundle {
+  const existing = bundle.rawLayers[targetPath];
+  if (!existing) return bundle;
+  const adopt = replacement.adoptBounds ?? true;
+  const nextRawLayers: RigAssetBundle['rawLayers'] = {
+    ...bundle.rawLayers,
+    [targetPath]: {
+      ...existing,
+      x: adopt && typeof replacement.x === 'number' ? replacement.x : existing.x,
+      y: adopt && typeof replacement.y === 'number' ? replacement.y : existing.y,
+      w: replacement.w,
+      h: replacement.h,
+    },
+  };
+  const nextRawImages: RigAssetBundle['rawImages'] = {
+    ...bundle.rawImages,
+    [targetPath]: replacement.image,
+  };
+  return buildRigBundleFromRaw(
+    bundle.sourceName,
+    bundle.isPsd,
+    bundle.canvasWidth,
+    bundle.canvasHeight,
+    nextRawLayers,
+    nextRawImages,
+    bundle.slotMap,
+    bundle.rigDefinition
+  );
+}
+
+/**
+ * Merges a selected subset of layers from an inspected external .PSD into the active bundle.
+ * When `targetFolder` is specified, layers are placed cleanly under that folder using their leaf names
+ * (or relative subpaths when `stripCommonPrefix` is passed).
+ */
+export function applyMergeExternalPsdLayers(
+  bundle: RigAssetBundle,
+  source: {
+    rawLayers: Record<string, RigAssetBundle['rawLayers'][string]>;
+    rawImages: Record<string, HTMLCanvasElement>;
+    canvasWidth?: number;
+    canvasHeight?: number;
+  },
+  selectedPaths: string[],
+  options: {
+    targetFolder?: string;
+    overwriteExisting?: boolean;
+  } = {}
+): { bundle: RigAssetBundle; importedPaths: string[] } {
+  const targetFolder = options.targetFolder ? normalizeLayerPath(options.targetFolder) : '';
+  const overwrite = options.overwriteExisting ?? true;
+  const nextRawLayers: RigAssetBundle['rawLayers'] = { ...bundle.rawLayers };
+  const nextRawImages: RigAssetBundle['rawImages'] = { ...bundle.rawImages };
+  let maxZ = Object.values(bundle.rawLayers).reduce((m, l) => Math.max(m, l.zIndex), 0);
+  const importedPaths: string[] = [];
+
+  const isFirst = Object.keys(bundle.rawLayers).length === 0;
+  const nextW = isFirst && source.canvasWidth ? source.canvasWidth : bundle.canvasWidth;
+  const nextH = isFirst && source.canvasHeight ? source.canvasHeight : bundle.canvasHeight;
+
+  const sortedPaths = [...selectedPaths].sort(
+    (a, b) => (source.rawLayers[a]?.zIndex ?? 0) - (source.rawLayers[b]?.zIndex ?? 0)
+  );
+
+  // Determine longest common directory across selected layers so importing a whole folder
+  // preserves nested subfolders (e.g. Neck/Color, Eye-Side/Open/Base) under targetFolder,
+  // while single-layer selection still resolves to just its leaf name.
+  let commonDirSegs: string[] | null = null;
+  for (const sp of sortedPaths) {
+    if (!source.rawLayers[sp] || !source.rawImages[sp]) continue;
+    const dirSegs = normalizeLayerPath(sp).split('/').slice(0, -1);
+    if (commonDirSegs === null) {
+      commonDirSegs = dirSegs;
+    } else {
+      let i = 0;
+      while (i < commonDirSegs.length && i < dirSegs.length && commonDirSegs[i] === dirSegs[i]) {
+        i++;
+      }
+      commonDirSegs = commonDirSegs.slice(0, i);
+    }
+  }
+  const commonPrefix = commonDirSegs && commonDirSegs.length > 0 ? `${commonDirSegs.join('/')}/` : '';
+
+  for (const srcPath of sortedPaths) {
+    const srcMeta = source.rawLayers[srcPath];
+    const srcImg = source.rawImages[srcPath];
+    if (!srcMeta || !srcImg) continue;
+    const normSrc = normalizeLayerPath(srcPath);
+    const leafName = srcMeta.name || normSrc.split('/').pop() || normSrc;
+    let desiredPath = normSrc;
+    if (targetFolder) {
+      if (normSrc.toLowerCase().startsWith(`${targetFolder.toLowerCase()}/`)) {
+        desiredPath = normSrc;
+      } else if (commonPrefix && normSrc.startsWith(commonPrefix)) {
+        desiredPath = `${targetFolder}/${normSrc.slice(commonPrefix.length)}`;
+      } else {
+        desiredPath = `${targetFolder}/${leafName}`;
+      }
+    }
+    const finalPath = overwrite ? normalizeLayerPath(desiredPath) : buildUniqueLayerPath(nextRawLayers, desiredPath);
+    const prevMeta = nextRawLayers[finalPath];
+    nextRawLayers[finalPath] = {
+      path: finalPath,
+      name: finalPath.split('/').pop() || leafName,
+      x: srcMeta.x,
+      y: srcMeta.y,
+      w: srcMeta.w,
+      h: srcMeta.h,
+      zIndex: prevMeta ? prevMeta.zIndex : ++maxZ,
+    };
+    nextRawImages[finalPath] = srcImg;
+    importedPaths.push(finalPath);
+  }
+
+  if (importedPaths.length === 0) return { bundle, importedPaths };
+
+  return {
+    bundle: buildRigBundleFromRaw(
+      bundle.sourceName,
+      bundle.isPsd,
+      nextW,
+      nextH,
+      nextRawLayers,
+      nextRawImages,
+      bundle.slotMap,
+      bundle.rigDefinition
+    ),
+    importedPaths,
+  };
+}
+
+/**
+ * Adds one or more uploaded image files (PNG/WebP) directly into the layer tree.
+ */
+export function applyAddRawImages(
+  bundle: RigAssetBundle,
+  items: Array<{
+    folderPath?: string;
+    name: string;
+    image: HTMLCanvasElement;
+    w: number;
+    h: number;
+    x?: number;
+    y?: number;
+  }>
+): { bundle: RigAssetBundle; addedPaths: string[] } {
+  if (items.length === 0) return { bundle, addedPaths: [] };
+  const nextRawLayers: RigAssetBundle['rawLayers'] = { ...bundle.rawLayers };
+  const nextRawImages: RigAssetBundle['rawImages'] = { ...bundle.rawImages };
+  let maxZ = Object.values(bundle.rawLayers).reduce((m, l) => Math.max(m, l.zIndex), 0);
+  const addedPaths: string[] = [];
+
+  const isFirst = Object.keys(bundle.rawLayers).length === 0;
+  const nextW = isFirst ? items[0].w || bundle.canvasWidth : bundle.canvasWidth;
+  const nextH = isFirst ? items[0].h || bundle.canvasHeight : bundle.canvasHeight;
+
+  for (const item of items) {
+    const cleanName = item.name.replace(/\.[^.]+$/, '').trim() || 'Layer';
+    const cleanFolder = item.folderPath ? normalizeLayerPath(item.folderPath) : '';
+    const desired = cleanFolder ? `${cleanFolder}/${cleanName}` : cleanName;
+    const finalPath = buildUniqueLayerPath(nextRawLayers, desired);
+    nextRawLayers[finalPath] = {
+      path: finalPath,
+      name: finalPath.split('/').pop() || cleanName,
+      x: item.x ?? 0,
+      y: item.y ?? 0,
+      w: item.w,
+      h: item.h,
+      zIndex: ++maxZ,
+    };
+    nextRawImages[finalPath] = item.image;
+    addedPaths.push(finalPath);
+  }
+
+  return {
+    bundle: buildRigBundleFromRaw(
+      bundle.sourceName,
+      bundle.isPsd,
+      nextW,
+      nextH,
+      nextRawLayers,
+      nextRawImages,
+      bundle.slotMap,
+      bundle.rigDefinition
+    ),
+    addedPaths,
+  };
+}
+
+export interface TrimBoundsResult {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  trimmed: boolean;
+  isEmpty: boolean;
+}
+
+/**
+ * Computes the tight non-transparent bounding box of an RGBA pixel buffer.
+ */
+export function computeTrimBoundsFromPixels(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  alphaThreshold = 8
+): TrimBoundsResult {
+  if (width <= 0 || height <= 0) {
+    return { x: 0, y: 0, w: 0, h: 0, trimmed: false, isEmpty: true };
+  }
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < height; y++) {
+    const rowOffset = y * width * 4;
+    for (let x = 0; x < width; x++) {
+      const a = data[rowOffset + x * 4 + 3];
+      if (a > alphaThreshold) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX < minX || maxY < minY) {
+    return { x: 0, y: 0, w: 0, h: 0, trimmed: false, isEmpty: true };
+  }
+  const w = maxX - minX + 1;
+  const h = maxY - minY + 1;
+  const trimmed = minX > 0 || minY > 0 || w < width || h < height;
+  return { x: minX, y: minY, w, h, trimmed, isEmpty: false };
+}
+
+/**
+ * Trims transparent outer margins from an HTMLCanvasElement or HTMLImageElement.
+ * Returns null if the image is completely transparent or cannot be read.
+ */
+export function trimCanvasTransparentMargins(
+  source: HTMLImageElement | HTMLCanvasElement,
+  alphaThreshold = 8
+): {
+  canvas: HTMLCanvasElement;
+  offsetX: number;
+  offsetY: number;
+  w: number;
+  h: number;
+  trimmed: boolean;
+} | null {
+  const srcW = source instanceof HTMLCanvasElement ? source.width : source.naturalWidth;
+  const srcH = source instanceof HTMLCanvasElement ? source.height : source.naturalHeight;
+  if (srcW <= 0 || srcH <= 0) return null;
+
+  const srcCanvas = sourceToCanvas(source, srcW, srcH);
+  const ctx = srcCanvas.getContext('2d');
+  if (!ctx) return null;
+
+  let imgData: ImageData;
+  try {
+    imgData = ctx.getImageData(0, 0, srcCanvas.width, srcCanvas.height);
+  } catch {
+    return null;
+  }
+
+  const bounds = computeTrimBoundsFromPixels(
+    imgData.data,
+    srcCanvas.width,
+    srcCanvas.height,
+    alphaThreshold
+  );
+  if (bounds.isEmpty) return null;
+  if (!bounds.trimmed) {
+    return {
+      canvas: srcCanvas,
+      offsetX: 0,
+      offsetY: 0,
+      w: srcCanvas.width,
+      h: srcCanvas.height,
+      trimmed: false,
+    };
+  }
+
+  const out = document.createElement('canvas');
+  out.width = bounds.w;
+  out.height = bounds.h;
+  const outCtx = out.getContext('2d');
+  if (!outCtx) return null;
+  outCtx.drawImage(
+    srcCanvas,
+    bounds.x,
+    bounds.y,
+    bounds.w,
+    bounds.h,
+    0,
+    0,
+    bounds.w,
+    bounds.h
+  );
+  return {
+    canvas: out,
+    offsetX: bounds.x,
+    offsetY: bounds.y,
+    w: bounds.w,
+    h: bounds.h,
+    trimmed: true,
+  };
+}
+
+/**
+ * Trims transparent outer margins of an existing raw layer in-place while shifting
+ * its (x, y) offset so it stays at the exact same visual position on the rig canvas.
+ */
+export function applyTrimRawLayer(
+  bundle: RigAssetBundle,
+  targetPath: string,
+  alphaThreshold = 8
+): { bundle: RigAssetBundle; trimmed: boolean; savedPx: number } {
+  const existing = bundle.rawLayers[targetPath];
+  const img = bundle.rawImages[targetPath];
+  if (!existing || !img) return { bundle, trimmed: false, savedPx: 0 };
+
+  const res = trimCanvasTransparentMargins(img, alphaThreshold);
+  if (!res || !res.trimmed) {
+    return { bundle, trimmed: false, savedPx: 0 };
+  }
+  const savedPx = existing.w * existing.h - res.w * res.h;
+  const nextBundle = applyReplaceRawLayerImage(bundle, targetPath, {
+    image: res.canvas,
+    x: existing.x + res.offsetX,
+    y: existing.y + res.offsetY,
+    w: res.w,
+    h: res.h,
+    adoptBounds: true,
+  });
+  return { bundle: nextBundle, trimmed: true, savedPx: Math.max(0, savedPx) };
+}
+
+/**
+ * Moves a layer or folder into `targetFolderPath` (empty string = root) safely,
+ * preventing cycles and collisions while updating all rig references.
+ */
+export function applyMoveRawNode(
+  bundle: RigAssetBundle,
+  sourcePath: string,
+  targetFolderPath: string,
+  isFolder: boolean
+): { bundle: RigAssetBundle; movedPath: string | null; error?: string } {
+  const cleanSrc = normalizeLayerPath(sourcePath);
+  const cleanTarget = normalizeLayerPath(targetFolderPath);
+  if (!cleanSrc) return { bundle, movedPath: null };
+
+  const leafName = cleanSrc.split('/').pop() || cleanSrc;
+  const nextPath = cleanTarget ? `${cleanTarget}/${leafName}` : leafName;
+  if (nextPath === cleanSrc) {
+    return { bundle, movedPath: null };
+  }
+  if (isFolder && (cleanTarget === cleanSrc || cleanTarget.startsWith(`${cleanSrc}/`))) {
+    return {
+      bundle,
+      movedPath: null,
+      error: 'No puedes mover una carpeta dentro de sí misma.',
+    };
+  }
+  if (!isFolder && Object.prototype.hasOwnProperty.call(bundle.rawLayers, nextPath)) {
+    return {
+      bundle,
+      movedPath: null,
+      error: `Ya existe una capa llamada "${leafName}" en "${cleanTarget || 'raíz'}".`,
+    };
+  }
+  if (
+    isFolder &&
+    Object.keys(bundle.rawLayers).some(
+      (k) => k === nextPath || k.startsWith(`${nextPath}/`)
+    )
+  ) {
+    return {
+      bundle,
+      movedPath: null,
+      error: `Ya existe una carpeta llamada "${leafName}" en "${cleanTarget || 'raíz'}".`,
+    };
+  }
+
+  const nextBundle = applyRawPathRename(bundle, cleanSrc, nextPath, isFolder);
+  return { bundle: nextBundle, movedPath: nextPath };
 }
 
 /**

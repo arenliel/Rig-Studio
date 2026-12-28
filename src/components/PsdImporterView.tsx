@@ -7,24 +7,33 @@ import {
   ChevronRight,
   Contrast,
   Copy,
+  Crop,
   Download,
   Eye,
   FileImage,
   FileUp,
   FlipHorizontal2,
+  FoldVertical,
   Folder,
   FolderOpen,
+  FolderPlus,
   Layers,
   Pencil,
   Plus,
+  Redo2,
+  RefreshCw,
   Save,
   Search,
   Share2,
   Sliders,
   Sparkles,
   Trash2,
+  Undo2,
+  UnfoldVertical,
+  Unlink,
   Upload,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { InfoTip } from './InfoTip';
@@ -56,13 +65,37 @@ import {
   PSD_BLUEPRINT_TIERS,
 } from '../rig/psdBlueprint';
 import {
+  detectVariantScopeFromPath,
+  findAncestorVariantAssignments,
+  getContextualBaseSlotGroups,
+  getContextualVariantFolderGroups,
+  getVariantAssignmentsForFolder,
+  groupSlotsForSummary,
+  inferDefaultCustomParent,
+  listViewVariantAssignmentsForField,
+  mergeTouchedVariantFolders,
+  VARIANT_FIELD_GROUPS,
+  VIEW_LABELS,
+} from '../rig/contextualSlotPicker';
+import { PsdSelectiveImportModal } from './PsdSelectiveImportModal';
+import {
+  applyAddRawImages,
+  applyMergeExternalPsdLayers,
+  applyMoveRawNode,
+  applyRawPathDelete,
+  applyRawPathDuplicate,
   applyRawPathRename,
+  applyRawPathsDeleteBatch,
+  applyReplaceRawLayerImage,
   applySilhouetteFilterToCanvas,
+  applyTrimRawLayer,
   downloadNormalizedPsd,
   evaluatePsdStandardAudit,
   evaluateStrictOfficialPath,
   findMirrorPairSlot,
   findSharedTargetSlot,
+  normalizeLayerPath,
+  trimCanvasTransparentMargins,
 } from '../rig/psdStandardTools';
 import { downloadOfficialPsdTemplate } from '../rig/psdTemplateGenerator';
 import {
@@ -71,9 +104,11 @@ import {
   collectAssignedRawPaths,
   evaluateCharacterReadiness,
   importPsdFile,
+  inspectPsdFileLayers,
   rebuildBundleWithDefinition,
   type PsdImportMode,
   type PsdImportResult,
+  type PsdInspectionResult,
   type PsdTreeNode,
 } from '../rig/psdImporter';
 import { paintRigStage } from '../rig/renderer';
@@ -95,6 +130,7 @@ import type {
   Pivot9,
   RigAssetBundle,
   RigDefinition,
+  RigLayerViewScope,
   RigPoseProfile,
   VariantGroupAssignments,
 } from '../types/rig';
@@ -114,7 +150,8 @@ interface PsdImporterViewProps {
   onReturnToStudio: () => void;
 }
 
-type CenterTab = 'base' | 'variants' | 'custom';
+type CenterTab = 'selection' | 'summary';
+type SummarySubTab = 'base' | 'variants' | 'custom';
 
 const FILTER_CATEGORIES = [
   'Todas',
@@ -292,7 +329,17 @@ export function PsdImporterView({
 }: PsdImporterViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const slotPngInputRef = useRef<HTMLInputElement | null>(null);
+  const treePngInputRef = useRef<HTMLInputElement | null>(null);
+  const treeReplacePngInputRef = useRef<HTMLInputElement | null>(null);
+  const treePsdInputRef = useRef<HTMLInputElement | null>(null);
   const pendingSlotRef = useRef<{ internalPath: string; defaultRawPath: string } | null>(null);
+  const pendingTreeFolderRef = useRef<string>('');
+  const pendingReplaceLayerRef = useRef<string>('');
+  const pendingPsdModalModeRef = useRef<{
+    mode: 'import' | 'replace';
+    targetFolder?: string;
+    replacePath?: string;
+  }>({ mode: 'import' });
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [dragging, setDragging] = useState(false);
@@ -308,7 +355,18 @@ export function PsdImporterView({
     bundle?.rigDefinition.name || 'Nuevo Personaje'
   );
 
-  const [centerTab, setCenterTab] = useState<CenterTab>('base');
+  const [centerTab, setCenterTab] = useState<CenterTab>('summary');
+  const [summaryTab, setSummaryTab] = useState<SummarySubTab>('base');
+  const [baseOnlyPending, setBaseOnlyPending] = useState(true);
+  const [expandedVariantCards, setExpandedVariantCards] = useState<Record<string, boolean>>({});
+  const [quickAssignBaseSlot, setQuickAssignBaseSlot] = useState('');
+  const [quickAssignVariantField, setQuickAssignVariantField] = useState<
+    keyof VariantGroupAssignments | ''
+  >('');
+  const [quickAssignShowAllBase, setQuickAssignShowAllBase] = useState(false);
+  const [quickAssignShowAllVariant, setQuickAssignShowAllVariant] = useState(false);
+  const [expandedSummaryGroups, setExpandedSummaryGroups] = useState<Record<string, boolean>>({});
+  const [showInlineCustomForm, setShowInlineCustomForm] = useState(false);
   const [slotSearch, setSlotSearch] = useState('');
   const [filterCat, setFilterCat] = useState<string>('Todas');
   const [showAnchors, setShowAnchors] = useState(false);
@@ -318,6 +376,7 @@ export function PsdImporterView({
   // Tree state
   const [treeSearch, setTreeSearch] = useState('');
   const [treeOnlyUnassigned, setTreeOnlyUnassigned] = useState(false);
+  const [treeOnlyCustom, setTreeOnlyCustom] = useState(false);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [selectedTreeNode, setSelectedTreeNode] = useState<{
     type: 'folder' | 'layer';
@@ -345,6 +404,7 @@ export function PsdImporterView({
     internalPath?: string;
     defaultRawPath?: string;
     variantField?: keyof VariantGroupAssignments;
+    variantScope?: RigLayerViewScope;
   } | null>(null);
 
   // Assembled Live Preview state
@@ -363,6 +423,41 @@ export function PsdImporterView({
   const [psdStandardNotice, setPsdStandardNotice] = useState<string | null>(null);
   const [showAllPathIssues, setShowAllPathIssues] = useState(false);
 
+  // Advanced layer tree management state
+  const [virtualFolders, setVirtualFolders] = useState<string[]>([]);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [replaceMenuOpen, setReplaceMenuOpen] = useState(false);
+  const [newFolderDraft, setNewFolderDraft] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<
+    | { kind: 'node'; path: string; name: string; isFolder: boolean }
+    | { kind: 'unused'; count: number }
+    | null
+  >(null);
+  const [selectivePsdModal, setSelectivePsdModal] = useState<{
+    open: boolean;
+    mode: 'import' | 'replace';
+    inspected: PsdInspectionResult | null;
+    targetFolder?: string;
+    replacePath?: string;
+  }>({ open: false, mode: 'import', inspected: null });
+
+  // Local Montaje undo/redo, drag-and-drop & auto-trim state
+  type TreeHistoryEntry = {
+    bundle: RigAssetBundle;
+    virtualFolders: string[];
+    renameCount: number;
+  };
+  const [treeHistory, setTreeHistory] = useState<{
+    past: TreeHistoryEntry[];
+    future: TreeHistoryEntry[];
+  }>({ past: [], future: [] });
+  const [autoTrimOnUpload, setAutoTrimOnUpload] = useState(true);
+  const [draggedTreeNode, setDraggedTreeNode] = useState<{
+    path: string;
+    isFolder: boolean;
+  } | null>(null);
+  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
+
   useEffect(() => {
     setCharacterNameInput(bundle?.rigDefinition.name || 'Nuevo Personaje');
     if (!bundle) {
@@ -370,6 +465,11 @@ export function PsdImporterView({
       setShowBlueprint(true);
     }
   }, [bundle?.rigDefinition.id, bundle?.rigDefinition.name, bundle]);
+
+  // Reset local tree history when switching characters
+  useEffect(() => {
+    setTreeHistory({ past: [], future: [] });
+  }, [bundle?.rigDefinition.id]);
 
   // Ensure previewAng points to an available view
   useEffect(() => {
@@ -390,11 +490,30 @@ export function PsdImporterView({
 
   const tree = useMemo<PsdTreeNode[]>(() => {
     if (!bundle) return [];
-    if (lastImport && lastImport.rawLayers === bundle.rawLayers && lastImport.tree.length > 0) {
+    if (
+      virtualFolders.length === 0 &&
+      lastImport &&
+      lastImport.rawLayers === bundle.rawLayers &&
+      lastImport.tree.length > 0
+    ) {
       return lastImport.tree;
     }
-    return buildPsdTreeFromRawLayers(bundle.rawLayers, thumbnails);
-  }, [lastImport, bundle, thumbnails]);
+    return buildPsdTreeFromRawLayers(bundle.rawLayers, thumbnails, virtualFolders);
+  }, [lastImport, bundle, thumbnails, virtualFolders]);
+
+  const allTreeFolderPaths = useMemo<string[]>(() => {
+    const out: string[] = [];
+    const walk = (nodes: PsdTreeNode[]) => {
+      for (const n of nodes) {
+        if (n.type === 'folder') {
+          out.push(n.path);
+          if (n.children) walk(n.children);
+        }
+      }
+    };
+    walk(tree);
+    return out;
+  }, [tree]);
 
   const rawPaths = useMemo(
     () => (bundle ? Object.keys(bundle.rawLayers).sort((a, b) => a.localeCompare(b)) : []),
@@ -452,6 +571,15 @@ export function PsdImporterView({
     () => rawPaths.filter((rp) => !assignedRawPathSet.has(rp)),
     [rawPaths, assignedRawPathSet]
   );
+
+  const customSourcePathSet = useMemo(() => {
+    const out = new Set<string>();
+    if (!bundle) return out;
+    for (const cs of bundle.rigDefinition.customSlots) {
+      for (const sp of cs.sourcePaths) out.add(sp);
+    }
+    return out;
+  }, [bundle]);
 
   const readiness = useMemo(
     () => (bundle ? evaluateCharacterReadiness(bundle) : null),
@@ -528,16 +656,151 @@ export function PsdImporterView({
     [bundle]
   );
 
+  const pushHistoryAndApply = (
+    nextBundle: RigAssetBundle,
+    opts?: { nextVirtualFolders?: string[]; incrementChanges?: boolean }
+  ) => {
+    if (!bundle) return;
+    setTreeHistory((prev) => ({
+      past: [
+        ...prev.past.slice(-24),
+        { bundle, virtualFolders, renameCount },
+      ],
+      future: [],
+    }));
+    if (opts?.nextVirtualFolders !== undefined) {
+      setVirtualFolders(opts.nextVirtualFolders);
+    }
+    if (opts?.incrementChanges !== false) {
+      setRenameCount((c) => c + 1);
+    }
+    onUpdateBundleAndDef(nextBundle);
+  };
+
+  const handleTreeUndo = () => {
+    if (!bundle || treeHistory.past.length === 0) return;
+    const prevEntry = treeHistory.past[treeHistory.past.length - 1];
+    setTreeHistory((prev) => ({
+      past: prev.past.slice(0, -1),
+      future: [{ bundle, virtualFolders, renameCount }, ...prev.future.slice(0, 24)],
+    }));
+    setVirtualFolders(prevEntry.virtualFolders);
+    setRenameCount(prevEntry.renameCount);
+    setSelectedTreeNode(null);
+    setConfirmDelete(null);
+    onUpdateBundleAndDef(prevEntry.bundle);
+    setPsdStandardNotice('Cambio deshecho.');
+  };
+
+  const handleTreeRedo = () => {
+    if (!bundle || treeHistory.future.length === 0) return;
+    const nextEntry = treeHistory.future[0];
+    setTreeHistory((prev) => ({
+      past: [...prev.past.slice(-24), { bundle, virtualFolders, renameCount }],
+      future: prev.future.slice(1),
+    }));
+    setVirtualFolders(nextEntry.virtualFolders);
+    setRenameCount(nextEntry.renameCount);
+    setSelectedTreeNode(null);
+    setConfirmDelete(null);
+    onUpdateBundleAndDef(nextEntry.bundle);
+    setPsdStandardNotice('Cambio rehecho.');
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        if (e.shiftKey) {
+          if (treeHistory.future.length > 0) {
+            e.preventDefault();
+            handleTreeRedo();
+          }
+        } else if (treeHistory.past.length > 0) {
+          e.preventDefault();
+          handleTreeUndo();
+        }
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'y') {
+        if (treeHistory.future.length > 0) {
+          e.preventDefault();
+          handleTreeRedo();
+        }
+      } else if (e.key === 'Escape') {
+        if (addMenuOpen || replaceMenuOpen) {
+          setAddMenuOpen(false);
+          setReplaceMenuOpen(false);
+          return;
+        }
+        if (
+          !pickerState &&
+          !selectivePsdModal &&
+          !renameDraft &&
+          newFolderDraft === null &&
+          !confirmDelete &&
+          selectedTreeNode
+        ) {
+          clearSelectedNode();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const syncTouchedVariants = (
+    nextBundle: RigAssetBundle,
+    touchedPaths: string[]
+  ): RigAssetBundle => {
+    const updatedDef = mergeTouchedVariantFolders(
+      nextBundle.rigDefinition,
+      nextBundle.rawLayers,
+      touchedPaths,
+      nextBundle.canvasWidth
+    );
+    if (!updatedDef) return nextBundle;
+    return rebuildBundleWithDefinition(nextBundle, nextBundle.slotMap, updatedDef);
+  };
+
+  const focusTreeFolder = (folderPath: string) => {
+    const parts = folderPath.split('/').filter(Boolean);
+    setExpandedFolders((prev) => {
+      const next = { ...prev };
+      let acc = '';
+      for (const p of parts) {
+        acc = acc ? `${acc}/${p}` : p;
+        next[acc] = true;
+      }
+      return next;
+    });
+    setSelectedTreeNode({
+      type: 'folder',
+      path: folderPath,
+      name: parts[parts.length - 1] || folderPath,
+    });
+    setCenterTab('selection');
+  };
+
   const handleApplyNodeRename = (oldPath: string, newPath: string, isFolder: boolean) => {
     if (!bundle) return;
-    const clean = newPath.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    const clean = normalizeLayerPath(newPath);
     if (!clean || clean === oldPath) {
       setRenameDraft(null);
       return;
     }
-    const nextBundle = applyRawPathRename(bundle, oldPath, clean, isFolder);
-    onUpdateBundleAndDef(nextBundle);
-    setRenameCount((c) => c + 1);
+    const nextVirtual = isFolder
+      ? virtualFolders.map((fp) =>
+          fp === oldPath ? clean : fp.startsWith(`${oldPath}/`) ? `${clean}${fp.slice(oldPath.length)}` : fp
+        )
+      : undefined;
+    const nextBundle = syncTouchedVariants(
+      applyRawPathRename(bundle, oldPath, clean, isFolder),
+      [clean]
+    );
+    pushHistoryAndApply(nextBundle, { nextVirtualFolders: nextVirtual });
     setRenameDraft(null);
     setSelectedTreeNode({
       type: isFolder ? 'folder' : 'layer',
@@ -545,6 +808,372 @@ export function PsdImporterView({
       name: clean.split('/').pop() || clean,
     });
     setPsdStandardNotice(`Renombrado a "${clean}". Puedes descargar el .PSD normalizado cuando termines.`);
+  };
+
+  const handleMoveNodeToFolder = (sourcePath: string, targetFolder: string, isFolder: boolean) => {
+    if (!bundle) return;
+    setError(null);
+    const cleanTarget = normalizeLayerPath(targetFolder);
+    const isVirtualOnlyFolder =
+      isFolder &&
+      virtualFolders.includes(sourcePath) &&
+      !Object.keys(bundle.rawLayers).some((k) => k.startsWith(`${sourcePath}/`));
+
+    if (isVirtualOnlyFolder) {
+      const leaf = sourcePath.split('/').pop() || sourcePath;
+      const nextPath = cleanTarget ? `${cleanTarget}/${leaf}` : leaf;
+      if (nextPath === sourcePath) return;
+      if (cleanTarget === sourcePath || cleanTarget.startsWith(`${sourcePath}/`)) {
+        setError('No puedes mover una carpeta dentro de sí misma.');
+        return;
+      }
+      const nextVirtual = virtualFolders.map((fp) =>
+        fp === sourcePath ? nextPath : fp.startsWith(`${sourcePath}/`) ? `${nextPath}${fp.slice(sourcePath.length)}` : fp
+      );
+      setTreeHistory((prev) => ({
+        past: [...prev.past.slice(-24), { bundle, virtualFolders, renameCount }],
+        future: [],
+      }));
+      setVirtualFolders(nextVirtual);
+      if (cleanTarget) {
+        setExpandedFolders((prev) => ({ ...prev, [cleanTarget]: true }));
+      }
+      setSelectedTreeNode({ type: 'folder', path: nextPath, name: leaf });
+      setPsdStandardNotice(`Carpeta movida a "${nextPath}".`);
+      return;
+    }
+
+    const res = applyMoveRawNode(bundle, sourcePath, cleanTarget, isFolder);
+    if (res.error) {
+      setError(res.error);
+      return;
+    }
+    if (!res.movedPath) return;
+    const moved = res.movedPath;
+    const nextVirtual = isFolder
+      ? virtualFolders.map((fp) =>
+          fp === sourcePath ? moved : fp.startsWith(`${sourcePath}/`) ? `${moved}${fp.slice(sourcePath.length)}` : fp
+        )
+      : undefined;
+    pushHistoryAndApply(syncTouchedVariants(res.bundle, [moved]), { nextVirtualFolders: nextVirtual });
+    if (cleanTarget) {
+      setExpandedFolders((prev) => ({ ...prev, [cleanTarget]: true }));
+    }
+    setSelectedTreeNode({
+      type: isFolder ? 'folder' : 'layer',
+      path: moved,
+      name: moved.split('/').pop() || moved,
+    });
+    setPsdStandardNotice(`Movido a "${moved}".`);
+  };
+
+  const handleTrimSelectedLayer = (targetPath: string) => {
+    if (!bundle) return;
+    const prev = bundle.rawLayers[targetPath];
+    if (!prev) return;
+    const res = applyTrimRawLayer(bundle, targetPath);
+    if (!res.trimmed) {
+      setPsdStandardNotice(`"${prev.name}" ya no tiene márgenes transparentes por recortar.`);
+      return;
+    }
+    const next = res.bundle.rawLayers[targetPath];
+    pushHistoryAndApply(res.bundle);
+    setPsdStandardNotice(
+      `Recortado "${prev.name}": ${prev.w}×${prev.h} → ${next.w}×${next.h}px (posición intacta).`
+    );
+  };
+
+  const handleSetAllFoldersExpanded = (isOpen: boolean) => {
+    const next: Record<string, boolean> = {};
+    for (const fp of allTreeFolderPaths) next[fp] = isOpen;
+    setExpandedFolders(next);
+  };
+
+  const handleCreateFolder = (rawFolderName: string) => {
+    const clean = normalizeLayerPath(rawFolderName);
+    if (!clean) {
+      setNewFolderDraft(null);
+      return;
+    }
+    setVirtualFolders((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
+    const parts = clean.split('/');
+    setExpandedFolders((prev) => {
+      const next = { ...prev };
+      let acc = '';
+      for (const p of parts) {
+        acc = acc ? `${acc}/${p}` : p;
+        next[acc] = true;
+      }
+      return next;
+    });
+    setSelectedTreeNode({
+      type: 'folder',
+      path: clean,
+      name: parts[parts.length - 1] || clean,
+    });
+    setNewFolderDraft(null);
+    setAddMenuOpen(false);
+    setPsdStandardNotice(`Carpeta "${clean}" creada. Sube PNG/WebP o importa capas desde un .PSD dentro de ella.`);
+  };
+
+  const handleConfirmDeleteNode = (target: { path: string; isFolder: boolean }) => {
+    if (!bundle) return;
+    const nextVirtual = target.isFolder
+      ? virtualFolders.filter((fp) => fp !== target.path && !fp.startsWith(`${target.path}/`))
+      : undefined;
+    const nextBundle = applyRawPathDelete(bundle, target.path, target.isFolder);
+    if (nextBundle !== bundle) {
+      pushHistoryAndApply(nextBundle, { nextVirtualFolders: nextVirtual });
+    } else if (nextVirtual !== undefined) {
+      setVirtualFolders(nextVirtual);
+    }
+    clearSelectedNode();
+    setConfirmDelete(null);
+    setPsdStandardNotice(
+      target.isFolder
+        ? `Carpeta "${target.path}" eliminada.`
+        : `Capa "${target.path.split('/').pop()}" eliminada.`
+    );
+  };
+
+  const handleConfirmCleanUnused = () => {
+    if (!bundle || unassignedRawPaths.length === 0) {
+      setConfirmDelete(null);
+      return;
+    }
+    const count = unassignedRawPaths.length;
+    const nextBundle = applyRawPathsDeleteBatch(bundle, unassignedRawPaths);
+    pushHistoryAndApply(nextBundle);
+    clearSelectedNode();
+    setConfirmDelete(null);
+    setTreeOnlyUnassigned(false);
+    setPsdStandardNotice(`Se eliminaron ${count} capa${count === 1 ? '' : 's'} en desuso.`);
+  };
+
+  const handleDuplicateNode = (path: string, isFolder: boolean) => {
+    if (!bundle) return;
+    const res = applyRawPathDuplicate(bundle, path, isFolder);
+    if (res.bundle === bundle) return;
+    pushHistoryAndApply(res.bundle);
+    setSelectedTreeNode({
+      type: isFolder ? 'folder' : 'layer',
+      path: res.newPath,
+      name: res.newPath.split('/').pop() || res.newPath,
+    });
+    setPsdStandardNotice(`Duplicado como "${res.newPath}".`);
+  };
+
+  const decodeImageFileToCanvas = (file: File): Promise<HTMLCanvasElement> =>
+    new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        if (
+          img.naturalWidth <= 0 ||
+          img.naturalHeight <= 0 ||
+          img.naturalWidth > 8192 ||
+          img.naturalHeight > 8192
+        ) {
+          URL.revokeObjectURL(url);
+          reject(
+            new Error(
+              `Dimensiones inválidas en "${file.name}" (${img.naturalWidth}×${img.naturalHeight}px).`
+            )
+          );
+          return;
+        }
+        const off = document.createElement('canvas');
+        off.width = img.naturalWidth;
+        off.height = img.naturalHeight;
+        off.getContext('2d')?.drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        resolve(off);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error(`No se pudo leer "${file.name}". Usa PNG o WebP.`));
+      };
+      img.src = url;
+    });
+
+  const handleUploadTreePngs = async (files: FileList | null, targetFolder: string) => {
+    if (!bundle || !files || files.length === 0) return;
+    setError(null);
+    try {
+      const items: Array<{
+        folderPath?: string;
+        name: string;
+        image: HTMLCanvasElement;
+        w: number;
+        h: number;
+        x?: number;
+        y?: number;
+      }> = [];
+      let trimmedCount = 0;
+      for (const file of Array.from(files)) {
+        const rawCanvas = await decodeImageFileToCanvas(file);
+        if (autoTrimOnUpload) {
+          const trimRes = trimCanvasTransparentMargins(rawCanvas);
+          if (trimRes && trimRes.trimmed) {
+            trimmedCount += 1;
+            items.push({
+              folderPath: targetFolder || undefined,
+              name: file.name,
+              image: trimRes.canvas,
+              w: trimRes.w,
+              h: trimRes.h,
+              x: trimRes.offsetX,
+              y: trimRes.offsetY,
+            });
+            continue;
+          }
+        }
+        items.push({
+          folderPath: targetFolder || undefined,
+          name: file.name,
+          image: rawCanvas,
+          w: rawCanvas.width,
+          h: rawCanvas.height,
+        });
+      }
+      const res = applyAddRawImages(bundle, items);
+      const nextVirtual = targetFolder
+        ? virtualFolders.filter((fp) => fp !== targetFolder)
+        : undefined;
+      pushHistoryAndApply(syncTouchedVariants(res.bundle, res.addedPaths), {
+        nextVirtualFolders: nextVirtual,
+      });
+      if (targetFolder) {
+        setExpandedFolders((prev) => ({ ...prev, [targetFolder]: true }));
+      }
+      if (res.addedPaths[0]) {
+        const p = res.addedPaths[res.addedPaths.length - 1];
+        setSelectedTreeNode({ type: 'layer', path: p, name: p.split('/').pop() || p });
+      }
+      setPsdStandardNotice(
+        `Añadid${items.length === 1 ? 'a 1 capa' : `as ${items.length} capas`}${targetFolder ? ` en "${targetFolder}"` : ''}${trimmedCount > 0 ? ` (${trimmedCount} recortada${trimmedCount === 1 ? '' : 's'})` : ''}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al subir imágenes.');
+    }
+  };
+
+  const handleReplaceLayerFromPng = async (targetPath: string, file: File | undefined) => {
+    if (!bundle || !file || !targetPath) return;
+    setError(null);
+    try {
+      const rawCanvas = await decodeImageFileToCanvas(file);
+      const trimRes = autoTrimOnUpload ? trimCanvasTransparentMargins(rawCanvas) : null;
+      const finalImg = trimRes && trimRes.trimmed ? trimRes.canvas : rawCanvas;
+      const nextBundle = applyReplaceRawLayerImage(bundle, targetPath, {
+        image: finalImg,
+        x: trimRes && trimRes.trimmed ? trimRes.offsetX : undefined,
+        y: trimRes && trimRes.trimmed ? trimRes.offsetY : undefined,
+        w: finalImg.width,
+        h: finalImg.height,
+        adoptBounds: Boolean(trimRes && trimRes.trimmed),
+      });
+      pushHistoryAndApply(nextBundle);
+      setReplaceMenuOpen(false);
+      setPsdStandardNotice(
+        `Capa "${targetPath.split('/').pop()}" reemplazada desde "${file.name}"${trimRes && trimRes.trimmed ? ' (recortada)' : ''}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al reemplazar la capa.');
+    }
+  };
+
+  const handleOpenSelectivePsdPicker = (opts: {
+    mode: 'import' | 'replace';
+    targetFolder?: string;
+    replacePath?: string;
+  }) => {
+    pendingPsdModalModeRef.current = opts;
+    setAddMenuOpen(false);
+    setReplaceMenuOpen(false);
+    treePsdInputRef.current?.click();
+  };
+
+  const handleSelectivePsdFileSelected = async (file: File | undefined) => {
+    if (!file) return;
+    if (!file.name.toLowerCase().endsWith('.psd')) {
+      setError('Selecciona un archivo con extensión .psd.');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const inspected = await inspectPsdFileLayers(file);
+      const ctx = pendingPsdModalModeRef.current;
+      setSelectivePsdModal({
+        open: true,
+        mode: ctx.mode,
+        inspected,
+        targetFolder: ctx.targetFolder,
+        replacePath: ctx.replacePath,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo inspeccionar el archivo .PSD.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConfirmSelectiveImport = (opts: {
+    selectedPaths: string[];
+    targetFolder?: string;
+    overwriteExisting: boolean;
+  }) => {
+    if (!bundle || !selectivePsdModal.inspected) return;
+    const res = applyMergeExternalPsdLayers(
+      bundle,
+      selectivePsdModal.inspected,
+      opts.selectedPaths,
+      {
+        targetFolder: opts.targetFolder,
+        overwriteExisting: opts.overwriteExisting,
+      }
+    );
+    const nextVirtual = opts.targetFolder
+      ? virtualFolders.filter((fp) => fp !== opts.targetFolder)
+      : undefined;
+    pushHistoryAndApply(syncTouchedVariants(res.bundle, res.importedPaths), {
+      nextVirtualFolders: nextVirtual,
+    });
+    if (opts.targetFolder) {
+      setExpandedFolders((prev) => ({ ...prev, [opts.targetFolder!]: true }));
+    }
+    if (res.importedPaths[0]) {
+      const p = res.importedPaths[0];
+      setSelectedTreeNode({ type: 'layer', path: p, name: p.split('/').pop() || p });
+    }
+    setSelectivePsdModal({ open: false, mode: 'import', inspected: null });
+    setPsdStandardNotice(
+      `Se importaron ${res.importedPaths.length} capa${res.importedPaths.length === 1 ? '' : 's'} desde "${selectivePsdModal.inspected.fileName}".`
+    );
+  };
+
+  const handleConfirmSelectiveReplace = (opts: {
+    sourcePath: string;
+    adoptBounds: boolean;
+  }) => {
+    if (!bundle || !selectivePsdModal.inspected || !selectivePsdModal.replacePath) return;
+    const srcMeta = selectivePsdModal.inspected.rawLayers[opts.sourcePath];
+    const srcImg = selectivePsdModal.inspected.rawImages[opts.sourcePath];
+    if (!srcMeta || !srcImg) return;
+    const nextBundle = applyReplaceRawLayerImage(bundle, selectivePsdModal.replacePath, {
+      image: srcImg,
+      x: srcMeta.x,
+      y: srcMeta.y,
+      w: srcMeta.w,
+      h: srcMeta.h,
+      adoptBounds: opts.adoptBounds,
+    });
+    pushHistoryAndApply(nextBundle);
+    setSelectivePsdModal({ open: false, mode: 'import', inspected: null });
+    setPsdStandardNotice(
+      `Capa "${selectivePsdModal.replacePath.split('/').pop()}" reemplazada por "${srcMeta.name}".`
+    );
   };
 
   const handleMirrorSlotToPair = (internalPath: string, rawPath: string) => {
@@ -614,7 +1243,7 @@ export function PsdImporterView({
   ) => {
     if (!bundle) return;
     const rebuilt = rebuildBundleWithDefinition(bundle, nextSlotMap, nextDef);
-    onUpdateBundleAndDef(rebuilt);
+    pushHistoryAndApply(rebuilt, { incrementChanges: false });
   };
 
   const handleRemapChange = (internalPath: string, newRawPath: string) => {
@@ -634,7 +1263,8 @@ export function PsdImporterView({
     setError(null);
     setImportMode('new_character');
     setShowBlueprint(false);
-    setCenterTab('base');
+    setCenterTab('summary');
+    setSummaryTab('base');
     onUpdateBundleAndDef(emptyBundle);
   };
 
@@ -692,7 +1322,7 @@ export function PsdImporterView({
         bundle.rigDefinition
       );
       URL.revokeObjectURL(url);
-      onUpdateBundleAndDef(rebuilt);
+      pushHistoryAndApply(rebuilt);
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -710,18 +1340,42 @@ export function PsdImporterView({
 
   const handleVariantFolderChange = (
     field: keyof VariantGroupAssignments,
-    folderPath: string
+    folderPath: string,
+    scope: RigLayerViewScope = 'shared'
   ) => {
     if (!bundle) return;
-    const nextVf: VariantGroupAssignments = { ...bundle.rigDefinition.variantFolders };
+    if (scope === 'shared') {
+      const nextVf: VariantGroupAssignments = { ...bundle.rigDefinition.variantFolders };
+      if (!folderPath) {
+        delete nextVf[field];
+      } else {
+        nextVf[field] = folderPath;
+      }
+      applyDefinitionUpdate({
+        ...bundle.rigDefinition,
+        variantFolders: nextVf,
+      });
+      return;
+    }
+
+    const nextViewFolders: Partial<Record<HeadAngle, VariantGroupAssignments>> = {
+      ...(bundle.rigDefinition.viewVariantFolders || {}),
+    };
+    const nextScoped: VariantGroupAssignments = { ...(nextViewFolders[scope] || {}) };
     if (!folderPath) {
-      delete nextVf[field];
+      delete nextScoped[field];
     } else {
-      nextVf[field] = folderPath;
+      nextScoped[field] = folderPath;
+    }
+    if (Object.keys(nextScoped).length === 0) {
+      delete nextViewFolders[scope];
+    } else {
+      nextViewFolders[scope] = nextScoped;
     }
     applyDefinitionUpdate({
       ...bundle.rigDefinition,
-      variantFolders: nextVf,
+      viewVariantFolders:
+        Object.keys(nextViewFolders).length > 0 ? nextViewFolders : undefined,
     });
   };
 
@@ -837,16 +1491,6 @@ export function PsdImporterView({
     setCustomSourcePath('');
   };
 
-  const handleQuickCreateCustomFromLayer = (rawPath: string) => {
-    if (!bundle) return;
-    const layer = bundle.rawLayers[rawPath];
-    if (!layer) return;
-    setCenterTab('custom');
-    setCustomSourceKind('layer');
-    setCustomSourcePath(rawPath);
-    setCustomLabel(layer.name);
-  };
-
   const handleDeleteCustomSlot = (slotId: string) => {
     if (!bundle) return;
     applyDefinitionUpdate({
@@ -890,6 +1534,7 @@ export function PsdImporterView({
     const q = treeSearch.trim().toLowerCase();
     if (node.type === 'layer') {
       if (treeOnlyUnassigned && assignedRawPathSet.has(node.path)) return null;
+      if (treeOnlyCustom && !customSourcePathSet.has(node.path)) return null;
       if (q && !node.path.toLowerCase().includes(q) && !node.name.toLowerCase().includes(q)) {
         return null;
       }
@@ -898,7 +1543,19 @@ export function PsdImporterView({
     const children = (node.children || [])
       .map(filterTreeNode)
       .filter((c): c is PsdTreeNode => c !== null);
-    if (children.length === 0) return null;
+    const isVirtualEmpty =
+      virtualFolders.includes(node.path) && (node.children || []).length === 0;
+    if (children.length === 0) {
+      if (
+        isVirtualEmpty &&
+        !treeOnlyUnassigned &&
+        !treeOnlyCustom &&
+        (!q || node.path.toLowerCase().includes(q))
+      ) {
+        return node;
+      }
+      return null;
+    }
     return { ...node, children };
   };
 
@@ -907,8 +1564,39 @@ export function PsdImporterView({
       tree
         .map(filterTreeNode)
         .filter((n): n is PsdTreeNode => n !== null),
-    [tree, treeSearch, treeOnlyUnassigned, assignedRawPathSet]
+    [tree, treeSearch, treeOnlyUnassigned, treeOnlyCustom, assignedRawPathSet, customSourcePathSet, virtualFolders]
   );
+
+  const clearSelectedNode = () => {
+    setSelectedTreeNode(null);
+    setCenterTab('summary');
+    setRenameDraft(null);
+    setReplaceMenuOpen(false);
+    setConfirmDelete(null);
+    setQuickAssignBaseSlot('');
+    setQuickAssignVariantField('');
+    setQuickAssignShowAllBase(false);
+    setQuickAssignShowAllVariant(false);
+    setShowInlineCustomForm(false);
+  };
+
+  const selectNodeAndInspect = (node: { type: 'folder' | 'layer'; path: string; name: string }) => {
+    setSelectedTreeNode(node);
+    setCenterTab('selection');
+    setReplaceMenuOpen(false);
+    setConfirmDelete(null);
+    setQuickAssignBaseSlot('');
+    setQuickAssignVariantField('');
+    setQuickAssignShowAllBase(false);
+    setQuickAssignShowAllVariant(false);
+    setShowInlineCustomForm(false);
+    setCustomSourceKind(node.type);
+    setCustomSourcePath(node.path);
+    setCustomLabel(node.name);
+    const inferred = inferDefaultCustomParent(node.path);
+    setCustomParent(inferred.parent);
+    setCustomAxis(inferred.axis);
+  };
 
   const renderTreeNodes = (nodes: PsdTreeNode[], depth = 0) =>
     nodes.map((node) => {
@@ -919,18 +1607,64 @@ export function PsdImporterView({
           expandedFolders[node.path] !== undefined
             ? expandedFolders[node.path]
             : depth < 2 || Boolean(treeSearch);
+        const isDropTarget = dragOverFolder === node.path;
         return (
           <div key={node.id}>
             <div
+              draggable={!renameDraft}
+              onDragStart={(e) => {
+                e.stopPropagation();
+                setDraggedTreeNode({ path: node.path, isFolder: true });
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', node.path);
+              }}
+              onDragEnd={() => {
+                setDraggedTreeNode(null);
+                setDragOverFolder(null);
+              }}
+              onDragOver={(e) => {
+                if (!draggedTreeNode) return;
+                if (
+                  draggedTreeNode.isFolder &&
+                  (node.path === draggedTreeNode.path ||
+                    node.path.startsWith(`${draggedTreeNode.path}/`))
+                ) {
+                  return;
+                }
+                e.preventDefault();
+                e.stopPropagation();
+                e.dataTransfer.dropEffect = 'move';
+                if (dragOverFolder !== node.path) setDragOverFolder(node.path);
+              }}
+              onDragLeave={(e) => {
+                e.stopPropagation();
+                if (dragOverFolder === node.path) setDragOverFolder(null);
+              }}
+              onDrop={(e) => {
+                if (!draggedTreeNode) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const src = draggedTreeNode;
+                setDraggedTreeNode(null);
+                setDragOverFolder(null);
+                handleMoveNodeToFolder(src.path, node.path, src.isFolder);
+              }}
               onClick={() => {
-                setSelectedTreeNode({ type: 'folder', path: node.path, name: node.name });
+                selectNodeAndInspect({ type: 'folder', path: node.path, name: node.name });
                 setExpandedFolders((prev) => ({ ...prev, [node.path]: !isOpen }));
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                selectNodeAndInspect({ type: 'folder', path: node.path, name: node.name });
+                setRenameDraft({ path: node.path, isFolder: true, value: node.path });
               }}
               style={{ paddingLeft: `${depth * 12 + 8}px` }}
               className={`flex items-center gap-1.5 py-1.5 pr-2 text-xs rounded-md cursor-pointer select-none transition-colors ${
-                isSelected
-                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                  : 'text-md-on-surface hover:bg-md-surface-container'
+                isDropTarget
+                  ? 'bg-md-primary/15 ring-1 ring-md-primary text-md-on-surface'
+                  : isSelected
+                    ? 'bg-md-secondary-container text-md-on-secondary-container'
+                    : 'text-md-on-surface hover:bg-md-surface-container'
               }`}
             >
               {isOpen ? (
@@ -954,17 +1688,42 @@ export function PsdImporterView({
       }
 
       const assigned = assignedRawPathSet.has(node.path);
+      const isCustom = customSourcePathSet.has(node.path);
       const parsedTokens = node.parsedTokens || parseLayerNomenclature(node.path);
       const tokenSummary = formatParsedTokensLabel(parsedTokens);
       return (
         <div
           key={node.id}
-          onClick={() => setSelectedTreeNode({ type: 'layer', path: node.path, name: node.name })}
+          draggable={!renameDraft}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            setDraggedTreeNode({ path: node.path, isFolder: false });
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', node.path);
+          }}
+          onDragEnd={() => {
+            setDraggedTreeNode(null);
+            setDragOverFolder(null);
+          }}
+          onClick={() => {
+            selectNodeAndInspect({ type: 'layer', path: node.path, name: node.name });
+          }}
+          onDoubleClick={(e) => {
+            e.stopPropagation();
+            selectNodeAndInspect({ type: 'layer', path: node.path, name: node.name });
+            setRenameDraft({ path: node.path, isFolder: false, value: node.path });
+          }}
           style={{ paddingLeft: `${depth * 12 + 10}px` }}
           className={`flex items-center gap-2 py-1 pr-2 text-xs rounded-md cursor-pointer transition-colors ${
+            draggedTreeNode?.path === node.path
+              ? 'opacity-45'
+              : ''
+          } ${
             isSelected
-              ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-              : 'text-md-on-surface hover:bg-md-surface-container'
+              ? 'bg-md-secondary-container text-md-on-secondary-container'
+              : assigned
+                ? 'text-md-on-surface hover:bg-md-surface-container'
+                : 'text-md-on-surface-variant hover:bg-md-surface-container'
           }`}
         >
           <div className="w-7 h-7 rounded bg-md-surface-lowest border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
@@ -979,18 +1738,35 @@ export function PsdImporterView({
             )}
           </div>
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[11px] font-medium text-md-on-surface">{node.name}</div>
+            <div className={`truncate text-[11px] font-medium ${assigned ? 'text-md-on-surface' : 'text-md-on-surface-variant'}`}>
+              {node.name}
+            </div>
             <div className="text-[10px] font-mono tabular-nums text-md-on-surface-variant truncate">
               {node.w}×{node.h}px
               {tokenSummary ? ` · ${tokenSummary}` : ''}
             </div>
           </div>
-          <span
-            title={assigned ? 'Capa asignada al rig' : 'Sin asignar'}
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              assigned ? 'bg-emerald-500' : 'bg-md-outline-variant'
-            }`}
-          />
+          {isCustom ? (
+            <span
+              title="Pieza personalizada (Custom Rig Slot)"
+              className="text-[9px] font-mono text-md-primary shrink-0"
+            >
+              Custom
+            </span>
+          ) : assigned ? (
+            <span
+              title="Capa asignada y en uso en el rig"
+              className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+            />
+          ) : (
+            <span
+              title="En desuso · no detectada ni asignada en el rig"
+              aria-label="En desuso"
+              className="text-amber-600/85 dark:text-amber-400/85 shrink-0 flex items-center"
+            >
+              <Unlink className="w-3 h-3" />
+            </span>
+          )}
         </div>
       );
     });
@@ -1449,138 +2225,289 @@ export function PsdImporterView({
 
       {/* Main 3-Column Visual Studio Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* LEFT COLUMN: PSD Tree with Thumbnails */}
-        <div className="order-3 lg:order-1 lg:col-span-3 bg-md-surface-low border border-md-outline-variant rounded-xl flex flex-col max-h-[420px] lg:max-h-[780px]">
+        {/* LEFT COLUMN: Unified PSD Outliner (Files + Rig Roles) */}
+        <div className="order-3 lg:order-1 lg:col-span-4 bg-md-surface-low border border-md-outline-variant rounded-xl flex flex-col max-h-[480px] lg:max-h-[820px] relative">
           <div className="p-3 border-b border-md-outline-variant space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-md-on-surface">
-                Árbol de Capas ({rawPaths.length})
-              </span>
-              <span className="text-[11px] font-mono tabular-nums text-md-on-surface-variant">
-                {unassignedRawPaths.length} libres
-              </span>
-            </div>
+            {/* Row 1: Title + compact Collapse/Expand/Add toolbar */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0 flex items-baseline gap-1.5">
+                <span className="text-xs font-semibold text-md-on-surface whitespace-nowrap">
+                  Capas
+                </span>
+                <span className="text-[11px] font-mono tabular-nums text-md-on-surface-variant whitespace-nowrap">
+                  {rawPaths.length}
+                </span>
+              </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-md-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={treeSearch}
-                onChange={(e) => setTreeSearch(e.target.value)}
-                placeholder="Filtrar carpetas o capas..."
-                className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
-              />
-            </div>
-
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-0.5 shrink-0 relative">
                 <button
                   type="button"
-                  onClick={() => setTreeOnlyUnassigned((v) => !v)}
-                  className={`px-2 py-1 rounded border transition-colors cursor-pointer ${
-                    treeOnlyUnassigned
-                      ? 'border-amber-600/45 dark:border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                  disabled={treeHistory.past.length === 0}
+                  onClick={handleTreeUndo}
+                  title="Deshacer último cambio en árbol o asignaciones del rig (Ctrl+Z)"
+                  aria-label="Deshacer"
+                  className="p-1 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={treeHistory.future.length === 0}
+                  onClick={handleTreeRedo}
+                  title="Rehacer último cambio deshecho (Ctrl+Shift+Z)"
+                  aria-label="Rehacer"
+                  className="p-1 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
+                >
+                  <Redo2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetAllFoldersExpanded(true)}
+                  title="Expandir todas las carpetas del árbol"
+                  aria-label="Expandir todas las carpetas"
+                  className="p-1 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                >
+                  <UnfoldVertical className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetAllFoldersExpanded(false)}
+                  title="Contraer todas las carpetas del árbol"
+                  aria-label="Contraer todas las carpetas"
+                  className="p-1 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                >
+                  <FoldVertical className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddMenuOpen((v) => !v);
+                    setReplaceMenuOpen(false);
+                  }}
+                  title="Crear carpeta, subir PNGs, importar capas selectivas de .PSD o limpiar capas en desuso"
+                  aria-label="Añadir al árbol"
+                  className="ml-0.5 inline-flex items-center gap-0.5 px-1.5 py-1 rounded-md border border-md-outline-variant text-[11px] font-medium text-md-on-surface hover:bg-md-surface-container cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>Añadir</span>
+                </button>
+
+                {addMenuOpen && (
+                  <div
+                    className="absolute right-0 top-full mt-1 z-30 w-56 rounded-lg border border-md-outline-variant bg-md-surface-lowest shadow-lg py-1 text-xs"
+                    onMouseLeave={() => setAddMenuOpen(false)}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const base =
+                          selectedTreeNode?.type === 'folder' ? `${selectedTreeNode.path}/` : '';
+                        setNewFolderDraft(base || 'Shared/');
+                        setAddMenuOpen(false);
+                      }}
+                      title="Crea una carpeta virtual para organizar capas o variantes"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span>Nueva carpeta…</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingTreeFolderRef.current =
+                          selectedTreeNode?.type === 'folder' ? selectedTreeNode.path : '';
+                        setAddMenuOpen(false);
+                        treePngInputRef.current?.click();
+                      }}
+                      title="Importa uno o varios archivos PNG/WebP dentro de la carpeta seleccionada (o en la raíz)"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-md-primary shrink-0" />
+                      <span>Subir PNG / WebP…</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleOpenSelectivePsdPicker({
+                          mode: 'import',
+                          targetFolder:
+                            selectedTreeNode?.type === 'folder' ? selectedTreeNode.path : '',
+                        })
+                      }
+                      title="Abre otro .PSD para elegir solo ciertas carpetas o capas sin reemplazar todo el personaje"
+                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                    >
+                      <FileUp className="w-3.5 h-3.5 text-md-primary shrink-0" />
+                      <span>Importar capas de .PSD…</span>
+                    </button>
+                    <div className="my-1 border-t border-md-outline-variant" />
+                    <label
+                      title="Recorta píxeles transparentes sobrantes manteniendo intacta la posición visual (X/Y) en el lienzo"
+                      className="flex items-center gap-2 px-3 py-1.5 text-[11px] text-md-on-surface hover:bg-md-surface-container cursor-pointer select-none"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={autoTrimOnUpload}
+                        onChange={(e) => setAutoTrimOnUpload(e.target.checked)}
+                        className="accent-md-primary"
+                      />
+                      <span>Recortar bordes vacíos al subir</span>
+                    </label>
+                    {unassignedRawPaths.length > 0 && (
+                      <>
+                        <div className="my-1 border-t border-md-outline-variant" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddMenuOpen(false);
+                            setConfirmDelete({ kind: 'unused', count: unassignedRawPaths.length });
+                          }}
+                          title="Elimina del proyecto todas las capas no asignadas (puedes deshacer con Ctrl+Z)"
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-rose-700 dark:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Limpiar en desuso ({unassignedRawPaths.length})</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Row 2: Search + unused filter */}
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-md-on-surface-variant absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={treeSearch}
+                  onChange={(e) => setTreeSearch(e.target.value)}
+                  placeholder="Filtrar carpetas o capas..."
+                  className="w-full pl-8 pr-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setTreeOnlyUnassigned((v) => !v);
+                  if (!treeOnlyUnassigned) setTreeOnlyCustom(false);
+                }}
+                title="Filtra las capas que no están conectadas a ninguna Parte Base, Variante, Ancla o Custom Slot"
+                className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  treeOnlyUnassigned
+                    ? 'border-amber-600/45 dark:border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
+                }`}
+              >
+                <Unlink className="w-3 h-3" />
+                <span>Desuso{unassignedRawPaths.length > 0 ? ` (${unassignedRawPaths.length})` : ''}</span>
+              </button>
+              {bundle.rigDefinition.customSlots.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTreeOnlyCustom((v) => !v);
+                    if (!treeOnlyCustom) setTreeOnlyUnassigned(false);
+                  }}
+                  title="Filtra únicamente las capas vinculadas como accesorios Custom"
+                  className={`inline-flex items-center px-2 py-1.5 rounded-md border text-[11px] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    treeOnlyCustom
+                      ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
                       : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
                   }`}
                 >
-                  {treeOnlyUnassigned ? 'Mostrando solo sin asignar' : 'Solo sin asignar'}
+                  Custom ({bundle.rigDefinition.customSlots.length})
                 </button>
-                <InfoTip
-                  title="Capas sin asignar"
-                  text="Muestra únicamente las capas o carpetas del PSD que todavía no están vinculadas a ninguna parte base, variante ni Custom Rig Slot."
-                />
-              </div>
-              {selectedTreeNode && (
-                <span className="text-md-primary truncate max-w-[130px]" title={selectedTreeNode.path}>
-                  Sel: {selectedTreeNode.name}
-                </span>
               )}
             </div>
-            <LayerLegendStrip variant="psd" className="pt-0.5 border-t border-md-outline-variant/70" />
+
+            <LayerLegendStrip variant="psd" className="pt-0.5 border-t border-md-outline-variant/60" />
           </div>
 
-          {selectedTreeNode && bundle && (
-            <div className="px-2.5 py-2 border-t border-md-outline-variant bg-md-surface-lowest space-y-1.5">
-              <div className="flex items-center justify-between gap-2 text-[10px]">
-                <span className="font-mono text-md-on-surface truncate" title={selectedTreeNode.path}>
-                  {selectedTreeNode.type === 'folder' ? 'Carpeta' : 'Capa'}: {selectedTreeNode.path}
-                </span>
+          {/* Inline New Folder Creator */}
+          {newFolderDraft !== null && (
+            <div className="px-2.5 py-2 border-b border-md-outline-variant bg-md-surface-lowest flex items-center gap-1">
+              <FolderPlus className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <input
+                type="text"
+                autoFocus
+                value={newFolderDraft}
+                onChange={(e) => setNewFolderDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleCreateFolder(newFolderDraft);
+                  else if (e.key === 'Escape') setNewFolderDraft(null);
+                }}
+                placeholder="Shared/Mi-Carpeta"
+                className="flex-1 min-w-0 px-2 py-1 text-[10px] font-mono bg-md-surface-low border border-md-primary rounded text-md-on-surface focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => handleCreateFolder(newFolderDraft)}
+                className="px-2 py-1 text-[10px] rounded bg-md-primary text-md-on-primary cursor-pointer shrink-0"
+              >
+                Crear
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewFolderDraft(null)}
+                aria-label="Cancelar"
+                className="p-1 text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {/* Inline Delete Confirmation (no window.confirm) */}
+          {confirmDelete && (
+            <div className="px-2.5 py-2 border-b border-rose-500/35 bg-rose-500/10 flex items-center justify-between gap-2 text-[10px]">
+              <span className="text-rose-800 dark:text-rose-300 truncate">
+                {confirmDelete.kind === 'unused'
+                  ? `¿Borrar ${confirmDelete.count} capas en desuso?`
+                  : `¿Borrar ${confirmDelete.isFolder ? 'carpeta' : 'capa'} «${confirmDelete.name}»?`}
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() =>
-                    setRenameDraft({
-                      path: selectedTreeNode.path,
-                      isFolder: selectedTreeNode.type === 'folder',
-                      value: selectedTreeNode.path,
-                    })
+                    confirmDelete.kind === 'unused'
+                      ? handleConfirmCleanUnused()
+                      : handleConfirmDeleteNode({
+                          path: confirmDelete.path,
+                          isFolder: confirmDelete.isFolder,
+                        })
                   }
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-md-outline-variant text-md-primary hover:bg-md-surface-container cursor-pointer shrink-0"
+                  className="px-2 py-0.5 rounded bg-rose-600 text-white hover:bg-rose-500 cursor-pointer font-medium"
                 >
-                  <Pencil className="w-2.5 h-2.5" />
-                  Renombrar
+                  Borrar
                 </button>
-              </div>
-              {renameDraft && renameDraft.path === selectedTreeNode.path ? (
-                <div className="flex items-center gap-1">
-                  <input
-                    type="text"
-                    value={renameDraft.value}
-                    onChange={(e) => setRenameDraft({ ...renameDraft, value: e.target.value })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        handleApplyNodeRename(renameDraft.path, renameDraft.value, renameDraft.isFolder);
-                      } else if (e.key === 'Escape') {
-                        setRenameDraft(null);
-                      }
-                    }}
-                    className="flex-1 min-w-0 px-2 py-1 text-[10px] font-mono bg-md-surface-low border border-md-primary rounded text-md-on-surface focus:outline-none"
-                    placeholder="Shared/... o View-Front/..."
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleApplyNodeRename(renameDraft.path, renameDraft.value, renameDraft.isFolder)
-                    }
-                    className="px-2 py-1 text-[10px] rounded bg-md-primary text-md-on-primary cursor-pointer shrink-0"
-                  >
-                    OK
-                  </button>
-                </div>
-              ) : (() => {
-                const check = evaluateStrictOfficialPath(selectedTreeNode.path);
-                if (check.ok || !check.suggestedPath) return null;
-                return (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleApplyNodeRename(
-                        selectedTreeNode.path,
-                        check.suggestedPath!,
-                        selectedTreeNode.type === 'folder'
-                      )
-                    }
-                    className="w-full text-left px-2 py-1 rounded border border-amber-600/35 bg-amber-500/12 text-[10px] font-mono text-amber-800 dark:text-amber-300 hover:brightness-95 cursor-pointer truncate"
-                    title={`Aplicar ruta oficial: ${check.suggestedPath}`}
-                  >
-                    Corregir a: {check.suggestedPath}
-                  </button>
-                );
-              })()}
-              {renameCount > 0 && (
                 <button
                   type="button"
-                  onClick={() => downloadNormalizedPsd(bundle)}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1 rounded border border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container text-[10px] font-medium hover:brightness-95 cursor-pointer"
+                  onClick={() => setConfirmDelete(null)}
+                  className="px-1.5 py-0.5 rounded border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer"
                 >
-                  <Download className="w-3 h-3" />
-                  Descargar .PSD normalizado ({renameCount} cambio{renameCount === 1 ? '' : 's'})
+                  No
                 </button>
-              )}
+              </div>
+            </div>
+          )}
+
+          {renameCount > 0 && (
+            <div className="px-2.5 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest">
+              <button
+                type="button"
+                onClick={() => downloadNormalizedPsd(bundle)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-2 py-1 rounded border border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container text-[10px] font-medium hover:brightness-95 cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                Descargar .PSD actualizado ({renameCount} cambio{renameCount === 1 ? '' : 's'})
+              </button>
             </div>
           )}
 
           {psdStandardNotice && (
-            <div className="px-2.5 py-1.5 border-t border-emerald-600/30 bg-emerald-500/10 text-[10px] text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
+            <div className="px-2.5 py-1.5 border-b border-emerald-600/30 bg-emerald-500/10 text-[10px] text-emerald-800 dark:text-emerald-300 flex items-center justify-between gap-2">
               <span className="truncate">{psdStandardNotice}</span>
               <button
                 type="button"
@@ -1592,7 +2519,33 @@ export function PsdImporterView({
             </div>
           )}
 
-          <div className="p-2 overflow-y-auto studio-scroll flex-1 space-y-0.5">
+          <div
+            onDragOver={(e) => {
+              if (!draggedTreeNode) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dragOverFolder !== '') setDragOverFolder('');
+            }}
+            onDragLeave={() => {
+              if (dragOverFolder === '') setDragOverFolder(null);
+            }}
+            onDrop={(e) => {
+              if (!draggedTreeNode) return;
+              e.preventDefault();
+              const src = draggedTreeNode;
+              setDraggedTreeNode(null);
+              setDragOverFolder(null);
+              handleMoveNodeToFolder(src.path, '', src.isFolder);
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget && selectedTreeNode) {
+                clearSelectedNode();
+              }
+            }}
+            className={`p-2 overflow-y-auto studio-scroll flex-1 space-y-0.5 transition-colors ${
+              dragOverFolder === '' ? 'bg-md-primary/5 ring-1 ring-inset ring-dashed ring-md-primary/60' : ''
+            }`}
+          >
             {visibleTree.length > 0 ? (
               renderTreeNodes(visibleTree)
             ) : (
@@ -1601,1015 +2554,1756 @@ export function PsdImporterView({
               </div>
             )}
           </div>
+
+          {/* Hidden file inputs for tree actions */}
+          <input
+            ref={treePngInputRef}
+            type="file"
+            accept="image/png,image/webp"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              void handleUploadTreePngs(e.target.files, pendingTreeFolderRef.current);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={treeReplacePngInputRef}
+            type="file"
+            accept="image/png,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              void handleReplaceLayerFromPng(pendingReplaceLayerRef.current, e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={treePsdInputRef}
+            type="file"
+            accept=".psd"
+            className="hidden"
+            onChange={(e) => {
+              void handleSelectivePsdFileSelected(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
         </div>
 
-        {/* CENTER COLUMN: Readiness + Base Slots / Variant Folders / Custom Slots */}
-        <div className="order-2 lg:order-2 lg:col-span-5 space-y-4">
-          {/* Minimum Viable Rig Readiness Strip */}
-          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span
-                  className={`w-2 h-2 rounded-sm ${
-                    effectiveReadiness.mvpReady ? 'bg-emerald-500' : 'bg-amber-500'
-                  }`}
-                />
-                <span className="text-xs font-semibold text-md-on-surface">
-                  Mínimo Viable para Animar
-                </span>
-                <InfoTip
-                  title="Mínimo Viable para Animar"
-                  text="Checklist de piezas indispensables (cabeza, ojos, boca y torso) para poder animar el personaje. Lo faltante no bloquea el montaje y se omite automáticamente."
-                />
-              </div>
-              <span
-                className={`text-[11px] font-medium ${
-                  effectiveReadiness.mvpReady ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-300'
-                }`}
-              >
-                {effectiveReadiness.mvpReady ? 'Listo para animar' : 'Faltan piezas base'}
-              </span>
-            </div>
+        {/* CENTER COLUMN: Unified Contextual Inspector (Selección | Resumen) */}
+        <div className="order-2 lg:order-2 lg:col-span-4 space-y-4">
+          <input
+            ref={slotPngInputRef}
+            type="file"
+            accept="image/png,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              handleSlotPngFileSelected(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
-              {effectiveReadiness.mvpChecks.map((chk) => (
-                <div
-                  key={chk.id}
-                  className={`flex items-center gap-1.5 px-2 py-1 rounded text-[11px] border ${
-                    chk.ok
-                      ? 'border-emerald-600/30 dark:border-emerald-500/25 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
-                      : 'border-amber-600/30 dark:border-amber-500/25 bg-amber-500/12 text-amber-800 dark:text-amber-200'
-                  }`}
-                >
-                  {chk.ok ? (
-                    <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  ) : (
-                    <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                  )}
-                  <span className="truncate">{chk.label}</span>
-                </div>
-              ))}
-            </div>
-
-            {effectiveReadiness.missingParts.length > 0 && (() => {
-              const essentials = effectiveReadiness.missingParts.filter((m) => m.category === 'essential');
-              const recommended = effectiveReadiness.missingParts.filter((m) => m.category === 'recommended');
-              return (
-                <div className="pt-2.5 border-t border-md-outline-variant space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="font-medium text-md-on-surface">
-                      Partes clave faltantes ({effectiveReadiness.missingParts.length})
-                    </span>
-                    <span className="text-md-on-surface-variant">
-                      Se omiten automáticamente al animar
-                    </span>
-                  </div>
-                  {essentials.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="text-[10px] uppercase tracking-wider text-red-700 dark:text-red-300/90 font-medium">
-                        Esenciales ({essentials.length})
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-                        {essentials.map((m) => (
-                          <div
-                            key={m.id}
-                            title={m.detail}
-                            className="flex items-start gap-1.5 px-2 py-1 rounded text-[11px] border border-red-600/30 dark:border-red-500/25 bg-red-500/12 text-red-800 dark:text-red-200"
-                          >
-                            <AlertTriangle className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
-                            <span className="leading-snug">{m.label}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {recommended.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="text-[10px] uppercase tracking-wider text-amber-700 dark:text-amber-300/80 font-medium">
-                        Recomendadas / Presets ({recommended.length})
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {recommended.map((m) => (
-                          <span
-                            key={m.id}
-                            title={m.detail}
-                            className="px-2 py-0.5 rounded text-[11px] border border-md-outline-variant bg-md-surface-lowest text-md-on-surface"
-                          >
-                            {m.label}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
-
-            {(() => {
-              const armAudits = auditStandardArmIntents(bundle.capabilities);
-              const anyMissing = armAudits.some((a) => a.missing.length > 0);
-              const anyArmPose =
-                bundle.capabilities.armPosesRight.length > 0 ||
-                bundle.capabilities.armPosesLeft.length > 0;
-              if (!anyArmPose) return null;
-              return (
-                <div className="pt-2.5 border-t border-md-outline-variant space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="inline-flex items-center gap-1 font-medium text-md-on-surface">
-                      Intenciones estándar de brazo
-                      <InfoTip
-                        title="Intenciones estándar de brazo"
-                        text="Mapea poses de brazo por su rol (Reposo, Señalar, Pensar, Sorpresa) para que las escenas funcionen en cualquier personaje sin depender del nombre exacto en Photoshop."
-                      />
-                    </span>
-                    <span className="text-[10px] text-md-on-surface-variant">
-                      {anyMissing
-                        ? 'Opcional · los gestos usan respaldo automático'
-                        : 'Set completo detectado'}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                    {armAudits.map((audit) => (
-                      <div
-                        key={audit.side}
-                        className="px-2 py-1.5 rounded border border-md-outline-variant bg-md-surface-lowest space-y-1"
-                      >
-                        <div className="flex items-center justify-between text-[10px] text-md-on-surface-variant">
-                          <span className="font-medium text-md-on-surface">
-                            {audit.side === 'Right' ? 'Brazo Derecho' : 'Brazo Izquierdo'}
-                          </span>
-                          <span>
-                            {audit.present.length}/4 estándar
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          {audit.present.map((intent) => (
-                            <span
-                              key={intent}
-                              className="px-1.5 py-0.5 rounded text-[10px] border border-emerald-600/30 dark:border-emerald-500/30 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200"
-                            >
-                              {ARM_INTENT_LABELS[intent]}
-                            </span>
-                          ))}
-                          {audit.missing.map((intent) => (
-                            <span
-                              key={intent}
-                              title={`Falta intención «${ARM_INTENT_LABELS[intent]}» (no bloqueante): si un gesto la pide, usará respaldo automático.`}
-                              className="px-1.5 py-0.5 rounded text-[10px] border border-amber-600/30 dark:border-amber-500/30 bg-amber-500/12 text-amber-800 dark:text-amber-200/90"
-                            >
-                              Falta: {ARM_INTENT_LABELS[intent]}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })()}
-
-            {bundle.rigDefinition.rigMode === 'flexible_standard' && (
-              <details className="pt-2 border-t border-md-outline-variant group">
-                <summary className="text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer select-none inline-flex items-center gap-1">
-                  <ChevronRight className="w-3 h-3 transition-transform group-open:rotate-90" />
-                  Opciones avanzadas de montaje
-                </summary>
-                <div className="mt-2 p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant">
-                  <label className="flex items-start gap-2 text-[11px] text-md-on-surface cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(bundle.rigDefinition.disableFrontalAutoMirror)}
-                      onChange={(e) =>
-                        applyDefinitionUpdate({
-                          ...bundle.rigDefinition,
-                          disableFrontalAutoMirror: e.target.checked,
-                        })
-                      }
-                      className="mt-0.5 accent-md-primary"
-                    />
-                    <span>
-                      <span className="font-medium">Personaje asimétrico</span>
-                      <span className="block text-[10px] text-md-on-surface-variant">
-                        Desactiva el espejado automático Left ↔ Right en vista Frontal (ojos, cejas, orejas, brazos y manos).
-                      </span>
-                    </span>
-                  </label>
-                </div>
-              </details>
-            )}
-          </div>
-
-          {/* Center Tabs Container */}
-          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
-            <div className="grid grid-cols-3 border-b border-md-outline-variant bg-md-surface-lowest">
-              {(
-                [
-                  ['base', 'Partes Base'],
-                  ['variants', 'Variantes'],
-                  ['custom', `Custom (${bundle.rigDefinition.customSlots.length})`],
-                ] as const
-              ).map(([id, lbl]) => (
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden flex flex-col max-h-[820px]">
+            {/* Contextual Inspector Header: shows "Selección" ONLY when a layer/folder is active */}
+            {selectedTreeNode ? (
+              <div className="grid grid-cols-2 border-b border-md-outline-variant bg-md-surface-lowest shrink-0">
                 <button
-                  key={id}
                   type="button"
-                  onClick={() => setCenterTab(id)}
-                  className={`px-1.5 sm:px-3 py-2.5 text-[11px] sm:text-xs font-medium border-b-2 transition-colors cursor-pointer truncate ${
-                    centerTab === id
+                  onClick={() => setCenterTab('selection')}
+                  title={`Inspeccionando: ${selectedTreeNode.path}`}
+                  className={`px-3 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer truncate ${
+                    centerTab === 'selection'
                       ? 'border-md-primary text-md-on-surface bg-md-surface-low'
                       : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
                   }`}
                 >
-                  {lbl}
+                  Selección · {selectedTreeNode.name}
                 </button>
-              ))}
-            </div>
-
-            {/* TAB 1: BASE STRUCTURAL SLOTS */}
-            {centerTab === 'base' && (
-              <div className="p-3 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <select
-                    value={filterCat}
-                    onChange={(e) => setFilterCat(e.target.value)}
-                    className="px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
-                  >
-                    {FILTER_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-
-                  <div className="flex items-center gap-2">
-                    <div className="relative w-44">
-                      <Search className="w-3.5 h-3.5 text-md-on-surface-variant absolute left-2 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={slotSearch}
-                        onChange={(e) => setSlotSearch(e.target.value)}
-                        placeholder="Buscar slot..."
-                        className="w-full pl-7 pr-2 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowAnchors((v) => !v)}
-                      className={`flex items-center gap-1 px-2.5 py-1.5 text-xs rounded border cursor-pointer transition-colors ${
-                        showAnchors
-                          ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
-                          : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
-                      }`}
-                    >
-                      <Sliders className="w-3.5 h-3.5" />
-                      Anclajes
-                    </button>
-                  </div>
-                </div>
-
-                {/* Collapsible View Anchors & Pivots */}
-                {showAnchors && (
-                  <div className="p-3 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1 text-xs font-semibold text-md-on-surface">
-                        Anclajes por Vista &amp; Pivotes del Personaje
-                        <InfoTip
-                          title="Anclajes y Pivotes"
-                          text="Ajustan el eje de rotación de cabeza, cuello y suelo, más los desplazamientos base en 3/4. Puedes calcularlos automáticamente desde los píxeles del PSD."
-                        />
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleAutoComputePivots}
-                        className="flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container hover:brightness-95 dark:hover:brightness-110 cursor-pointer"
-                      >
-                        <Sparkles className="w-3 h-3" />
-                        Auto-calcular desde capas
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                      {(
-                        [
-                          ['centerOffsetX', 'Offset Centro X'],
-                          ['q3MouthOffsetX', 'Boca 3/4 X'],
-                          ['q3NearEyeOffsetX', 'Ojo Cercano 3/4 X'],
-                          ['q3FarEarOffsetX', 'Oreja Lejana 3/4 X'],
-                        ] as const
-                      ).map(([field, lbl]) => (
-                        <label key={field} className="space-y-1">
-                          <span className="text-md-on-surface-variant block">{lbl}</span>
-                          <input
-                            type="number"
-                            value={bundle.rigDefinition.viewAnchors[field]}
-                            onChange={(e) => {
-                              const val = Number(e.target.value) || 0;
-                              applyDefinitionUpdate({
-                                ...bundle.rigDefinition,
-                                viewAnchors: {
-                                  ...bundle.rigDefinition.viewAnchors,
-                                  [field]: val,
-                                },
-                              });
-                            }}
-                            className="w-full px-2 py-1 font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                          />
-                        </label>
-                      ))}
-                    </div>
-                    <div className="grid grid-cols-3 gap-2 text-[11px]">
-                      {(
-                        [
-                          ['headPivot', 'Pivote Cabeza'],
-                          ['neckPivot', 'Pivote Cuello'],
-                          ['bodySquashPivot', 'Pivote Pies/Suelo'],
-                        ] as const
-                      ).map(([field, lbl]) => (
-                        <div key={field} className="space-y-1">
-                          <span className="text-md-on-surface-variant block">{lbl} (X, Y)</span>
-                          <div className="flex gap-1">
-                            <input
-                              type="number"
-                              value={bundle.rigDefinition[field].x}
-                              onChange={(e) =>
-                                applyDefinitionUpdate({
-                                  ...bundle.rigDefinition,
-                                  [field]: {
-                                    ...bundle.rigDefinition[field],
-                                    x: Number(e.target.value) || 0,
-                                  },
-                                })
-                              }
-                              className="w-1/2 px-1.5 py-1 font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                            />
-                            <input
-                              type="number"
-                              value={bundle.rigDefinition[field].y}
-                              onChange={(e) =>
-                                applyDefinitionUpdate({
-                                  ...bundle.rigDefinition,
-                                  [field]: {
-                                    ...bundle.rigDefinition[field],
-                                    y: Number(e.target.value) || 0,
-                                  },
-                                })
-                              }
-                              className="w-1/2 px-1.5 py-1 font-mono tabular-nums bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                            />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <input
-                  ref={slotPngInputRef}
-                  type="file"
-                  accept="image/png,image/webp"
-                  className="hidden"
-                  onChange={(e) => {
-                    handleSlotPngFileSelected(e.target.files?.[0]);
-                    e.target.value = '';
-                  }}
-                />
-                <div className="max-h-[540px] overflow-y-auto studio-scroll divide-y divide-md-outline-variant/70 border border-md-outline-variant rounded-lg">
-                  {filteredSlots.map((slot) => {
-                    const mapped =
-                      bundle.slotMap[slot.internalPath] ||
-                      (slot.internalPath.startsWith('Body/')
-                        ? bundle.slotMap[`Frt/${slot.internalPath}`] || bundle.slotMap[`Aren/${slot.internalPath}`]
-                        : '') ||
-                      '';
-                    const layerMeta = mapped ? bundle.rawLayers[mapped] : undefined;
-                    const thumb = mapped ? thumbnails[mapped] : undefined;
-                    const resolvedNode =
-                      bundle.nodes[slot.internalPath] ||
-                      (slot.internalPath.startsWith('Body/')
-                        ? bundle.nodes[`Frt/${slot.internalPath}`] ||
-                          bundle.nodes[`Aren/${slot.internalPath}`] ||
-                          bundle.nodes[`Prof/${slot.internalPath}`]
-                        : undefined);
-                    const isMirrored = resolvedNode?.provenance === 'mirrored';
-                    return (
-                      <div key={slot.internalPath} className="p-2.5 space-y-1.5 hover:bg-md-surface-container/50">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <div className="w-8 h-8 rounded bg-md-surface-lowest border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
-                              {thumb ? (
-                                <img
-                                  src={thumb}
-                                  alt={slot.label}
-                                  className="max-w-full max-h-full object-contain"
-                                />
-                              ) : (
-                                <FileImage className="w-3.5 h-3.5 text-md-on-surface-variant" />
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="text-xs font-medium text-md-on-surface truncate">
-                                {slot.label}
-                              </div>
-                              <div className="text-[10px] font-mono text-md-on-surface-variant truncate">
-                                {slot.defaultRawPath}
-                                {isMirrored ? ' · Espejada simétricamente' : ''}
-                              </div>
-                            </div>
-                          </div>
-
-                          <span className="text-[11px] font-mono tabular-nums text-md-on-surface-variant shrink-0">
-                            {layerMeta
-                              ? `${layerMeta.w}×${layerMeta.h}`
-                              : isMirrored
-                                ? 'Auto-Espejo'
-                                : slot.optional
-                                  ? 'Opcional'
-                                  : 'Vacío'}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPickerState({
-                                kind: 'base',
-                                title: slot.label,
-                                targetDescription: `Reemplazará: ${slot.label} (${slot.defaultRawPath})`,
-                                currentPath: mapped,
-                                mode: 'layer',
-                                filterHint: inferCanonicalSlotFilterHint(slot.defaultRawPath, slot.label),
-                                internalPath: slot.internalPath,
-                                defaultRawPath: slot.defaultRawPath,
-                              })
-                            }
-                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1 text-[11px] font-mono bg-md-surface-lowest hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer text-left"
-                          >
-                            <span className="truncate">
-                              {mapped || '-- Elegir capa del PSD o PNG --'}
-                            </span>
-                            <span className="text-[10px] text-md-primary font-sans shrink-0">
-                              Elegir
-                            </span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleTriggerSlotPngUpload(slot.internalPath, slot.defaultRawPath)}
-                            title="Subir una imagen PNG/WebP a tamaño de lienzo directamente a este slot"
-                            className="flex items-center gap-1 px-2 py-1 text-[11px] rounded bg-md-surface-lowest border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer shrink-0 whitespace-nowrap"
-                          >
-                            <Upload className="w-3 h-3" />
-                            PNG
-                          </button>
-
-                          {mapped && findMirrorPairSlot(slot.internalPath) && (
-                            <button
-                              type="button"
-                              onClick={() => handleMirrorSlotToPair(slot.internalPath, mapped)}
-                              title={`Espejar/copiar esta capa al lado opuesto (${findMirrorPairSlot(slot.internalPath)})`}
-                              className="p-1 rounded bg-md-surface-lowest border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container cursor-pointer shrink-0"
-                            >
-                              <FlipHorizontal2 className="w-3 h-3" />
-                            </button>
-                          )}
-
-                          {mapped && findSharedTargetSlot(slot.internalPath) && (
-                            <button
-                              type="button"
-                              onClick={() => handleShareSlotAcrossViews(slot.internalPath, mapped)}
-                              title={`Compartir esta pieza entre vistas (${findSharedTargetSlot(slot.internalPath)})`}
-                              className="p-1 rounded bg-md-surface-lowest border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container cursor-pointer shrink-0"
-                            >
-                              <Share2 className="w-3 h-3" />
-                            </button>
-                          )}
-
-                          {selectedTreeNode?.type === 'layer' && (
-                            <button
-                              type="button"
-                              onClick={() => handleRemapChange(slot.internalPath, selectedTreeNode.path)}
-                              title={`Asignar "${selectedTreeNode.name}" del árbol`}
-                              className="px-2 py-1 text-[11px] rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container hover:brightness-95 dark:hover:brightness-110 cursor-pointer shrink-0"
-                            >
-                              Usar sel.
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setCenterTab('summary')}
+                  title="Ver estado general, vistas opcionales y partes del rig"
+                  className={`px-3 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer truncate ${
+                    centerTab === 'summary'
+                      ? 'border-md-primary text-md-on-surface bg-md-surface-low'
+                      : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
+                  }`}
+                >
+                  Resumen del rig
+                </button>
+              </div>
+            ) : (
+              <div className="px-3.5 py-2.5 border-b border-md-outline-variant bg-md-surface-lowest shrink-0 flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-md-on-surface">
+                  Resumen del rig
+                </span>
+                <span className="text-[10px] text-md-on-surface-variant truncate">
+                  Selecciona una capa o carpeta para editarla
+                </span>
               </div>
             )}
 
-            {/* TAB 2: VARIANT FOLDERS + THUMBNAIL STRIPS */}
-            {centerTab === 'variants' && (
-              <div className="p-3 space-y-3">
-                <div className="flex items-center justify-between gap-2 pb-1">
-                  <p className="text-[11px] text-md-on-surface-variant">
-                    Asigna la carpeta padre de cada categoría. Sus subcapas se detectan automáticamente con vista previa de miniaturas.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleAutoDetectVariants}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 border border-md-primary/40 text-md-on-secondary-container cursor-pointer shrink-0"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    Auto-detectar
-                  </button>
-                </div>
+            <div className="p-3 overflow-y-auto studio-scroll flex-1 space-y-3">
+              {/* MODE A: CONTEXTUAL NODE INSPECTOR (active only when a node is selected) */}
+              {selectedTreeNode && centerTab === 'selection' && (() => {
+                  const isFolder = selectedTreeNode.type === 'folder';
+                  const nodePath = selectedTreeNode.path;
+                  const layerMeta = !isFolder ? bundle.rawLayers[nodePath] : undefined;
+                  const thumb = !isFolder ? thumbnails[nodePath] : undefined;
+                  const parsed = !isFolder ? parseLayerNomenclature(nodePath) : null;
+                  const tokenSummary = parsed ? formatParsedTokensLabel(parsed) : '';
+                  const pathCheck = evaluateStrictOfficialPath(nodePath, isFolder);
 
-                {(() => {
-                  const sidelessReport = autoDetectVariantFoldersByView(bundle.rawLayers, {
-                    rawLayers: bundle.rawLayers,
-                    canvasWidth: bundle.canvasWidth,
-                  });
-                  if (sidelessReport.inferredSideNotes.length === 0) return null;
+                  const mappedBaseSlots = !isFolder
+                    ? canonicalSlots.filter((s) => bundle.slotMap[s.internalPath] === nodePath)
+                    : [];
+                  const mappedVariantAssignments = isFolder
+                    ? getVariantAssignmentsForFolder(
+                        nodePath,
+                        bundle.rigDefinition.variantFolders,
+                        bundle.rigDefinition.viewVariantFolders
+                      )
+                    : [];
+                  const ancestorVariantAssignments =
+                    mappedVariantAssignments.length === 0
+                      ? findAncestorVariantAssignments(
+                          nodePath,
+                          bundle.rigDefinition.variantFolders,
+                          bundle.rigDefinition.viewVariantFolders
+                        )
+                      : [];
+                  const linkedCustomSlots = bundle.rigDefinition.customSlots.filter((cs) =>
+                    isFolder
+                      ? cs.sourcePaths.some((sp) => sp.startsWith(`${nodePath}/`))
+                      : cs.sourcePaths.includes(nodePath)
+                  );
+                  const folderLayerCount = isFolder
+                    ? Object.keys(bundle.rawLayers).filter((k) => k.startsWith(`${nodePath}/`)).length
+                    : 0;
+                  const isUnusedLayer = !isFolder && !assignedRawPathSet.has(nodePath);
+
                   return (
-                    <div className="p-2.5 rounded-lg bg-md-tertiary-container/40 border border-md-tertiary/40 space-y-1">
-                      <p className="text-[11px] font-medium text-md-on-surface">
-                        Carpetas sin lado explícito detectadas automáticamente
-                      </p>
-                      <ul className="space-y-0.5 text-[10.5px] text-md-on-surface-variant list-disc pl-4">
-                        {sidelessReport.inferredSideNotes.map((note, idx) => (
-                          <li key={idx}>{note}</li>
-                        ))}
-                      </ul>
+                    <div className="space-y-3">
+                      {/* Node Header */}
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-11 h-11 rounded-lg bg-md-surface-lowest border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
+                          {isFolder ? (
+                            <Folder className="w-5 h-5 text-amber-600 dark:text-amber-400" />
+                          ) : thumb ? (
+                            <img
+                              src={thumb}
+                              alt={selectedTreeNode.name}
+                              className="max-w-full max-h-full object-contain"
+                            />
+                          ) : (
+                            <FileImage className="w-5 h-5 text-md-on-surface-variant" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-xs font-semibold text-md-on-surface truncate">
+                              {selectedTreeNode.name}
+                            </span>
+                            {isUnusedLayer && (
+                              <span
+                                className="inline-flex items-center gap-0.5 text-[10px] text-amber-700 dark:text-amber-300 shrink-0"
+                                title="Esta capa no está asignada en el rig"
+                              >
+                                <Unlink className="w-2.5 h-2.5" />
+                                En desuso
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={clearSelectedNode}
+                              title="Deseleccionar (Esc)"
+                              aria-label="Deseleccionar"
+                              className="ml-auto p-1 rounded border border-transparent hover:border-md-outline-variant hover:bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div
+                            className="text-[10px] font-mono text-md-on-surface-variant break-all leading-snug"
+                            title={nodePath}
+                          >
+                            {nodePath}
+                          </div>
+                          <div className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
+                            {isFolder
+                              ? `${folderLayerCount} capa${folderLayerCount === 1 ? '' : 's'} dentro`
+                              : `${layerMeta?.w ?? 0}×${layerMeta?.h ?? 0}px${layerMeta ? ` · pos (${layerMeta.x}, ${layerMeta.y})` : ''}${tokenSummary ? ` · ${tokenSummary}` : ''}`}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* File / Folder Action Bar */}
+                      <div className="flex flex-wrap items-center gap-1 pb-2.5 border-b border-md-outline-variant relative">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRenameDraft({
+                              path: nodePath,
+                              isFolder,
+                              value: nodePath,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                          title="Renombrar o mover (doble clic en la fila del árbol)"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Renombrar
+                        </button>
+
+                        {isFolder ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setNewFolderDraft(`${nodePath}/`)}
+                              title="Crea una nueva subcarpeta dentro de esta carpeta"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                            >
+                              <FolderPlus className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                              Subcarpeta
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                pendingTreeFolderRef.current = nodePath;
+                                treePngInputRef.current?.click();
+                              }}
+                              title="Sube archivos PNG o WebP dentro de esta carpeta"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                            >
+                              <Upload className="w-3 h-3 text-md-primary" />
+                              Subir PNG
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleOpenSelectivePsdPicker({
+                                  mode: 'import',
+                                  targetFolder: nodePath,
+                                })
+                              }
+                              title="Importa una carpeta o capas desde otro archivo .PSD dentro de esta carpeta"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                            >
+                              <FileUp className="w-3 h-3 text-md-primary" />
+                              De .PSD
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleTrimSelectedLayer(nodePath)}
+                              title="Recorta bordes transparentes sobrantes manteniendo su posición visual (X/Y) en el lienzo"
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                            >
+                              <Crop className="w-3 h-3" />
+                              Recortar
+                            </button>
+                            <div className="relative">
+                              <button
+                                type="button"
+                                onClick={() => setReplaceMenuOpen((v) => !v)}
+                                title="Reemplaza la imagen de esta capa desde PNG o desde otro .PSD conservando sus asignaciones y calibración"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                              >
+                                <RefreshCw className="w-3 h-3 text-md-primary" />
+                                Reemplazar
+                              </button>
+                              {replaceMenuOpen && (
+                                <div
+                                  className="absolute left-0 top-full mt-1 z-30 w-48 rounded-lg border border-md-outline-variant bg-md-surface-lowest shadow-lg py-1 text-xs"
+                                  onMouseLeave={() => setReplaceMenuOpen(false)}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      pendingReplaceLayerRef.current = nodePath;
+                                      setReplaceMenuOpen(false);
+                                      treeReplacePngInputRef.current?.click();
+                                    }}
+                                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                                  >
+                                    <FileImage className="w-3.5 h-3.5 text-md-primary shrink-0" />
+                                    <span>Desde PNG / WebP…</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleOpenSelectivePsdPicker({
+                                        mode: 'replace',
+                                        replacePath: nodePath,
+                                      })
+                                    }
+                                    className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                                  >
+                                    <FileUp className="w-3.5 h-3.5 text-md-primary shrink-0" />
+                                    <span>Desde capa de .PSD…</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateNode(nodePath, isFolder)}
+                          title={isFolder ? 'Duplicar esta carpeta y sus capas' : 'Duplicar esta capa en el árbol'}
+                          className="p-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfirmDelete({
+                              kind: 'node',
+                              path: nodePath,
+                              name: selectedTreeNode.name,
+                              isFolder,
+                            })
+                          }
+                          title={isFolder ? 'Eliminar carpeta y sus capas del proyecto (con confirmación; Ctrl+Z para deshacer)' : 'Eliminar capa del proyecto (con confirmación; Ctrl+Z para deshacer)'}
+                          className="p-1.5 rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-rose-500/10 text-md-on-surface-variant hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      {/* Inline Rename Input */}
+                      {renameDraft && renameDraft.path === nodePath && (
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            autoFocus
+                            value={renameDraft.value}
+                            onChange={(e) => setRenameDraft({ ...renameDraft, value: e.target.value })}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                handleApplyNodeRename(renameDraft.path, renameDraft.value, renameDraft.isFolder);
+                              } else if (e.key === 'Escape') {
+                                setRenameDraft(null);
+                              }
+                            }}
+                            className="flex-1 min-w-0 px-2.5 py-1.5 text-[11px] font-mono bg-md-surface-lowest border border-md-primary rounded text-md-on-surface focus:outline-none"
+                            placeholder="Shared/... o View-Front/..."
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleApplyNodeRename(renameDraft.path, renameDraft.value, renameDraft.isFolder)
+                            }
+                            className="px-2.5 py-1.5 text-[11px] rounded bg-md-primary text-md-on-primary cursor-pointer shrink-0"
+                          >
+                            OK
+                          </button>
+                        </div>
+                      )}
+
+                      {/* Official Path Suggestion */}
+                      {!renameDraft && !pathCheck.ok && (
+                        <div className="p-2 rounded-lg border border-amber-600/35 bg-amber-500/10 space-y-1">
+                          <div className="text-[11px] text-amber-800 dark:text-amber-300">
+                            {pathCheck.issue}
+                          </div>
+                          {pathCheck.suggestedPath && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleApplyNodeRename(nodePath, pathCheck.suggestedPath!, isFolder)
+                              }
+                              title="Renombra automáticamente esta ruta para cumplir la convención oficial del .PSD"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-600/20 hover:bg-amber-600/30 text-[10px] font-mono text-amber-900 dark:text-amber-200 cursor-pointer"
+                            >
+                              Corregir a: {pathCheck.suggestedPath}
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* UNIFIED RIG ROLE SECTION */}
+                      <div className="space-y-2.5">
+                        <div className="flex items-center gap-1">
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-md-on-surface-variant">
+                            Uso en el rig
+                          </span>
+                          <InfoTip
+                            title="Uso en el rig vs Archivos"
+                            text="Aquí ves qué papel cumple este archivo o carpeta en el personaje. Pulsar «Quitar» solo lo desvincula del slot o categoría del rig, sin borrar la imagen ni la carpeta del .PSD (para borrar archivos usa el icono de papelera arriba)."
+                          />
+                        </div>
+
+                        {/* Active Base Slots (Layer) */}
+                        {mappedBaseSlots.length > 0 && (
+                          <div className="space-y-1.5">
+                            {mappedBaseSlots.map((slot) => (
+                              <div
+                                key={slot.internalPath}
+                                className="p-2 rounded-lg bg-md-surface-lowest border border-emerald-600/30 dark:border-emerald-500/30 space-y-1.5"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-medium text-md-on-surface truncate">
+                                      {slot.label}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-md-on-surface-variant truncate">
+                                      Parte Base · {slot.internalPath}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemapChange(slot.internalPath, '')}
+                                    title="Desvincula esta capa del slot sin borrar el archivo del árbol (Ctrl+Z para deshacer)"
+                                    className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant text-md-on-surface-variant hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                                  >
+                                    Quitar
+                                  </button>
+                                </div>
+                                <div className="flex flex-wrap gap-1">
+                                  {findMirrorPairSlot(slot.internalPath) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMirrorSlotToPair(slot.internalPath, nodePath)}
+                                      title="Asigna esta misma imagen al slot simétrico del lado opuesto (por ej. Left ↔ Right)"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                                    >
+                                      <FlipHorizontal2 className="w-2.5 h-2.5" />
+                                      Espejar al lado opuesto
+                                    </button>
+                                  )}
+                                  {(() => {
+                                    const sharedTarget = findSharedTargetSlot(slot.internalPath);
+                                    if (!sharedTarget || bundle.slotMap[sharedTarget] === nodePath) {
+                                      return null;
+                                    }
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleShareSlotAcrossViews(slot.internalPath, nodePath)}
+                                        title="Conecta esta capa al slot común Shared para reutilizarla en todas las vistas"
+                                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                                      >
+                                        <Share2 className="w-2.5 h-2.5" />
+                                        Compartir entre vistas
+                                      </button>
+                                    );
+                                  })()}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Active Variant Cards + Live Thumbnails (Folder, Shared + Per-View) */}
+                        {mappedVariantAssignments.length > 0 && (
+                          <div className="space-y-2">
+                            {mappedVariantAssignments.map((assignment) => {
+                              const card = VARIANT_CARDS.find((c) => c.field === assignment.field);
+                              if (!card) return null;
+                              const mouthItems =
+                                card.kind === 'mouth'
+                                  ? scanMouthFolder(bundle.rawLayers, nodePath)
+                                  : [];
+                              const eyeItems =
+                                card.kind === 'eye'
+                                  ? scanEyeFolder(bundle.rawLayers, nodePath)
+                                  : [];
+                              const simpleItems =
+                                card.kind === 'simple'
+                                  ? scanSimpleFolder(bundle.rawLayers, nodePath)
+                                  : [];
+                              const count =
+                                card.kind === 'mouth'
+                                  ? mouthItems.length
+                                  : card.kind === 'eye'
+                                    ? eyeItems.length
+                                    : simpleItems.length;
+                              return (
+                                <div
+                                  key={`${assignment.scope}:${card.field}`}
+                                  className="p-2.5 rounded-lg bg-md-surface-lowest border border-emerald-600/30 dark:border-emerald-500/30 space-y-2"
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-medium text-md-on-surface">
+                                        {card.title}
+                                      </div>
+                                      <div className="text-[10px] font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+                                        {VIEW_LABELS[assignment.scope]} · {count} variante{count === 1 ? '' : 's'} detectada{count === 1 ? '' : 's'}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleVariantFolderChange(card.field, '', assignment.scope)}
+                                      title="Desvincula esta carpeta de la categoría de variantes sin borrar la carpeta ni sus imágenes"
+                                      className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant text-md-on-surface-variant hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                                    >
+                                      Quitar
+                                    </button>
+                                  </div>
+                                  {count > 0 && (
+                                    <div className="flex gap-1.5 overflow-x-auto pb-1 studio-scroll">
+                                      {card.kind === 'mouth' &&
+                                        mouthItems.slice(0, 24).map((item) => (
+                                          <div
+                                            key={item.rawPath}
+                                            className="w-14 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-1 flex flex-col items-center gap-0.5"
+                                            title={item.label}
+                                          >
+                                            <div className="w-10 h-8 flex items-center justify-center overflow-hidden">
+                                              {thumbnails[item.rawPath] ? (
+                                                <img
+                                                  src={thumbnails[item.rawPath]}
+                                                  alt={item.label}
+                                                  className="max-w-full max-h-full object-contain"
+                                                />
+                                              ) : null}
+                                            </div>
+                                            <span className="text-[9px] text-md-on-surface truncate w-full text-center font-mono">
+                                              {item.label}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      {card.kind === 'eye' &&
+                                        eyeItems.map((item) => (
+                                          <div
+                                            key={item.stateName}
+                                            className="w-16 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-1 flex flex-col items-center gap-0.5"
+                                            title={item.stateName}
+                                          >
+                                            <div className="w-12 h-8 flex items-center justify-center overflow-hidden">
+                                              {thumbnails[item.previewPath] ? (
+                                                <img
+                                                  src={thumbnails[item.previewPath]}
+                                                  alt={item.stateName}
+                                                  className="max-w-full max-h-full object-contain"
+                                                />
+                                              ) : null}
+                                            </div>
+                                            <span className="text-[9px] text-md-on-surface truncate w-full text-center">
+                                              {item.stateName}
+                                            </span>
+                                            <span className="text-[8px] font-mono text-md-on-surface-variant">
+                                              {item.isClosed
+                                                ? 'Cerrado'
+                                                : item.flatPath
+                                                  ? '1 capa'
+                                                  : `S/L/P (${item.pupilPaths.length})`}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      {card.kind === 'simple' &&
+                                        simpleItems.slice(0, 20).map((item) => (
+                                          <div
+                                            key={item.rawPath}
+                                            className="w-14 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-1 flex flex-col items-center gap-0.5"
+                                            title={item.label}
+                                          >
+                                            <div className="w-10 h-8 flex items-center justify-center overflow-hidden">
+                                              {thumbnails[item.rawPath] ? (
+                                                <img
+                                                  src={thumbnails[item.rawPath]}
+                                                  alt={item.label}
+                                                  className="max-w-full max-h-full object-contain"
+                                                />
+                                              ) : null}
+                                            </div>
+                                            <span className="text-[9px] text-md-on-surface truncate w-full text-center">
+                                              {item.label}
+                                            </span>
+                                          </div>
+                                        ))}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Nested Layer / Subfolder inside an active Variant Folder */}
+                        {ancestorVariantAssignments.length > 0 && (
+                          <div className="space-y-1.5">
+                            {ancestorVariantAssignments.map((ancestor) => {
+                              const card = VARIANT_CARDS.find((c) => c.field === ancestor.field);
+                              if (!card) return null;
+                              return (
+                                <div
+                                  key={`${ancestor.scope}:${ancestor.field}:${ancestor.folderPath}`}
+                                  className="p-2 rounded-lg bg-md-surface-lowest border border-emerald-600/30 dark:border-emerald-500/30 flex items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-medium text-md-on-surface truncate">
+                                      Variante · {card.title.split(' (')[0]}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-emerald-700 dark:text-emerald-400 truncate">
+                                      {VIEW_LABELS[ancestor.scope]} · carpeta {ancestor.folderPath}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => focusTreeFolder(ancestor.folderPath)}
+                                    title="Selecciona en el árbol la carpeta padre que agrupa todas las variantes de esta categoría"
+                                    className="px-2 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer shrink-0 whitespace-nowrap"
+                                  >
+                                    Ver carpeta
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* Active Custom Slots linked to this node */}
+                        {linkedCustomSlots.length > 0 && (
+                          <div className="space-y-1.5">
+                            {linkedCustomSlots.map((cs) => (
+                              <div
+                                key={cs.id}
+                                className="p-2 rounded-lg bg-md-surface-lowest border border-md-primary/40 flex items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-medium text-md-on-surface truncate">
+                                    Custom: {cs.label}
+                                  </div>
+                                  <div className="text-[10px] text-md-on-surface-variant truncate">
+                                    Padre: <span className="font-mono">{cs.parentSlotId}</span> · {cs.zPosition} ·{' '}
+                                    {cs.views === 'all' ? 'Todas' : cs.views.join(', ')}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCustomSlot(cs.id)}
+                                  title="Eliminar Custom Slot"
+                                  className="p-1 rounded border border-md-outline-variant text-md-on-surface-variant hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Quick Assign: Layer -> Contextual Base Slot */}
+                        {!isFolder && (() => {
+                          const contextual = getContextualBaseSlotGroups(
+                            nodePath,
+                            canonicalSlots,
+                            bundle.slotMap,
+                            quickAssignShowAllBase
+                          );
+                          return (
+                            <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-md-on-surface truncate">
+                                  <span>Asignar a una Parte Base</span>
+                                  <InfoTip
+                                    title="Asignación contextual"
+                                    text="Solo muestra slots compatibles con la carpeta o nombre de esta capa. «○» indica vacío y «●» ya tiene una capa (la reemplazará si asignas esta)."
+                                  />
+                                </span>
+                                {(contextual.isFiltered || quickAssignShowAllBase) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setQuickAssignShowAllBase((v) => !v);
+                                      setQuickAssignBaseSlot('');
+                                    }}
+                                    title={quickAssignShowAllBase ? 'Volver a filtrar solo por la vista/área detectada' : 'Mostrar todos los slots del personaje aunque pertenezcan a otra vista'}
+                                    className="text-[10px] text-md-primary hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                                  >
+                                    {quickAssignShowAllBase
+                                      ? 'Solo contexto'
+                                      : `Ver todas (${contextual.totalCount})`}
+                                  </button>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-md-on-surface-variant truncate">
+                                Contexto: <span className="text-md-on-surface font-medium">{contextual.contextLabel}</span>
+                                {!quickAssignShowAllBase && contextual.hiddenCount > 0 && (
+                                  <span> · {contextual.shownCount} de {contextual.totalCount}</span>
+                                )}
+                              </div>
+                              {contextual.contextHint && contextual.groups.length === 0 ? (
+                                <p className="text-[10px] text-md-on-surface-variant leading-relaxed bg-md-surface-low border border-md-outline-variant/60 rounded px-2 py-1.5">
+                                  {contextual.contextHint}
+                                </p>
+                              ) : (
+                                <div className="flex items-center gap-1.5">
+                                  <select
+                                    value={quickAssignBaseSlot}
+                                    onChange={(e) => setQuickAssignBaseSlot(e.target.value)}
+                                    className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
+                                  >
+                                    <option value="">-- Elegir slot --</option>
+                                    {contextual.groups.map((grp) => (
+                                      <optgroup
+                                        key={grp.id}
+                                        label={`${grp.label} (${grp.emptyCount} vacío${grp.emptyCount === 1 ? '' : 's'})`}
+                                      >
+                                        {grp.items.map((item) => (
+                                          <option key={item.slot.internalPath} value={item.slot.internalPath}>
+                                            {item.isEmpty ? '○ ' : '● '}
+                                            {item.shortLabel}
+                                          </option>
+                                        ))}
+                                      </optgroup>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    disabled={!quickAssignBaseSlot}
+                                    onClick={() => {
+                                      if (!quickAssignBaseSlot) return;
+                                      handleRemapChange(quickAssignBaseSlot, nodePath);
+                                      setPsdStandardNotice(`"${selectedTreeNode.name}" asignada a ${quickAssignBaseSlot}.`);
+                                      setQuickAssignBaseSlot('');
+                                    }}
+                                    className="px-2.5 py-1 text-[11px] font-medium rounded bg-md-primary disabled:opacity-35 text-md-on-primary cursor-pointer shrink-0"
+                                  >
+                                    Asignar
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {/* Quick Assign: Folder -> Contextual Variant Category */}
+                        {isFolder && (() => {
+                          const variantCtx = getContextualVariantFolderGroups(
+                            nodePath,
+                            quickAssignShowAllVariant
+                          );
+                          const targetScope = detectVariantScopeFromPath(nodePath);
+                          const scopedAssignments =
+                            targetScope === 'shared'
+                              ? bundle.rigDefinition.variantFolders
+                              : bundle.rigDefinition.viewVariantFolders?.[targetScope] || {};
+                          const cardByField = new Map(VARIANT_CARDS.map((c) => [c.field, c]));
+                          return (
+                            <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-md-on-surface truncate">
+                                  <span>Asignar como Carpeta de Variantes</span>
+                                  <InfoTip
+                                    title="Carpetas de Variantes"
+                                    text="Conecta una carpeta con múltiples estados (bocas, ojos, cejas, poses de brazos o manos) para conmutarlos en Estudio y Actuación. Si pertenece a una vista (p. ej. View-3Q), se guarda solo para esa vista."
+                                  />
+                                </span>
+                                {(variantCtx.isFiltered || quickAssignShowAllVariant) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setQuickAssignShowAllVariant((v) => !v);
+                                      setQuickAssignVariantField('');
+                                    }}
+                                    title={quickAssignShowAllVariant ? 'Mostrar solo la categoría sugerida por la ruta' : 'Mostrar todas las categorías de variantes aunque no coincida el nombre'}
+                                    className="text-[10px] text-md-primary hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                                  >
+                                    {quickAssignShowAllVariant
+                                      ? 'Solo contexto'
+                                      : variantCtx.isRootContainer
+                                        ? 'Elegir igual'
+                                        : `Ver todas (${variantCtx.totalCount})`}
+                                  </button>
+                                )}
+                              </div>
+                              {variantCtx.isRootContainer && !quickAssignShowAllVariant ? (
+                                <p className="text-[10px] text-md-on-surface-variant leading-relaxed bg-md-surface-low border border-md-outline-variant/60 rounded px-2 py-1.5">
+                                  Carpeta raíz de vista: selecciona una subcarpeta (por ejemplo <span className="font-mono">Mouth</span>, <span className="font-mono">Eye-Left</span> o <span className="font-mono">Arm-Left-Over</span>) para asignarla como variantes.
+                                </p>
+                              ) : (
+                                <>
+                                  <div className="text-[10px] text-md-on-surface-variant truncate">
+                                    Contexto: <span className="text-md-on-surface font-medium">{VIEW_LABELS[targetScope]} · {variantCtx.contextLabel}</span>
+                                    {!quickAssignShowAllVariant && variantCtx.hiddenCount > 0 && (
+                                      <span> · {variantCtx.shownCount} de {variantCtx.totalCount}</span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5">
+                                    <select
+                                      value={quickAssignVariantField}
+                                      onChange={(e) =>
+                                        setQuickAssignVariantField(
+                                          e.target.value as keyof VariantGroupAssignments | ''
+                                        )
+                                      }
+                                      className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
+                                    >
+                                      <option value="">-- Elegir categoría --</option>
+                                      {variantCtx.groups.map((grp) => (
+                                        <optgroup key={grp.id} label={grp.label}>
+                                          {grp.fields.map((field) => {
+                                            const card = cardByField.get(field);
+                                            if (!card) return null;
+                                            const has = Boolean(scopedAssignments[field]);
+                                            return (
+                                              <option key={field} value={field}>
+                                                {has ? '● ' : '○ '}
+                                                {card.title.split(' (')[0]}
+                                              </option>
+                                            );
+                                          })}
+                                        </optgroup>
+                                      ))}
+                                    </select>
+                                    <button
+                                      type="button"
+                                      disabled={!quickAssignVariantField}
+                                      onClick={() => {
+                                        if (!quickAssignVariantField) return;
+                                        handleVariantFolderChange(quickAssignVariantField, nodePath, targetScope);
+                                        setPsdStandardNotice(`Carpeta asignada a variantes (${VIEW_LABELS[targetScope]}).`);
+                                        setQuickAssignVariantField('');
+                                      }}
+                                      className="px-2.5 py-1 text-[11px] font-medium rounded bg-md-primary disabled:opacity-35 text-md-on-primary cursor-pointer shrink-0"
+                                    >
+                                      Asignar
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })()}
+
+                        {/* Collapsible Inline Custom Rig Slot Creator (pre-filled with selected node) */}
+                        <div className="rounded-lg bg-md-surface-lowest border border-md-outline-variant overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCustomSourceKind(selectedTreeNode.type);
+                              setCustomSourcePath(nodePath);
+                              setCustomLabel((prev) =>
+                                customSourcePath === nodePath && prev ? prev : selectedTreeNode.name
+                              );
+                              setShowInlineCustomForm((v) => !v);
+                            }}
+                            title="Convierte esta capa o carpeta en un accesorio acoplado al rig (lentes, bufanda, cola, aura) con control de visibilidad e hijos"
+                            className="w-full px-2.5 py-2 flex items-center justify-between text-[11px] font-medium text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                          >
+                            <span className="inline-flex items-center gap-1.5">
+                              <Plus className="w-3 h-3 text-md-primary" />
+                              Usar como accesorio Custom
+                            </span>
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 text-md-on-surface-variant transition-transform ${
+                                showInlineCustomForm ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+                          {showInlineCustomForm && (
+                            <div className="p-2.5 pt-1 border-t border-md-outline-variant space-y-2 text-xs">
+                              <label className="space-y-1 block">
+                                <span className="text-[10px] text-md-on-surface-variant">Nombre</span>
+                                <input
+                                  type="text"
+                                  value={customLabel}
+                                  onChange={(e) => setCustomLabel(e.target.value)}
+                                  placeholder="Ej. Lentes, Bufanda, Cola..."
+                                  className="w-full px-2 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
+                                />
+                              </label>
+                              <div className="grid grid-cols-2 gap-2">
+                                <label className="space-y-1" title="Pieza del rig a la que se ancla el accesorio cuando el personaje gira o se inclina">
+                                  <span className="text-[10px] text-md-on-surface-variant">Padre</span>
+                                  <select
+                                    value={customParent}
+                                    onChange={(e) => {
+                                      const p = e.target.value as CustomSlotParent;
+                                      setCustomParent(p);
+                                      const match = PARENT_OPTIONS.find((o) => o.id === p);
+                                      if (match) setCustomAxis(match.defaultAxis);
+                                    }}
+                                    className="w-full px-1.5 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
+                                  >
+                                    <optgroup label="Cabeza">
+                                      {PARENT_OPTIONS.filter((o) => o.defaultAxis === 'head').map((o) => (
+                                        <option key={o.id} value={o.id}>
+                                          {o.label.split(' (')[0]}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="Cuerpo">
+                                      {PARENT_OPTIONS.filter((o) => o.defaultAxis === 'body' && o.id !== 'root').map((o) => (
+                                        <option key={o.id} value={o.id}>
+                                          {o.label.split(' (')[0]}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                    <optgroup label="Global">
+                                      {PARENT_OPTIONS.filter((o) => o.id === 'root').map((o) => (
+                                        <option key={o.id} value={o.id}>
+                                          {o.label.split(' (')[0]}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  </select>
+                                </label>
+                                <label className="space-y-1" title="Define si el accesorio se dibuja delante o detrás de su elemento padre o del personaje completo">
+                                  <span className="text-[10px] text-md-on-surface-variant">Profundidad Z</span>
+                                  <select
+                                    value={customDepth}
+                                    onChange={(e) => setCustomDepth(e.target.value as CustomSlotDepth)}
+                                    className="w-full px-1.5 py-1 text-[11px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
+                                  >
+                                    {DEPTH_OPTIONS.map((d) => (
+                                      <option key={d.id} value={d.id}>
+                                        {d.label.split(' (')[0]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                <span className="text-[10px] text-md-on-surface-variant" title="Ángulos de cámara donde este accesorio debe mostrarse">Vistas:</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomViewsMode('all')}
+                                  className={`px-2 py-0.5 rounded border cursor-pointer ${
+                                    customViewsMode === 'all'
+                                      ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                      : 'border-md-outline-variant text-md-on-surface-variant'
+                                  }`}
+                                >
+                                  Todas
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomViewsMode('subset')}
+                                  className={`px-2 py-0.5 rounded border cursor-pointer ${
+                                    customViewsMode === 'subset'
+                                      ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                      : 'border-md-outline-variant text-md-on-surface-variant'
+                                  }`}
+                                >
+                                  Elegir
+                                </button>
+                                {customViewsMode === 'subset' &&
+                                  VIEW_OPTIONS.map((v) => (
+                                    <label
+                                      key={v.id}
+                                      className="inline-flex items-center gap-1 text-[10px] text-md-on-surface cursor-pointer"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={customSelectedViews.includes(v.id)}
+                                        className="accent-md-primary"
+                                        onChange={() =>
+                                          setCustomSelectedViews((prev) =>
+                                            prev.includes(v.id)
+                                              ? prev.filter((x) => x !== v.id)
+                                              : [...prev, v.id]
+                                          )
+                                        }
+                                      />
+                                      {v.label}
+                                    </label>
+                                  ))}
+                              </div>
+
+                              <details className="group">
+                                <summary className="text-[10px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer select-none inline-flex items-center gap-1">
+                                  <ChevronRight className="w-2.5 h-2.5 transition-transform group-open:rotate-90" />
+                                  Eje y pivote inicial
+                                </summary>
+                                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                                  <select
+                                    value={customAxis}
+                                    onChange={(e) => setCustomAxis(e.target.value as 'head' | 'body')}
+                                    className="px-1.5 py-1 text-[10px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
+                                  >
+                                    <option value="head">Sigue Cabeza</option>
+                                    <option value="body">Sigue Cuerpo</option>
+                                  </select>
+                                  <select
+                                    value={customPivot9}
+                                    onChange={(e) => setCustomPivot9(e.target.value as Pivot9)}
+                                    className="px-1.5 py-1 text-[10px] bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
+                                  >
+                                    <option value="middle-center">Centro</option>
+                                    <option value="top-center">Sup. Centro</option>
+                                    <option value="bottom-center">Inf. Centro</option>
+                                    <option value="middle-left">Centro Izq.</option>
+                                    <option value="middle-right">Centro Der.</option>
+                                  </select>
+                                </div>
+                              </details>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleAddCustomSlot();
+                                  setShowInlineCustomForm(false);
+                                  setPsdStandardNotice(`Accesorio Custom creado desde "${selectedTreeNode.name}".`);
+                                }}
+                                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-md bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
+                              >
+                                <Plus className="w-3 h-3" />
+                                Añadir como Custom Slot
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   );
                 })()}
 
-                <div className="max-h-[580px] overflow-y-auto studio-scroll space-y-3 pr-0.5">
-                  {VARIANT_CARDS.map((card) => {
-                    const folderPath = bundle.rigDefinition.variantFolders[card.field] || '';
-                    const mouthItems =
-                      folderPath && card.kind === 'mouth'
-                        ? scanMouthFolder(bundle.rawLayers, folderPath)
-                        : [];
-                    const eyeItems =
-                      folderPath && card.kind === 'eye'
-                        ? scanEyeFolder(bundle.rawLayers, folderPath)
-                        : [];
-                    const simpleItems =
-                      folderPath && card.kind === 'simple'
-                        ? scanSimpleFolder(bundle.rawLayers, folderPath)
-                        : [];
-
-                    const count =
-                      card.kind === 'mouth'
-                        ? mouthItems.length
-                        : card.kind === 'eye'
-                          ? eyeItems.length
-                          : simpleItems.length;
-
-                    return (
-                      <div
-                        key={card.field}
-                        className="p-3 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-2"
+              {/* MODE B: GLOBAL RIG SUMMARY (default view when no node selected, or switched via tab) */}
+              {(!selectedTreeNode || centerTab === 'summary') && (
+                <div className="space-y-3">
+                  {/* Compact Readiness Card */}
+                  <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-md-on-surface">
+                        <span
+                          className={`w-2 h-2 rounded-sm ${
+                            effectiveReadiness.mvpReady ? 'bg-emerald-500' : 'bg-amber-500'
+                          }`}
+                        />
+                        <span>Mínimo Viable</span>
+                        <InfoTip
+                          title="Mínimo Viable"
+                          text="Indica si el personaje tiene las piezas mínimas obligatorias (Torso + Cráneo Base en Frontal o 3/4) para animarlo en Estudio y Actuación."
+                        />
+                      </span>
+                      <span
+                        className={`text-[10px] font-medium ${
+                          effectiveReadiness.mvpReady
+                            ? 'text-emerald-700 dark:text-emerald-400'
+                            : 'text-amber-700 dark:text-amber-300'
+                        }`}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="text-xs font-semibold text-md-on-surface">{card.title}</div>
-                            <div className="text-[11px] text-md-on-surface-variant">{card.subtitle}</div>
-                          </div>
-                          <span
-                            className={`text-[11px] font-mono tabular-nums shrink-0 ${
-                              count > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-md-on-surface-variant'
-                            }`}
-                          >
-                            {count} var.
-                          </span>
+                        {effectiveReadiness.mvpReady ? 'Listo para animar' : 'Faltan piezas base'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1">
+                      {effectiveReadiness.mvpChecks.map((chk) => (
+                        <div
+                          key={chk.id}
+                          className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] border ${
+                            chk.ok
+                              ? 'border-emerald-600/25 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                              : 'border-amber-600/30 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                          }`}
+                        >
+                          {chk.ok ? (
+                            <CheckCircle2 className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                          ) : (
+                            <AlertTriangle className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                          )}
+                          <span className="truncate">{chk.label}</span>
                         </div>
+                      ))}
+                    </div>
 
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPickerState({
-                                kind: 'variant',
-                                title: card.title,
-                                targetDescription: `Carpeta de variantes: ${card.title}`,
-                                currentPath: folderPath,
-                                mode: 'folder',
-                                filterHint: inferVariantFilterHint(card.field, card.title),
-                                variantField: card.field,
-                              })
+                    {(effectiveReadiness.missingParts.length > 0 ||
+                      bundle.capabilities.armPosesRight.length > 0 ||
+                      bundle.capabilities.armPosesLeft.length > 0 ||
+                      bundle.rigDefinition.rigMode === 'flexible_standard') && (
+                      <details className="pt-1.5 border-t border-md-outline-variant/60 group">
+                        <summary className="text-[10px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer select-none inline-flex items-center gap-1">
+                          <ChevronRight className="w-3 h-3 transition-transform group-open:rotate-90" />
+                          Detalles y opciones ({effectiveReadiness.missingParts.length} faltantes)
+                        </summary>
+                        <div className="mt-2 space-y-2 text-[10px]">
+                          {effectiveReadiness.missingParts.length > 0 && (() => {
+                            const byGroup = new Map<string, typeof effectiveReadiness.missingParts>();
+                            for (const m of effectiveReadiness.missingParts) {
+                              const arr = byGroup.get(m.group) || [];
+                              arr.push(m);
+                              byGroup.set(m.group, arr);
                             }
-                            className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-mono bg-md-surface-low hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer text-left"
-                          >
-                            <span className="truncate">
-                              {folderPath || '-- Elegir carpeta del PSD --'}
-                            </span>
-                            <span className="text-[10px] text-md-primary font-sans shrink-0">
-                              Elegir
-                            </span>
-                          </button>
+                            return (
+                              <div className="space-y-1.5">
+                                {Array.from(byGroup.entries()).map(([groupName, items]) => (
+                                  <div key={groupName} className="space-y-1">
+                                    <div className="text-[9px] font-semibold uppercase tracking-wide text-md-on-surface-variant">
+                                      {groupName}
+                                    </div>
+                                    <div className="flex flex-wrap gap-1">
+                                      {items.map((m) => (
+                                        <span
+                                          key={m.id}
+                                          title={m.detail}
+                                          className={`px-1.5 py-0.5 rounded border ${
+                                            m.category === 'essential'
+                                              ? 'border-red-600/30 bg-red-500/10 text-red-800 dark:text-red-200'
+                                              : 'border-md-outline-variant bg-md-surface-low text-md-on-surface-variant'
+                                          }`}
+                                        >
+                                          {m.label}
+                                        </span>
+                                      ))}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
 
-                          {selectedTreeNode?.type === 'folder' && (
-                            <button
-                              type="button"
-                              onClick={() => handleVariantFolderChange(card.field, selectedTreeNode.path)}
-                              className="px-2.5 py-1.5 text-[11px] rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container hover:brightness-95 dark:hover:brightness-110 cursor-pointer shrink-0 whitespace-nowrap"
-                            >
-                              Usar carpeta sel.
-                            </button>
+                          {(() => {
+                            const armAudits = auditStandardArmIntents(bundle.capabilities);
+                            const anyArmPose =
+                              bundle.capabilities.armPosesRight.length > 0 ||
+                              bundle.capabilities.armPosesLeft.length > 0;
+                            if (!anyArmPose) return null;
+                            return (
+                              <div className="grid grid-cols-2 gap-1.5">
+                                {armAudits.map((audit) => (
+                                  <div
+                                    key={audit.side}
+                                    className="px-1.5 py-1 rounded border border-md-outline-variant bg-md-surface-low space-y-0.5"
+                                  >
+                                    <div className="flex justify-between text-md-on-surface font-medium">
+                                      <span>{audit.side === 'Right' ? 'Brazo Der.' : 'Brazo Izq.'}</span>
+                                      <span className="font-mono tabular-nums">{audit.present.length}/4</span>
+                                    </div>
+                                    <div className="text-[9px] text-md-on-surface-variant truncate">
+                                      {audit.present.map((i) => ARM_INTENT_LABELS[i]).join(', ') || 'Sin poses'}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()}
+
+                          {bundle.rigDefinition.rigMode === 'flexible_standard' && (
+                            <label className="flex items-start gap-2 pt-1 text-[10px] text-md-on-surface cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(bundle.rigDefinition.disableFrontalAutoMirror)}
+                                onChange={(e) =>
+                                  applyDefinitionUpdate({
+                                    ...bundle.rigDefinition,
+                                    disableFrontalAutoMirror: e.target.checked,
+                                  })
+                                }
+                                className="mt-0.5 accent-md-primary"
+                              />
+                              <span>
+                                <span className="font-medium">Personaje asimétrico</span>
+                                <span className="block text-md-on-surface-variant">
+                                  Desactiva el espejado automático Left ↔ Right en vista Frontal.
+                                </span>
+                              </span>
+                            </label>
                           )}
                         </div>
-
-                        {/* Thumbnail Strip */}
-                        {count > 0 && (
-                          <div className="flex gap-1.5 overflow-x-auto pb-1 studio-scroll pt-1">
-                            {card.kind === 'mouth' &&
-                              mouthItems.slice(0, 32).map((item) => (
-                                <div
-                                  key={item.rawPath}
-                                  className="w-16 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-1 flex flex-col items-center gap-1"
-                                  title={item.label}
-                                >
-                                  <div className="w-12 h-10 flex items-center justify-center overflow-hidden">
-                                    {thumbnails[item.rawPath] ? (
-                                      <img
-                                        src={thumbnails[item.rawPath]}
-                                        alt={item.label}
-                                        className="max-w-full max-h-full object-contain"
-                                      />
-                                    ) : null}
-                                  </div>
-                                  <span className="text-[10px] text-md-on-surface truncate w-full text-center font-mono">
-                                    {item.label}
-                                  </span>
-                                </div>
-                              ))}
-
-                            {card.kind === 'eye' &&
-                              eyeItems.map((item) => (
-                                <div
-                                  key={item.stateName}
-                                  className="w-20 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-1.5 flex flex-col items-center gap-1"
-                                  title={item.stateName}
-                                >
-                                  <div className="w-14 h-10 flex items-center justify-center overflow-hidden">
-                                    {thumbnails[item.previewPath] ? (
-                                      <img
-                                        src={thumbnails[item.previewPath]}
-                                        alt={item.stateName}
-                                        className="max-w-full max-h-full object-contain"
-                                      />
-                                    ) : null}
-                                  </div>
-                                  <span className="text-[10px] text-md-on-surface truncate w-full text-center font-medium">
-                                    {item.stateName}
-                                  </span>
-                                  <span className="text-[9px] text-md-on-surface-variant font-mono">
-                                    {item.isClosed
-                                      ? 'Cerrado'
-                                      : item.flatPath
-                                        ? '1 capa'
-                                        : `S/L/P (${item.pupilPaths.length})`}
-                                  </span>
-                                </div>
-                              ))}
-
-                            {card.kind === 'simple' &&
-                              simpleItems.slice(0, 24).map((item) => (
-                                <div
-                                  key={item.rawPath}
-                                  className="w-16 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-1 flex flex-col items-center gap-1"
-                                  title={item.label}
-                                >
-                                  <div className="w-12 h-10 flex items-center justify-center overflow-hidden">
-                                    {thumbnails[item.rawPath] ? (
-                                      <img
-                                        src={thumbnails[item.rawPath]}
-                                        alt={item.label}
-                                        className="max-w-full max-h-full object-contain"
-                                      />
-                                    ) : null}
-                                  </div>
-                                  <span className="text-[10px] text-md-on-surface truncate w-full text-center">
-                                    {item.label}
-                                  </span>
-                                </div>
-                              ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {/* TAB 3: CUSTOM RIG SLOTS BUILDER */}
-            {centerTab === 'custom' && (
-              <div className="p-3 space-y-4">
-                <div className="p-3 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-md-on-surface">
-                      Crear Nuevo Custom Rig Slot
-                    </span>
-                    {selectedTreeNode && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCustomSourceKind(selectedTreeNode.type);
-                          setCustomSourcePath(selectedTreeNode.path);
-                          setCustomLabel(selectedTreeNode.name);
-                        }}
-                        className="px-2 py-1 text-[11px] rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container hover:brightness-95 dark:hover:brightness-110 cursor-pointer"
-                      >
-                        Rellenar con «{selectedTreeNode.name}»
-                      </button>
+                      </details>
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-md-on-surface-variant block">Nombre del Slot</span>
-                      <input
-                        type="text"
-                        value={customLabel}
-                        onChange={(e) => setCustomLabel(e.target.value)}
-                        placeholder="Ej. Lentes, Bufanda, Cola, Alas..."
-                        className="w-full px-2.5 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
-                      />
-                    </label>
+                  {/* Summary Sub-Tabs */}
+                  <div className="flex items-center gap-1 border-b border-md-outline-variant text-[11px]">
+                    {(
+                      [
+                        ['base', 'Partes Base'],
+                        ['variants', 'Variantes'],
+                        ['custom', `Custom (${bundle.rigDefinition.customSlots.length})`],
+                      ] as const
+                    ).map(([id, lbl]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setSummaryTab(id)}
+                        className={`px-2.5 py-1.5 border-b-2 transition-colors cursor-pointer whitespace-nowrap ${
+                          summaryTab === id
+                            ? 'border-md-primary text-md-on-surface font-medium'
+                            : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
 
-                    <div className="space-y-1">
-                      <span className="text-[11px] text-md-on-surface-variant block">Origen PSD</span>
-                      <div className="flex gap-1.5">
-                        <select
-                          value={customSourceKind}
-                          onChange={(e) => {
-                            setCustomSourceKind(e.target.value as 'layer' | 'folder');
-                            setCustomSourcePath('');
-                          }}
-                          className="px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                        >
-                          <option value="layer">Capa</option>
-                          <option value="folder">Carpeta</option>
-                        </select>
+                  {/* SUB-TAB 1: BASE SLOTS (defaults to pending-only) */}
+                  {summaryTab === 'base' && (() => {
+                    const displaySlots = baseOnlyPending
+                      ? filteredSlots.filter((slot) => {
+                          const mapped =
+                            bundle.slotMap[slot.internalPath] ||
+                            (slot.internalPath.startsWith('Body/')
+                              ? bundle.slotMap[`Frt/${slot.internalPath}`] ||
+                                bundle.slotMap[`Aren/${slot.internalPath}`]
+                              : '') ||
+                            '';
+                          return !mapped;
+                        })
+                      : filteredSlots;
+
+                    return (
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            value={filterCat}
+                            onChange={(e) => setFilterCat(e.target.value)}
+                            className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface"
+                          >
+                            {FILTER_CATEGORIES.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {cat}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => setBaseOnlyPending((v) => !v)}
+                            title={baseOnlyPending ? 'Mostrando solo slots aún vacíos. Clic para ver todos los slots (vacíos y asignados).' : 'Mostrando todos los slots. Clic para ver solo los que faltan por asignar.'}
+                            className={`px-2 py-1 text-[10px] rounded border cursor-pointer whitespace-nowrap ${
+                              baseOnlyPending
+                                ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
+                                : 'border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface'
+                            }`}
+                          >
+                            {baseOnlyPending ? 'Solo vacíos' : 'Mostrando todos'}
+                          </button>
+                        </div>
+
+                        <div className="relative">
+                          <Search className="w-3 h-3 text-md-on-surface-variant absolute left-2 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            value={slotSearch}
+                            onChange={(e) => setSlotSearch(e.target.value)}
+                            placeholder="Buscar slot..."
+                            className="w-full pl-7 pr-2 py-1 text-[11px] bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface"
+                          />
+                        </div>
+
+                        {displaySlots.length === 0 ? (
+                          <div className="p-4 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-center text-[11px] text-md-on-surface-variant space-y-1.5">
+                            <div>
+                              {baseOnlyPending
+                                ? 'Todos los slots de este filtro ya están asignados.'
+                                : 'Ningún slot coincide con la búsqueda.'}
+                            </div>
+                            {baseOnlyPending && (
+                              <button
+                                type="button"
+                                onClick={() => setBaseOnlyPending(false)}
+                                className="text-md-primary underline cursor-pointer"
+                              >
+                                Ver todos los slots
+                              </button>
+                            )}
+                          </div>
+                        ) : (() => {
+                          const { required, optionalGroups } = groupSlotsForSummary(
+                            displaySlots,
+                            bundle.slotMap
+                          );
+                          const renderSlotRow = (slot: (typeof displaySlots)[number], stripPrefix = false) => {
+                            const mapped =
+                              bundle.slotMap[slot.internalPath] ||
+                              (slot.internalPath.startsWith('Body/')
+                                ? bundle.slotMap[`Frt/${slot.internalPath}`] ||
+                                  bundle.slotMap[`Aren/${slot.internalPath}`]
+                                : '') ||
+                              '';
+                            const thumb = mapped ? thumbnails[mapped] : undefined;
+                            const cleanLabel = stripPrefix && slot.label.includes(' · ')
+                              ? slot.label.slice(slot.label.indexOf(' · ') + 3)
+                              : slot.label;
+                            return (
+                              <div key={slot.internalPath} className="p-2 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <div className="w-6 h-6 rounded bg-md-surface-low border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
+                                      {thumb ? (
+                                        <img
+                                          src={thumb}
+                                          alt={cleanLabel}
+                                          className="max-w-full max-h-full object-contain"
+                                        />
+                                      ) : (
+                                        <FileImage className="w-3 h-3 text-md-on-surface-variant" />
+                                      )}
+                                    </div>
+                                    <div className="min-w-0">
+                                      <div className="text-[11px] font-medium text-md-on-surface truncate">
+                                        {cleanLabel}
+                                      </div>
+                                      <div className="text-[9px] font-mono text-md-on-surface-variant truncate">
+                                        {mapped || slot.defaultRawPath}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span
+                                    title={mapped ? 'Slot cubierto' : slot.optional ? 'Pieza opcional' : 'Obligatorio para animar'}
+                                    className="text-[10px] font-mono text-md-on-surface-variant shrink-0"
+                                  >
+                                    {mapped ? 'OK' : slot.optional ? 'Opcional' : 'Vacío'}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setPickerState({
+                                        kind: 'base',
+                                        title: slot.label,
+                                        targetDescription: `Reemplazará: ${slot.label} (${slot.defaultRawPath})`,
+                                        currentPath: mapped,
+                                        mode: 'layer',
+                                        filterHint: inferCanonicalSlotFilterHint(slot.defaultRawPath, slot.label),
+                                        internalPath: slot.internalPath,
+                                        defaultRawPath: slot.defaultRawPath,
+                                      })
+                                    }
+                                    title="Asigna o cambia la capa del árbol conectada a este slot"
+                                    className="flex-1 min-w-0 px-2 py-1 text-[10px] bg-md-surface-low hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer text-left truncate"
+                                  >
+                                    {mapped ? 'Cambiar capa…' : 'Elegir capa…'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTriggerSlotPngUpload(slot.internalPath, slot.defaultRawPath)}
+                                    className="px-2 py-1 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer shrink-0"
+                                    title="Subir una imagen PNG/WebP y asignarla directamente a este slot"
+                                  >
+                                    PNG
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          };
+                          return (
+                            <div className="space-y-2">
+                              {required.length > 0 && (
+                                <div className="rounded-lg border border-md-outline-variant bg-md-surface-lowest overflow-hidden">
+                                  <div className="px-2.5 py-1.5 bg-md-surface-low border-b border-md-outline-variant text-[10px] font-semibold uppercase tracking-wide text-md-on-surface">
+                                    Base esencial ({required.length})
+                                  </div>
+                                  <div className="divide-y divide-md-outline-variant/70">
+                                    {required.map((s) => renderSlotRow(s, false))}
+                                  </div>
+                                </div>
+                              )}
+                              {optionalGroups.length > 0 && (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center gap-1 px-0.5">
+                                    <span className="text-[10px] font-semibold uppercase tracking-wide text-md-on-surface-variant">
+                                      Partes opcionales por vista y Shared
+                                    </span>
+                                    <InfoTip
+                                      title="Importar vistas o áreas después"
+                                      text="Agrupadas por ángulo opcional (Perfil 90°, Espaldas, Frontal, 3/4) y piezas Shared. Si terminas una vista nueva más adelante (por ejemplo View-Side o Back), usa «+ .PSD» en su fila para importar toda su carpeta de golpe."
+                                    />
+                                  </div>
+                                  {optionalGroups.map((grp) => {
+                                    const isOpen =
+                                      expandedSummaryGroups[grp.id] !== undefined
+                                        ? expandedSummaryGroups[grp.id]
+                                        : Boolean(slotSearch.trim());
+                                    return (
+                                      <div
+                                        key={grp.id}
+                                        className="rounded-lg border border-md-outline-variant bg-md-surface-lowest overflow-hidden"
+                                      >
+                                        <div className="flex items-center justify-between gap-1 pr-1.5 hover:bg-md-surface-container">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setExpandedSummaryGroups((prev) => ({
+                                                ...prev,
+                                                [grp.id]: !isOpen,
+                                              }))
+                                            }
+                                            title={grp.hint}
+                                            className="flex-1 min-w-0 px-2.5 py-1.5 flex items-center justify-between gap-2 text-left cursor-pointer"
+                                          >
+                                            <span className="inline-flex items-center gap-1.5 min-w-0 text-[11px] font-medium text-md-on-surface">
+                                              {isOpen ? (
+                                                <ChevronDown className="w-3 h-3 text-md-on-surface-variant shrink-0" />
+                                              ) : (
+                                                <ChevronRight className="w-3 h-3 text-md-on-surface-variant shrink-0" />
+                                              )}
+                                              <span className="truncate">{grp.label}</span>
+                                            </span>
+                                            <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant shrink-0">
+                                              {baseOnlyPending
+                                                ? `${grp.slots.length} vacío${grp.slots.length === 1 ? '' : 's'}`
+                                                : `${grp.slots.length - grp.emptyCount}/${grp.slots.length}`}
+                                            </span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleOpenSelectivePsdPicker({
+                                                mode: 'import',
+                                                targetFolder: grp.targetPsdFolder,
+                                              });
+                                            }}
+                                            title={`Importar carpeta o capas desde un .PSD hacia ${grp.targetPsdFolder}/`}
+                                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-lowest text-[10px] font-medium text-md-primary cursor-pointer shrink-0 whitespace-nowrap"
+                                          >
+                                            <FileUp className="w-2.5 h-2.5" />
+                                            <span>.PSD</span>
+                                          </button>
+                                        </div>
+                                        {isOpen && (
+                                          <div className="divide-y divide-md-outline-variant/70 border-t border-md-outline-variant/70">
+                                            {grp.slots.map((s) => renderSlotRow(s, true))}
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                    );
+                  })()}
+
+                  {/* SUB-TAB 2: VARIANT FOLDERS (grouped by context, valid rows collapsed by default) */}
+                  {summaryTab === 'variants' && (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-md-on-surface-variant">
+                          <span>Carpetas de variantes</span>
+                          <InfoTip
+                            title="Carpetas de Variantes"
+                            text="Conecta carpetas con estados intercambiables (bocas de lip-sync, ojos, cejas, brazos articulados/poses y manos). Haz clic en una categoría para revisar miniaturas o elegir su carpeta."
+                          />
+                        </span>
                         <button
                           type="button"
-                          onClick={() =>
-                            setPickerState({
-                              kind: 'custom',
-                              title:
-                                customSourceKind === 'folder'
-                                  ? 'Elegir carpeta para Custom Slot'
-                                  : 'Elegir capa para Custom Slot',
-                              targetDescription: customLabel
-                                ? `Destino: Custom Slot «${customLabel}»`
-                                : 'Destino: Nuevo Custom Rig Slot',
-                              currentPath: customSourcePath,
-                              mode: customSourceKind,
-                            })
-                          }
-                          className="flex-1 min-w-0 flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs font-mono bg-md-surface-low hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer text-left"
+                          onClick={handleAutoDetectVariants}
+                          title="Escanea el árbol actual buscando nombres estándar (Mouth, Eye-Left, Brow-Left, Arm-*, Hands) y asigna solo las categorías vacías"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-medium rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container cursor-pointer shrink-0"
                         >
-                          <span className="truncate">
-                            {customSourcePath || '-- Seleccionar --'}
-                          </span>
-                          <span className="text-[10px] text-md-primary font-sans shrink-0">
-                            Elegir
-                          </span>
+                          <Sparkles className="w-3 h-3" />
+                          Auto-detectar
                         </button>
                       </div>
-                    </div>
 
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-md-on-surface-variant block">Adjunto al Grupo Padre</span>
-                      <select
-                        value={customParent}
-                        onChange={(e) => {
-                          const p = e.target.value as CustomSlotParent;
-                          setCustomParent(p);
-                          const match = PARENT_OPTIONS.find((o) => o.id === p);
-                          if (match) setCustomAxis(match.defaultAxis);
-                        }}
-                        className="w-full px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                      >
-                        {PARENT_OPTIONS.map((o) => (
-                          <option key={o.id} value={o.id}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="space-y-1">
-                      <span className="inline-flex items-center gap-1 text-[11px] text-md-on-surface-variant">
-                        Profundidad Z
-                        <InfoTip
-                          title="Profundidad Z inicial"
-                          text="Ubicación de dibujo respecto a la pieza padre (más adelante o más atrás). Luego podrás ajustarla vista por vista en Estudio → Orden Z."
-                        />
-                      </span>
-                      <select
-                        value={customDepth}
-                        onChange={(e) => setCustomDepth(e.target.value as CustomSlotDepth)}
-                        className="w-full px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                      >
-                        {DEPTH_OPTIONS.map((d) => (
-                          <option key={d.id} value={d.id}>
-                            {d.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="space-y-1">
-                      <span className="inline-flex items-center gap-1 text-[11px] text-md-on-surface-variant">
-                        Eje de Pose (−1 / 0 / +1)
-                        <InfoTip
-                          title="Eje de Pose del Slot"
-                          text="Elige si este accesorio o pieza extra se calibra junto con los giros de Cabeza (Yaw/Pitch) o con el giro del Cuerpo."
-                        />
-                      </span>
-                      <select
-                        value={customAxis}
-                        onChange={(e) => setCustomAxis(e.target.value as 'head' | 'body')}
-                        className="w-full px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                      >
-                        <option value="head">Sigue Cabeza (Yaw / Pitch)</option>
-                        <option value="body">Sigue Cuerpo (Body Turn)</option>
-                      </select>
-                    </label>
-
-                    <label className="space-y-1">
-                      <span className="text-[11px] text-md-on-surface-variant block">Pivote Inicial</span>
-                      <select
-                        value={customPivot9}
-                        onChange={(e) => setCustomPivot9(e.target.value as Pivot9)}
-                        className="w-full px-2 py-1.5 text-xs bg-md-surface-low border border-md-outline-variant rounded text-md-on-surface"
-                      >
-                        <option value="middle-center">Centro</option>
-                        <option value="top-center">Superior Centro</option>
-                        <option value="bottom-center">Inferior Centro</option>
-                        <option value="middle-left">Centro Izquierda</option>
-                        <option value="middle-right">Centro Derecha</option>
-                      </select>
-                    </label>
-                  </div>
-
-                  {/* Applicable views */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="text-[11px] text-md-on-surface-variant">Vistas activas:</span>
-                      <button
-                        type="button"
-                        onClick={() => setCustomViewsMode('all')}
-                        className={`px-2 py-0.5 text-[11px] rounded border cursor-pointer ${
-                          customViewsMode === 'all'
-                            ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
-                            : 'border-md-outline-variant text-md-on-surface-variant'
-                        }`}
-                      >
-                        Todas
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCustomViewsMode('subset')}
-                        className={`px-2 py-0.5 text-[11px] rounded border cursor-pointer ${
-                          customViewsMode === 'subset'
-                            ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
-                            : 'border-md-outline-variant text-md-on-surface-variant'
-                        }`}
-                      >
-                        Elegir vistas
-                      </button>
-                      {customViewsMode === 'subset' &&
-                        VIEW_OPTIONS.map((v) => {
-                          const active = customSelectedViews.includes(v.id);
+                      <div className="space-y-2.5">
+                        {VARIANT_FIELD_GROUPS.map((vGroup) => {
+                          const groupCards = vGroup.fields
+                            .map((f) => VARIANT_CARDS.find((c) => c.field === f))
+                            .filter((c): c is (typeof VARIANT_CARDS)[number] => Boolean(c));
                           return (
-                            <label
-                              key={v.id}
-                              className="inline-flex items-center gap-1 text-[11px] text-md-on-surface cursor-pointer"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={active}
-                                className="accent-md-primary"
-                                onChange={() =>
-                                  setCustomSelectedViews((prev) =>
-                                    prev.includes(v.id)
-                                      ? prev.filter((x) => x !== v.id)
-                                      : [...prev, v.id]
-                                  )
-                                }
-                              />
-                              {v.label}
-                            </label>
-                          );
-                        })}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={!customSourcePath}
-                      onClick={handleAddCustomSlot}
-                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-40 text-md-on-primary cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      Añadir Rig Slot
-                    </button>
-                  </div>
-                </div>
-
-                {/* Active Custom Rig Slots */}
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold text-md-on-surface">
-                    Custom Rig Slots Activos ({bundle.rigDefinition.customSlots.length})
-                  </div>
-                  {bundle.rigDefinition.customSlots.length === 0 ? (
-                    <div className="p-4 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-xs text-md-on-surface-variant text-center">
-                      No hay slots personalizados aún. Crea uno arriba o convierte una capa sin asignar abajo para calibrarlo en Estudio.
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5">
-                      {bundle.rigDefinition.customSlots.map((cs) => {
-                        const thumb = cs.sourcePaths[0] ? thumbnails[cs.sourcePaths[0]] : undefined;
-                        return (
-                          <div
-                            key={cs.id}
-                            className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant flex items-center justify-between gap-3"
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-9 h-9 rounded bg-md-surface-low border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
-                                {thumb ? (
-                                  <img
-                                    src={thumb}
-                                    alt={cs.label}
-                                    className="max-w-full max-h-full object-contain"
-                                  />
-                                ) : (
-                                  <Layers className="w-4 h-4 text-md-on-surface-variant" />
-                                )}
+                            <div key={vGroup.id} className="space-y-1">
+                              <div className="text-[10px] font-semibold uppercase tracking-wide text-md-on-surface-variant px-0.5">
+                                {vGroup.label}
                               </div>
-                              <div className="min-w-0">
-                                <div className="text-xs font-medium text-md-on-surface truncate">
-                                  {cs.label}
-                                </div>
-                                <div className="text-[11px] text-md-on-surface-variant truncate">
-                                  Padre: <span className="font-mono text-md-on-surface">{cs.parentSlotId}</span> ·{' '}
-                                  {cs.zPosition} ·{' '}
-                                  {cs.views === 'all' ? 'Todas las vistas' : cs.views.join(', ')}
-                                </div>
+                              <div className="space-y-1.5">
+                                {groupCards.map((card) => {
+                                  const folderPath = bundle.rigDefinition.variantFolders[card.field] || '';
+                                  const countInFolder = (fp: string) =>
+                                    card.kind === 'mouth'
+                                      ? scanMouthFolder(bundle.rawLayers, fp).length
+                                      : card.kind === 'eye'
+                                        ? scanEyeFolder(bundle.rawLayers, fp).length
+                                        : scanSimpleFolder(bundle.rawLayers, fp).length;
+                                  const mouthItems =
+                                    folderPath && card.kind === 'mouth'
+                                      ? scanMouthFolder(bundle.rawLayers, folderPath)
+                                      : [];
+                                  const eyeItems =
+                                    folderPath && card.kind === 'eye'
+                                      ? scanEyeFolder(bundle.rawLayers, folderPath)
+                                      : [];
+                                  const simpleItems =
+                                    folderPath && card.kind === 'simple'
+                                      ? scanSimpleFolder(bundle.rawLayers, folderPath)
+                                      : [];
+                                  const sharedCount =
+                                    card.kind === 'mouth'
+                                      ? mouthItems.length
+                                      : card.kind === 'eye'
+                                        ? eyeItems.length
+                                        : simpleItems.length;
+                                  const viewOverrides = listViewVariantAssignmentsForField(
+                                    card.field,
+                                    bundle.rigDefinition.viewVariantFolders
+                                  ).map((va) => ({
+                                    ...va,
+                                    count: countInFolder(va.folderPath),
+                                  }));
+                                  const totalCount =
+                                    sharedCount +
+                                    viewOverrides.reduce((acc, v) => acc + v.count, 0);
+                                  const isOpen =
+                                    expandedVariantCards[card.field] !== undefined
+                                      ? expandedVariantCards[card.field]
+                                      : totalCount === 0;
+
+                                  return (
+                                    <div
+                                      key={card.field}
+                                      className="rounded-lg bg-md-surface-lowest border border-md-outline-variant overflow-hidden"
+                                    >
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setExpandedVariantCards((prev) => ({
+                                            ...prev,
+                                            [card.field]: !isOpen,
+                                          }))
+                                        }
+                                        className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left hover:bg-md-surface-container cursor-pointer"
+                                      >
+                                        <div className="flex items-center gap-1.5 min-w-0">
+                                          {isOpen ? (
+                                            <ChevronDown className="w-3 h-3 text-md-on-surface-variant shrink-0" />
+                                          ) : (
+                                            <ChevronRight className="w-3 h-3 text-md-on-surface-variant shrink-0" />
+                                          )}
+                                          <span className="text-[11px] font-medium text-md-on-surface truncate">
+                                            {card.title.split(' (')[0]}
+                                          </span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5 shrink-0">
+                                          {viewOverrides.length > 0 && (
+                                            <span
+                                              className="text-[9px] text-md-on-surface-variant"
+                                              title="Incluye carpetas propias por vista"
+                                            >
+                                              +{viewOverrides.length} vista{viewOverrides.length === 1 ? '' : 's'}
+                                            </span>
+                                          )}
+                                          <span
+                                            className={`text-[10px] font-mono tabular-nums ${
+                                              totalCount > 0
+                                                ? 'text-emerald-700 dark:text-emerald-400'
+                                                : 'text-md-on-surface-variant'
+                                            }`}
+                                          >
+                                            {totalCount} var.
+                                          </span>
+                                        </div>
+                                      </button>
+
+                                      {isOpen && (
+                                        <div className="px-2.5 pb-2.5 pt-1 border-t border-md-outline-variant/60 space-y-2">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setPickerState({
+                                                kind: 'variant',
+                                                title: card.title,
+                                                targetDescription: `Carpeta de variantes (Shared o Vista): ${card.title}`,
+                                                currentPath: folderPath,
+                                                mode: 'folder',
+                                                filterHint: inferVariantFilterHint(card.field, card.title),
+                                                variantField: card.field,
+                                                variantScope: 'shared',
+                                              })
+                                            }
+                                            className="w-full flex items-center justify-between gap-2 px-2 py-1 text-[10px] font-mono bg-md-surface-low hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer text-left"
+                                          >
+                                            <span className="truncate">
+                                              {folderPath || '-- Elegir carpeta Shared --'}
+                                            </span>
+                                            <span className="text-md-primary font-sans shrink-0">Elegir</span>
+                                          </button>
+
+                                          {viewOverrides.length > 0 && (
+                                            <div className="space-y-1">
+                                              {viewOverrides.map((va) => (
+                                                <div
+                                                  key={va.angle}
+                                                  className="flex items-center justify-between gap-1.5 px-2 py-1 rounded bg-md-surface-low border border-md-outline-variant/80 text-[10px]"
+                                                >
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => focusTreeFolder(va.folderPath)}
+                                                    title="Seleccionar esta carpeta en el árbol"
+                                                    className="min-w-0 flex-1 text-left truncate hover:underline cursor-pointer"
+                                                  >
+                                                    <span className="font-medium text-md-on-surface">
+                                                      {va.label}:
+                                                    </span>{' '}
+                                                    <span className="font-mono text-md-on-surface-variant">
+                                                      {va.folderPath}
+                                                    </span>
+                                                  </button>
+                                                  <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400 shrink-0">
+                                                    {va.count}
+                                                  </span>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      handleVariantFolderChange(card.field, '', va.angle)
+                                                    }
+                                                    title="Desvincular carpeta de esta vista"
+                                                    className="text-md-on-surface-variant hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                                                  >
+                                                    Quitar
+                                                  </button>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+
+                                          {sharedCount > 0 && (
+                                            <div className="flex gap-1 overflow-x-auto pb-1 studio-scroll">
+                                              {card.kind === 'mouth' &&
+                                                mouthItems.slice(0, 20).map((item) => (
+                                                  <div
+                                                    key={item.rawPath}
+                                                    className="w-12 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-0.5 flex flex-col items-center"
+                                                    title={item.label}
+                                                  >
+                                                    <div className="w-9 h-7 flex items-center justify-center overflow-hidden">
+                                                      {thumbnails[item.rawPath] ? (
+                                                        <img
+                                                          src={thumbnails[item.rawPath]}
+                                                          alt={item.label}
+                                                          className="max-w-full max-h-full object-contain"
+                                                        />
+                                                      ) : null}
+                                                    </div>
+                                                    <span className="text-[8px] font-mono truncate w-full text-center text-md-on-surface">
+                                                      {item.label}
+                                                    </span>
+                                                  </div>
+                                                ))}
+                                              {card.kind === 'eye' &&
+                                                eyeItems.map((item) => (
+                                                  <div
+                                                    key={item.stateName}
+                                                    className="w-14 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-0.5 flex flex-col items-center"
+                                                    title={item.stateName}
+                                                  >
+                                                    <div className="w-10 h-7 flex items-center justify-center overflow-hidden">
+                                                      {thumbnails[item.previewPath] ? (
+                                                        <img
+                                                          src={thumbnails[item.previewPath]}
+                                                          alt={item.stateName}
+                                                          className="max-w-full max-h-full object-contain"
+                                                        />
+                                                      ) : null}
+                                                    </div>
+                                                    <span className="text-[8px] truncate w-full text-center text-md-on-surface">
+                                                      {item.stateName}
+                                                    </span>
+                                                  </div>
+                                                ))}
+                                              {card.kind === 'simple' &&
+                                                simpleItems.slice(0, 16).map((item) => (
+                                                  <div
+                                                    key={item.rawPath}
+                                                    className="w-12 shrink-0 rounded bg-md-surface-low border border-md-outline-variant p-0.5 flex flex-col items-center"
+                                                    title={item.label}
+                                                  >
+                                                    <div className="w-9 h-7 flex items-center justify-center overflow-hidden">
+                                                      {thumbnails[item.rawPath] ? (
+                                                        <img
+                                                          src={thumbnails[item.rawPath]}
+                                                          alt={item.label}
+                                                          className="max-w-full max-h-full object-contain"
+                                                        />
+                                                      ) : null}
+                                                    </div>
+                                                    <span className="text-[8px] truncate w-full text-center text-md-on-surface">
+                                                      {item.label}
+                                                    </span>
+                                                  </div>
+                                                ))}
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteCustomSlot(cs.id)}
-                              className="p-1.5 rounded border border-md-outline-variant text-md-on-surface-variant hover:text-red-600 dark:hover:text-red-300 hover:border-red-500/40 cursor-pointer shrink-0"
-                              title="Eliminar Custom Slot"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* SUB-TAB 3: ACTIVE CUSTOM SLOTS (creation lives in node selection!) */}
+                  {summaryTab === 'custom' && (
+                    <div className="space-y-2">
+                      {bundle.rigDefinition.customSlots.length === 0 ? (
+                        <div className="p-4 rounded-lg border border-md-outline-variant bg-md-surface-lowest text-[11px] text-md-on-surface-variant text-center space-y-1.5">
+                          <div>No hay accesorios Custom aún.</div>
+                          <div className="text-[10px]">
+                            Selecciona cualquier capa o carpeta en el árbol izquierdo (por ejemplo, usando el filtro <span className="font-medium">Desuso</span>) y pulsa <span className="font-medium">Usar como accesorio Custom</span>.
                           </div>
-                        );
-                      })}
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {bundle.rigDefinition.customSlots.map((cs) => {
+                            const src = cs.sourcePaths[0] || '';
+                            const thumb = src ? thumbnails[src] : undefined;
+                            return (
+                              <div
+                                key={cs.id}
+                                className="p-2 rounded-lg bg-md-surface-lowest border border-md-outline-variant flex items-center justify-between gap-2"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (src && bundle.rawLayers[src]) {
+                                      selectNodeAndInspect({
+                                        type: 'layer',
+                                        path: src,
+                                        name: bundle.rawLayers[src].name,
+                                      });
+                                    }
+                                  }}
+                                  className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                                  title="Seleccionar capa de origen en el Inspector"
+                                >
+                                  <div className="w-7 h-7 rounded bg-md-surface-low border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
+                                    {thumb ? (
+                                      <img
+                                        src={thumb}
+                                        alt={cs.label}
+                                        className="max-w-full max-h-full object-contain"
+                                      />
+                                    ) : (
+                                      <Layers className="w-3.5 h-3.5 text-md-on-surface-variant" />
+                                    )}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-medium text-md-on-surface truncate">
+                                      {cs.label}
+                                    </div>
+                                    <div className="text-[10px] text-md-on-surface-variant truncate">
+                                      {cs.parentSlotId} · {cs.zPosition} ·{' '}
+                                      {cs.views === 'all' ? 'Todas' : cs.views.join(', ')}
+                                    </div>
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCustomSlot(cs.id)}
+                                  className="p-1.5 rounded border border-md-outline-variant text-md-on-surface-variant hover:text-rose-600 dark:hover:text-rose-400 cursor-pointer shrink-0"
+                                  title="Eliminar Custom Slot"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-
-                {/* Unassigned Layers Quick Converter */}
-                {unassignedRawPaths.length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-md-outline-variant">
-                    <div className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                      Capas del PSD aún sin asignar ({unassignedRawPaths.length})
-                    </div>
-                    <div className="max-h-52 overflow-y-auto studio-scroll divide-y divide-md-outline-variant/70 border border-md-outline-variant rounded-lg bg-md-surface-lowest">
-                      {unassignedRawPaths.slice(0, 60).map((rp) => {
-                        const thumb = thumbnails[rp];
-                        return (
-                          <div
-                            key={rp}
-                            className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <div className="w-6 h-6 rounded bg-md-surface-low border border-md-outline-variant flex items-center justify-center overflow-hidden shrink-0">
-                                {thumb ? (
-                                  <img src={thumb} alt={rp} className="max-w-full max-h-full object-contain" />
-                                ) : null}
-                              </div>
-                              <span className="font-mono text-[11px] text-md-on-surface truncate">
-                                {rp}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleQuickCreateCustomFromLayer(rp)}
-                              className="px-2 py-1 text-[11px] rounded bg-md-surface-container hover:bg-md-primary text-md-on-surface hover:text-md-on-primary cursor-pointer shrink-0 whitespace-nowrap transition-colors"
-                            >
-                              + Custom Slot
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
 
@@ -2675,6 +4369,7 @@ export function PsdImporterView({
               <button
                 type="button"
                 onClick={() => setPreviewBlink((v) => !v)}
+                title="Prueba los estados de ojo cerrado (Blink) configurados en Variantes"
                 className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
                   previewBlink
                     ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
@@ -2686,6 +4381,7 @@ export function PsdImporterView({
               <button
                 type="button"
                 onClick={() => setPreviewOpenMouth((v) => !v)}
+                title="Prueba la boca abierta (carta D o abierta) para verificar alineación de boca"
                 className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
                   previewOpenMouth
                     ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
@@ -2697,6 +4393,7 @@ export function PsdImporterView({
               <button
                 type="button"
                 onClick={() => setPreviewFlipX((v) => !v)}
+                title="Voltea horizontalmente la vista previa (como en espejo) para detectar asimetrías de dibujo"
                 className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
                   previewFlipX
                     ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
@@ -2719,6 +4416,120 @@ export function PsdImporterView({
                 Silueta
               </button>
             </div>
+          </div>
+
+          {/* Global Anchors & Pivots (moved next to Live Preview) */}
+          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAnchors((v) => !v)}
+              title="Ajusta los puntos globales de rotación (cabeza, cuello, suelo) y compensaciones X de vista 3/4"
+              className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Sliders className="w-3.5 h-3.5 text-md-primary" />
+                Anclajes y Pivotes
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-md-on-surface-variant transition-transform ${
+                  showAnchors ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            {showAnchors && (
+              <div className="p-3 pt-2 border-t border-md-outline-variant space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1 text-[10px] text-md-on-surface-variant">
+                    <span>Ejes globales de cabeza, cuello, suelo y 3/4.</span>
+                    <InfoTip
+                      title="Anclajes y Pivotes"
+                      text="Definen alrededor de qué punto rota la cabeza, el cuello y el aplastamiento al suelo, además de la perspectiva X en vista 3/4. Si moviste o reemplazaste piezas grandes, «Auto-calcular» los recalibra según los límites actuales."
+                    />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleAutoComputePivots}
+                    title="Recalcula automáticamente pivotes y offsets 3/4 usando la geometría actual del personaje"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[10px] rounded bg-md-secondary-container border border-md-primary/40 text-md-on-secondary-container hover:brightness-95 cursor-pointer shrink-0"
+                  >
+                    <Sparkles className="w-2.5 h-2.5" />
+                    Auto-calcular
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[10px]">
+                  {(
+                    [
+                      ['centerOffsetX', 'Offset Centro X'],
+                      ['q3MouthOffsetX', 'Boca 3/4 X'],
+                      ['q3NearEyeOffsetX', 'Ojo Cercano 3/4 X'],
+                      ['q3FarEarOffsetX', 'Oreja Lejana 3/4 X'],
+                    ] as const
+                  ).map(([field, lbl]) => (
+                    <label key={field} className="space-y-0.5">
+                      <span className="text-md-on-surface-variant block">{lbl}</span>
+                      <input
+                        type="number"
+                        value={bundle.rigDefinition.viewAnchors[field]}
+                        onChange={(e) => {
+                          const val = Number(e.target.value) || 0;
+                          applyDefinitionUpdate({
+                            ...bundle.rigDefinition,
+                            viewAnchors: {
+                              ...bundle.rigDefinition.viewAnchors,
+                              [field]: val,
+                            },
+                          });
+                        }}
+                        className="w-full px-2 py-1 font-mono tabular-nums bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface"
+                      />
+                    </label>
+                  ))}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+                  {(
+                    [
+                      ['headPivot', 'Cabeza'],
+                      ['neckPivot', 'Cuello'],
+                      ['bodySquashPivot', 'Suelo'],
+                    ] as const
+                  ).map(([field, lbl]) => (
+                    <div key={field} className="space-y-0.5">
+                      <span className="text-md-on-surface-variant block">{lbl} (X, Y)</span>
+                      <div className="flex gap-1">
+                        <input
+                          type="number"
+                          value={bundle.rigDefinition[field].x}
+                          onChange={(e) =>
+                            applyDefinitionUpdate({
+                              ...bundle.rigDefinition,
+                              [field]: {
+                                ...bundle.rigDefinition[field],
+                                x: Number(e.target.value) || 0,
+                              },
+                            })
+                          }
+                          className="w-1/2 px-1 py-1 font-mono tabular-nums bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface"
+                        />
+                        <input
+                          type="number"
+                          value={bundle.rigDefinition[field].y}
+                          onChange={(e) =>
+                            applyDefinitionUpdate({
+                              ...bundle.rigDefinition,
+                              [field]: {
+                                ...bundle.rigDefinition[field],
+                                y: Number(e.target.value) || 0,
+                              },
+                            })
+                          }
+                          className="w-1/2 px-1 py-1 font-mono tabular-nums bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Checklist Visual de Estándar Oficial & Dirección de Arte */}
@@ -3062,7 +4873,8 @@ export function PsdImporterView({
             if (pickerState.kind === 'base' && pickerState.internalPath) {
               handleRemapChange(pickerState.internalPath, selectedPath);
             } else if (pickerState.kind === 'variant' && pickerState.variantField) {
-              handleVariantFolderChange(pickerState.variantField, selectedPath);
+              const targetScope = detectVariantScopeFromPath(selectedPath);
+              handleVariantFolderChange(pickerState.variantField, selectedPath, targetScope);
             } else if (pickerState.kind === 'custom') {
               setCustomSourcePath(selectedPath);
               if (!customLabel.trim()) {
@@ -3084,7 +4896,11 @@ export function PsdImporterView({
             if (pickerState.kind === 'base' && pickerState.internalPath) {
               handleRemapChange(pickerState.internalPath, '');
             } else if (pickerState.kind === 'variant' && pickerState.variantField) {
-              handleVariantFolderChange(pickerState.variantField, '');
+              handleVariantFolderChange(
+                pickerState.variantField,
+                '',
+                pickerState.variantScope ?? 'shared'
+              );
             } else if (pickerState.kind === 'custom') {
               setCustomSourcePath('');
             }
@@ -3092,6 +4908,30 @@ export function PsdImporterView({
           onClose={() => setPickerState(null)}
         />
       )}
+
+      <PsdSelectiveImportModal
+        open={selectivePsdModal.open}
+        mode={selectivePsdModal.mode}
+        inspected={selectivePsdModal.inspected}
+        targetFolder={selectivePsdModal.targetFolder}
+        availableFolders={allTreeFolderPaths}
+        replaceTarget={
+          selectivePsdModal.mode === 'replace' &&
+          selectivePsdModal.replacePath &&
+          bundle.rawLayers[selectivePsdModal.replacePath]
+            ? {
+                path: selectivePsdModal.replacePath,
+                name: bundle.rawLayers[selectivePsdModal.replacePath].name,
+                w: bundle.rawLayers[selectivePsdModal.replacePath].w,
+                h: bundle.rawLayers[selectivePsdModal.replacePath].h,
+                thumbUrl: thumbnails[selectivePsdModal.replacePath],
+              }
+            : null
+        }
+        onClose={() => setSelectivePsdModal({ open: false, mode: 'import', inspected: null })}
+        onConfirmImport={handleConfirmSelectiveImport}
+        onConfirmReplace={handleConfirmSelectiveReplace}
+      />
     </div>
   );
 }

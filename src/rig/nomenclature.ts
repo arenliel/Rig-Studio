@@ -1091,15 +1091,32 @@ function detectVariantFoldersInScope(
     return undefined;
   };
 
+  const isProfileScope = Boolean(
+    scopePrefixNorm && (scopePrefixNorm.includes('side') || scopePrefixNorm.includes('profile'))
+  );
+
   const result: VariantGroupAssignments = {
     mouthFolder: findFolder(
-      ['shared/mouth', 'mouth', 'bocas', 'boca'],
-      [(n) => n.endsWith('/mouth') || n.endsWith('/bocas') || n.includes('mouth-charts')]
+      [
+        'shared/mouth',
+        'mouth',
+        ...(isProfileScope ? ['mouth-side', 'boca-perfil'] : []),
+        'bocas',
+        'boca',
+      ],
+      [
+        (n) =>
+          n.endsWith('/mouth') ||
+          n.endsWith('/bocas') ||
+          n.includes('mouth-charts') ||
+          (isProfileScope && n.endsWith('/mouth-side')),
+      ]
     ),
     eyesLeftFolder: findFolder(
       [
         'eye-near',
         'eyes-near',
+        ...(isProfileScope ? ['eye-side', 'eyes-side'] : []),
         'shared/eye-left',
         'eye-left',
         'eyes-left',
@@ -1113,6 +1130,7 @@ function detectVariantFoldersInScope(
           n.endsWith('/eyes-near') ||
           n.endsWith('/eye-left') ||
           n.endsWith('/eyes-left') ||
+          (isProfileScope && (n.endsWith('/eye-side') || n.endsWith('/eyes-side'))) ||
           (n.includes('left') && n.endsWith('/eye')),
       ]
     ),
@@ -1142,6 +1160,7 @@ function detectVariantFoldersInScope(
       [
         'brow-near',
         'brows-near',
+        ...(isProfileScope ? ['brow-side', 'brows-side'] : []),
         'shared/brow-left',
         'brow-left',
         'brows-left',
@@ -1155,6 +1174,7 @@ function detectVariantFoldersInScope(
           n.endsWith('/brows-near') ||
           n.endsWith('/brow-left') ||
           n.endsWith('/brows-left') ||
+          (isProfileScope && (n.endsWith('/brow-side') || n.endsWith('/brows-side'))) ||
           (n.includes('left') && (n.endsWith('/brow') || n.endsWith('/eyebrow'))),
       ]
     ),
@@ -1184,6 +1204,7 @@ function detectVariantFoldersInScope(
       [
         'shared/arm-left-under',
         'arm-left-under',
+        'arm-near-under',
         'left-arm-under',
         'left-arm-behind',
         'brazo-izq-detras',
@@ -1191,6 +1212,7 @@ function detectVariantFoldersInScope(
       [
         (n) =>
           n.includes('arm-left-under') ||
+          n.includes('arm-near-under') ||
           n.includes('left-arm-under') ||
           n.includes('left-arm-behind'),
       ]
@@ -1199,6 +1221,7 @@ function detectVariantFoldersInScope(
       [
         'shared/arm-left-over',
         'arm-left-over',
+        'arm-near-over',
         'left-arm-over',
         'left-arm-front',
         'brazo-izq-frente',
@@ -1206,6 +1229,7 @@ function detectVariantFoldersInScope(
       [
         (n) =>
           n.includes('arm-left-over') ||
+          n.includes('arm-near-over') ||
           n.includes('left-arm-over') ||
           n.includes('left-arm-front'),
       ]
@@ -1214,6 +1238,7 @@ function detectVariantFoldersInScope(
       [
         'shared/arm-right-under',
         'arm-right-under',
+        'arm-far-under',
         'right-arm-under',
         'right-arm-behind',
         'brazo-der-detras',
@@ -1221,6 +1246,7 @@ function detectVariantFoldersInScope(
       [
         (n) =>
           n.includes('arm-right-under') ||
+          n.includes('arm-far-under') ||
           n.includes('right-arm-under') ||
           n.includes('right-arm-behind'),
       ]
@@ -1229,6 +1255,7 @@ function detectVariantFoldersInScope(
       [
         'shared/arm-right-over',
         'arm-right-over',
+        'arm-far-over',
         'right-arm-over',
         'right-arm-front',
         'brazo-der-frente',
@@ -1236,6 +1263,7 @@ function detectVariantFoldersInScope(
       [
         (n) =>
           n.includes('arm-right-over') ||
+          n.includes('arm-far-over') ||
           n.includes('right-arm-over') ||
           n.includes('right-arm-front'),
       ]
@@ -1244,29 +1272,35 @@ function detectVariantFoldersInScope(
       [
         'shared/hands-left',
         'hands-left',
+        'hands-near',
         'shared/arm-left-over/hands',
         'shared/arm-left-under/hands',
         'arm-left-over/hands',
         'arm-left-under/hands',
+        'arm-near-over/hands',
+        'arm-near-under/hands',
         'shared/arm-left-split/hands',
         'left-arm-split/hands',
         'manos-izq',
       ],
-      [(n) => n.includes('left') && (n.endsWith('/hands') || n.endsWith('/manos'))]
+      [(n) => (n.includes('left') || n.includes('near')) && (n.endsWith('/hands') || n.endsWith('/manos'))]
     ),
     handsRightFolder: findFolder(
       [
         'shared/hands-right',
         'hands-right',
+        'hands-far',
         'shared/arm-right-over/hands',
         'shared/arm-right-under/hands',
         'arm-right-over/hands',
         'arm-right-under/hands',
+        'arm-far-over/hands',
+        'arm-far-under/hands',
         'shared/arm-right-split/hands',
         'right-arm-split/hands',
         'manos-der',
       ],
-      [(n) => n.includes('right') && (n.endsWith('/hands') || n.endsWith('/manos'))]
+      [(n) => (n.includes('right') || n.includes('far')) && (n.endsWith('/hands') || n.endsWith('/manos'))]
     ),
   };
 
@@ -1421,7 +1455,7 @@ function detectVariantFoldersInScope(
           .map((f) => `«${f}»`)
           .join(' y ');
         inferredSideNotes.push(
-          `Brazos (Over/Under): ${names} sin lado explícito → tratados como el mismo brazo ${sideLabel} ${reason}; se espejará al lado opuesto en Frontal y en 3/4 (forzando Behind/Under en el lado far).`
+          `Brazos (Over/Under): ${names} sin lado explícito → tratados como el mismo brazo ${sideLabel} ${reason}; en Frontal se espejan ambas variantes, y en 3/4 el lado far solo hereda poses Under/Behind (nunca Over).`
         );
       }
     }
