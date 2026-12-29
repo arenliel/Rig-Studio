@@ -170,14 +170,14 @@ export function InfoTip({ text, title, label, className = '' }: InfoTipProps) {
               left: coords.left,
               width: 'min(280px, calc(100vw - 24px))',
             }}
-            className="z-[90] rounded-xl border border-md-outline-variant bg-md-surface-high text-md-on-surface shadow-2xl px-3 py-2 text-[11px] leading-relaxed"
+            className="z-[90] rounded-2xl border border-md-outline-variant/60 bg-md-surface-high text-md-on-surface md-elevation-4 px-3.5 py-2.5 text-xs leading-relaxed"
           >
             {title && (
-              <div className="font-semibold text-md-on-surface mb-0.5 text-[11px]">
+              <div className="font-medium text-md-on-surface mb-1 text-xs">
                 {title}
               </div>
             )}
-            <p className="text-md-on-surface-variant leading-snug">{text}</p>
+            <p className="text-[11px] text-md-on-surface-variant leading-snug">{text}</p>
           </div>,
           portalTarget
         )}

@@ -7,6 +7,7 @@ import {
   Plus,
   RotateCcw,
 } from 'lucide-react';
+import { M3SegmentedBar, M3SliderTrack } from './M3Controls';
 import {
   computeSmartDefaultElbowPivotNorm,
   extractForearmRuleKey,
@@ -67,6 +68,8 @@ interface CalibSliderProps {
   max: number;
   step: number;
   unit: string;
+  neutralValue?: number;
+  defaultValue?: number;
   displayValue?: string;
   onChange: (nextVal: number) => void;
 }
@@ -78,27 +81,38 @@ function CalibSlider({
   max,
   step,
   unit,
+  neutralValue,
+  defaultValue,
   displayValue,
   onChange,
 }: CalibSliderProps) {
   const clamped = Math.max(min, Math.min(max, value));
+  const inferredNeutral =
+    neutralValue !== undefined
+      ? neutralValue
+      : unit === '%' && min < 1 && max > 1
+        ? 1
+        : min < 0 && max > 0
+          ? 0
+          : min;
+
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between gap-2 text-[11px]">
+      <div className="flex items-center justify-between gap-2 text-xs">
         <span className="text-md-on-surface-variant truncate">{label}</span>
-        <span className="font-mono tabular-nums text-md-on-surface shrink-0">
-          {displayValue !== undefined ? displayValue : value.toFixed(step >= 1 ? 0 : 1)}
-          {unit}
+        <span className="font-mono tabular-nums text-md-primary shrink-0">
+          {displayValue !== undefined ? displayValue : value.toFixed(step >= 1 ? 0 : 1)} {unit}
         </span>
       </div>
-      <input
-        type="range"
+      <M3SliderTrack
         min={min}
         max={max}
         step={step}
         value={clamped}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-        className="studio-slider"
+        neutralValue={inferredNeutral}
+        defaultValue={defaultValue ?? inferredNeutral}
+        ariaLabel={label}
+        onChange={onChange}
       />
     </div>
   );
@@ -275,29 +289,20 @@ export function ArmPoseCalibrationPanel({
     !activeArmPoseInfo?.availableViews || activeArmPoseInfo.availableViews.includes(ang);
 
   return (
-    <div className="p-2.5 rounded-xl bg-md-surface-container border border-md-outline-variant space-y-2.5">
+    <div className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-2.5">
       {/* Header + Side Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-semibold text-md-on-surface truncate">
-              {variant === 'groups'
-                ? 'Calibrar Poses y Pivotes de Brazo'
-                : roleInfo.label}
-            </span>
-            <span className="px-1.5 py-0.5 rounded bg-md-secondary-container text-[9px] font-mono text-md-on-secondary-container shrink-0 whitespace-nowrap">
-              {HEAD_ANGLE_LABELS[ang]}
-            </span>
+          <div className="text-xs font-semibold text-md-on-surface truncate">
+            {variant === 'groups' ? 'Poses y codo de brazo' : roleInfo.label}
           </div>
-          <div className="text-[10px] text-md-on-surface-variant mt-0.5 flex flex-wrap items-center gap-x-1.5">
-            <span>{roleInfo.label}</span>
-            <span aria-hidden="true">·</span>
-            <span>{pass === 'Behind' ? 'Detrás (Under)' : 'Delante (Over)'}</span>
+          <div className="text-[11px] text-md-on-surface-variant mt-0.5 flex flex-wrap items-center gap-x-1.5">
+            <span>{pass === 'Behind' ? 'Detrás del torso' : 'Delante del torso'}</span>
             {!isPoseAvailableInView && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-amber-700 dark:text-amber-300">
-                  Pose dibujada en otra vista
+                  Pose compartida
                 </span>
               </>
             )}
@@ -311,7 +316,7 @@ export function ArmPoseCalibrationPanel({
               if (linkRule.hasViewOverride) updateViewFineTransform(null);
               else updatePoseLink(null);
             }}
-            className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+            className="text-[11px] font-medium text-md-primary hover:underline cursor-pointer whitespace-nowrap shrink-0"
           >
             {linkRule.hasViewOverride ? 'Restaurar vista' : 'Restaurar pose'}
           </button>
@@ -320,53 +325,41 @@ export function ArmPoseCalibrationPanel({
 
       {/* Side switcher in unified Groups view */}
       {onSideChange && (
-        <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
-          {(
-            [
-              ['Right', 'Brazo Derecho'],
-              ['Left', 'Brazo Izquierdo'],
-            ] as const
-          ).map(([sId, sLabel]) => (
-            <button
-              key={sId}
-              type="button"
-              onClick={() => onSideChange(sId)}
-              className={`min-h-[36px] lg:min-h-[30px] px-2 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
-                side === sId
-                  ? 'bg-md-primary text-md-on-primary'
-                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-              }`}
-            >
-              {sLabel}
-            </button>
-          ))}
-        </div>
+        <M3SegmentedBar<'Right' | 'Left'>
+          size="sm"
+          value={side}
+          onChange={onSideChange}
+          options={[
+            { id: 'Right', label: 'Brazo Derecho', activeTone: 'primary' },
+            { id: 'Left', label: 'Brazo Izquierdo', activeTone: 'primary' },
+          ]}
+        />
       )}
 
       {/* Direct All-Poses Selector for this Arm */}
       {allPoses.length === 0 && onChangeExpr && (
-        <div className="px-2.5 py-2 rounded-lg border border-dashed border-md-outline-variant bg-md-surface-lowest text-[10px] text-md-on-surface-variant">
+        <div className="px-3 py-2 rounded-xl border border-dashed border-md-outline-variant bg-md-surface-lowest text-[11px] text-md-on-surface-variant">
           {roleInfo.passFilter === 'Behind'
-            ? 'Sin poses debajo del torso (Under) disponibles en esta vista.'
+            ? 'Sin poses debajo del torso disponibles en esta vista.'
             : 'Sin poses disponibles para este brazo en esta vista.'}
         </div>
       )}
       {allPoses.length > 0 && onChangeExpr && (
         <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2 text-[10px] text-md-on-surface-variant">
-            <span>Pose a calibrar ({allPoses.length} disponibles)</span>
+          <div className="flex items-center justify-between gap-2 text-[11px] text-md-on-surface-variant">
+            <span>Pose</span>
             <span className="font-mono tabular-nums">
               {poseIndex + 1}/{allPoses.length} ·{' '}
               {activeArmPoseInfo?.isSplit ? 'Con codo' : '1 pieza'}
             </span>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => stepPose(-1)}
               aria-label="Pose anterior"
               disabled={allPoses.length <= 1}
-              className="min-h-[36px] min-w-[34px] flex items-center justify-center rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 cursor-pointer shrink-0"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 cursor-pointer shrink-0"
             >
               <ChevronLeft className="w-4 h-4" />
             </button>
@@ -377,7 +370,7 @@ export function ArmPoseCalibrationPanel({
                 const chosen = allPoses.find((p) => p.id === e.target.value);
                 if (chosen) selectPose(chosen);
               }}
-              className="flex-1 min-w-0 min-h-[36px] px-2.5 py-1 text-xs rounded-lg border border-md-outline-variant bg-md-surface-lowest text-md-on-surface focus:outline-none focus:border-md-primary"
+              className="flex-1 min-w-0 min-h-[36px] px-2.5 py-1 text-xs rounded-xl border border-md-outline-variant bg-md-surface-lowest text-md-on-surface focus:outline-none focus:border-md-primary"
             >
               {allPoses.map((p) => {
                 const passTag = p.pass === 'Behind' ? 'Detrás' : 'Delante';
@@ -394,7 +387,7 @@ export function ArmPoseCalibrationPanel({
               onClick={() => stepPose(1)}
               aria-label="Pose siguiente"
               disabled={allPoses.length <= 1}
-              className="min-h-[36px] min-w-[34px] flex items-center justify-center rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 cursor-pointer shrink-0"
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 cursor-pointer shrink-0"
             >
               <ChevronRight className="w-4 h-4" />
             </button>
@@ -402,89 +395,59 @@ export function ArmPoseCalibrationPanel({
         </div>
       )}
 
-      {/* Piece mode: segment toggle (Brazo superior Padre vs Antebrazo Hijo) */}
+      {/* Piece mode: segment toggle */}
       {variant === 'piece' && activeArmPoseInfo?.isSplit && onArmEditTargetChange && (
         <div className="space-y-1">
-          <span className="text-[10px] text-md-on-surface-variant block">
-            Segmento a posicionar ({HEAD_ANGLE_LABELS[ang]})
+          <span className="text-[11px] text-md-on-surface-variant block">
+            Segmento activo
           </span>
-          <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
-            <button
-              type="button"
-              onClick={() => onArmEditTargetChange('upper')}
-              className={`min-h-[32px] py-1 px-2 text-[10px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
-                armEditTarget === 'upper'
-                  ? 'bg-md-primary text-md-on-primary'
-                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-              }`}
-            >
-              Brazo superior (Padre)
-            </button>
-            <button
-              type="button"
-              onClick={() => onArmEditTargetChange('forearm')}
-              className={`min-h-[32px] py-1 px-2 text-[10px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
-                armEditTarget === 'forearm'
-                  ? 'bg-cyan-600 text-white'
-                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-              }`}
-            >
-              Antebrazo (Hijo)
-            </button>
-          </div>
+          <M3SegmentedBar<'upper' | 'forearm'>
+            size="sm"
+            value={armEditTarget}
+            onChange={onArmEditTargetChange}
+            options={[
+              { id: 'upper', label: 'Brazo superior', activeTone: 'primary' },
+              { id: 'forearm', label: 'Antebrazo', activeTone: 'tertiary' },
+            ]}
+          />
         </div>
       )}
 
       {/* Split Pose Controls: Elbow Order, Pivot Picker, Forearm Offsets, Test Elbow Angle, Limits */}
       {activeArmPoseInfo?.isSplit ? (
         showForearmEditor ? (
-          <div className="space-y-2.5 pt-1 border-t border-md-outline-variant">
-            {/* Elbow Z-Order (All views for this pose) */}
+          <div className="space-y-2.5 pt-2 border-t border-md-outline-variant/60">
+            {/* Elbow Z-Order */}
             <div className="space-y-1">
-              <div className="flex items-center justify-between gap-2 text-[10px]">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span className="text-md-on-surface font-medium">
-                  Orden en el codo (todas las vistas)
+                  Orden en el codo
                 </span>
-                <span className="font-mono text-md-on-surface-variant">
+                <span className="text-md-on-surface-variant">
                   Sugerido:{' '}
                   {linkRule.suggestedElbowOrder === 'upper_over_forearm'
                     ? 'Brazo sup.'
                     : 'Antebrazo'}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => updatePoseLink({ elbowOrder: 'forearm_over_upper' })}
-                  className={`min-h-[36px] lg:min-h-[30px] py-1 px-2 text-[10px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
-                    linkRule.elbowOrder === 'forearm_over_upper'
-                      ? 'bg-md-primary text-md-on-primary'
-                      : 'text-md-on-surface-variant hover:text-md-on-surface'
-                  }`}
-                >
-                  Antebrazo encima
-                </button>
-                <button
-                  type="button"
-                  onClick={() => updatePoseLink({ elbowOrder: 'upper_over_forearm' })}
-                  className={`min-h-[36px] lg:min-h-[30px] py-1 px-2 text-[10px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
-                    linkRule.elbowOrder === 'upper_over_forearm'
-                      ? 'bg-md-primary text-md-on-primary'
-                      : 'text-md-on-surface-variant hover:text-md-on-surface'
-                  }`}
-                >
-                  Brazo sup. encima
-                </button>
-              </div>
+              <M3SegmentedBar<'forearm_over_upper' | 'upper_over_forearm'>
+                size="sm"
+                value={linkRule.elbowOrder}
+                onChange={(elbowOrder) => updatePoseLink({ elbowOrder })}
+                options={[
+                  { id: 'forearm_over_upper', label: 'Antebrazo encima', activeTone: 'primary' },
+                  { id: 'upper_over_forearm', label: 'Brazo sup. encima', activeTone: 'primary' },
+                ]}
+              />
             </div>
 
-            {/* Elbow Pivot Picker + Live Angle Test Slider together */}
-            <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-2">
+            {/* Elbow Pivot Picker + Live Angle Test Slider */}
+            <div className="p-2.5 rounded-xl bg-md-surface-container space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-md-on-surface">
-                  Pivote de giro del codo
+                <span className="text-xs font-medium text-md-on-surface">
+                  Pivote del codo
                 </span>
-                <span className="text-[10px] font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
+                <span className="text-[11px] font-mono tabular-nums text-md-primary">
                   {Math.round(effectiveElbow.x * 100)}%, {Math.round(effectiveElbow.y * 100)}%
                   {linkRule.elbowPivotNorm ? '' : ' (auto)'}
                 </span>
@@ -495,17 +458,15 @@ export function ArmPoseCalibrationPanel({
                   <button
                     type="button"
                     onClick={() => onStartPickingElbowPivot(side)}
-                    className={`flex-1 min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`flex-1 min-h-[36px] flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full transition-colors cursor-pointer whitespace-nowrap ${
                       isPickingThisSide
-                        ? 'bg-cyan-600 text-white border-cyan-500'
-                        : 'bg-md-surface-container hover:bg-md-surface-high text-cyan-800 dark:text-cyan-200 border-cyan-600/40 dark:border-cyan-500/40'
+                        ? 'bg-md-primary text-md-on-primary md-elevation-1'
+                        : 'bg-md-secondary-container text-md-on-secondary-container md-state-layer'
                     }`}
                   >
                     <Crosshair className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">
-                      {isPickingThisSide
-                        ? 'Toca el codo en el lienzo… (Listo)'
-                        : 'Colocar codo en el lienzo'}
+                      {isPickingThisSide ? 'Toca el codo en lienzo…' : 'Colocar codo en lienzo'}
                     </span>
                   </button>
                 )}
@@ -514,7 +475,7 @@ export function ArmPoseCalibrationPanel({
                     type="button"
                     onClick={() => updateViewFineTransform({ elbowPivotNorm: undefined })}
                     title="Volver al pivote de codo automático"
-                    className="min-h-[38px] px-2.5 py-1.5 text-[10px] rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer shrink-0"
+                    className="min-h-[36px] px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface cursor-pointer shrink-0"
                   >
                     Auto
                   </button>
@@ -522,11 +483,9 @@ export function ArmPoseCalibrationPanel({
               </div>
 
               {hasSplit && onChangeExpr && (
-                <div className="pt-1 border-t border-md-outline-variant/70 space-y-1">
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <span className="text-md-on-surface">
-                      Probar flexión del codo <span className="text-md-on-surface-variant">(vista previa)</span>
-                    </span>
+                <div className="pt-1.5 border-t border-md-outline-variant/60 space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-md-on-surface">Flexión de prueba</span>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <span className="font-mono tabular-nums text-md-primary">{forearmRot}°</span>
                       {Math.abs(forearmRot) > 0 && (
@@ -535,42 +494,41 @@ export function ArmPoseCalibrationPanel({
                           onClick={() =>
                             onChangeExpr(isRightArm ? { forearmRotR: 0 } : { forearmRotL: 0 })
                           }
-                          className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                          className="px-1.5 py-0.5 rounded-full text-[11px] text-md-primary hover:bg-md-primary/10 cursor-pointer"
                         >
                           0°
                         </button>
                       )}
                     </div>
                   </div>
-                  <input
-                    type="range"
+                  <M3SliderTrack
                     min={forearmRotMin}
                     max={forearmRotMax}
                     step={1}
                     value={clampedForearmRot}
-                    onChange={(e) => {
+                    neutralValue={0}
+                    ariaLabel="Flexión de prueba del codo"
+                    onChange={(val) => {
                       const splitId =
                         (capabilities &&
                           resolveSplitArmPoseId(capabilities, side, poseId, pass)) ||
                         poseId;
-                      const val = parseFloat(e.target.value);
                       onChangeExpr(
                         isRightArm
                           ? { armR: splitId as ArmPoseCode, forearmRotR: val }
                           : { armL: splitId as ArmPoseCode, forearmRotL: val }
                       );
                     }}
-                    className="studio-slider"
                   />
                 </div>
               )}
             </div>
 
             {/* Forearm Child Alignment in Current View */}
-            <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-cyan-600/30 dark:border-cyan-500/25 space-y-2">
+            <div className="p-2.5 rounded-xl bg-md-surface-container space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-cyan-800 dark:text-cyan-200 truncate">
-                  Alineación Antebrazo ({HEAD_ANGLE_LABELS[ang]})
+                <span className="text-xs font-semibold text-md-on-surface truncate">
+                  Alineación antebrazo
                 </span>
                 <button
                   type="button"
@@ -583,7 +541,7 @@ export function ArmPoseCalibrationPanel({
                       scaleY: 1,
                     })
                   }
-                  className="inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-md-primary hover:underline cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <RotateCcw className="w-3 h-3" />
                   Restaurar
@@ -591,7 +549,7 @@ export function ArmPoseCalibrationPanel({
               </div>
 
               <CalibSlider
-                label="Desplazamiento ΔX"
+                label="Posición X"
                 value={linkRule.offsetX}
                 min={-200}
                 max={200}
@@ -600,7 +558,7 @@ export function ArmPoseCalibrationPanel({
                 onChange={(offsetX) => updateViewFineTransform({ offsetX })}
               />
               <CalibSlider
-                label="Desplazamiento ΔY"
+                label="Posición Y"
                 value={linkRule.offsetY}
                 min={-200}
                 max={200}
@@ -609,7 +567,7 @@ export function ArmPoseCalibrationPanel({
                 onChange={(offsetY) => updateViewFineTransform({ offsetY })}
               />
               <CalibSlider
-                label="Rotación base antebrazo"
+                label="Rotación"
                 value={linkRule.rotDeg}
                 min={-180}
                 max={180}
@@ -618,35 +576,37 @@ export function ArmPoseCalibrationPanel({
                 onChange={(rotDeg) => updateViewFineTransform({ rotDeg })}
               />
               <CalibSlider
-                label="Escala Horizontal (W)"
+                label="Ancho"
                 value={linkRule.scaleX}
                 min={0.5}
                 max={1.5}
                 step={0.01}
                 unit="%"
+                neutralValue={1}
                 displayValue={(linkRule.scaleX * 100).toFixed(0)}
                 onChange={(scaleX) => updateViewFineTransform({ scaleX })}
               />
               <CalibSlider
-                label="Escala Vertical (H)"
+                label="Alto"
                 value={linkRule.scaleY}
                 min={0.5}
                 max={1.5}
                 step={0.01}
                 unit="%"
+                neutralValue={1}
                 displayValue={(linkRule.scaleY * 100).toFixed(0)}
                 onChange={(scaleY) => updateViewFineTransform({ scaleY })}
               />
             </div>
 
-            {/* Elbow Rotation Limits (All views) */}
-            <div className="pt-1 border-t border-md-outline-variant/80">
+            {/* Elbow Rotation Limits */}
+            <div className="pt-1 border-t border-md-outline-variant/60">
               <button
                 type="button"
                 onClick={() => setLimitsOpen((v) => !v)}
                 className="w-full flex items-center justify-between text-[11px] text-md-on-surface-variant hover:text-md-on-surface py-1 cursor-pointer"
               >
-                <span>Límites de giro del codo (todas las vistas)</span>
+                <span>Límites de giro del codo</span>
                 {limitsOpen ? (
                   <ChevronDown className="w-3.5 h-3.5" />
                 ) : (
@@ -657,7 +617,7 @@ export function ArmPoseCalibrationPanel({
               {limitsOpen && (
                 <div className="mt-1.5 grid grid-cols-2 gap-2">
                   <label className="space-y-1">
-                    <span className="text-[10px] text-md-on-surface-variant block">Codo Mín (°)</span>
+                    <span className="text-[11px] text-md-on-surface-variant block">Mín (°)</span>
                     <input
                       type="number"
                       min={-160}
@@ -674,11 +634,11 @@ export function ArmPoseCalibrationPanel({
                           onChangeExpr(isRightArm ? { forearmRotR: nextMin } : { forearmRotL: nextMin });
                         }
                       }}
-                      className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface"
+                      className="w-full px-2.5 py-1 text-xs font-mono tabular-nums bg-md-surface-lowest border border-md-outline-variant rounded-xl text-md-on-surface"
                     />
                   </label>
                   <label className="space-y-1">
-                    <span className="text-[10px] text-md-on-surface-variant block">Codo Máx (°)</span>
+                    <span className="text-[11px] text-md-on-surface-variant block">Máx (°)</span>
                     <input
                       type="number"
                       min={0}
@@ -695,7 +655,7 @@ export function ArmPoseCalibrationPanel({
                           onChangeExpr(isRightArm ? { forearmRotR: nextMax } : { forearmRotL: nextMax });
                         }
                       }}
-                      className="w-full px-2 py-1 text-xs font-mono tabular-nums bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface"
+                      className="w-full px-2.5 py-1 text-xs font-mono tabular-nums bg-md-surface-lowest border border-md-outline-variant rounded-xl text-md-on-surface"
                     />
                   </label>
                 </div>
@@ -703,10 +663,10 @@ export function ArmPoseCalibrationPanel({
             </div>
           </div>
         ) : (
-          <div className="space-y-2 pt-1 border-t border-md-outline-variant">
-            <p className="text-[10px] text-md-on-surface-variant leading-relaxed">
-              Calibrando el <strong className="text-md-on-surface">brazo superior</strong> (pivote de hombro, giro del cuerpo y anclaje al torso).
-              Para el codo y antebrazo, cambia a <strong className="text-cyan-700 dark:text-cyan-200">Antebrazo (Hijo)</strong>.
+          <div className="space-y-2 pt-2 border-t border-md-outline-variant/60">
+            <p className="text-[11px] text-md-on-surface-variant leading-relaxed">
+              Calibrando el <strong className="text-md-on-surface">brazo superior</strong>.
+              Para ajustar el codo, cambia a <strong className="text-md-primary">Antebrazo</strong>.
             </p>
             {onOpenAddArmCombo && linkRule.upperArmPath && linkRule.upperArmPath !== 'none' && (
               <button
@@ -722,22 +682,21 @@ export function ArmPoseCalibrationPanel({
                     upperAngleLabel: `${upperName} (${pass === 'Behind' ? 'Under' : 'Over'})`,
                   });
                 }}
-                className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-dashed border-md-primary/50 bg-md-secondary-container/70 hover:bg-md-secondary-container text-md-on-secondary-container transition-colors cursor-pointer"
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full bg-md-secondary-container text-md-on-secondary-container md-state-layer transition-colors cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
-                <span>Combinar con otro Antebrazo (PSD o PNG)</span>
+                <span>Combinar con otro Antebrazo</span>
               </button>
             )}
           </div>
         )
       ) : (
-        <p className="text-[10px] text-md-on-surface-variant leading-relaxed pt-1 border-t border-md-outline-variant">
-          Esta pose es de 1 pieza unificada (sin articulación de codo). Su profundidad respecto al
-          torso viene de su carpeta PSD ({pass === 'Behind' ? 'Detrás' : 'Delante'}).
+        <p className="text-[11px] text-md-on-surface-variant leading-relaxed pt-2 border-t border-md-outline-variant/60">
+          Pose unificada de 1 pieza ({pass === 'Behind' ? 'detrás' : 'delante'} del torso).
         </p>
       )}
 
-      {/* Optional Hand preview selector + Combine Forearm shortcut in unified Groups panel */}
+      {/* Combine Forearm shortcut in unified Groups panel */}
       {variant === 'groups' && onOpenAddArmCombo && linkRule.upperArmPath && linkRule.upperArmPath !== 'none' && activeArmPoseInfo?.isSplit && (
         <button
           type="button"
@@ -752,17 +711,17 @@ export function ArmPoseCalibrationPanel({
               upperAngleLabel: `${upperName} (${pass === 'Behind' ? 'Under' : 'Over'})`,
             });
           }}
-          className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-dashed border-md-primary/50 bg-md-surface-lowest hover:bg-md-secondary-container text-md-on-secondary-container transition-colors cursor-pointer"
+          className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-primary transition-colors cursor-pointer"
         >
           <Plus className="w-3.5 h-3.5 shrink-0" />
-          <span>Combinar con otro Antebrazo (PSD o PNG)</span>
+          <span>Combinar con otro Antebrazo</span>
         </button>
       )}
 
       {hands.length > 0 && onChangeExpr && (!activeArmPoseInfo?.isSplit || showForearmEditor) && (
-        <label className="block space-y-1 pt-1 border-t border-md-outline-variant/80">
-          <span className="text-[10px] text-md-on-surface-variant block">
-            Mano {isRightArm ? 'Derecha' : 'Izquierda'} (vista previa)
+        <label className="block space-y-1 pt-2 border-t border-md-outline-variant/60">
+          <span className="text-[11px] text-md-on-surface-variant block">
+            Mano ({isRightArm ? 'Derecha' : 'Izquierda'})
           </span>
           <select
             value={
@@ -777,10 +736,10 @@ export function ArmPoseCalibrationPanel({
                   : { handL: e.target.value || undefined }
               )
             }
-            className="w-full min-h-[34px] px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-md text-md-on-surface"
+            className="w-full min-h-[34px] px-2.5 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-xl text-md-on-surface"
           >
             {capabilities && !isSplitArmPose(capabilities, side, poseId) && (
-              <option value="">Integrada en dibujo de brazo</option>
+              <option value="">Integrada en el brazo</option>
             )}
             {hands.map((h) => (
               <option key={h} value={h}>

@@ -140,17 +140,17 @@ export function StudioReferenceViewport({
   if (variant === 'pip') {
     return (
       <div
-        className={`absolute top-2.5 right-2.5 z-20 flex flex-col rounded-xl border border-md-outline-variant bg-md-surface-low/95 backdrop-blur-sm shadow-lg overflow-hidden transition-[transform,opacity] duration-150 ${
-          pipExpanded ? 'w-[216px] h-[260px]' : 'w-[128px] h-[158px]'
+        className={`absolute top-2.5 right-2.5 z-20 flex flex-col rounded-2xl border border-md-outline-variant/60 bg-md-surface-low/95 backdrop-blur-md md-elevation-3 overflow-hidden transition-[transform,opacity] duration-150 ${
+          pipExpanded ? 'w-[224px] h-[268px]' : 'w-[136px] h-[164px]'
         }`}
         aria-label="Vista de referencia sincronizada"
       >
-        <div className="shrink-0 flex items-center justify-between gap-1 px-1.5 py-1 border-b border-md-outline-variant bg-md-surface-container/95">
+        <div className="shrink-0 flex items-center justify-between gap-1 px-2 py-1 border-b border-md-outline-variant/60 bg-md-surface-container/95">
           <select
             value={angleAvailable ? referenceAng : optionsToShow[0]}
             onChange={(e) => onChangeReferenceAng(e.target.value as HeadAngle)}
             aria-label="Elegir vista de referencia"
-            className="min-w-0 flex-1 bg-transparent text-[10px] font-medium text-md-on-surface focus:outline-none cursor-pointer truncate"
+            className="min-w-0 flex-1 bg-transparent text-[11px] font-medium text-md-on-surface focus:outline-none cursor-pointer truncate"
           >
             {optionsToShow.map((ang) => (
               <option key={ang} value={ang} className="bg-md-surface-high text-md-on-surface">
@@ -164,7 +164,7 @@ export function StudioReferenceViewport({
               onClick={onSwapWithActive}
               title="Intercambiar con la vista editable"
               aria-label="Intercambiar vista de referencia con la activa"
-              className="p-1 rounded text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
+              className="p-1 rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
             >
               <ArrowLeftRight className="w-3 h-3" />
             </button>
@@ -174,7 +174,7 @@ export function StudioReferenceViewport({
                 onClick={onTogglePipExpand}
                 title={pipExpanded ? 'Reducir referencia' : 'Ampliar referencia'}
                 aria-label={pipExpanded ? 'Reducir referencia' : 'Ampliar referencia'}
-                className="p-1 rounded text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
+                className="p-1 rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
               >
                 {pipExpanded ? (
                   <Minimize2 className="w-3 h-3" />
@@ -188,7 +188,7 @@ export function StudioReferenceViewport({
               onClick={onClose}
               title="Cerrar comparador"
               aria-label="Cerrar comparador"
-              className="p-1 rounded text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
+              className="p-1 rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
             >
               <X className="w-3 h-3" />
             </button>
@@ -201,7 +201,7 @@ export function StudioReferenceViewport({
               className="w-full h-full block pointer-events-none"
             />
           ) : (
-            <div className="h-full flex items-center justify-center p-2 text-center text-[10px] text-md-on-surface-variant">
+            <div className="h-full flex items-center justify-center p-2 text-center text-[11px] text-md-on-surface-variant">
               Vista no disponible
             </div>
           )}
@@ -218,13 +218,13 @@ export function StudioReferenceViewport({
           />
 
           {activeCmp ? (
-            <div className="absolute inset-x-0 bottom-0 bg-md-surface-low/96 backdrop-blur-md border-t border-md-outline px-1.5 py-1 text-[10px] text-md-on-surface shadow-sm space-y-0.5">
+            <div className="absolute inset-x-0 bottom-0 bg-md-surface-low/96 backdrop-blur-md border-t border-md-outline-variant/70 px-2 py-1.5 text-[11px] text-md-on-surface space-y-1">
               {pipExpanded && (
                 <div className="flex items-center justify-between gap-1">
-                  <span className="text-[9px] text-md-on-surface-variant truncate">
+                  <span className="text-[11px] text-md-on-surface-variant truncate">
                     {activeCmp.label}
                   </span>
-                  <span className="text-[9px] font-mono text-md-on-surface-variant shrink-0">
+                  <span className="text-[11px] font-mono text-md-on-surface-variant shrink-0">
                     {activeCmp.extremeLabel}
                   </span>
                 </div>
@@ -232,13 +232,13 @@ export function StudioReferenceViewport({
               <div className="flex items-center justify-between gap-1">
                 {activeCmp.comparable ? (
                   <>
-                    <span className="font-medium text-amber-700 dark:text-amber-300 font-mono tabular-nums truncate">
+                    <span className="font-medium text-md-on-warning-container font-mono tabular-nums truncate">
                       {formatShortViewLabel(safeAng)}: {refFormatted}
                     </span>
                     <span
-                      className={`font-mono tabular-nums shrink-0 text-[9px] ${
+                      className={`font-mono tabular-nums shrink-0 text-[11px] ${
                         isMatched
-                          ? 'text-emerald-700 dark:text-emerald-300 font-semibold'
+                          ? 'text-md-tertiary font-semibold'
                           : 'text-md-on-surface-variant'
                       }`}
                     >
@@ -246,7 +246,7 @@ export function StudioReferenceViewport({
                     </span>
                   </>
                 ) : (
-                  <span className="text-[9px] text-md-on-surface-variant truncate">
+                  <span className="text-[11px] text-md-on-surface-variant truncate">
                     {activeCmp.note || `No aplica`}
                   </span>
                 )}
@@ -255,14 +255,14 @@ export function StudioReferenceViewport({
                 <button
                   type="button"
                   onClick={activeCmp.onMatch}
-                  className="w-full py-0.5 rounded bg-md-primary text-md-on-primary text-[9px] font-medium cursor-pointer hover:brightness-110"
+                  className="w-full py-1 rounded-full bg-md-primary text-md-on-primary text-[11px] font-medium cursor-pointer hover:brightness-110"
                 >
                   Igualar a {HEAD_ANGLE_LABELS[safeAng]}
                 </button>
               )}
             </div>
           ) : (
-            <span className="pointer-events-none absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded border border-md-outline-variant/85 bg-md-surface-low/92 backdrop-blur-sm text-[9px] text-md-on-surface font-medium shadow-sm">
+            <span className="pointer-events-none absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded-full bg-md-surface-low/92 backdrop-blur-sm text-[11px] text-md-on-surface font-medium md-elevation-1">
               Ref · {formatShortViewLabel(safeAng)}
             </span>
           )}
@@ -273,10 +273,9 @@ export function StudioReferenceViewport({
 
   return (
     <div
-      className="relative flex-1 min-w-0 min-h-0 border-l border-md-outline-variant stage-checker overflow-hidden"
+      className="relative flex-1 min-w-0 min-h-0 border-l border-md-outline-variant/60 stage-checker overflow-hidden"
       aria-label="Panel de referencia sincronizada"
     >
-      {/* Full-height canvas so character vertical height matches the editable stage pixel-for-pixel */}
       {angleAvailable ? (
         <canvas
           ref={canvasRef}
@@ -288,7 +287,7 @@ export function StudioReferenceViewport({
           <button
             type="button"
             onClick={onClose}
-            className="px-2.5 py-1 rounded-md border border-md-outline-variant bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high cursor-pointer"
+            className="px-3.5 py-1.5 rounded-full border border-md-outline-variant/70 bg-md-surface-lowest text-md-on-surface hover:bg-md-surface-high cursor-pointer"
           >
             Cerrar comparador
           </button>
@@ -307,8 +306,8 @@ export function StudioReferenceViewport({
         onChangeGuideWorldY={onChangeGuideWorldY}
       />
 
-      {/* Floating header overlay (never shifts the character vertically) */}
-      <div className="absolute top-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-md-outline-variant/95 bg-md-surface-low/92 backdrop-blur-md shadow-sm">
+      {/* Floating header overlay */}
+      <div className="absolute top-3 left-3 right-3 z-20 flex items-center justify-between gap-2 px-3 py-1.5 rounded-full border border-md-outline-variant/60 bg-md-surface-low/92 backdrop-blur-md md-elevation-2">
         <div className="flex items-center gap-1.5 min-w-0 text-[11px]">
           <span className="text-md-on-surface-variant whitespace-nowrap shrink-0">Referencia</span>
           <span aria-hidden="true" className="text-md-outline">
@@ -318,7 +317,7 @@ export function StudioReferenceViewport({
             value={angleAvailable ? referenceAng : optionsToShow[0]}
             onChange={(e) => onChangeReferenceAng(e.target.value as HeadAngle)}
             aria-label="Elegir vista de referencia"
-            className="px-1.5 py-0.5 text-[11px] font-medium rounded-md border border-md-outline-variant bg-md-surface-lowest text-md-on-surface focus:outline-none focus:border-md-primary cursor-pointer"
+            className="px-2 py-0.5 text-[11px] font-medium rounded-full bg-md-surface-high text-md-on-surface focus:outline-none cursor-pointer"
           >
             {optionsToShow.map((ang) => (
               <option key={ang} value={ang}>
@@ -334,11 +333,11 @@ export function StudioReferenceViewport({
               type="button"
               onClick={onToggleGuides}
               aria-pressed={showGuides}
-              title="Mostrar u ocultar líneas guía horizontales en ambos lienzos"
-              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              title="Mostrar u ocultar líneas guía horizontales"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                 showGuides
-                  ? 'border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container font-medium'
-                  : 'border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface'
+                  ? 'bg-md-secondary-container text-md-on-secondary-container'
+                  : 'bg-md-surface-lowest border border-md-outline-variant/60 hover:bg-md-surface-high text-md-on-surface'
               }`}
             >
               <Ruler className="w-3 h-3" />
@@ -349,7 +348,7 @@ export function StudioReferenceViewport({
             type="button"
             onClick={onSwapWithActive}
             title="Pasar a editar esta vista conservando el giro actual"
-            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] rounded-md border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full border border-md-outline-variant/60 bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <ArrowLeftRight className="w-3 h-3" />
             Intercambiar
@@ -359,21 +358,21 @@ export function StudioReferenceViewport({
             onClick={onClose}
             title="Cerrar comparador"
             aria-label="Cerrar comparador"
-            className="p-1 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high transition-colors cursor-pointer"
+            className="w-7 h-7 flex items-center justify-center rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-start p-2.5">
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex flex-col items-start p-3">
         {activeCmp ? (
-          <div className="pointer-events-auto w-full max-w-[420px] rounded-lg border border-md-outline bg-md-surface-low/95 backdrop-blur-md shadow-lg px-3 py-2 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="font-semibold text-md-on-surface truncate">
+          <div className="pointer-events-auto w-full max-w-[420px] rounded-2xl border border-md-outline-variant/60 bg-md-surface-low/95 backdrop-blur-md md-elevation-3 px-3.5 py-2.5 space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-md-on-surface truncate">
                 {activeCmp.label}
               </span>
-              <span className="px-1.5 py-0.5 rounded bg-md-surface-container border border-md-outline-variant font-mono text-[10px] text-md-on-surface-variant shrink-0">
+              <span className="px-2 py-0.5 rounded-full bg-md-surface-high font-mono text-[11px] text-md-on-surface-variant shrink-0">
                 {activeCmp.extremeLabel}
               </span>
             </div>
@@ -381,7 +380,7 @@ export function StudioReferenceViewport({
             {activeCmp.comparable ? (
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-600/40 dark:border-amber-400/40 text-amber-900 dark:text-amber-200 font-medium text-[11px] whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-md-warning-container text-md-on-warning-container font-medium text-[11px] whitespace-nowrap">
                     <span>{HEAD_ANGLE_LABELS[safeAng]}:</span>
                     <span className="font-mono tabular-nums font-semibold">{refFormatted}</span>
                   </span>
@@ -391,7 +390,7 @@ export function StudioReferenceViewport({
                   <span
                     className={`inline-flex items-center gap-1 text-[11px] font-mono tabular-nums whitespace-nowrap ${
                       isMatched
-                        ? 'text-emerald-700 dark:text-emerald-300 font-semibold'
+                        ? 'text-md-tertiary font-semibold'
                         : 'text-md-on-surface-variant'
                     }`}
                   >
@@ -404,7 +403,7 @@ export function StudioReferenceViewport({
                   <button
                     type="button"
                     onClick={activeCmp.onMatch}
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-md-primary hover:brightness-110 text-md-on-primary text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-md-primary hover:brightness-110 text-md-on-primary text-[11px] font-medium cursor-pointer whitespace-nowrap shrink-0"
                     title={`Igualar este ajuste al valor de ${HEAD_ANGLE_LABELS[safeAng]}`}
                   >
                     <Equal className="w-3 h-3" />
@@ -414,18 +413,18 @@ export function StudioReferenceViewport({
               </div>
             ) : (
               <div className="text-[11px] text-md-on-surface-variant">
-                {activeCmp.note || `Este parámetro no aplica en ${HEAD_ANGLE_LABELS[safeAng]}.`}
+                {activeCmp.note || `No aplica en ${HEAD_ANGLE_LABELS[safeAng]}.`}
               </div>
             )}
 
             {activeCmp.comparable && activeCmp.note && (
-              <div className="text-[10px] text-amber-800 dark:text-amber-300/90">
-                Nota: {activeCmp.note} — verifica el signo visualmente.
+              <div className="text-[11px] text-md-on-warning-container">
+                {activeCmp.note} — verifica el signo visualmente.
               </div>
             )}
           </div>
         ) : (
-          <div className="pointer-events-none inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-md-outline-variant/90 bg-md-surface-low/92 backdrop-blur-sm shadow-sm text-[11px] text-md-on-surface font-medium">
+          <div className="pointer-events-none inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-md-surface-low/92 backdrop-blur-sm md-elevation-2 text-[11px] text-md-on-surface font-medium">
             <span className="text-md-on-surface-variant font-normal">Solo lectura</span>
             <span aria-hidden="true" className="text-md-outline">·</span>
             <span className="font-mono">{HEAD_ANGLE_LABELS[safeAng]}</span>

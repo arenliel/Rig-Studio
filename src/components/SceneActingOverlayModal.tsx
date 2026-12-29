@@ -975,10 +975,10 @@ export function SceneActingOverlayModal({
             aria-label="Confirmar descarte de cambios"
             className="absolute inset-0 z-10 bg-md-scrim backdrop-blur-xs flex items-center justify-center p-4"
           >
-            <div className="w-full max-w-sm rounded-2xl border border-md-outline-variant bg-md-surface-container-high shadow-2xl p-4 space-y-3">
-              <div className="space-y-1">
-                <h2 className="text-sm font-semibold text-md-on-surface">
-                  ¿Descartar los cambios sin guardar?
+            <div className="w-full max-w-sm rounded-[28px] bg-md-surface-container-high md-elevation-4 p-6 space-y-4">
+              <div className="space-y-1.5">
+                <h2 className="text-base font-medium text-md-on-surface">
+                  ¿Descartar los cambios?
                 </h2>
                 <p className="text-xs text-md-on-surface-variant leading-relaxed">
                   Tienes ajustes sin guardar en esta actuación. Si cierras ahora se perderán.
@@ -989,16 +989,16 @@ export function SceneActingOverlayModal({
                   type="button"
                   autoFocus
                   onClick={() => setShowDiscardConfirm(false)}
-                  className="min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
+                  className="min-h-[38px] px-4 py-1.5 text-xs font-medium rounded-full bg-md-primary hover:brightness-110 text-md-on-primary cursor-pointer"
                 >
                   Seguir editando
                 </button>
                 <button
                   type="button"
                   onClick={onCancel}
-                  className="min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg border border-red-600/35 dark:border-red-400/40 bg-red-500/15 hover:bg-red-500/25 text-red-800 dark:text-red-200 cursor-pointer"
+                  className="min-h-[38px] px-4 py-1.5 text-xs font-medium rounded-full bg-md-error-container hover:brightness-95 dark:hover:brightness-110 text-md-on-error-container cursor-pointer"
                 >
-                  Descartar cambios
+                  Descartar
                 </button>
               </div>
             </div>

@@ -18,15 +18,15 @@ export function StudioShortcutsModal({ isOpen, onClose }: StudioShortcutsModalPr
   if (!isOpen) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-md-scrim backdrop-blur-xs p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-2xl border border-md-outline-variant bg-md-surface-high shadow-2xl"
+        className="w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-[28px] bg-md-surface-high md-elevation-4"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="px-4 py-3 border-b border-md-outline-variant flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-sm font-semibold text-md-on-surface">
+        <div className="px-6 py-4 border-b border-md-outline-variant/60 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 text-base font-medium text-md-on-surface">
             <Keyboard className="w-4 h-4 text-md-primary" />
             Atajos de Estudio y Actuación
           </div>
@@ -34,26 +34,26 @@ export function StudioShortcutsModal({ isOpen, onClose }: StudioShortcutsModalPr
             type="button"
             onClick={onClose}
             aria-label="Cerrar"
-            className="p-1 rounded-md text-md-on-surface-variant hover:bg-md-surface-container cursor-pointer"
+            className="w-8 h-8 flex items-center justify-center rounded-full text-md-on-surface-variant hover:bg-md-surface-container cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-4 divide-y divide-md-outline-variant/60 text-xs">
+        <div className="px-6 py-3 divide-y divide-md-outline-variant/60 text-xs">
           {STUDIO_SHORTCUTS.map(([keys, desc]) => (
-            <div key={keys} className="py-2 flex items-center justify-between gap-3">
+            <div key={keys} className="py-2.5 flex items-center justify-between gap-3">
               <span className="text-md-on-surface-variant">{desc}</span>
-              <kbd className="px-2 py-0.5 rounded border border-md-outline-variant bg-md-surface-lowest font-mono text-[10px] text-md-on-surface shrink-0">
+              <kbd className="px-2.5 py-0.5 rounded-full border border-md-outline-variant/70 bg-md-surface-low font-mono text-[11px] text-md-on-surface shrink-0">
                 {keys}
               </kbd>
             </div>
           ))}
         </div>
-        <div className="px-4 py-2.5 border-t border-md-outline-variant flex justify-end">
+        <div className="px-6 py-4 border-t border-md-outline-variant/60 flex justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1.5 text-xs font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer"
+            className="px-5 py-2 text-xs font-medium rounded-full bg-md-primary text-md-on-primary md-state-layer hover:brightness-110 cursor-pointer transition-all"
           >
             Entendido
           </button>

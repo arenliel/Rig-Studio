@@ -61,7 +61,7 @@ export function ZStackOutliner({
               <button
                 type="button"
                 onClick={onShowAll}
-                className="text-[10px] font-medium text-cyan-700 dark:text-cyan-300 hover:text-cyan-900 dark:hover:text-cyan-200 cursor-pointer whitespace-nowrap"
+                className="text-[11px] font-medium text-md-primary hover:underline cursor-pointer whitespace-nowrap"
                 title="Volver a mostrar todas las capas ocultas en vista previa"
               >
                 Mostrar todo ({hiddenCount})
@@ -71,7 +71,7 @@ export function ZStackOutliner({
               <button
                 type="button"
                 onClick={onResetOrder}
-                className="inline-flex items-center gap-1 text-[10px] font-medium text-amber-700 dark:text-amber-400 hover:text-amber-900 dark:hover:text-amber-300 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-md-primary hover:underline cursor-pointer whitespace-nowrap"
                 title="Restaurar el orden anatómico automático de esta vista"
               >
                 <RotateCcw className="w-3 h-3" />
@@ -83,12 +83,12 @@ export function ZStackOutliner({
       </div>
 
       {total === 0 ? (
-        <div className="px-3 py-6 text-center text-xs text-md-on-surface-variant border border-dashed border-md-outline-variant rounded-lg">
+        <div className="px-3 py-6 text-center text-xs text-md-on-surface-variant border border-dashed border-md-outline-variant rounded-2xl">
           No hay capas dibujables disponibles en esta vista.
         </div>
       ) : (
         <div
-          className="divide-y divide-md-outline-variant/60 border border-md-outline-variant rounded-lg bg-md-surface-lowest overflow-hidden"
+          className="divide-y divide-md-outline-variant/50 rounded-2xl bg-md-surface-lowest md-elevation-1 overflow-hidden"
           onDragLeave={(e) => {
             if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
               setDropTarget(null);
@@ -143,11 +143,11 @@ export function ZStackOutliner({
                 onClick={(e) =>
                   onSelectEntry(entry.slotId, e.ctrlKey || e.metaKey, entry.armPass)
                 }
-                className={`relative flex items-center gap-1.5 px-1.5 py-1.5 select-none cursor-pointer transition-colors duration-150 ${
+                className={`relative flex items-center gap-1.5 px-2 py-2 select-none cursor-pointer transition-colors duration-150 ${
                   isDragging
                     ? 'opacity-40 bg-md-surface-high'
                     : isSelected
-                      ? 'bg-md-secondary-container/80 text-md-on-secondary-container'
+                      ? 'bg-md-secondary-container text-md-on-secondary-container'
                       : 'hover:bg-md-surface-container text-md-on-surface'
                 } ${isHidden ? 'opacity-50' : ''}`}
               >
@@ -166,19 +166,19 @@ export function ZStackOutliner({
                   <GripVertical className="w-3.5 h-3.5" />
                 </span>
 
-                <span className="w-5 text-right text-[10px] font-mono tabular-nums text-md-on-surface-variant shrink-0">
+                <span className="w-5 text-right text-[11px] font-mono tabular-nums text-md-on-surface-variant shrink-0">
                   {drawOrderRank}
                 </span>
 
                 <div className="min-w-0 flex-1 flex items-center gap-1.5">
                   <span
-                    className={`text-[11px] font-medium truncate ${
+                    className={`text-xs font-medium truncate ${
                       isHidden ? 'line-through text-md-on-surface-variant' : ''
                     }`}
                   >
                     {entry.label}
                   </span>
-                  <span className="text-[10px] text-md-on-surface-variant truncate shrink-0">
+                  <span className="text-[11px] text-md-on-surface-variant truncate shrink-0">
                     {entry.category}
                     {entry.hasClippedShadow ? ' · Sombra' : ''}
                   </span>
@@ -196,9 +196,9 @@ export function ZStackOutliner({
                       : 'Ocultar capa temporalmente para inspeccionar detrás'
                   }
                   aria-label={isHidden ? `Mostrar ${entry.label}` : `Ocultar ${entry.label}`}
-                  className={`p-1 rounded transition-colors cursor-pointer shrink-0 ${
+                  className={`w-7 h-7 flex items-center justify-center rounded-full transition-colors cursor-pointer shrink-0 ${
                     isHidden
-                      ? 'text-cyan-700 dark:text-cyan-300 hover:bg-md-surface-high'
+                      ? 'text-md-primary hover:bg-md-surface-high'
                       : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                   }`}
                 >

@@ -1,32 +1,58 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Material Design 3 Color System — Light Mode (:root) & Dark Studio (.dark) */
+/* Material Design 3 Color, Elevation, Shape & Motion System — Light & Dark Studio */
 :root {
   color-scheme: light;
-  --md-sys-color-surface: #F7F9FC;
-  --md-sys-color-surface-dim: #EAEFF6;
+  --md-sys-color-surface: #F8FAFD;
+  --md-sys-color-surface-dim: #E9EEF6;
   --md-sys-color-surface-bright: #FFFFFF;
   --md-sys-color-surface-container-lowest: #FFFFFF;
   --md-sys-color-surface-container-low: #F0F4F9;
-  --md-sys-color-surface-container: #E8EEF6;
-  --md-sys-color-surface-container-high: #DFE7F2;
-  --md-sys-color-surface-container-highest: #D4DFEC;
-  --md-sys-color-on-surface: #181E27;
-  --md-sys-color-on-surface-variant: #4D586B;
-  --md-sys-color-primary: #1D63B8;
+  --md-sys-color-surface-container: #E9EEF6;
+  --md-sys-color-surface-container-high: #E2E8F2;
+  --md-sys-color-surface-container-highest: #D7E0EC;
+  --md-sys-color-on-surface: #1B1F26;
+  --md-sys-color-on-surface-variant: #444C5C;
+
+  --md-sys-color-primary: #0B57D0;
   --md-sys-color-on-primary: #FFFFFF;
-  --md-sys-color-primary-container: #D6E4FF;
-  --md-sys-color-on-primary-container: #001B3E;
-  --md-sys-color-secondary-container: #D4E3FA;
-  --md-sys-color-on-secondary-container: #0D2C54;
-  --md-sys-color-outline: #747E91;
-  --md-sys-color-outline-variant: #CFD8E6;
-  --md-sys-color-inverse-surface: #2C333F;
-  --md-sys-color-inverse-on-surface: #EFF2F8;
+  --md-sys-color-primary-container: #D3E3FD;
+  --md-sys-color-on-primary-container: #041E49;
+
+  --md-sys-color-secondary-container: #DCE8F9;
+  --md-sys-color-on-secondary-container: #0D294D;
+
+  --md-sys-color-tertiary: #146C2E;
+  --md-sys-color-on-tertiary: #FFFFFF;
+  --md-sys-color-tertiary-container: #C4EED0;
+  --md-sys-color-on-tertiary-container: #072711;
+
+  --md-sys-color-warning: #B45309;
+  --md-sys-color-warning-container: #FEF3C7;
+  --md-sys-color-on-warning-container: #451A03;
+
+  --md-sys-color-error: #B3261E;
+  --md-sys-color-on-error: #FFFFFF;
+  --md-sys-color-error-container: #F9DEDC;
+  --md-sys-color-on-error-container: #410E0B;
+
+  --md-sys-color-outline: #747B8A;
+  --md-sys-color-outline-variant: #CFD6E3;
+  --md-sys-color-inverse-surface: #2B303A;
+  --md-sys-color-inverse-on-surface: #F0F4F9;
   --md-sys-color-scrim: rgba(15, 23, 42, 0.36);
 
-  /* Legacy aliases kept safe for any non-token reference */
+  /* Material Design 3 Elevation Shadows (Key + Ambient Light) */
+  --md-sys-elevation-1: 0 1px 2px rgba(15, 23, 42, 0.12), 0 1px 3px 1px rgba(15, 23, 42, 0.06);
+  --md-sys-elevation-2: 0 1px 2px rgba(15, 23, 42, 0.14), 0 2px 6px 2px rgba(15, 23, 42, 0.08);
+  --md-sys-elevation-3: 0 4px 8px 3px rgba(15, 23, 42, 0.10), 0 1px 3px rgba(15, 23, 42, 0.16);
+  --md-sys-elevation-4: 0 8px 18px 4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.18);
+
+  /* M3 Motion Curve */
+  --md-sys-motion-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Legacy aliases */
   --studio-bg: var(--md-sys-color-surface);
   --studio-panel: var(--md-sys-color-surface-container-low);
   --studio-surface: var(--md-sys-color-surface-container-high);
@@ -37,27 +63,50 @@
 
 .dark {
   color-scheme: dark;
-  --md-sys-color-surface: #0F141C;
-  --md-sys-color-surface-dim: #0B0F16;
-  --md-sys-color-surface-bright: #2B3342;
-  --md-sys-color-surface-container-lowest: #0A0E14;
-  --md-sys-color-surface-container-low: #151B24;
-  --md-sys-color-surface-container: #1B222E;
-  --md-sys-color-surface-container-high: #232B39;
-  --md-sys-color-surface-container-highest: #2C3647;
-  --md-sys-color-on-surface: #E6EBF2;
-  --md-sys-color-on-surface-variant: #9BA6B8;
-  --md-sys-color-primary: #7EB6FF;
-  --md-sys-color-on-primary: #002F65;
-  --md-sys-color-primary-container: #174986;
-  --md-sys-color-on-primary-container: #D6E4FF;
-  --md-sys-color-secondary-container: #263B57;
-  --md-sys-color-on-secondary-container: #D6E4FF;
+  --md-sys-color-surface: #11151C;
+  --md-sys-color-surface-dim: #0C1016;
+  --md-sys-color-surface-bright: #2B3240;
+  --md-sys-color-surface-container-lowest: #0B0F15;
+  --md-sys-color-surface-container-low: #171C24;
+  --md-sys-color-surface-container: #1D232E;
+  --md-sys-color-surface-container-high: #252C3A;
+  --md-sys-color-surface-container-highest: #2F3748;
+  --md-sys-color-on-surface: #E3E8F0;
+  --md-sys-color-on-surface-variant: #9BA5B6;
+
+  --md-sys-color-primary: #A8C7FA;
+  --md-sys-color-on-primary: #062E6F;
+  --md-sys-color-primary-container: #0842A0;
+  --md-sys-color-on-primary-container: #D3E3FD;
+
+  --md-sys-color-secondary-container: #263954;
+  --md-sys-color-on-secondary-container: #D3E3FD;
+
+  --md-sys-color-tertiary: #6DD58C;
+  --md-sys-color-on-tertiary: #0A3818;
+  --md-sys-color-tertiary-container: #14532A;
+  --md-sys-color-on-tertiary-container: #C4EED0;
+
+  --md-sys-color-warning: #FBBF24;
+  --md-sys-color-warning-container: rgba(217, 119, 6, 0.22);
+  --md-sys-color-on-warning-container: #FDE68A;
+
+  --md-sys-color-error: #F2B8B5;
+  --md-sys-color-on-error: #601410;
+  --md-sys-color-error-container: #8C1D18;
+  --md-sys-color-on-error-container: #F9DEDC;
+
   --md-sys-color-outline: #6B768A;
-  --md-sys-color-outline-variant: #2E3746;
-  --md-sys-color-inverse-surface: #E6EBF2;
-  --md-sys-color-inverse-on-surface: #181E27;
+  --md-sys-color-outline-variant: #2D3544;
+  --md-sys-color-inverse-surface: #E3E8F0;
+  --md-sys-color-inverse-on-surface: #1B1F26;
   --md-sys-color-scrim: rgba(4, 7, 13, 0.72);
+
+  /* Dark Mode M3 Elevation (deeper shadows + top specular rim for clear depth hierarchy) */
+  --md-sys-elevation-1: 0 1px 3px rgba(0, 0, 0, 0.44), 0 1px 2px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --md-sys-elevation-2: 0 2px 6px 2px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --md-sys-elevation-3: 0 4px 10px 2px rgba(0, 0, 0, 0.48), 0 1px 3px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --md-sys-elevation-4: 0 10px 24px 4px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 
   --studio-amber: #D97706;
 }
@@ -74,6 +123,7 @@
   --color-md-surface-low: var(--md-sys-color-surface-container-low);
   --color-md-surface-container: var(--md-sys-color-surface-container);
   --color-md-surface-high: var(--md-sys-color-surface-container-high);
+  --color-md-surface-container-high: var(--md-sys-color-surface-container-high);
   --color-md-surface-highest: var(--md-sys-color-surface-container-highest);
   --color-md-on-surface: var(--md-sys-color-on-surface);
   --color-md-on-surface-variant: var(--md-sys-color-on-surface-variant);
@@ -83,6 +133,17 @@
   --color-md-on-primary-container: var(--md-sys-color-on-primary-container);
   --color-md-secondary-container: var(--md-sys-color-secondary-container);
   --color-md-on-secondary-container: var(--md-sys-color-on-secondary-container);
+  --color-md-tertiary: var(--md-sys-color-tertiary);
+  --color-md-on-tertiary: var(--md-sys-color-on-tertiary);
+  --color-md-tertiary-container: var(--md-sys-color-tertiary-container);
+  --color-md-on-tertiary-container: var(--md-sys-color-on-tertiary-container);
+  --color-md-warning: var(--md-sys-color-warning);
+  --color-md-warning-container: var(--md-sys-color-warning-container);
+  --color-md-on-warning-container: var(--md-sys-color-on-warning-container);
+  --color-md-error: var(--md-sys-color-error);
+  --color-md-on-error: var(--md-sys-color-on-error);
+  --color-md-error-container: var(--md-sys-color-error-container);
+  --color-md-on-error-container: var(--md-sys-color-on-error-container);
   --color-md-outline: var(--md-sys-color-outline);
   --color-md-outline-variant: var(--md-sys-color-outline-variant);
   --color-md-scrim: var(--md-sys-color-scrim);
@@ -93,7 +154,7 @@ body {
   background-color: var(--md-sys-color-surface);
   color: var(--md-sys-color-on-surface);
   margin: 0;
-  transition: background-color 180ms ease, color 180ms ease;
+  transition: background-color 180ms var(--md-sys-motion-standard), color 180ms var(--md-sys-motion-standard);
 }
 
 ::selection {
@@ -110,7 +171,39 @@ h1, h2, h3, h4, .font-display {
   font-variant-numeric: tabular-nums;
 }
 
-/* Material 3 Compact Range Sliders */
+/* Material Design 3 Elevation Utility Classes */
+.md-elevation-1 {
+  box-shadow: var(--md-sys-elevation-1);
+}
+
+.md-elevation-2 {
+  box-shadow: var(--md-sys-elevation-2);
+}
+
+.md-elevation-3 {
+  box-shadow: var(--md-sys-elevation-3);
+}
+
+.md-elevation-4 {
+  box-shadow: var(--md-sys-elevation-4);
+}
+
+/* M3 State Layer for subtle Google hover/press feedback */
+.md-state-layer {
+  position: relative;
+  overflow: hidden;
+  transition:
+    background-color 150ms var(--md-sys-motion-standard),
+    border-color 150ms var(--md-sys-motion-standard),
+    box-shadow 150ms var(--md-sys-motion-standard),
+    transform 120ms var(--md-sys-motion-standard);
+}
+
+.md-state-layer:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+/* Material 3 Expressive Range Sliders */
 input[type="range"].studio-slider {
   -webkit-appearance: none;
   appearance: none;
@@ -118,7 +211,7 @@ input[type="range"].studio-slider {
   height: 4px;
   border-radius: 999px;
   background: var(--md-sys-color-surface-container-highest);
-  border: 1px solid var(--md-sys-color-outline-variant);
+  border: none;
   outline: none;
   cursor: pointer;
   touch-action: pan-y;
@@ -127,28 +220,85 @@ input[type="range"].studio-slider {
 input[type="range"].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 999px;
   background: var(--md-sys-color-primary);
-  border: 2px solid var(--md-sys-color-surface);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 140ms ease;
+  border: 2px solid var(--md-sys-color-surface-container-lowest);
+  box-shadow: var(--md-sys-elevation-1);
+  transition: transform 140ms var(--md-sys-motion-standard), box-shadow 140ms var(--md-sys-motion-standard);
 }
 
 input[type="range"].studio-slider:hover::-webkit-slider-thumb,
 input[type="range"].studio-slider:focus-visible::-webkit-slider-thumb {
   transform: scale(1.12);
-  box-shadow: 0 0 0 6px color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent), var(--md-sys-elevation-1);
 }
 
 input[type="range"].studio-slider::-moz-range-thumb {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 999px;
   background: var(--md-sys-color-primary);
-  border: 2px solid var(--md-sys-color-surface);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  border: 2px solid var(--md-sys-color-surface-container-lowest);
+  box-shadow: var(--md-sys-elevation-1);
+  cursor: pointer;
+}
+
+/* Overlay native range input for custom M3SliderTrack (centered origin fill + neutral stop dot) */
+input[type="range"].m3-slider-input {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+  touch-action: pan-y;
+}
+
+input[type="range"].m3-slider-input::-webkit-slider-runnable-track {
+  height: 4px;
+  background: transparent;
+}
+
+input[type="range"].m3-slider-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  margin-top: -6px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--md-sys-color-primary);
+  border: 2px solid var(--md-sys-color-surface-container-lowest);
+  box-shadow: var(--md-sys-elevation-1);
+  transition: transform 140ms var(--md-sys-motion-standard), box-shadow 140ms var(--md-sys-motion-standard);
+}
+
+input[type="range"].m3-slider-input:hover::-webkit-slider-thumb,
+input[type="range"].m3-slider-input:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.14);
+  box-shadow: 0 0 0 6px color-mix(in srgb, var(--md-sys-color-primary) 16%, transparent), var(--md-sys-elevation-2);
+}
+
+input[type="range"].m3-slider-input:active::-webkit-slider-thumb {
+  transform: scale(1.2);
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--md-sys-color-primary) 22%, transparent), var(--md-sys-elevation-2);
+}
+
+input[type="range"].m3-slider-input::-moz-range-track {
+  height: 4px;
+  background: transparent;
+}
+
+input[type="range"].m3-slider-input::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--md-sys-color-primary);
+  border: 2px solid var(--md-sys-color-surface-container-lowest);
+  box-shadow: var(--md-sys-elevation-1);
   cursor: pointer;
 }
 
@@ -156,21 +306,21 @@ input[type="range"].studio-slider::-moz-range-thumb {
 .stage-checker {
   background-color: #EDF2F8;
   background-image:
-    linear-gradient(45deg, rgba(15, 23, 42, 0.045) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(15, 23, 42, 0.045) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(15, 23, 42, 0.045) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(15, 23, 42, 0.045) 75%);
+    linear-gradient(45deg, rgba(15, 23, 42, 0.04) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(15, 23, 42, 0.04) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(15, 23, 42, 0.04) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(15, 23, 42, 0.04) 75%);
   background-size: 24px 24px;
   background-position: 0 0, 0 12px, 12px -12px, -12px 0;
 }
 
 .dark .stage-checker {
-  background-color: #141A24;
+  background-color: #131822;
   background-image:
-    linear-gradient(45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.03) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.03) 75%);
+    linear-gradient(45deg, rgba(255, 255, 255, 0.025) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.025) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.025) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.025) 75%);
 }
 
 /* M3 Thin Scrollbars */
@@ -222,13 +372,16 @@ input[type="range"].studio-slider::-moz-range-thumb {
     margin-right: 28px;
   }
 
-  input[type="range"].studio-slider::-webkit-slider-thumb {
+  input[type="range"].studio-slider::-webkit-slider-thumb,
+  input[type="range"].m3-slider-input::-webkit-slider-thumb {
     width: 22px;
     height: 22px;
     border-width: 2.5px;
+    margin-top: -9px;
   }
 
-  input[type="range"].studio-slider::-moz-range-thumb {
+  input[type="range"].studio-slider::-moz-range-thumb,
+  input[type="range"].m3-slider-input::-moz-range-thumb {
     width: 22px;
     height: 22px;
     border-width: 2.5px;

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useOnlineStatus } from '../hooks/usePWA';
 import { InfoTip } from './InfoTip';
+import { M3SegmentedBar, M3SliderTrack, M3Switch } from './M3Controls';
 import { filterArmPosesForView } from '../rig/armResolver';
 import {
   BODY_SLOT_META,
@@ -239,6 +241,8 @@ interface SliderRowProps {
   max: number;
   step: number;
   unit: string;
+  neutralValue?: number;
+  defaultValue?: number;
   displayValue?: string;
   onChange: (v: number) => void;
   comparison?: SliderComparisonConfig;
@@ -251,6 +255,8 @@ function SliderRow({
   max,
   step,
   unit,
+  neutralValue,
+  defaultValue,
   displayValue,
   onChange,
   comparison,
@@ -259,6 +265,15 @@ function SliderRow({
     useReferenceCompare();
   const isActive = Boolean(comparison && activeComparison?.id === comparison.id);
   const showCompare = Boolean(compareEnabled && comparison);
+
+  const inferredNeutral =
+    neutralValue !== undefined
+      ? neutralValue
+      : unit === '%' && min < 1 && max > 1
+        ? 1
+        : min < 0 && max > 0
+          ? 0
+          : min;
 
   const emitComparison = (keepOpen: boolean) => {
     if (!comparison || !compareEnabled) return;
@@ -297,7 +312,7 @@ function SliderRow({
   const isMatched = deltaFormatted === 'Igual';
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1">
       <div className="flex items-center justify-between gap-2 text-xs">
         <span className="text-md-on-surface truncate">{label}</span>
         <div className="flex items-center gap-1 shrink-0">
@@ -313,7 +328,7 @@ function SliderRow({
               emitComparison(true);
               onChange(unit === '%' ? parsed / 100 : parsed);
             }}
-            className="w-16 px-1.5 py-0.5 text-right font-mono tabular-nums text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
+            className="w-16 px-2 py-0.5 text-right font-mono tabular-nums text-xs bg-md-surface-lowest border border-md-outline-variant/80 rounded-lg text-md-on-surface focus:outline-none focus:border-md-primary"
           />
           <span className="text-[11px] text-md-on-surface-variant font-mono w-5">{unit}</span>
         </div>
@@ -331,25 +346,24 @@ function SliderRow({
         />
       )}
 
-      <div className="relative flex items-center">
-        <input
-          type="range"
-          min={min}
-          max={max}
-          step={step}
-          value={value}
-          onPointerDown={() => emitComparison(true)}
-          onFocus={() => emitComparison(true)}
-          onPointerUp={() => comparison && scheduleClearComparison(comparison.id)}
-          onPointerCancel={() => comparison && scheduleClearComparison(comparison.id)}
-          onBlur={() => comparison && scheduleClearComparison(comparison.id)}
-          onChange={(e) => {
-            const nextVal = parseFloat(e.target.value);
-            emitComparison(true);
-            onChange(nextVal);
-          }}
-          className="studio-slider"
-        />
+      <M3SliderTrack
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        neutralValue={inferredNeutral}
+        defaultValue={defaultValue ?? inferredNeutral}
+        ariaLabel={label}
+        onPointerDown={() => emitComparison(true)}
+        onFocus={() => emitComparison(true)}
+        onPointerUp={() => comparison && scheduleClearComparison(comparison.id)}
+        onPointerCancel={() => comparison && scheduleClearComparison(comparison.id)}
+        onBlur={() => comparison && scheduleClearComparison(comparison.id)}
+        onChange={(nextVal) => {
+          emitComparison(true);
+          onChange(nextVal);
+        }}
+      >
         {showCompare && comparison && comparison.comparable && (
           <RefGhostTick
             fraction={comparison.refTickFraction}
@@ -357,7 +371,7 @@ function SliderRow({
             title={`${HEAD_ANGLE_LABELS[comparison.refAng]}: ${refFormatted}`}
           />
         )}
-      </div>
+      </M3SliderTrack>
     </div>
   );
 }
@@ -588,84 +602,60 @@ export function PoseInspector({
     <div className="space-y-2.5 lg:space-y-4">
       {/* Compact single-row mobile header: Yaw/Pitch · -1/0/+1 · ⋯ */}
       <div className="lg:hidden flex items-center gap-1.5">
-        {(() => {
-          const displayAxis = liveAxis ?? studioAxis;
-          return (
-            <div className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0">
-              {(['yaw', 'pitch'] as const).map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => {
-                    if (onStudioAxisChange) {
-                      onStudioAxisChange(id);
-                    } else {
-                      onAxisChange(isBodyAxis ? (id === 'pitch' ? 'bodyPitch' : 'body') : id);
-                    }
-                  }}
-                  className={`px-2 py-1.5 text-[11px] font-medium rounded-md cursor-pointer ${
-                    displayAxis === id
-                      ? 'bg-md-primary text-md-on-primary'
-                      : 'text-md-on-surface-variant'
-                  }`}
-                >
-                  {id === 'yaw' ? 'Yaw' : 'Pitch'}
-                </button>
-              ))}
-            </div>
-          );
-        })()}
+        <M3SegmentedBar<StudioAxis>
+          size="sm"
+          className="shrink-0"
+          value={liveAxis ?? studioAxis}
+          onChange={(id) => {
+            if (onStudioAxisChange) {
+              onStudioAxisChange(id);
+            } else {
+              onAxisChange(isBodyAxis ? (id === 'pitch' ? 'bodyPitch' : 'body') : id);
+            }
+          }}
+          options={[
+            { id: 'yaw', label: 'Yaw', activeTone: 'primary' },
+            { id: 'pitch', label: 'Pitch', activeTone: 'primary' },
+          ]}
+        />
 
-        {(() => {
-          const displayExtreme = liveExtreme ?? extreme;
-          return (
-            <div className="flex-1 grid grid-cols-3 gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg font-mono tabular-nums">
-              {(['minus1', 'zero', 'plus1'] as const).map((ext) => (
-                <button
-                  key={ext}
-                  type="button"
-                  onClick={() =>
-                    onStudioExtremeChange ? onStudioExtremeChange(ext) : onExtremeChange(ext)
-                  }
-                  className={`py-1.5 text-[11px] font-medium rounded-md cursor-pointer ${
-                    displayExtreme === ext
-                      ? ext === 'minus1'
-                        ? 'bg-amber-600/90 text-white'
-                        : ext === 'zero'
-                          ? 'bg-emerald-600/90 text-white'
-                          : 'bg-md-primary text-md-on-primary'
-                      : 'text-md-on-surface-variant'
-                  }`}
-                >
-                  {ext === 'minus1' ? '−1' : ext === 'zero' ? '0' : '+1'}
-                </button>
-              ))}
-            </div>
-          );
-        })()}
+        <M3SegmentedBar<KeyExtreme>
+          size="sm"
+          mono
+          className="flex-1"
+          value={liveExtreme ?? extreme}
+          onChange={(ext) =>
+            onStudioExtremeChange ? onStudioExtremeChange(ext) : onExtremeChange(ext)
+          }
+          options={[
+            { id: 'minus1', label: '−1', activeTone: 'warning' },
+            { id: 'zero', label: '0', activeTone: 'tertiary' },
+            { id: 'plus1', label: '+1', activeTone: 'primary' },
+          ]}
+        />
 
         <button
           type="button"
           onClick={() => setMobileControlsOpen((v) => !v)}
           aria-label="Más opciones de pose y auto-rig"
-          className={`p-2 rounded-lg border shrink-0 cursor-pointer ${
+          className={`p-2 rounded-full border shrink-0 cursor-pointer transition-colors ${
             mobileControlsOpen
-              ? 'border-md-primary bg-md-secondary-container text-md-on-secondary-container'
-              : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant'
+              ? 'border-md-primary/40 bg-md-secondary-container text-md-on-secondary-container'
+              : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface'
           }`}
         >
-          <MoreHorizontal className="w-3.5 h-3.5" />
+          <MoreHorizontal className="w-4 h-4" />
         </button>
       </div>
 
-      {/* Unified Axis, Key Extreme, Preview Scope & Auto-rig Bar (full on lg+, collapsible options on mobile) */}
+      {/* Unified Axis, Key Extreme, Preview Scope & Auto-rig Bar */}
       <div
         className={`${
           mobileControlsOpen ? 'block' : 'hidden lg:block'
-        } space-y-2.5 pb-2.5 lg:pb-3 border-b border-md-outline-variant`}
+        } space-y-2.5 pb-3 border-b border-md-outline-variant/75`}
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-md-on-surface truncate">
+          <span className="text-xs font-semibold text-md-on-surface truncate">
             {isUnifiedGroupsView
               ? `${studioAxis === 'yaw' ? 'Yaw · Giro' : 'Pitch · Inclinación'} (${HEAD_ANGLE_LABELS[ang]})`
               : axis === 'bodyPitch'
@@ -679,10 +669,10 @@ export function PoseInspector({
               <button
                 type="button"
                 onClick={() => setConfirmResetProfile(true)}
-                className="text-[11px] text-md-on-surface-variant hover:text-amber-700 dark:hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                className="text-[11px] font-medium text-md-on-surface-variant hover:text-md-primary transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 title="Restaurar todas las poses clave de todas las vistas al perfil neutro"
               >
-                Restaurar perfil base
+                Restaurar base
               </button>
             ) : (
               <div className="flex items-center gap-1 shrink-0">
@@ -692,14 +682,14 @@ export function PoseInspector({
                     setConfirmResetProfile(false);
                     onResetProfileToDefault();
                   }}
-                  className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-red-600 hover:bg-red-500 text-white cursor-pointer"
+                  className="px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-md-error text-md-on-error hover:brightness-110 cursor-pointer"
                 >
                   Confirmar
                 </button>
                 <button
                   type="button"
                   onClick={() => setConfirmResetProfile(false)}
-                  className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                  className="px-2.5 py-0.5 text-[11px] rounded-full border border-md-outline-variant text-md-on-surface hover:bg-md-surface-container cursor-pointer"
                 >
                   Cancelar
                 </button>
@@ -708,163 +698,94 @@ export function PoseInspector({
           </div>
         </div>
 
-        {/* 2-Way Unified Axis Switch: Yaw vs Pitch (desktop only; mobile uses compact 1-row bar above) */}
-        {(() => {
-          const displayAxis = liveAxis ?? studioAxis;
-          return (
-            <div className="hidden lg:grid grid-cols-2 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
-              {(
-                [
-                  ['yaw', 'Yaw (Horizontal)'],
-                  ['pitch', 'Pitch (Vertical)'],
-                ] as Array<[StudioAxis, string]>
-              ).map(([id, lbl]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => {
-                    if (onStudioAxisChange) {
-                      onStudioAxisChange(id);
-                    } else {
-                      onAxisChange(isBodyAxis ? (id === 'pitch' ? 'bodyPitch' : 'body') : id);
-                    }
-                  }}
-                  className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                    displayAxis === id
-                      ? 'bg-md-primary text-md-on-primary'
-                      : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
-                  }`}
-                >
-                  {lbl}
-                </button>
-              ))}
-            </div>
-          );
-        })()}
+        {/* 2-Way Unified Axis Switch: Yaw vs Pitch (desktop only) */}
+        <div className="hidden lg:block">
+          <M3SegmentedBar<StudioAxis>
+            value={liveAxis ?? studioAxis}
+            onChange={(id) => {
+              if (onStudioAxisChange) {
+                onStudioAxisChange(id);
+              } else {
+                onAxisChange(isBodyAxis ? (id === 'pitch' ? 'bodyPitch' : 'body') : id);
+              }
+            }}
+            options={[
+              { id: 'yaw', label: 'Yaw (Horizontal)', activeTone: 'primary' },
+              { id: 'pitch', label: 'Pitch (Vertical)', activeTone: 'primary' },
+            ]}
+          />
+        </div>
 
-        {/* Pose -1 / 0 / +1 Selector (desktop only; mobile uses compact 1-row bar above) */}
-        {(() => {
-          const displayExtreme = liveExtreme ?? extreme;
-          return (
-            <div className="hidden lg:grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
-              <button
-                type="button"
-                onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('minus1') : onExtremeChange('minus1'))}
-                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
-                  displayExtreme === 'minus1'
-                    ? 'bg-amber-600/90 text-white'
-                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
-                }`}
-              >
-                Pose −1
-              </button>
-              <button
-                type="button"
-                onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('zero') : onExtremeChange('zero'))}
-                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
-                  displayExtreme === 'zero'
-                    ? 'bg-emerald-600/90 text-white'
-                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
-                }`}
-              >
-                Pose 0
-              </button>
-              <button
-                type="button"
-                onClick={() => (onStudioExtremeChange ? onStudioExtremeChange('plus1') : onExtremeChange('plus1'))}
-                className={`min-h-[42px] lg:min-h-[36px] px-2 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap font-mono tabular-nums ${
-                  displayExtreme === 'plus1'
-                    ? 'bg-md-primary text-md-on-primary'
-                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
-                }`}
-              >
-                Pose +1
-              </button>
-            </div>
-          );
-        })()}
+        {/* Pose -1 / 0 / +1 Selector (desktop only) */}
+        <div className="hidden lg:block">
+          <M3SegmentedBar<KeyExtreme>
+            mono
+            value={liveExtreme ?? extreme}
+            onChange={(ext) =>
+              onStudioExtremeChange ? onStudioExtremeChange(ext) : onExtremeChange(ext)
+            }
+            options={[
+              { id: 'minus1', label: 'Pose −1', activeTone: 'warning' },
+              { id: 'zero', label: 'Pose 0', activeTone: 'tertiary' },
+              { id: 'plus1', label: 'Pose +1', activeTone: 'primary' },
+            ]}
+          />
+        </div>
 
         {/* 3-Way Preview Isolation Toggle (Ambos | Cabeza | Cuerpo) */}
         {onPreviewScopeChange && (
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10px] text-md-on-surface-variant px-0.5">
-              <span>Previsualizar en lienzo</span>
-              <span>
-                {previewScope === 'both'
-                  ? 'Cabeza + Cuerpo juntos'
-                  : previewScope === 'head'
-                    ? 'Solo Cabeza'
-                    : 'Solo Cuerpo'}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
-              {(
-                [
-                  ['both', 'Ambos'],
-                  ['head', 'Cabeza'],
-                  ['body', 'Cuerpo'],
-                ] as Array<[StudioPreviewScope, string]>
-              ).map(([scId, scLabel]) => (
-                <button
-                  key={scId}
-                  type="button"
-                  onClick={() => onPreviewScopeChange(scId)}
-                  className={`min-h-[32px] px-2 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                    previewScope === scId
-                      ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                      : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container'
-                  }`}
-                >
-                  {scLabel}
-                </button>
-              ))}
-            </div>
+            <span className="block text-[11px] font-medium text-md-on-surface-variant px-1">
+              Previsualizar en lienzo
+            </span>
+            <M3SegmentedBar<StudioPreviewScope>
+              size="sm"
+              value={previewScope}
+              onChange={onPreviewScopeChange}
+              options={[
+                { id: 'both', label: 'Ambos', activeTone: 'secondary' },
+                { id: 'head', label: 'Cabeza', activeTone: 'secondary' },
+                { id: 'body', label: 'Cuerpo', activeTone: 'secondary' },
+              ]}
+            />
           </div>
         )}
 
         {(onToggleIsolateAxisPreview || onToggleLockZeroDrag) && (
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1 pt-0.5 text-[10px] text-md-on-surface-variant">
+          <div className="space-y-1.5 px-1 pt-0.5">
             {onToggleIsolateAxisPreview && (
-              <label
-                title="Al cambiar o editar un eje (p. ej. Pitch), pone automáticamente el eje opuesto (Yaw) en 0 para evitar vistas diagonales confusas."
-                className="flex items-center gap-1.5 cursor-pointer hover:text-md-on-surface select-none"
-              >
-                <input
-                  type="checkbox"
-                  checked={isolateAxisPreview}
-                  onChange={onToggleIsolateAxisPreview}
-                  className="accent-md-primary w-3 h-3"
-                />
-                <span>Aislar eje al editar</span>
-                <InfoTip
-                  title="Aislar eje al editar"
-                  text="Al cambiar o editar un eje (por ejemplo Pitch), pone el eje opuesto (Yaw) en 0 automáticamente para evitar vistas diagonales mientras calibras."
-                />
-              </label>
+              <M3Switch
+                checked={isolateAxisPreview}
+                onChange={onToggleIsolateAxisPreview}
+                label="Aislar eje al editar"
+                title="Al cambiar o editar un eje (p. ej. Pitch), pone automáticamente el eje opuesto (Yaw) en 0."
+                trailingAdornment={
+                  <InfoTip
+                    title="Aislar eje al editar"
+                    text="Al cambiar o editar un eje (por ejemplo Pitch), pone el eje opuesto (Yaw) en 0 automáticamente para evitar vistas diagonales mientras calibras."
+                  />
+                }
+              />
             )}
             {onToggleLockZeroDrag && (
-              <label
+              <M3Switch
+                checked={lockZeroDrag}
+                onChange={onToggleLockZeroDrag}
+                label="Bloquear arrastre en Pose 0"
                 title="Evita mover accidentalmente la Pose 0 al hacer clic y arrastrar capas en el lienzo."
-                className="flex items-center gap-1.5 cursor-pointer hover:text-md-on-surface select-none"
-              >
-                <input
-                  type="checkbox"
-                  checked={lockZeroDrag}
-                  onChange={onToggleLockZeroDrag}
-                  className="accent-emerald-500 w-3 h-3"
-                />
-                <span>Bloquear arrastre en 0</span>
-                <InfoTip
-                  title="Bloquear arrastre en Pose 0"
-                  text="Protege la postura base neutra (0) para no desplazar capas por error al hacer clic o arrastrar en el lienzo."
-                />
-              </label>
+                trailingAdornment={
+                  <InfoTip
+                    title="Bloquear arrastre en Pose 0"
+                    text="Protege la postura base neutra (0) para no desplazar capas por error al hacer clic o arrastrar en el lienzo."
+                  />
+                }
+              />
             )}
           </div>
         )}
 
-        {/* Unified or Scoped Auto-rig Button */}
-        <div className="flex items-center justify-between gap-1.5 pt-0.5">
+        {/* Unified or Scoped Auto-rig Button (M3 Tonal Pill) */}
+        <div className="flex items-center gap-1.5 pt-0.5">
           <button
             type="button"
             onClick={() =>
@@ -873,21 +794,15 @@ export function PoseInspector({
                 : onSuggestFullPose(axis, extreme)
             }
             title="Calcula automáticamente −1 y +1 en esta vista respetando capas editadas manualmente"
-            className="flex-1 min-w-0 min-h-[38px] flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container border border-md-primary/40 transition-all cursor-pointer whitespace-nowrap"
+            className="flex-1 min-w-0 min-h-[38px] flex items-center justify-center gap-2 px-4 py-1.5 text-xs font-medium rounded-full bg-md-secondary-container text-md-on-secondary-container md-state-layer md-elevation-1 cursor-pointer whitespace-nowrap"
           >
             <Wand2 className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate">
               {isUnifiedGroupsView
-                ? `Auto-rig −1 y +1 · ${
-                    previewScope === 'both'
-                      ? 'Cabeza y Cuerpo'
-                      : previewScope === 'head'
-                        ? 'Solo Cabeza'
-                        : 'Solo Cuerpo'
-                  }`
+                ? 'Auto-rig ±1'
                 : isGenericMultiSelect
-                  ? `Auto-rig −1 y +1 · selección (${selectedSlots?.length})`
-                  : `Auto-rig −1 y +1 · ${isBodyAxis ? 'cuerpo' : 'cabeza'}`}
+                  ? `Auto-rig ±1 · ${selectedSlots?.length} piezas`
+                  : `Auto-rig ±1 · ${isBodyAxis ? 'Cuerpo' : 'Cabeza'}`}
             </span>
           </button>
           <InfoTip
@@ -901,18 +816,18 @@ export function PoseInspector({
           <button
             type="button"
             onClick={() => onInspectorModeChange('groups')}
-            className="w-full min-h-[38px] flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer transition-colors"
+            className="w-full min-h-[36px] flex items-center justify-between gap-2 px-3.5 py-1.5 text-xs font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface md-state-layer cursor-pointer transition-colors"
           >
-            <span className="flex items-center gap-1.5">
+            <span className="flex items-center gap-2">
               <ArrowLeft className="w-3.5 h-3.5 text-md-primary shrink-0" />
-              <span>Volver a Grupos ({studioAxis === 'yaw' ? 'Yaw' : 'Pitch'})</span>
+              <span>Volver a Grupos</span>
             </span>
-            <span className="text-[10px] text-md-on-surface-variant">Modo Pieza</span>
+            <span className="text-[11px] text-md-on-surface-variant">Vista por pieza</span>
           </button>
         )}
 
         {autoRigNotice && (
-          <div className="text-[11px] text-amber-800 dark:text-amber-200/90 bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/30 rounded-lg px-2 py-1.5 leading-snug">
+          <div className="text-[11px] text-md-on-warning-container bg-md-warning-container rounded-xl px-3 py-2 leading-snug">
             {autoRigNotice}
           </div>
         )}
@@ -973,26 +888,26 @@ export function PoseInspector({
       <>
 
       {/* Selected Slot / Group Header */}
-      <div className="space-y-2.5 pb-3 border-b border-md-outline-variant">
+      <div className="space-y-3 pb-3.5 border-b border-md-outline-variant/60">
         {isGenericMultiSelect ? (
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-cyan-700 dark:text-cyan-200 leading-tight">
-                Selección múltiple ({selectedSlots?.length} capas)
+              <h3 className="text-sm font-medium text-md-on-surface leading-tight">
+                Selección múltiple ({selectedSlots?.length})
               </h3>
               {onClearMultiSelect && (
                 <button
                   type="button"
                   onClick={onClearMultiSelect}
-                  className="text-[11px] text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer whitespace-nowrap"
+                  className="text-[11px] font-medium text-md-primary hover:underline cursor-pointer whitespace-nowrap"
                 >
-                  Editar solo 1 capa
+                  Editar 1 capa
                 </button>
               )}
             </div>
 
             {/* Interactive chip selector to jump directly to a single component */}
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap gap-1.5">
               {selectedSlots?.map((slotId) => {
                 const chipLabel = getSlotMeta(slotId, customSlots, ang).label.split(' (')[0];
                 return (
@@ -1000,8 +915,8 @@ export function PoseInspector({
                     key={slotId}
                     type="button"
                     onClick={() => onSelectSlot(slotId)}
-                    title={`Clic para calibrar únicamente «${chipLabel}»`}
-                    className="px-2 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-lowest hover:border-md-primary/60 hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container cursor-pointer transition-colors"
+                    title={`Calibrar solo «${chipLabel}»`}
+                    className="px-2.5 py-1 text-[11px] font-medium rounded-full bg-md-surface-low md-elevation-1 hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container cursor-pointer transition-colors"
                   >
                     {chipLabel}
                   </button>
@@ -1010,89 +925,85 @@ export function PoseInspector({
             </div>
 
             {onApplyRelativeMultiDelta && (
-              <div className="p-2 rounded-lg bg-cyan-500/10 border border-cyan-600/35 dark:border-cyan-500/35 space-y-2">
-                <p className="text-[10px] text-md-on-surface leading-snug">
-                  Ajuste relativo conjunto en {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} (cada capa usa su propio pivote):
+              <div className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-2.5">
+                <p className="text-[11px] text-md-on-surface-variant leading-snug">
+                  Ajuste relativo ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'})
                 </p>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-1">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dx: -2 })}
-                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant/60 cursor-pointer transition-colors"
                   >
-                    ΔX −2
+                    X −2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dx: 2 })}
-                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant/60 cursor-pointer transition-colors"
                   >
-                    ΔX +2
+                    X +2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dy: -2 })}
-                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant/60 cursor-pointer transition-colors"
                   >
-                    ΔY −2
+                    Y −2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ dy: 2 })}
-                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant/60 cursor-pointer transition-colors"
                   >
-                    ΔY +2
+                    Y +2
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ scaleDelta: -0.02 })}
-                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant/60 cursor-pointer transition-colors"
                   >
                     Esc −2%
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ scaleDelta: 0.02 })}
-                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant/60 cursor-pointer transition-colors"
                   >
                     Esc +2%
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1 })}
-                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant/60 cursor-pointer transition-colors"
                   >
                     Rot −1°
                   </button>
                   <button
                     type="button"
                     onClick={() => onApplyRelativeMultiDelta({ rotDelta: 1 })}
-                    className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant cursor-pointer"
+                    className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant/60 cursor-pointer transition-colors"
                   >
                     Rot +1°
                   </button>
                 </div>
                 {selectedSlots?.includes('armRight') && selectedSlots?.includes('armLeft') && (
-                  <div className="space-y-1.5 pt-1.5 border-t border-cyan-600/25 dark:border-cyan-500/25">
-                    <div className="flex items-center justify-between gap-2 text-[10px] text-cyan-800 dark:text-cyan-200">
-                      <span>Simetría de ambos brazos</span>
+                  <div className="space-y-2 pt-2 border-t border-md-outline-variant/60">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-md-on-surface">
+                      <span className="font-medium">Simetría de brazos</span>
                       {onToggleSyncBothArms && (
-                        <label className="flex items-center gap-1 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={syncBothArms}
-                            onChange={onToggleSyncBothArms}
-                            className="accent-cyan-500 w-3 h-3"
-                          />
-                          <span>Vincular</span>
-                        </label>
+                        <M3Switch
+                          checked={syncBothArms}
+                          onChange={() => onToggleSyncBothArms()}
+                          label="Vincular"
+                        />
                       )}
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 sm:gap-1">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ dx: 2, mirrorArms: true })}
-                        className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
+                        className="py-1.5 text-[11px] font-medium rounded-full bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer transition-all"
                         title="Abrir ambos brazos hacia afuera de forma simétrica"
                       >
                         Abrir
@@ -1100,7 +1011,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ dx: -2, mirrorArms: true })}
-                        className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
+                        className="py-1.5 text-[11px] font-medium rounded-full bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer transition-all"
                         title="Cerrar ambos brazos hacia el centro de forma simétrica"
                       >
                         Cerrar
@@ -1108,7 +1019,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ rotDelta: -1, mirrorArms: true })}
-                        className="py-2 sm:py-1 text-[11px] sm:text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
+                        className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer transition-all"
                         title="Rotación opuesta (-1° / +1°)"
                       >
                         ∠ −/+
@@ -1116,7 +1027,7 @@ export function PoseInspector({
                       <button
                         type="button"
                         onClick={() => onApplyRelativeMultiDelta({ rotDelta: 1, mirrorArms: true })}
-                        className="py-1 text-[10px] font-mono rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/35 dark:border-cyan-500/40 cursor-pointer"
+                        className="py-1.5 text-[11px] font-mono tabular-nums rounded-full bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer transition-all"
                         title="Rotación opuesta (+1° / -1°)"
                       >
                         ∠ +/−
@@ -1125,15 +1036,15 @@ export function PoseInspector({
                   </div>
                 )}
                 {onMirrorToOpposite && extreme !== 'zero' && (
-                  <div className="pt-2">
+                  <div className="pt-1">
                     <button
                       type="button"
                       onClick={() => onMirrorToOpposite(axis, extreme, selectedSlots || [])}
-                      className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-100 border border-cyan-600/40 dark:border-cyan-500/50 transition-colors cursor-pointer"
-                      title="Copia todas las capas seleccionadas al extremo opuesto invirtiendo X, rotación y pivote (intercambiando pares Izq/Der y sombras separadas)"
+                      className="w-full flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium rounded-full bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container transition-all cursor-pointer"
+                      title="Copia las capas seleccionadas al extremo opuesto invirtiendo X, rotación y pivote"
                     >
-                      <Copy className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-300" />
-                      Simetrizar selección a {extreme === 'plus1' ? '−1' : '+1'}
+                      <Copy className="w-3.5 h-3.5" />
+                      Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}
                     </button>
                   </div>
                 )}
@@ -1143,30 +1054,30 @@ export function PoseInspector({
               <button
                 type="button"
                 onClick={() => onResetSlots(axis, extreme, selectedSlots || [])}
-                title={`Restaura todas las capas seleccionadas en ${extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} a valores neutros (incluye sombras separadas y pares Frente/Trasero)`}
-                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-lg bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant transition-colors cursor-pointer"
+                title={`Restaura las capas seleccionadas en ${extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} a valores neutros`}
+                className="w-full flex items-center justify-center gap-1.5 px-4 py-2 text-[11px] font-medium rounded-full bg-md-surface-low md-elevation-1 hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5 text-md-on-surface-variant" />
-                Restablecer selección en {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'} ({selectedSlots?.length})
+                Restablecer ({selectedSlots?.length}) en {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? 'Pose +1' : 'Pose −1'}
               </button>
             )}
           </div>
         ) : isNeckInBodyAxis ? (
-          <div className="space-y-2.5">
+          <div className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-2.5">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm font-semibold text-md-on-surface leading-tight">
+                  <h3 className="text-sm font-medium text-md-on-surface leading-tight">
                     {selectedSlot === 'neckShadow' ? 'Sombra del Cuello' : 'Cuello'}
                   </h3>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/12 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35">
+                  <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-md-secondary-container text-md-on-secondary-container">
                     {axis === 'bodyPitch' ? 'Inclinación Corporal' : 'Giro Corporal'}
                   </span>
                 </div>
-                <p className="text-[11px] text-md-on-surface-variant leading-relaxed mt-1">
+                <p className="text-[11px] text-md-on-surface-variant leading-relaxed mt-1.5">
                   {axis === 'bodyPitch'
-                    ? 'En inclinación corporal el cuello y la cabeza se ajustan desde «Ajuste cervical en inclinación» sin alterar las poses de Cabeza (Yaw/Pitch).'
-                    : 'En giro corporal el cuello sigue al torso y la cabeza automáticamente. Para moverlo de forma independiente en el giro de cabeza, cambia al eje de Cabeza.'}
+                    ? 'En inclinación corporal se ajusta desde «Ajuste cervical» para no alterar la Cabeza.'
+                    : 'En giro corporal sigue automáticamente al torso y la cabeza.'}
                 </p>
               </div>
             </div>
@@ -1176,16 +1087,16 @@ export function PoseInspector({
                   <button
                     type="button"
                     onClick={() => onExtremeChange('minus1')}
-                    className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-200 cursor-pointer"
+                    className="px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-warning-container text-md-on-warning-container hover:brightness-95 cursor-pointer"
                   >
-                    Ir a Pose −1 (atrás)
+                    Pose −1 (atrás)
                   </button>
                   <button
                     type="button"
                     onClick={() => onExtremeChange('plus1')}
-                    className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                    className="px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-secondary-container text-md-on-secondary-container hover:brightness-95 cursor-pointer"
                   >
-                    Ir a Pose +1 (adelante)
+                    Pose +1 (adelante)
                   </button>
                 </>
               )}
@@ -1193,17 +1104,17 @@ export function PoseInspector({
                 <button
                   type="button"
                   onClick={() => onAxisChange('bodyPitch')}
-                  className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                  className="px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-secondary-container text-md-on-secondary-container hover:brightness-95 cursor-pointer"
                 >
-                  Ir a Inclinación Corporal (Cervical)
+                  Ir a Inclinación Corporal
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => onAxisChange(axis === 'bodyPitch' ? 'pitch' : 'yaw')}
-                className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                className="px-3 py-1.5 text-[11px] font-medium rounded-full border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface cursor-pointer"
               >
-                Editar Cuello en Cabeza ({axis === 'bodyPitch' ? 'Pitch' : 'Yaw'}) →
+                Editar en Cabeza ({axis === 'bodyPitch' ? 'Pitch' : 'Yaw'}) →
               </button>
             </div>
           </div>
@@ -1212,24 +1123,20 @@ export function PoseInspector({
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 flex-wrap">
-                  <h3 className="text-sm font-semibold text-md-on-surface leading-tight">
+                  <h3 className="text-sm font-medium text-md-on-surface leading-tight">
                     {unifiedPair
-                      ? `${unifiedPair.label} (${
-                          unifiedPair.middleSlots.length > 0
-                            ? 'Frente + Medio + Trasero'
-                            : 'Frente + Trasero'
-                        })`
+                      ? `${unifiedPair.label}`
                       : meta.label}
                   </h3>
                   {unifiedPair && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/12 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35">
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-md-secondary-container text-md-on-secondary-container">
                       {unifiedPair.middleSlots.length > 0
                         ? 'Frente + Medio + Trasero'
                         : 'Frente + Trasero'}
                     </span>
                   )}
                   {isCustomSlot && (
-                    <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-md-secondary-container text-md-on-secondary-container border border-md-primary/35">
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-md-tertiary-container text-md-on-tertiary-container">
                       Custom
                     </span>
                   )}
@@ -1237,54 +1144,54 @@ export function PoseInspector({
                     <button
                       type="button"
                       onClick={() => onToggleEditedManually?.(axis, extreme, effectiveSlot, false)}
-                      title="Editada manualmente: Auto-rig la respeta y no la sobrescribe. Clic para liberar."
-                      className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-600/35 dark:border-amber-500/35 hover:bg-amber-500/25 cursor-pointer"
+                      title="Editada manualmente: Auto-rig no la sobrescribe. Clic para liberar."
+                      className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-md-warning-container text-md-on-warning-container hover:brightness-95 cursor-pointer"
                     >
-                      Protegida (manual)
+                      Manual
                     </button>
                   )}
                 </div>
                 <p className="text-[11px] text-md-on-surface-variant leading-relaxed mt-1">
                   {unifiedPair
                     ? isVerticalAxis
-                      ? 'Frente y Trasero se mueven juntos en este eje vertical manteniendo el paralaje vertical (arriba/abajo) entre ambos planos.'
+                      ? 'Frontal y trasero se mueven juntos conservando el paralaje vertical.'
                       : unifiedPair.shareHorizontalScale
-                        ? 'Frente y borde trasero comparten padre y compresión horizontal, con ajuste de paralaje horizontal relativo.'
-                        : 'Frontal y Trasero se mueven juntos manteniendo el paralaje horizontal y conservando el encogimiento horizontal independiente del trasero.'
+                        ? 'Frontal y trasero comparten compresión horizontal con paralaje relativo.'
+                        : 'Frontal y trasero conservan su paralaje y ancho independientes.'
                     : meta.tip}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => onResetSlot(axis, extreme, effectiveSlot)}
-                title="Restaurar esta capa a valores neutros (0)"
-                className="p-1.5 rounded border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container transition-colors cursor-pointer shrink-0"
+                title="Restaurar esta capa a valores neutros"
+                className="w-8 h-8 flex items-center justify-center rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high transition-colors cursor-pointer shrink-0"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
             </div>
 
             {unifiedPair && (
-              <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-cyan-600/35 dark:border-cyan-500/30 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-cyan-800 dark:text-cyan-200">
-                    Dinámica Frente ↔ Trasero
+              <div className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-medium text-md-on-surface">
+                    Frente ↔ Trasero
                   </span>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 flex-wrap">
                     <button
                       type="button"
                       onClick={() => onSelectSlot(unifiedPair.frontSlot)}
-                      className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                      className="px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-md-surface-lowest border border-md-outline-variant/60 hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                       title="Calibrar únicamente la capa Frontal"
                     >
-                      Solo Frontal
+                      Frontal
                     </button>
                     {unifiedPair.middleSlots.map((ms) => (
                       <button
                         key={ms}
                         type="button"
                         onClick={() => onSelectSlot(ms)}
-                        className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                        className="px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-md-surface-lowest border border-md-outline-variant/60 hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                       >
                         {getSlotMeta(ms, customSlots, ang).label.split(' (')[0]}
                       </button>
@@ -1292,26 +1199,23 @@ export function PoseInspector({
                     <button
                       type="button"
                       onClick={() => onSelectSlot(unifiedPair.backSlot)}
-                      className="px-1.5 py-0.5 text-[10px] rounded border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                      className="px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-md-surface-lowest border border-md-outline-variant/60 hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                       title="Calibrar únicamente la capa Trasera"
                     >
-                      Solo Trasero
+                      Trasero
                     </button>
                   </div>
                 </div>
 
                 {pairFrontTransform && pairBackTransform && (
                   <>
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="text-md-on-surface">
-                          {isVerticalAxis
-                            ? 'Paralaje vertical frente ↔ trasero'
-                            : 'Paralaje horizontal frente ↔ trasero'}{' '}
-                          ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
+                          {isVerticalAxis ? 'Paralaje vertical' : 'Paralaje horizontal'}
                         </span>
                         <div className="flex items-center gap-1.5">
-                          <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
+                          <span className="font-mono tabular-nums text-xs text-md-primary font-medium">
                             {pairParallaxPx > 0 ? `+${pairParallaxPx}` : pairParallaxPx}px
                           </span>
                           {Math.abs(pairParallaxPx) > 0.1 && (
@@ -1327,21 +1231,20 @@ export function PoseInspector({
                                     : { dx: Math.round(pairFrontTransform.dx * 100) / 100 }
                                 )
                               }
-                              className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                              className="text-[11px] font-medium text-md-primary hover:underline cursor-pointer"
                             >
                               0px
                             </button>
                           )}
                         </div>
                       </div>
-                      <input
-                        type="range"
+                      <M3SliderTrack
                         min={-35}
                         max={35}
                         step={0.5}
                         value={pairParallaxPx}
-                        onChange={(e) => {
-                          const offset = parseFloat(e.target.value);
+                        neutralValue={0}
+                        onChange={(offset) =>
                           onUpdateTransform(
                             axis,
                             extreme,
@@ -1349,29 +1252,36 @@ export function PoseInspector({
                             isVerticalAxis
                               ? { dy: Math.round((pairFrontTransform.dy + offset) * 100) / 100 }
                               : { dx: Math.round((pairFrontTransform.dx + offset) * 100) / 100 }
-                          );
-                        }}
-                        className="studio-slider"
+                          )
+                        }
+                        onReset={() =>
+                          onUpdateTransform(
+                            axis,
+                            extreme,
+                            unifiedPair.backSlot,
+                            isVerticalAxis
+                              ? { dy: Math.round(pairFrontTransform.dy * 100) / 100 }
+                              : { dx: Math.round(pairFrontTransform.dx * 100) / 100 }
+                          )
+                        }
                       />
                     </div>
 
                     {!unifiedPair.shareHorizontalScale && (
-                      <div className="pt-1.5 border-t border-md-outline-variant space-y-2">
+                      <div className="pt-2 border-t border-md-outline-variant/60 space-y-2">
                         <SliderRow
-                          label="Compresión horizontal Trasero (W%)"
+                          label="Ancho Trasero"
                           value={pairBackTransform.scaleX}
                           min={0.4}
                           max={1.4}
                           step={0.005}
                           unit="%"
+                          neutralValue={1}
                           displayValue={(pairBackTransform.scaleX * 100).toFixed(1)}
                           onChange={(scaleX) =>
                             onUpdateTransform(axis, extreme, unifiedPair.backSlot, { scaleX })
                           }
                         />
-                        <p className="text-[10px] text-md-on-surface-variant leading-snug">
-                          El ancho del trasero se conserva independiente para que encoga hacia dentro al girar sin aplastar el frontal.
-                        </p>
                       </div>
                     )}
                   </>
@@ -1384,10 +1294,10 @@ export function PoseInspector({
                 <button
                   type="button"
                   onClick={() => onMirrorToOpposite(axis, extreme, effectiveSlot)}
-                  className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-lg bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface border border-md-outline-variant transition-colors cursor-pointer whitespace-nowrap"
-                  title="Copia esta capa al extremo opuesto invirtiendo X, rotación y pivote (intercambiando pares Izq/Der en ejes horizontales)"
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 text-[11px] font-medium rounded-full bg-md-surface-low md-elevation-1 hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container transition-colors cursor-pointer whitespace-nowrap"
+                  title="Copia esta capa al extremo opuesto invirtiendo X, rotación y pivote"
                 >
-                  <Copy className="w-3 h-3 text-md-on-surface-variant" />
+                  <Copy className="w-3.5 h-3.5" />
                   Simetrizar a {extreme === 'plus1' ? '−1' : '+1'}
                 </button>
               </div>
@@ -1396,12 +1306,9 @@ export function PoseInspector({
         )}
       </div>
 
-      {/* Simplified Deterministic Arm Rules:
-          - Upper-Arm link + Elbow order saved ONCE PER POSE (stable key: side + poseId)
-          - Fine Forearm transforms saved PER VIEW (stable key: view + side + poseId) */}
-      {/* Unified Arm Calibration Panel (all poses + elbow order + elbow pivot + forearm offsets) */}
+      {/* Unified Arm Calibration Panel */}
       {isArmSlot && onUpdateArmConfig && (
-        <div className="space-y-2">
+        <div className="space-y-2.5">
           <ArmPoseCalibrationPanel
             ang={ang}
             side={activeArmSide}
@@ -1424,38 +1331,29 @@ export function PoseInspector({
 
           {onToggleSyncBothArms && (
             <div
-              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[10px] ${
+              className={`flex items-center justify-between gap-2 px-3 py-2 rounded-2xl transition-colors ${
                 syncBothArms
-                  ? 'bg-cyan-500/12 border-cyan-600/40 dark:border-cyan-500/45'
-                  : 'bg-md-surface-lowest border-md-outline-variant'
+                  ? 'bg-md-secondary-container/60 md-elevation-1'
+                  : 'bg-md-surface-low md-elevation-1'
               }`}
             >
-              <label
-                className="flex items-center gap-1.5 text-md-on-surface cursor-pointer"
-                title="Copia valores exactos (espejados o idénticos) al brazo opuesto sin sumar sobre valores antiguos."
-              >
-                <input
-                  type="checkbox"
+              <div className="flex items-center gap-1.5 min-w-0">
+                <M3Switch
                   checked={syncBothArms}
-                  onChange={onToggleSyncBothArms}
-                  className="accent-cyan-500 w-3 h-3"
+                  onChange={() => onToggleSyncBothArms()}
+                  label="Vincular ambos brazos"
                 />
-                <span>
-                  {syncBothArms
-                    ? 'Brazos vinculados (copia exacta)'
-                    : 'Editar ambos brazos a la vez'}
-                </span>
                 <InfoTip
                   title="Vincular ambos brazos"
-                  text="Replica exactamente tus cambios hacia el brazo opuesto. «Espejo ↔» invierte ΔX, rotación y pivote horizontal (ideal en Frontal/Espalda 0); «Igual →» copia los mismos signos."
+                  text="Replica tus cambios hacia el brazo opuesto. «Espejo» invierte X, rotación y pivote; «Igual» copia los mismos signos."
                 />
-              </label>
+              </div>
               {syncBothArms && onToggleSyncArmsMirror && (
                 <button
                   type="button"
                   onClick={onToggleSyncArmsMirror}
-                  className="px-1.5 py-0.5 rounded border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 hover:bg-cyan-500/25 cursor-pointer whitespace-nowrap"
-                  title="Alternar entre copia exacta espejada (opuesto en X/rotación/pivote) o copia exacta en el mismo sentido"
+                  className="px-2.5 py-1 text-[11px] font-medium rounded-full bg-md-primary text-md-on-primary hover:brightness-110 cursor-pointer whitespace-nowrap transition-all"
+                  title="Alternar entre copia espejada o en el mismo sentido"
                 >
                   {syncArmsMirror ? 'Espejo ↔' : 'Igual →'}
                 </button>
@@ -1465,7 +1363,7 @@ export function PoseInspector({
         </div>
       )}
 
-      {/* Contextual Rig Config Options (only persistent rig rules + link to Posturas y Física) */}
+      {/* Contextual Rig Config Options */}
       {expr && onChangeExpr && (() => {
         const activeList =
           selectedSlots && selectedSlots.length > 0 ? selectedSlots : [effectiveSlot];
@@ -1552,92 +1450,64 @@ export function PoseInspector({
         const cervicalScaleY = Math.round((cervicalExtAdj?.scaleY ?? 1) * 100);
 
         return (
-          <div className="p-2.5 rounded-lg bg-md-surface-low border border-md-outline-variant space-y-3">
+          <div className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold text-md-on-surface">
+              <span className="text-xs font-medium text-md-on-surface">
                 {isGroupEdit
-                  ? 'Ajustes generales del grupo'
+                  ? 'Ajustes del grupo'
                   : showFacialOpts
-                    ? 'Reglas del rostro (todo el rig)'
+                    ? 'Reglas del rostro'
                     : showNeckOpts
                       ? 'Opciones de Cuello'
                       : showGroupTorsoShadow
                         ? 'Opciones de Torso'
-                        : 'Pruebas y física en vivo'}
+                        : 'Física en vivo'}
               </span>
               {isGroupEdit && (
-                <span className="text-[10px] text-md-on-surface-variant">Edición conjunta</span>
+                <span className="text-[11px] text-md-on-surface-variant">Grupo</span>
               )}
             </div>
 
             {showFacialOpts && onUpdateFacialRigRules && (
-              <div className="space-y-2 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
-                <div className="space-y-1">
-                  <span className="text-[10px] text-md-on-surface-variant block">
+              <div className="space-y-2.5 pt-1 border-t border-md-outline-variant/60 first:pt-0 first:border-t-0">
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-medium text-md-on-surface-variant block">
                     Pivote de inclinación de cejas
                   </span>
-                  <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-md">
-                    {(
-                      [
-                        ['center', 'Centro'],
-                        ['inner', 'Interno (hacia nariz)'],
-                      ] as const
-                    ).map(([pv, lbl]) => {
-                      const activePivot = resolveEffectiveBrowPivot(rigDefinition, expr);
-                      return (
-                        <button
-                          key={pv}
-                          type="button"
-                          onClick={() => onUpdateFacialRigRules({ browPivot: pv })}
-                          className={`py-1 px-2 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                            activePivot === pv
-                              ? 'bg-md-primary text-md-on-primary'
-                              : 'text-md-on-surface-variant hover:text-md-on-surface'
-                          }`}
-                        >
-                          {lbl}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-                <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={resolveEffectiveClipPupils(rigDefinition, expr)}
-                    onChange={(e) => onUpdateFacialRigRules({ clipPupils: e.target.checked })}
-                    className="accent-md-primary w-3.5 h-3.5"
+                  <M3SegmentedBar
+                    size="sm"
+                    value={resolveEffectiveBrowPivot(rigDefinition, expr)}
+                    onChange={(pv) => onUpdateFacialRigRules({ browPivot: pv as 'center' | 'inner' })}
+                    options={[
+                      { id: 'center', label: 'Centro' },
+                      { id: 'inner', label: 'Interno (nariz)' },
+                    ]}
                   />
-                  <span>Recortar pupilas dentro de la esclerótica</span>
-                </label>
+                </div>
+                <M3Switch
+                  checked={resolveEffectiveClipPupils(rigDefinition, expr)}
+                  onChange={(checked) => onUpdateFacialRigRules({ clipPupils: checked })}
+                  label="Recortar pupilas en el ojo"
+                />
               </div>
             )}
 
             {showNeckOpts && onUpdateShadowRigRules && (
-              <label className="flex items-center gap-2 text-[11px] text-md-on-surface cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={resolveEffectiveShadowFollow(rigDefinition, expr)}
-                  onChange={(e) =>
-                    onUpdateShadowRigRules({ neckShadowFollowHead: e.target.checked })
-                  }
-                  className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
-                />
-                <span>Sombra del cuello sigue a la cabeza (todo el rig)</span>
-              </label>
+              <M3Switch
+                checked={resolveEffectiveShadowFollow(rigDefinition, expr)}
+                onChange={(checked) => onUpdateShadowRigRules({ neckShadowFollowHead: checked })}
+                label="Sombra del cuello sigue la cabeza"
+              />
             )}
 
             {showGroupShirtParallax && (
-              <div className="space-y-2 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
-                <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="space-y-1.5 pt-2 border-t border-md-outline-variant/60 first:pt-0 first:border-t-0">
+                <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="text-md-on-surface">
-                    {collarIsVertical
-                      ? 'Paralaje vertical cuello de camisa'
-                      : 'Paralaje horizontal cuello de camisa'}{' '}
-                    ({extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
+                    {collarIsVertical ? 'Paralaje Y del cuello' : 'Paralaje X del cuello'}
                   </span>
                   <div className="flex items-center gap-1.5">
-                    <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
+                    <span className="font-mono tabular-nums text-md-primary font-medium">
                       {collarParallaxPx > 0 ? `+${collarParallaxPx}` : collarParallaxPx}px
                     </span>
                     {Math.abs(collarParallaxPx) > 0.1 && (
@@ -1653,21 +1523,20 @@ export function PoseInspector({
                               : { dx: Math.round(collarFrontT.dx * 100) / 100 }
                           )
                         }
-                        className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
+                        className="text-[11px] font-medium text-md-primary hover:underline cursor-pointer"
                       >
                         0px
                       </button>
                     )}
                   </div>
                 </div>
-                <input
-                  type="range"
+                <M3SliderTrack
                   min={-35}
                   max={35}
                   step={0.5}
                   value={collarParallaxPx}
-                  onChange={(e) => {
-                    const offset = parseFloat(e.target.value);
+                  neutralValue={0}
+                  onChange={(offset) =>
                     onUpdateTransform(
                       collarAxis,
                       extreme,
@@ -1675,23 +1544,31 @@ export function PoseInspector({
                       collarIsVertical
                         ? { dy: Math.round((collarFrontT.dy + offset) * 100) / 100 }
                         : { dx: Math.round((collarFrontT.dx + offset) * 100) / 100 }
-                    );
-                  }}
-                  className="studio-slider"
+                    )
+                  }
+                  onReset={() =>
+                    onUpdateTransform(
+                      collarAxis,
+                      extreme,
+                      'shirtBack',
+                      collarIsVertical
+                        ? { dy: Math.round(collarFrontT.dy * 100) / 100 }
+                        : { dx: Math.round(collarFrontT.dx * 100) / 100 }
+                    )
+                  }
                 />
               </div>
             )}
 
             {showGroupTorsoShadow && (
-              <div className="space-y-2.5 pt-1 border-t border-md-outline-variant/70 first:pt-0 first:border-t-0">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
+              <div className="space-y-3 pt-2 border-t border-md-outline-variant/60 first:pt-0 first:border-t-0">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
                     <span className="text-md-on-surface">
-                      {collarIsVertical ? 'Sombra del torso (Y)' : 'Sombra del torso (X)'} (
-                      {extreme === 'zero' ? 'Pose 0' : extreme === 'plus1' ? '+1' : '−1'})
+                      {collarIsVertical ? 'Sombra del torso (Y)' : 'Sombra del torso (X)'}
                     </span>
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
+                      <span className="font-mono tabular-nums text-md-primary font-medium">
                         {torsoShadowOffsetPx > 0 ? `+${torsoShadowOffsetPx}` : torsoShadowOffsetPx}px
                       </span>
                       {Math.abs(torsoShadowOffsetPx) > 0.1 && (
@@ -1705,29 +1582,35 @@ export function PoseInspector({
                               collarIsVertical ? { dy: 0 } : { dx: 0 }
                             )
                           }
-                          className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
+                          className="text-[11px] font-medium text-md-primary hover:underline cursor-pointer"
                         >
                           0px
                         </button>
                       )}
                     </div>
                   </div>
-                  <input
-                    type="range"
+                  <M3SliderTrack
                     min={-80}
                     max={80}
                     step={0.5}
                     value={torsoShadowOffsetPx}
-                    onChange={(e) => {
-                      const offset = parseFloat(e.target.value);
+                    neutralValue={0}
+                    onChange={(offset) =>
                       onUpdateTransform(
                         collarAxis,
                         extreme,
                         'torsoShadow',
                         collarIsVertical ? { dy: offset } : { dx: offset }
-                      );
-                    }}
-                    className="studio-slider"
+                      )
+                    }
+                    onReset={() =>
+                      onUpdateTransform(
+                        collarAxis,
+                        extreme,
+                        'torsoShadow',
+                        collarIsVertical ? { dy: 0 } : { dx: 0 }
+                      )
+                    }
                   />
                 </div>
 
@@ -1737,9 +1620,9 @@ export function PoseInspector({
                   const hasManual = viewManual != null;
                   return (
                     <div className="space-y-1.5 pt-2 border-t border-md-outline-variant/60">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="text-md-on-surface-variant">
-                          Sombra base del torso (X · esta vista)
+                          Posición X de sombra (vista)
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <span className="font-mono tabular-nums text-md-on-surface">
@@ -1754,27 +1637,29 @@ export function PoseInspector({
                                   torsoShadowOffsetXByView: { [expr.ang]: null },
                                 })
                               }
-                              className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                              className="text-[11px] font-medium text-md-primary hover:underline cursor-pointer"
                             >
                               Auto
                             </button>
                           )}
                         </div>
                       </div>
-                      <input
-                        type="range"
+                      <M3SliderTrack
                         min={-180}
                         max={180}
                         step={1}
                         value={effTsh}
-                        onChange={(e) =>
+                        neutralValue={0}
+                        onChange={(val) =>
                           onUpdateShadowRigRules({
-                            torsoShadowOffsetXByView: {
-                              [expr.ang]: parseFloat(e.target.value),
-                            },
+                            torsoShadowOffsetXByView: { [expr.ang]: val },
                           })
                         }
-                        className="studio-slider"
+                        onReset={() =>
+                          onUpdateShadowRigRules({
+                            torsoShadowOffsetXByView: { [expr.ang]: null },
+                          })
+                        }
                       />
                     </div>
                   );
@@ -1783,88 +1668,86 @@ export function PoseInspector({
             )}
 
             {showBodyPitchCervical && extreme !== 'zero' && onUpdateBodyPitchCervical && (
-              <div className="space-y-2.5 pt-2 border-t border-cyan-600/30 dark:border-cyan-500/25 first:pt-0 first:border-t-0">
+              <div className="space-y-2.5 pt-2 border-t border-md-outline-variant/60 first:pt-0 first:border-t-0">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-cyan-800 dark:text-cyan-200">
-                    Ajuste cervical en inclinación ({extreme === 'plus1' ? '+1 adelante' : '−1 atrás'})
+                  <span className="text-xs font-medium text-md-on-surface">
+                    Ajuste cervical ({extreme === 'plus1' ? '+1 adelante' : '−1 atrás'})
                   </span>
                   {(Math.abs(cervicalDx) > 0.1 || Math.abs(cervicalDy) > 0.1 || cervicalScaleY !== 100) && (
                     <button
                       type="button"
                       onClick={() => onUpdateBodyPitchCervical(extreme, { dx: 0, dy: 0, scaleY: 1 })}
-                      className="text-[10px] text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
+                      className="text-[11px] font-medium text-md-primary hover:underline cursor-pointer"
                     >
                       Reiniciar
                     </button>
                   )}
                 </div>
-                <p className="text-[10px] text-md-on-surface-variant leading-snug">
-                  Mueve el cuello y la cabeza juntos respecto al torso sin tocar las poses de Cabeza (Yaw/Pitch).
+                <p className="text-[11px] text-md-on-surface-variant leading-snug">
+                  Mueve cuello y cabeza juntos sin afectar sus poses independientes.
                 </p>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-md-on-surface">Bajar / subir cuello + cabeza (ΔY)</span>
-                    <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-md-on-surface">Posición Y (cuello + cabeza)</span>
+                    <span className="font-mono tabular-nums text-md-primary font-medium">
                       {cervicalDy > 0 ? `+${cervicalDy}` : cervicalDy}px
                     </span>
                   </div>
-                  <input
-                    type="range"
+                  <M3SliderTrack
                     min={CERVICAL_PITCH_LIMITS.dyMin}
                     max={CERVICAL_PITCH_LIMITS.dyMax}
                     step={0.5}
                     value={cervicalDy}
-                    onChange={(e) => onUpdateBodyPitchCervical(extreme, { dy: parseFloat(e.target.value) })}
-                    className="studio-slider"
+                    neutralValue={0}
+                    onChange={(dy) => onUpdateBodyPitchCervical(extreme, { dy })}
+                    onReset={() => onUpdateBodyPitchCervical(extreme, { dy: 0 })}
                   />
                 </div>
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-md-on-surface">Altura del cuello (H%)</span>
-                    <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">{cervicalScaleY}%</span>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-md-on-surface">Alto del cuello</span>
+                    <span className="font-mono tabular-nums text-md-primary font-medium">{cervicalScaleY}%</span>
                   </div>
-                  <input
-                    type="range"
+                  <M3SliderTrack
                     min={Math.round(CERVICAL_PITCH_LIMITS.scaleYMin * 100)}
                     max={Math.round(CERVICAL_PITCH_LIMITS.scaleYMax * 100)}
                     step={1}
                     value={cervicalScaleY}
-                    onChange={(e) =>
-                      onUpdateBodyPitchCervical(extreme, { scaleY: parseFloat(e.target.value) / 100 })
-                    }
-                    className="studio-slider"
+                    neutralValue={100}
+                    onChange={(val) => onUpdateBodyPitchCervical(extreme, { scaleY: val / 100 })}
+                    onReset={() => onUpdateBodyPitchCervical(extreme, { scaleY: 1 })}
                   />
                 </div>
-                <div className="pt-1 border-t border-md-outline-variant/70">
+                <div className="pt-1 border-t border-md-outline-variant/60">
                   <button
                     type="button"
                     onClick={() => setCervicalFineOpen((v) => !v)}
-                    className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 py-1 text-[11px] font-medium text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
                   >
                     <span className="flex items-center gap-1">
-                      {cervicalFineOpen ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-                      <span>Ajuste fino · desplazamiento horizontal (ΔX)</span>
+                      {cervicalFineOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      <span>Ajuste fino horizontal</span>
                     </span>
-                    <span className="font-mono text-[10px] text-cyan-700 dark:text-cyan-300">
+                    <span className="font-mono tabular-nums text-[11px] text-md-primary">
                       {Math.abs(cervicalDx) > 0.1 ? `${cervicalDx > 0 ? `+${cervicalDx}` : cervicalDx}px` : '0px'}
                     </span>
                   </button>
                   {cervicalFineOpen && (
-                    <div className="space-y-1 pt-1.5">
-                      <div className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-md-on-surface">Desplazar cuello + cabeza (ΔX)</span>
-                        <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
+                    <div className="space-y-1.5 pt-1.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-md-on-surface">Posición X (cuello + cabeza)</span>
+                        <span className="font-mono tabular-nums text-md-primary font-medium">
                           {cervicalDx > 0 ? `+${cervicalDx}` : cervicalDx}px
                         </span>
                       </div>
-                      <input
-                        type="range"
+                      <M3SliderTrack
                         min={CERVICAL_PITCH_LIMITS.dxMin}
                         max={CERVICAL_PITCH_LIMITS.dxMax}
                         step={0.5}
                         value={cervicalDx}
-                        onChange={(e) => onUpdateBodyPitchCervical(extreme, { dx: parseFloat(e.target.value) })}
-                        className="studio-slider"
+                        neutralValue={0}
+                        onChange={(dx) => onUpdateBodyPitchCervical(extreme, { dx })}
+                        onReset={() => onUpdateBodyPitchCervical(extreme, { dx: 0 })}
                       />
                     </div>
                   )}
@@ -1876,19 +1759,19 @@ export function PoseInspector({
               <button
                 type="button"
                 onClick={onJumpToPhysicsTab}
-                className="w-full py-1.5 px-2.5 text-[11px] font-medium rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface transition-colors cursor-pointer text-left flex items-center justify-between"
+                className="w-full py-2 px-3.5 text-xs font-medium rounded-full bg-md-secondary-container text-md-on-secondary-container hover:brightness-95 dark:hover:brightness-110 transition-all cursor-pointer flex items-center justify-between"
               >
-                <span>Probar física, sombra y balanceo en vivo</span>
-                <span className="text-md-primary">Actuación y Ficha → En Vivo →</span>
+                <span>Probar física en vivo</span>
+                <span className="text-[11px] opacity-85">Actuación → En Vivo →</span>
               </button>
             )}
           </div>
         );
       })()}
 
-      {/* Configurable Parent-Child Hierarchy (hidden on multi-select, neck-in-body & Forearm) */}
+      {/* Configurable Parent-Child Hierarchy */}
       {onUpdateParentRule && !isGenericMultiSelect && !isNeckInBodyAxis && !isEditingForearmSegment && (
-        <div className="p-2.5 rounded-lg bg-md-surface-low border border-md-outline-variant space-y-2.5">
+        <div className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-3">
           {(() => {
             const effMap = resolveEffectiveParentMap(rigDefinition, ang, customSlots);
             const curRule = effMap[effectiveSlot] || {
@@ -1916,66 +1799,51 @@ export function PoseInspector({
               <>
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[11px] font-semibold text-md-on-surface whitespace-nowrap">
+                    <span className="text-xs font-medium text-md-on-surface whitespace-nowrap">
                       Jerarquía Padre–Hijo
                     </span>
                     <InfoTip
                       title="Jerarquía Padre–Hijo"
-                      text="Permite que esta pieza siga los movimientos del padre elegido (Global para todas las vistas, o Solo esta vista si necesitas un anclaje especial en 3/4 o Perfil)."
+                      text="Define qué capa sigue esta pieza (en todas las vistas o solo en la actual)."
                     />
-                    <span className="text-[10px] text-md-on-surface-variant truncate">
+                    <span className="text-[11px] text-md-on-surface-variant truncate">
                       ·{' '}
                       {hasViewOverride
-                        ? `Vista ${HEAD_ANGLE_LABELS[ang]}`
+                        ? HEAD_ANGLE_LABELS[ang]
                         : isOverridden
                           ? 'Global'
-                          : 'Predefinido'}
+                          : 'Auto'}
                     </span>
                   </div>
                   {canResetCurrentScope && (
                     <button
                       type="button"
                       onClick={() => onUpdateParentRule(effectiveSlot, null, hierarchyScope)}
-                      className="text-[10px] text-amber-700 dark:text-amber-300/90 hover:text-amber-800 dark:hover:text-amber-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                      className="text-[11px] font-medium text-md-primary hover:underline transition-colors cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      {hierarchyScope === 'view'
-                        ? 'Quitar override vista'
-                        : 'Restaurar predefinido'}
+                      {hierarchyScope === 'view' ? 'Quitar vista' : 'Restaurar'}
                     </button>
                   )}
                 </div>
 
                 {/* Scope selector: Global vs Current View */}
-                <div className="grid grid-cols-2 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
-                  <button
-                    type="button"
-                    onClick={() => setHierarchyScope('global')}
-                    className={`py-1 px-1.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                      hierarchyScope === 'global'
-                        ? 'bg-md-secondary-container text-md-on-secondary-container'
-                        : 'text-md-on-surface-variant hover:text-md-on-surface'
-                    }`}
-                  >
-                    Todas las vistas
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setHierarchyScope('view')}
-                    className={`py-1 px-1.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap truncate ${
-                      hierarchyScope === 'view'
-                        ? 'bg-md-primary text-md-on-primary'
-                        : 'text-md-on-surface-variant hover:text-md-on-surface'
-                    }`}
-                  >
-                    Solo {HEAD_ANGLE_LABELS[ang]}
-                    {hasViewOverride ? ' *' : ''}
-                  </button>
-                </div>
+                <M3SegmentedBar
+                  size="sm"
+                  value={hierarchyScope}
+                  onChange={(sc) => setHierarchyScope(sc as 'global' | 'view')}
+                  options={[
+                    { id: 'global', label: 'Todas las vistas' },
+                    {
+                      id: 'view',
+                      label: `Solo ${HEAD_ANGLE_LABELS[ang]}${hasViewOverride ? ' *' : ''}`,
+                    },
+                  ]}
+                />
 
                 <div className="flex items-center gap-2">
                   <label
                     htmlFor="slot-parent-select"
-                    className="text-[11px] text-md-on-surface-variant shrink-0"
+                    className="text-xs text-md-on-surface-variant shrink-0"
                   >
                     Padre:
                   </label>
@@ -1988,7 +1856,7 @@ export function PoseInspector({
                         parentSlotId: e.target.value as RigSlotId | 'root',
                       })
                     }
-                    className="flex-1 min-w-0 px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
+                    className="flex-1 min-w-0 px-3 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant/70 rounded-xl text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
                     {parentOpts.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -2007,82 +1875,69 @@ export function PoseInspector({
                           ['inheritRotation', 'Rotación'],
                           ['inheritScale', 'Escala'],
                         ] as const
-                      ).map(([flag, lbl]) => (
-                        <label
-                          key={flag}
-                          className="flex items-center gap-1.5 text-[11px] text-md-on-surface cursor-pointer select-none"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={curRule.inheritance[flag]}
-                            onChange={(e) =>
+                      ).map(([flag, lbl]) => {
+                        const checked = curRule.inheritance[flag];
+                        return (
+                          <button
+                            key={flag}
+                            type="button"
+                            onClick={() =>
                               applyRule({
                                 ...curRule,
                                 inheritance: {
                                   ...curRule.inheritance,
-                                  [flag]: e.target.checked,
+                                  [flag]: !checked,
                                 },
                               })
                             }
-                            className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
-                          />
-                          <span>{lbl}</span>
-                        </label>
-                      ))}
+                            aria-pressed={checked}
+                            className={`flex items-center justify-center gap-1 py-1.5 px-2 text-[11px] font-medium rounded-full transition-colors cursor-pointer select-none ${
+                              checked
+                                ? 'bg-md-secondary-container text-md-on-secondary-container'
+                                : 'bg-md-surface-lowest border border-md-outline-variant/60 text-md-on-surface-variant hover:text-md-on-surface'
+                            }`}
+                          >
+                            {checked && <Check className="w-3 h-3 shrink-0" />}
+                            <span>{lbl}</span>
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {/* Socket Anchor Config (Auto vs Manual) */}
-                    <div className="pt-2 border-t border-md-outline-variant/80 space-y-2">
+                    <div className="pt-2.5 border-t border-md-outline-variant/60 space-y-2.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1 text-[11px] text-md-on-surface whitespace-nowrap">
-                          Anclaje (Socket)
+                        <span className="inline-flex items-center gap-1 text-xs text-md-on-surface whitespace-nowrap">
+                          Anclaje
                           <InfoTip
-                            title="Anclaje (Socket)"
-                            text="Auto pivota desde el centro del padre. Manual te deja fijar un punto exacto X/Y dentro de la silueta del padre (ideal para hombros, cola o accesorios)."
+                            title="Anclaje"
+                            text="Auto pivota desde el centro del padre. Manual fija un punto X/Y exacto dentro de la silueta del padre."
                           />
                         </span>
-                        <div className="flex items-center gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
-                          <button
-                            type="button"
-                            onClick={() =>
+                        <div className="w-[152px]">
+                          <M3SegmentedBar
+                            size="sm"
+                            value={socketMode}
+                            onChange={(m) =>
                               applyRule({
                                 ...curRule,
-                                socket: { mode: 'auto' },
+                                socket:
+                                  m === 'auto'
+                                    ? { mode: 'auto' }
+                                    : { mode: 'manual', parentAnchorNorm: { ...anchorNorm } },
                               })
                             }
-                            className={`px-2 py-0.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                              socketMode === 'auto'
-                                ? 'bg-md-secondary-container text-md-on-secondary-container'
-                                : 'text-md-on-surface-variant hover:text-md-on-surface'
-                            }`}
-                          >
-                            Auto
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              applyRule({
-                                ...curRule,
-                                socket: {
-                                  mode: 'manual',
-                                  parentAnchorNorm: { ...anchorNorm },
-                                },
-                              })
-                            }
-                            className={`px-2 py-0.5 text-[10px] font-medium rounded transition-colors cursor-pointer whitespace-nowrap ${
-                              socketMode === 'manual'
-                                ? 'bg-emerald-600 text-white'
-                                : 'text-md-on-surface-variant hover:text-md-on-surface'
-                            }`}
-                          >
-                            Manual
-                          </button>
+                            options={[
+                              { id: 'auto', label: 'Auto' },
+                              { id: 'manual', label: 'Manual' },
+                            ]}
+                          />
                         </div>
                       </div>
 
                       {socketMode === 'manual' && (
-                        <div className="space-y-1.5">
-                          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1">
+                        <div className="space-y-2">
+                          <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                             {(
                               [
                                 ['Sup', 0.5, 0.1],
@@ -2104,7 +1959,7 @@ export function PoseInspector({
                                     },
                                   })
                                 }
-                                className="py-1 text-[10px] rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant transition-colors cursor-pointer whitespace-nowrap"
+                                className="py-1 text-[11px] font-medium rounded-full bg-md-surface-lowest hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container border border-md-outline-variant/60 transition-colors cursor-pointer whitespace-nowrap"
                               >
                                 {lbl}
                               </button>
@@ -2112,60 +1967,70 @@ export function PoseInspector({
                           </div>
 
                           <div className="space-y-1">
-                            <div className="flex items-center justify-between text-[10px]">
-                              <span className="text-md-on-surface-variant">Ancla X en Padre</span>
-                              <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-md-on-surface-variant">Ancla X en padre</span>
+                              <span className="font-mono tabular-nums text-md-primary font-medium">
                                 {anchorXPct}%
                               </span>
                             </div>
-                            <input
-                              type="range"
+                            <M3SliderTrack
                               min={0}
                               max={100}
                               step={1}
                               value={anchorXPct}
-                              onChange={(e) =>
+                              neutralValue={50}
+                              onChange={(val) =>
                                 applyRule({
                                   ...curRule,
                                   socket: {
                                     mode: 'manual',
-                                    parentAnchorNorm: {
-                                      x: Number(e.target.value) / 100,
-                                      y: anchorNorm.y,
-                                    },
+                                    parentAnchorNorm: { x: val / 100, y: anchorNorm.y },
                                   },
                                 })
                               }
-                              className="studio-slider"
+                              onReset={() =>
+                                applyRule({
+                                  ...curRule,
+                                  socket: {
+                                    mode: 'manual',
+                                    parentAnchorNorm: { x: 0.5, y: anchorNorm.y },
+                                  },
+                                })
+                              }
                             />
                           </div>
 
                           <div className="space-y-1">
-                            <div className="flex items-center justify-between text-[10px]">
-                              <span className="text-md-on-surface-variant">Ancla Y en Padre</span>
-                              <span className="font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-md-on-surface-variant">Ancla Y en padre</span>
+                              <span className="font-mono tabular-nums text-md-primary font-medium">
                                 {anchorYPct}%
                               </span>
                             </div>
-                            <input
-                              type="range"
+                            <M3SliderTrack
                               min={0}
                               max={100}
                               step={1}
                               value={anchorYPct}
-                              onChange={(e) =>
+                              neutralValue={50}
+                              onChange={(val) =>
                                 applyRule({
                                   ...curRule,
                                   socket: {
                                     mode: 'manual',
-                                    parentAnchorNorm: {
-                                      x: anchorNorm.x,
-                                      y: Number(e.target.value) / 100,
-                                    },
+                                    parentAnchorNorm: { x: anchorNorm.x, y: val / 100 },
                                   },
                                 })
                               }
-                              className="studio-slider"
+                              onReset={() =>
+                                applyRule({
+                                  ...curRule,
+                                  socket: {
+                                    mode: 'manual',
+                                    parentAnchorNorm: { x: anchorNorm.x, y: 0.5 },
+                                  },
+                                })
+                              }
                             />
                           </div>
                         </div>
@@ -2175,58 +2040,45 @@ export function PoseInspector({
                 )}
 
                 {onUpdateHierarchyMode && (
-                  <label
-                    title="Activo: los hijos heredan también los extremos Yaw/Pitch/Body ±1 del padre. Desactivado: protege poses ±1 pre-calibradas heredando Pose 0, squash y re-emparentados."
-                    className="flex items-center gap-1.5 pt-1.5 border-t border-md-outline-variant/80 text-[10px] text-md-on-surface-variant cursor-pointer select-none"
-                  >
-                    <input
-                      type="checkbox"
+                  <div className="pt-2 border-t border-md-outline-variant/60 flex items-center justify-between gap-2">
+                    <M3Switch
                       checked={isAdditive}
-                      onChange={(e) =>
+                      onChange={(checked) =>
                         onUpdateHierarchyMode(
-                          e.target.checked ? 'additive_from_bind' : 'socket_deltas_only'
+                          checked ? 'additive_from_bind' : 'socket_deltas_only'
                         )
                       }
-                      className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
+                      label="Heredar poses ±1 del padre"
                     />
-                    <span className="flex-1">Heredar también poses ±1 del padre (modo estricto)</span>
                     <InfoTip
-                      title="Modo estricto de herencia ±1"
-                      text="Si está activo, los hijos suman los extremos −1/+1 del padre. Si está desactivado, protege tus calibraciones ±1 ya hechas y solo hereda Pose 0, squash y anclajes."
+                      title="Heredar poses ±1 del padre"
+                      text="Activo: los hijos suman los extremos −1/+1 del padre. Desactivado: solo heredan Pose 0, squash y anclajes."
                     />
-                  </label>
+                  </div>
                 )}
 
                 {onUpdateClipToHeadBase &&
                   (effectiveSlot === 'faceHair' || effectiveSlot === 'mole') && (
-                    <label
-                      title="Recorta esta capa usando la silueta de la Cabeza Base para que nunca se salga hacia el cuello ni fuera del contorno en 3/4 o diagonales. Desactívalo si el personaje lleva barba larga colgante."
-                      className="flex items-center gap-1.5 pt-1.5 border-t border-md-outline-variant/80 text-[10px] text-md-on-surface cursor-pointer select-none"
-                    >
-                      <input
-                        type="checkbox"
+                    <div className="pt-2 border-t border-md-outline-variant/60 flex items-center justify-between gap-2">
+                      <M3Switch
                         checked={
                           effectiveSlot === 'faceHair'
                             ? rigDefinition?.clipToHeadBase?.faceHair ?? true
                             : rigDefinition?.clipToHeadBase?.mole ?? false
                         }
-                        onChange={(e) =>
+                        onChange={(checked) =>
                           onUpdateClipToHeadBase(
                             effectiveSlot as 'faceHair' | 'mole',
-                            e.target.checked
+                            checked
                           )
                         }
-                        className="rounded border-md-outline bg-md-surface-lowest text-md-primary focus:ring-0"
+                        label="Recortar a Cabeza Base"
                       />
-                      <span className="flex-1">
-                        Recortar a la silueta de la Cabeza Base
-                        {effectiveSlot === 'faceHair' ? ' (desactivar para barba larga)' : ''}
-                      </span>
                       <InfoTip
-                        title="Recorte a Cabeza Base"
-                        text="Usa la forma de la cabeza como máscara para evitar que el vello facial o lunar sobresalgan hacia el cuello en giros 3/4. Desactívalo si usa barba larga colgante."
+                        title="Recortar a Cabeza Base"
+                        text="Usa la cabeza como máscara para evitar que sobresalga del contorno en 3/4. Desactívalo en barbas largas."
                       />
-                    </label>
+                    </div>
                   )}
               </>
             );
@@ -2237,8 +2089,8 @@ export function PoseInspector({
       {!isGenericMultiSelect && !isNeckInBodyAxis && !(isArmSlot && activeArmPoseInfo?.isSplit && activeArmEditTarget === 'forearm') && (
         <>
           {/* 9-Point Pivot Anchor */}
-          <div className="space-y-2 pb-3 border-b border-md-outline-variant/80">
-            <div className="text-xs font-medium text-md-on-surface">Pivote de Transformación (Ancla)</div>
+          <div className="space-y-2 pb-3.5 border-b border-md-outline-variant/60">
+            <div className="text-xs font-medium text-md-on-surface">Pivote de transformación</div>
             <Pivot9Selector
               value={currentTransform.pivot9}
               onChange={(pivot9) => update({ pivot9 })}
@@ -2246,22 +2098,23 @@ export function PoseInspector({
           </div>
 
           {/* Translation, Scale, Rotation Sliders (Strict Non-Destructive Axis Filter on -1/+1) */}
-          <div className="space-y-3 pb-3 border-b border-md-outline-variant/80">
+          <div className="space-y-3.5 pb-3.5 border-b border-md-outline-variant/60">
             {(isHorizontalAxis || extreme === 'zero') && (
               <>
                 <SliderRow
-                  label="Desplazamiento Horizontal (ΔX)"
+                  label="Posición X"
                   value={currentTransform.dx}
                   min={-90}
                   max={90}
                   step={0.5}
                   unit="px"
+                  neutralValue={0}
                   onChange={(dx) => update({ dx })}
                   comparison={
                     compareEnabled
                       ? buildSlotSliderComparison({
                           id: `pc:${effectiveSlot}:dx`,
-                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · ΔX`,
+                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · Posición X`,
                           slot: effectiveSlot,
                           field: 'dx',
                           activeAng: ang,
@@ -2283,25 +2136,26 @@ export function PoseInspector({
                 <SliderRow
                   label={
                     unifiedPair && !unifiedPair.shareHorizontalScale
-                      ? 'Compresión horizontal Frontal (W%)'
+                      ? 'Ancho Frontal'
                       : effectiveSlot === 'farEye' || effectiveSlot === 'farBrow'
                         ? ang === 'fr'
-                          ? 'Anchura Ojo/Ceja Der (W%)'
-                          : 'Anchura Ojo/Ceja Lejana (W%)'
-                        : 'Escala Horizontal · Encoger / Ensanchar (W%)'
+                          ? 'Ancho Derecho'
+                          : 'Ancho Lejano'
+                        : 'Ancho'
                   }
                   value={currentTransform.scaleX}
                   min={0.55}
                   max={1.45}
                   step={0.005}
                   unit="%"
+                  neutralValue={1}
                   displayValue={(currentTransform.scaleX * 100).toFixed(1)}
                   onChange={(scaleX) => update({ scaleX })}
                   comparison={
                     compareEnabled
                       ? buildSlotSliderComparison({
                           id: `pc:${effectiveSlot}:sx`,
-                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · W%`,
+                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · Ancho`,
                           slot: effectiveSlot,
                           field: 'scaleX',
                           activeAng: ang,
@@ -2326,18 +2180,19 @@ export function PoseInspector({
             {(isVerticalAxis || extreme === 'zero') && (
               <>
                 <SliderRow
-                  label="Desplazamiento Vertical (ΔY)"
+                  label="Posición Y"
                   value={currentTransform.dy}
                   min={-90}
                   max={90}
                   step={0.5}
                   unit="px"
+                  neutralValue={0}
                   onChange={(dy) => update({ dy })}
                   comparison={
                     compareEnabled
                       ? buildSlotSliderComparison({
                           id: `pc:${effectiveSlot}:dy`,
-                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · ΔY`,
+                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · Posición Y`,
                           slot: effectiveSlot,
                           field: 'dy',
                           activeAng: ang,
@@ -2357,19 +2212,20 @@ export function PoseInspector({
                   }
                 />
                 <SliderRow
-                  label="Escala Vertical (H%)"
+                  label="Alto"
                   value={currentTransform.scaleY}
                   min={0.7}
                   max={1.3}
                   step={0.005}
                   unit="%"
+                  neutralValue={1}
                   displayValue={(currentTransform.scaleY * 100).toFixed(1)}
                   onChange={(scaleY) => update({ scaleY })}
                   comparison={
                     compareEnabled
                       ? buildSlotSliderComparison({
                           id: `pc:${effectiveSlot}:sy`,
-                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · H%`,
+                          label: `${getSlotMeta(effectiveSlot, customSlots, ang).label.split(' (')[0]} · Alto`,
                           slot: effectiveSlot,
                           field: 'scaleY',
                           activeAng: ang,
@@ -2392,12 +2248,13 @@ export function PoseInspector({
             )}
 
             <SliderRow
-              label={isArmSlot && isVerticalAxis ? 'Follow-through hombro (°)' : 'Rotación'}
+              label={isArmSlot && isVerticalAxis ? 'Rotación hombro' : 'Rotación'}
               value={currentTransform.rotation}
               min={-25}
               max={25}
               step={0.2}
               unit="°"
+              neutralValue={0}
               onChange={(rotation) => update({ rotation })}
               comparison={
                 compareEnabled
@@ -2429,43 +2286,43 @@ export function PoseInspector({
       {!isGenericMultiSelect && !isNeckInBodyAxis && !isEditingForearmSegment && (
         <>
           {/* Interpolation Curve */}
-          <div className="space-y-2.5 pb-3 border-b border-md-outline-variant/80">
+          <div className="space-y-2.5 pb-3.5 border-b border-md-outline-variant/60">
             {extreme === 'zero' ? (
-              <div className="text-[11px] text-emerald-800 dark:text-emerald-300/90 bg-emerald-500/12 border border-emerald-600/35 dark:border-emerald-500/25 rounded px-2.5 py-2 leading-relaxed">
-                Pose neutra de referencia (valor <span className="font-mono font-semibold">0</span>).
-                Los extremos −1 y +1 interpolan suavemente partiendo desde este ajuste.
+              <div className="text-[11px] text-md-on-tertiary-container bg-md-tertiary-container rounded-2xl px-3.5 py-2.5 leading-relaxed">
+                Pose neutra (<span className="font-mono font-semibold">0</span>). Los extremos −1 y +1 parten desde este ajuste.
               </div>
             ) : (
               <>
                 <div className="flex items-center justify-between gap-2">
                   <label className="inline-flex items-center gap-1 text-xs font-medium text-md-on-surface" htmlFor="interp-curve-select">
-                    <span>Curva de Interpolación (0 → {extreme === 'plus1' ? '+1' : '−1'})</span>
+                    <span>Curva ({extreme === 'plus1' ? '+1' : '−1'})</span>
                     <InfoTip
                       title="Curva de Interpolación"
-                      text="Define cómo avanza la pieza entre 0 y el extremo: Smoothstep simula volumen cilíndrico en cabezas 2.5D; Lineal es uniforme; Ease Out acelera al inicio; Dos etapas permite ajustar el punto medio 0.5."
+                      text="Smoothstep simula giro cilíndrico 2.5D; Lineal avanza uniforme; Ease Out acelera al inicio; Dos etapas permite ajustar el punto medio."
                     />
                   </label>
                   <select
                     id="interp-curve-select"
                     value={currentTransform.curve}
                     onChange={(e) => update({ curve: e.target.value as InterpCurve })}
-                    className="px-2 py-1 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface focus:outline-none focus:border-md-primary"
+                    className="px-3 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant/70 rounded-xl text-md-on-surface focus:outline-none focus:border-md-primary"
                   >
-                    <option value="smoothstep">Suave cilíndrica (Smoothstep)</option>
-                    <option value="linear">Lineal uniforme</option>
-                    <option value="easeOut">Desaceleración (Ease Out)</option>
-                    <option value="twoStage">Dos etapas (punto 0.5)</option>
+                    <option value="smoothstep">Suave (Smoothstep)</option>
+                    <option value="linear">Lineal</option>
+                    <option value="easeOut">Ease Out</option>
+                    <option value="twoStage">Dos etapas</option>
                   </select>
                 </div>
 
                 {currentTransform.curve === 'twoStage' && (
                   <SliderRow
-                    label="Progreso en punto medio (0.5)"
+                    label="Punto medio (0.5)"
                     value={currentTransform.midRatio}
                     min={0.1}
                     max={0.9}
                     step={0.05}
                     unit="%"
+                    neutralValue={0.5}
                     displayValue={(currentTransform.midRatio * 100).toFixed(0)}
                     onChange={(midRatio) => update({ midRatio })}
                   />
@@ -2474,14 +2331,14 @@ export function PoseInspector({
             )}
           </div>
 
-          {/* Layer PNG Swap / Cross-view Share (moved from Outliner footer into Inspector) */}
+          {/* Layer PNG Swap / Cross-view Share */}
           {!unifiedPair && layerMapping && (onReplaceLayerPng || onOpenLayerPicker) && (
-            <div className="p-2.5 rounded-lg bg-md-surface-low border border-md-outline-variant space-y-2">
+            <div className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-md-on-surface truncate">
-                  Imagen de capa (PNG / PSD)
+                <span className="text-xs font-medium text-md-on-surface truncate">
+                  Imagen de capa
                 </span>
-                <span className="text-[10px] text-md-on-surface-variant shrink-0">
+                <span className="text-[11px] text-md-on-surface-variant shrink-0">
                   {layerMapping.node
                     ? layerMapping.node.provenance === 'mirrored'
                       ? 'Espejada'
@@ -2496,8 +2353,8 @@ export function PoseInspector({
                 </span>
               </div>
 
-              <div title={layerMapping.overrideKey} className="text-[10px] text-md-on-surface-variant truncate">
-                Destino:{' '}
+              <div title={layerMapping.overrideKey} className="text-[11px] text-md-on-surface-variant truncate">
+                Capa:{' '}
                 <span className="text-md-on-surface font-medium">{layerMapping.targetLabel}</span>
               </div>
 
@@ -2518,11 +2375,11 @@ export function PoseInspector({
                     <button
                       type="button"
                       onClick={() => layerPngInputRef.current?.click()}
-                      className="flex-1 flex items-center justify-center gap-1.5 px-2 py-1.5 text-[11px] font-medium rounded border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer"
+                      className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-full border border-md-outline-variant/70 bg-md-surface-lowest hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                     >
-                      <ImagePlus className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <ImagePlus className="w-3.5 h-3.5 text-md-primary shrink-0" />
                       <span>
-                        {layerMapping.node ? 'Reemplazar PNG' : 'Añadir PNG a esta pose'}
+                        {layerMapping.node ? 'Reemplazar PNG' : 'Añadir PNG'}
                       </span>
                     </button>
                     {layerMapping.override && onRestoreLayerOrigin && (
@@ -2530,7 +2387,7 @@ export function PoseInspector({
                         type="button"
                         onClick={onRestoreLayerOrigin}
                         title="Restaurar capa original del PSD"
-                        className="p-1.5 rounded border border-amber-600/35 dark:border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-amber-800 dark:text-amber-200 cursor-pointer shrink-0"
+                        className="w-8 h-8 flex items-center justify-center rounded-full bg-md-warning-container hover:brightness-95 text-md-on-warning-container cursor-pointer shrink-0"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                       </button>
@@ -2543,40 +2400,40 @@ export function PoseInspector({
                 <button
                   type="button"
                   onClick={onOpenLayerPicker}
-                  className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-[11px] bg-md-surface-lowest hover:bg-md-surface-container border border-md-outline-variant rounded text-md-on-surface cursor-pointer"
-                  title="Abrir selector visual con miniaturas del PSD o subir PNG"
+                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] bg-md-surface-lowest hover:bg-md-surface-high border border-md-outline-variant/70 rounded-full text-md-on-surface cursor-pointer"
+                  title="Abrir selector visual de capas del PSD o subir PNG"
                 >
                   <span className="flex items-center gap-1.5 min-w-0 truncate">
                     <Layers className="w-3.5 h-3.5 text-md-primary shrink-0" />
                     <span className="truncate">
                       {layerMapping.override?.sourceRawPath
                         ? layerMapping.override.sourceRawPath
-                        : 'Compartir desde otra vista o capa…'}
+                        : 'Compartir desde otra vista…'}
                     </span>
                   </span>
-                  <span className="text-[10px] text-md-primary shrink-0">Elegir</span>
+                  <span className="text-[11px] font-medium text-md-primary shrink-0">Elegir</span>
                 </button>
               )}
             </div>
           )}
 
           {/* Technical Rigging Note for JSON (collapsed by default) */}
-          <div className="pt-1 border-t border-md-outline-variant/70">
+          <div className="pt-1.5 border-t border-md-outline-variant/60">
             <button
               type="button"
               onClick={() => setNoteOpen((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 py-1.5 text-xs font-medium text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
             >
               <span className="flex items-center gap-1.5">
                 {noteOpen ? (
-                  <ChevronDown className="w-3 h-3" />
+                  <ChevronDown className="w-3.5 h-3.5" />
                 ) : (
-                  <ChevronRight className="w-3 h-3" />
+                  <ChevronRight className="w-3.5 h-3.5" />
                 )}
-                <span>Nota técnica para exportación JSON / IA</span>
+                <span>Nota técnica</span>
               </span>
               {currentTransform.note?.trim() && (
-                <span className="text-[10px] text-md-primary">Con nota</span>
+                <span className="text-[11px] text-md-primary">Guardada</span>
               )}
             </button>
             {noteOpen && (
@@ -2586,7 +2443,7 @@ export function PoseInspector({
                 value={currentTransform.note || ''}
                 placeholder={meta.tip}
                 onChange={(e) => update({ note: e.target.value })}
-                className="mt-1.5 w-full px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary resize-none"
+                className="mt-1.5 w-full px-3 py-2 text-xs bg-md-surface-lowest border border-md-outline-variant/70 rounded-xl text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary resize-none"
               />
             )}
           </div>
@@ -2614,11 +2471,11 @@ export function PoseInspector({
         };
 
         return (
-          <div className="pt-2 border-t border-md-outline-variant/70">
+          <div className="pt-3 border-t border-md-outline-variant/60">
             <button
               type="button"
               onClick={() => setBridgePosesOpen((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-md-on-surface hover:text-md-primary cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 py-1.5 text-xs text-md-on-surface hover:text-md-primary cursor-pointer"
             >
               <span className="flex items-center gap-1.5 font-medium">
                 {bridgePosesOpen ? (
@@ -2626,24 +2483,26 @@ export function PoseInspector({
                 ) : (
                   <ChevronRight className="w-3.5 h-3.5 text-md-on-surface-variant" />
                 )}
-                <span>Poses puente entre vistas (Limitada)</span>
+                <span>Poses puente entre vistas</span>
                 <InfoTip
                   title="Poses puente (Animación Limitada)"
                   text="En Escenas con estilo Limitada (2s/3s), inserta un frame intermedio breve al cambiar entre vistas (p. ej. Frontal → 3/4) para suavizar el corte sin interpolar todo el camino."
                 />
               </span>
-              <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
+              <span className="text-[11px] font-mono tabular-nums text-md-on-surface-variant">
                 {customCount > 0 ? `${customCount} config.` : `${pairs.length} pares`}
               </span>
             </button>
 
             {bridgePosesOpen && (
-              <div className="mt-2 space-y-2">
-                <p className="text-[10px] text-md-on-surface-variant leading-snug">
-                  Define el dibujo intermedio al cambiar entre Frontal, 3/4, Perfil o Espalda en <span className="text-md-on-surface font-medium">smear_turn</span>, <span className="text-md-on-surface font-medium">anticipate_squash</span> o <span className="text-md-on-surface font-medium">soft_ease</span>. Si el personaje viene inclinado en <span className="text-md-on-surface font-medium">Pitch</span>, <span className="text-md-on-surface font-medium">Automático</span> lo conserva en doble eje durante el giro.
+              <div className="mt-2 space-y-2.5">
+                <p className="text-[11px] text-md-on-surface-variant leading-snug">
+                  Define el dibujo intermedio al cambiar de vista en animación Limitada. En{' '}
+                  <span className="text-md-on-surface font-medium">Automático</span>, el eje{' '}
+                  <span className="text-md-on-surface font-medium">Pitch</span> de la escena se conserva durante el giro.
                 </p>
 
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {pairs.map(({ from, to, pairKey }) => {
                     const entry = currentMap[pairKey];
                     const mode: BridgePoseConfig['mode'] = entry?.mode || 'auto';
@@ -2665,10 +2524,10 @@ export function PoseInspector({
                     return (
                       <div
                         key={pairKey}
-                        className="p-2 rounded bg-md-surface-low border border-md-outline-variant space-y-1.5"
+                        className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-2"
                       >
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-[11px] font-medium text-md-on-surface truncate">
+                          <span className="text-xs font-medium text-md-on-surface truncate">
                             {HEAD_ANGLE_LABELS[from]} → {HEAD_ANGLE_LABELS[to]}
                           </span>
                           <div className="flex items-center gap-1 shrink-0">
@@ -2690,79 +2549,64 @@ export function PoseInspector({
                                   })
                                 }
                                 title="Previsualizar esta pose puente en el lienzo"
-                                className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] rounded bg-md-surface-container hover:bg-md-surface-high text-cyan-700 dark:text-cyan-300 border border-md-outline-variant cursor-pointer"
+                                className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded-full bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer transition-all"
                               >
-                                <Eye className="w-2.5 h-2.5" />
+                                <Eye className="w-3 h-3" />
                                 Ver
                               </button>
                             )}
                           </div>
                         </div>
 
-                        <div className="grid grid-cols-3 gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded">
-                          {(
-                            [
-                              ['auto', 'Automático'],
-                              ['custom', 'Personalizado'],
-                              ['off', 'Desactivado'],
-                            ] as const
-                          ).map(([opt, lbl]) => (
-                            <button
-                              key={opt}
-                              type="button"
-                              onClick={() => {
-                                if (opt === 'auto') {
-                                  updatePairConfig(pairKey, null);
-                                } else if (opt === 'off') {
-                                  updatePairConfig(pairKey, { mode: 'off' });
-                                } else {
-                                  updatePairConfig(pairKey, {
-                                    mode: 'custom',
-                                    yaw: customYaw,
-                                    bodyTurn: customBodyTurn,
-                                    ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
-                                    ...(typeof customBodyPitch === 'number'
-                                      ? { bodyPitch: customBodyPitch }
-                                      : {}),
-                                  });
-                                }
-                              }}
-                              className={`py-1 px-1 text-[10px] font-medium rounded transition-colors cursor-pointer truncate ${
-                                mode === opt
-                                  ? opt === 'off'
-                                    ? 'bg-md-secondary-container text-md-on-secondary-container'
-                                    : 'bg-md-primary text-md-on-primary'
-                                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-                              }`}
-                            >
-                              {lbl}
-                            </button>
-                          ))}
-                        </div>
+                        <M3SegmentedBar<BridgePoseConfig['mode']>
+                          size="sm"
+                          value={mode}
+                          onChange={(opt) => {
+                            if (opt === 'auto') {
+                              updatePairConfig(pairKey, null);
+                            } else if (opt === 'off') {
+                              updatePairConfig(pairKey, { mode: 'off' });
+                            } else {
+                              updatePairConfig(pairKey, {
+                                mode: 'custom',
+                                yaw: customYaw,
+                                bodyTurn: customBodyTurn,
+                                ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
+                                ...(typeof customBodyPitch === 'number'
+                                  ? { bodyPitch: customBodyPitch }
+                                  : {}),
+                              });
+                            }
+                          }}
+                          options={[
+                            { id: 'auto', label: 'Automático', activeTone: 'primary' },
+                            { id: 'custom', label: 'Personalizado', activeTone: 'primary' },
+                            { id: 'off', label: 'Desactivado', activeTone: 'secondary' },
+                          ]}
+                        />
 
                         {mode === 'auto' && resolved && (
-                          <div className="text-[10px] text-md-on-surface-variant font-mono tabular-nums">
-                            Puente: {HEAD_ANGLE_LABELS[resolved.ang]} · Yaw{' '}
+                          <div className="text-[11px] text-md-on-surface-variant font-mono tabular-nums">
+                            {HEAD_ANGLE_LABELS[resolved.ang]} · Yaw{' '}
                             {resolved.yaw > 0 ? `+${resolved.yaw.toFixed(2)}` : resolved.yaw.toFixed(2)}{' '}
-                            · Body{' '}
+                            · Cuerpo{' '}
                             {resolved.bodyTurn > 0
                               ? `+${resolved.bodyTurn.toFixed(2)}`
-                              : resolved.bodyTurn.toFixed(2)}{' '}
-                            · Pitch: escena
+                              : resolved.bodyTurn.toFixed(2)}
                           </div>
                         )}
 
                         {mode === 'off' && (
-                          <div className="text-[10px] text-md-on-surface-variant/80">
+                          <div className="text-[11px] text-md-on-surface-variant">
                             Corte directo sin dibujo intermedio.
                           </div>
                         )}
 
                         {mode === 'custom' && (
-                          <div className="space-y-2 pt-1 border-t border-md-outline-variant/80">
+                          <div className="space-y-2.5 pt-2 border-t border-md-outline-variant/60">
                             <div className="space-y-1">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="text-md-on-surface">Giro cabeza (Yaw)</span>
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-md-on-surface font-medium">Giro cabeza (Yaw)</span>
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
@@ -2777,7 +2621,7 @@ export function PoseInspector({
                                           : {}),
                                       })
                                     }
-                                    className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
+                                    className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer transition-colors"
                                   >
                                     −1
                                   </button>
@@ -2794,25 +2638,27 @@ export function PoseInspector({
                                           : {}),
                                       })
                                     }
-                                    className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
+                                    className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer transition-colors"
                                   >
                                     +1
                                   </button>
-                                  <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300 w-10 text-right">
+                                  <span className="font-mono tabular-nums text-md-primary w-11 text-right">
                                     {customYaw > 0 ? `+${customYaw.toFixed(2)}` : customYaw.toFixed(2)}
                                   </span>
                                 </div>
                               </div>
-                              <input
-                                type="range"
+                              <M3SliderTrack
+                                value={customYaw}
                                 min={-1}
                                 max={1}
                                 step={0.05}
-                                value={customYaw}
-                                onChange={(e) =>
+                                neutralValue={0}
+                                defaultValue={0}
+                                ariaLabel="Giro cabeza en puente"
+                                onChange={(val) =>
                                   updatePairConfig(pairKey, {
                                     mode: 'custom',
-                                    yaw: parseFloat(e.target.value),
+                                    yaw: val,
                                     bodyTurn: customBodyTurn,
                                     ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
                                     ...(typeof customBodyPitch === 'number'
@@ -2820,13 +2666,12 @@ export function PoseInspector({
                                       : {}),
                                   })
                                 }
-                                className="studio-slider"
                               />
                             </div>
 
                             <div className="space-y-1">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="text-md-on-surface">Giro cuerpo (Body)</span>
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="text-md-on-surface font-medium">Giro cuerpo</span>
                                 <div className="flex items-center gap-1">
                                   <button
                                     type="button"
@@ -2841,7 +2686,7 @@ export function PoseInspector({
                                           : {}),
                                       })
                                     }
-                                    className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
+                                    className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer transition-colors"
                                   >
                                     −1
                                   </button>
@@ -2858,41 +2703,42 @@ export function PoseInspector({
                                           : {}),
                                       })
                                     }
-                                    className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
+                                    className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer transition-colors"
                                   >
                                     +1
                                   </button>
-                                  <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300 w-10 text-right">
+                                  <span className="font-mono tabular-nums text-md-primary w-11 text-right">
                                     {customBodyTurn > 0
                                       ? `+${customBodyTurn.toFixed(2)}`
                                       : customBodyTurn.toFixed(2)}
                                   </span>
                                 </div>
                               </div>
-                              <input
-                                type="range"
+                              <M3SliderTrack
+                                value={customBodyTurn}
                                 min={-1}
                                 max={1}
                                 step={0.05}
-                                value={customBodyTurn}
-                                onChange={(e) =>
+                                neutralValue={0}
+                                defaultValue={0}
+                                ariaLabel="Giro cuerpo en puente"
+                                onChange={(val) =>
                                   updatePairConfig(pairKey, {
                                     mode: 'custom',
                                     yaw: customYaw,
-                                    bodyTurn: parseFloat(e.target.value),
+                                    bodyTurn: val,
                                     ...(typeof customPitch === 'number' ? { pitch: customPitch } : {}),
                                     ...(typeof customBodyPitch === 'number'
                                       ? { bodyPitch: customBodyPitch }
                                       : {}),
                                   })
                                 }
-                                className="studio-slider"
                               />
                             </div>
 
-                            <div className="space-y-1 pt-1 border-t border-md-outline-variant/60">
-                              <div className="flex items-center justify-between text-[10px] gap-2">
-                                <span className="text-md-on-surface">Pitch cabeza en puente</span>
+                            <div className="space-y-1.5 pt-2 border-t border-md-outline-variant/60">
+                              <div className="flex items-center justify-between text-[11px] gap-2">
+                                <span className="text-md-on-surface font-medium">Pitch cabeza en puente</span>
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -2908,14 +2754,14 @@ export function PoseInspector({
                                         : {}),
                                     })
                                   }
-                                  className="px-1.5 py-px text-[9px] rounded border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer"
+                                  className="px-2.5 py-0.5 text-[11px] font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer transition-colors"
                                 >
                                   {typeof customPitch === 'number' ? 'Usar de escena' : 'Fijar Pitch'}
                                 </button>
                               </div>
                               {typeof customPitch === 'number' ? (
                                 <div className="space-y-1">
-                                  <div className="flex items-center justify-between text-[10px]">
+                                  <div className="flex items-center justify-between text-[11px]">
                                     <span className="text-md-on-surface-variant">Arriba −1 / Abajo +1</span>
                                     <div className="flex items-center gap-1">
                                       {([-1, 0, 1] as const).map((pv) => (
@@ -2933,41 +2779,42 @@ export function PoseInspector({
                                                 : {}),
                                             })
                                           }
-                                          className="px-1 py-px text-[9px] font-mono rounded bg-md-surface-container hover:bg-md-surface-high text-md-on-surface border border-md-outline-variant cursor-pointer"
+                                          className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer transition-colors"
                                         >
                                           {pv > 0 ? '+1' : pv}
                                         </button>
                                       ))}
-                                      <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300 w-10 text-right">
+                                      <span className="font-mono tabular-nums text-md-primary w-11 text-right">
                                         {customPitch > 0
                                           ? `+${customPitch.toFixed(2)}`
                                           : customPitch.toFixed(2)}
                                       </span>
                                     </div>
                                   </div>
-                                  <input
-                                    type="range"
+                                  <M3SliderTrack
+                                    value={customPitch}
                                     min={-1}
                                     max={1}
                                     step={0.05}
-                                    value={customPitch}
-                                    onChange={(e) =>
+                                    neutralValue={0}
+                                    defaultValue={0}
+                                    ariaLabel="Pitch cabeza en puente"
+                                    onChange={(val) =>
                                       updatePairConfig(pairKey, {
                                         mode: 'custom',
                                         yaw: customYaw,
                                         bodyTurn: customBodyTurn,
-                                        pitch: parseFloat(e.target.value),
+                                        pitch: val,
                                         ...(typeof customBodyPitch === 'number'
                                           ? { bodyPitch: customBodyPitch }
                                           : {}),
                                       })
                                     }
-                                    className="studio-slider"
                                   />
                                 </div>
                               ) : (
-                                <div className="text-[10px] text-md-on-surface-variant">
-                                  Conserva automáticamente el Pitch activo en la escena.
+                                <div className="text-[11px] text-md-on-surface-variant">
+                                  Conserva el Pitch de la escena.
                                 </div>
                               )}
                             </div>
@@ -3059,7 +2906,7 @@ export function PoseInspector({
             setTurnCalibAiNotice(
               proposed.rationale
                 ? `Propuesta aplicada: ${proposed.rationale}`
-                : 'Propuesta IA aplicada. Pulsa «Auto-rig −1 y +1» para regenerar el giro.'
+                : 'Propuesta IA aplicada. Pulsa «Auto-rig» para regenerar el giro.'
             );
           } catch {
             setTurnCalibAiNotice(
@@ -3071,11 +2918,11 @@ export function PoseInspector({
         };
 
         return (
-          <div className="pt-2 border-t border-md-outline-variant/70">
+          <div className="pt-3 border-t border-md-outline-variant/60">
             <button
               type="button"
               onClick={() => setTurnCalibOpen((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 py-1 text-[11px] text-md-on-surface hover:text-md-primary cursor-pointer"
+              className="w-full flex items-center justify-between gap-2 py-1.5 text-xs text-md-on-surface hover:text-md-primary cursor-pointer"
             >
               <span className="flex items-center gap-1.5 font-medium">
                 {turnCalibOpen ? (
@@ -3086,12 +2933,12 @@ export function PoseInspector({
                 <span>Calibración de giro por personaje</span>
                 <InfoTip
                   title="Calibración de giro por personaje"
-                  text="Ajusta cuánto se desplazan cabello, orejas, rasgos y ojos al usar Auto-rig según las proporciones reales del dibujo de este personaje."
+                  text="Ajusta cuánto se desplazan cabello, orejas, rasgos y ojos al usar Auto-rig según las proporciones reales de este personaje."
                 />
               </span>
-              <span className="flex items-center gap-1.5 text-[10px] font-mono tabular-nums text-md-on-surface-variant">
+              <span className="flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-md-on-surface-variant">
                 {(poseWarnings.length > 0 || auditReport.usesFallbacks) && (
-                  <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                  <AlertTriangle className="w-3.5 h-3.5 text-md-warning shrink-0" />
                 )}
                 {isCustomCalib
                   ? `${turnCalib.globalIntensity.toFixed(2)}×`
@@ -3102,16 +2949,16 @@ export function PoseInspector({
             {turnCalibOpen && (
               <div className="mt-2 space-y-2.5">
                 {/* Load-time calibration report */}
-                <div className="p-2 rounded bg-md-surface-low border border-md-outline-variant space-y-1">
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <span className="flex items-center gap-1 font-medium text-md-on-surface">
+                <div className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="flex items-center gap-1.5 font-medium text-md-on-surface">
                       {auditReport.usesFallbacks ? (
-                        <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                        <AlertTriangle className="w-3.5 h-3.5 text-md-warning shrink-0" />
                       ) : (
-                        <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                        <CheckCircle2 className="w-3.5 h-3.5 text-md-tertiary shrink-0" />
                       )}
                       <span>
-                        Medidas reales en {HEAD_ANGLE_LABELS[ang]}
+                        Medidas en {HEAD_ANGLE_LABELS[ang]}
                       </span>
                     </span>
                     <span className="font-mono tabular-nums text-md-on-surface-variant">
@@ -3119,7 +2966,7 @@ export function PoseInspector({
                     </span>
                   </div>
                   {auditReport.usesFallbacks && (
-                    <p className="text-[10px] text-amber-800 dark:text-amber-200/90 leading-snug">
+                    <p className="text-[11px] text-md-on-warning-container bg-md-warning-container px-2.5 py-1.5 rounded-xl leading-snug">
                       Piezas con medida de reserva:{' '}
                       {fallbackPieces.map((p) => p.label).join(', ')}.
                     </p>
@@ -3128,32 +2975,31 @@ export function PoseInspector({
 
                 {/* Global & group multipliers */}
                 {onUpdateTurnCalibrationProfile && (
-                  <div className="p-2 rounded bg-md-surface-low border border-md-outline-variant space-y-2">
+                  <div className="p-3 rounded-2xl bg-md-surface-low md-elevation-1 space-y-2.5">
                     <div className="space-y-1">
-                      <div className="flex items-center justify-between text-[10px]">
+                      <div className="flex items-center justify-between text-[11px]">
                         <span className="text-md-on-surface font-medium">Intensidad global</span>
-                        <span className="font-mono tabular-nums text-cyan-700 dark:text-cyan-300">
+                        <span className="font-mono tabular-nums text-md-primary">
                           {turnCalib.globalIntensity.toFixed(2)}×
                         </span>
                       </div>
-                      <input
-                        type="range"
+                      <M3SliderTrack
+                        value={turnCalib.globalIntensity}
                         min={TURN_CALIBRATION_BOUNDS.min}
                         max={TURN_CALIBRATION_BOUNDS.max}
                         step={0.05}
-                        value={turnCalib.globalIntensity}
-                        onChange={(e) =>
-                          updateCalib({ globalIntensity: parseFloat(e.target.value) })
-                        }
-                        className="studio-slider"
+                        neutralValue={1}
+                        defaultValue={1}
+                        ariaLabel="Intensidad global de giro"
+                        onChange={(val) => updateCalib({ globalIntensity: val })}
                       />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-x-2.5 gap-y-1.5 pt-1 border-t border-md-outline-variant/80">
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2 border-t border-md-outline-variant/60">
                       {(['hair', 'ears', 'faceFeatures', 'eyes'] as TurnCalibrationGroupId[]).map(
                         (gid) => (
-                          <label key={gid} className="space-y-0.5">
-                            <div className="flex items-center justify-between text-[10px]">
+                          <div key={gid} className="space-y-0.5">
+                            <div className="flex items-center justify-between text-[11px]">
                               <span className="text-md-on-surface-variant truncate">
                                 {TURN_CALIBRATION_GROUP_LABELS[gid]}
                               </span>
@@ -3161,23 +3007,24 @@ export function PoseInspector({
                                 {turnCalib.groups[gid].toFixed(2)}×
                               </span>
                             </div>
-                            <input
-                              type="range"
+                            <M3SliderTrack
+                              value={turnCalib.groups[gid]}
                               min={TURN_CALIBRATION_BOUNDS.min}
                               max={TURN_CALIBRATION_BOUNDS.max}
                               step={0.05}
-                              value={turnCalib.groups[gid]}
-                              onChange={(e) =>
+                              neutralValue={1}
+                              defaultValue={1}
+                              ariaLabel={`Multiplicador de ${TURN_CALIBRATION_GROUP_LABELS[gid]}`}
+                              onChange={(val) =>
                                 updateCalib({
                                   groups: {
                                     ...turnCalib.groups,
-                                    [gid]: parseFloat(e.target.value),
+                                    [gid]: val,
                                   },
                                 })
                               }
-                              className="studio-slider"
                             />
-                          </label>
+                          </div>
                         )
                       )}
                     </div>
@@ -3192,16 +3039,16 @@ export function PoseInspector({
                             ? 'Requiere conexión a internet'
                             : 'Proponer multiplicadores con IA según las medidas del personaje'
                         }
-                        className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 sm:py-1 text-[10px] font-medium rounded bg-violet-500/15 hover:bg-violet-500/25 disabled:opacity-50 disabled:cursor-not-allowed text-violet-800 dark:text-violet-100 border border-violet-600/35 dark:border-violet-500/40 cursor-pointer whitespace-nowrap"
+                        className="flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-tertiary-container hover:brightness-95 dark:hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-md-on-tertiary-container cursor-pointer whitespace-nowrap transition-all"
                       >
                         {!isOnline ? (
                           <>
-                            <WifiOff className="w-3 h-3 shrink-0" />
+                            <WifiOff className="w-3.5 h-3.5 shrink-0" />
                             <span>Sin conexión</span>
                           </>
                         ) : (
                           <>
-                            <Wand2 className="w-3 h-3 shrink-0" />
+                            <Wand2 className="w-3.5 h-3.5 shrink-0" />
                             <span>
                               {turnCalibAiBusy ? 'Calculando...' : 'Proponer con IA'}
                             </span>
@@ -3212,7 +3059,7 @@ export function PoseInspector({
                         type="button"
                         onClick={() => onSuggestFullPose(activeHeadAxis, extreme)}
                         title="Reaplica Auto-rig con estos multiplicadores respetando ediciones manuales"
-                        className="px-2 py-1 text-[10px] font-medium rounded bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container border border-md-primary/40 cursor-pointer whitespace-nowrap"
+                        className="px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer whitespace-nowrap transition-all"
                       >
                         Aplicar
                       </button>
@@ -3224,19 +3071,19 @@ export function PoseInspector({
                         }}
                         disabled={!isCustomCalib}
                         title="Restablecer multiplicadores a 1.00×"
-                        className="p-1 rounded border border-md-outline-variant text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-container disabled:opacity-40 cursor-pointer"
+                        className="p-1.5 rounded-full bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high disabled:opacity-40 cursor-pointer transition-colors"
                       >
-                        <RotateCcw className="w-3 h-3" />
+                        <RotateCcw className="w-3.5 h-3.5" />
                       </button>
                     </div>
 
                     {turnCalibAiNotice && (
-                      <p className="text-[10px] text-md-on-surface leading-snug">
+                      <p className="text-[11px] text-md-on-surface leading-snug">
                         {turnCalibAiNotice}
                       </p>
                     )}
                     {!turnCalibAiNotice && turnCalib.rationale && (
-                      <p className="text-[10px] text-md-on-surface-variant leading-snug">
+                      <p className="text-[11px] text-md-on-surface-variant leading-snug">
                         {turnCalib.rationale}
                       </p>
                     )}
@@ -3245,15 +3092,15 @@ export function PoseInspector({
 
                 {/* Pose-0 geometric invariant warnings */}
                 {poseWarnings.length > 0 && (
-                  <div className="p-2 rounded bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/35 space-y-1">
-                    <div className="flex items-center gap-1 text-[10px] font-medium text-amber-800 dark:text-amber-200">
-                      <AlertTriangle className="w-3 h-3 shrink-0" />
+                  <div className="p-3 rounded-2xl bg-md-warning-container md-elevation-1 space-y-1">
+                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-md-on-warning-container">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                       <span>
                         Invariantes pose 0 ({activeHeadAxis === 'yaw' ? 'Yaw' : 'Pitch'}):{' '}
                         {poseWarnings.length} aviso(s)
                       </span>
                     </div>
-                    <ul className="space-y-0.5 text-[10px] text-amber-800/90 dark:text-amber-100/90 max-h-24 overflow-y-auto studio-scroll">
+                    <ul className="space-y-0.5 text-[11px] text-md-on-warning-container/90 max-h-24 overflow-y-auto studio-scroll">
                       {poseWarnings.slice(0, 6).map((w, idx) => (
                         <li key={`${w.code}_${w.slot}_${w.extreme}_${idx}`} className="leading-snug">
                           {w.message}

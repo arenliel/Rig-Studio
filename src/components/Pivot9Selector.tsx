@@ -20,9 +20,9 @@ interface Pivot9SelectorProps {
 
 export function Pivot9Selector({ value, onChange }: Pivot9SelectorProps) {
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex items-center gap-3.5">
       <div
-        className="grid grid-cols-3 gap-1 p-1.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg w-[74px] h-[74px] shrink-0"
+        className="grid grid-cols-3 gap-1.5 p-2 bg-md-surface-low md-elevation-1 rounded-2xl w-[78px] h-[78px] shrink-0"
         role="radiogroup"
         aria-label="Punto de pivote de 9 cuadrantes"
       >
@@ -37,10 +37,10 @@ export function Pivot9Selector({ value, onChange }: Pivot9SelectorProps) {
               aria-label={PIVOT_LABELS[pt]}
               aria-checked={active}
               role="radio"
-              className={`flex items-center justify-center rounded-[4px] transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-md-primary ${
+              className={`flex items-center justify-center rounded-md transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-md-primary ${
                 active
                   ? 'bg-md-primary text-md-on-primary'
-                  : 'bg-md-surface-container hover:bg-md-surface-high text-md-on-surface-variant'
+                  : 'bg-md-surface-high hover:bg-md-secondary-container text-md-on-surface-variant'
               }`}
             >
               <span
@@ -54,9 +54,8 @@ export function Pivot9Selector({ value, onChange }: Pivot9SelectorProps) {
       </div>
       <div className="min-w-0">
         <div className="text-xs font-medium text-md-on-surface">{PIVOT_LABELS[value]}</div>
-        <div className="text-[11px] text-md-on-surface-variant font-mono tabular-nums mt-0.5">{value}</div>
         <p className="text-[11px] text-md-on-surface-variant leading-snug mt-1">
-          Ancla fija al encoger o ensanchar (idéntico al selector 3×3 de Photoshop).
+          Ancla fija al escalar o rotar la capa.
         </p>
       </div>
     </div>

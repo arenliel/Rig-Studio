@@ -52,6 +52,7 @@ import {
 } from './components/AddArmCombinationModal';
 import { LayerLegendStrip } from './components/LayerLegendStrip';
 import { LayerPickerModal } from './components/LayerPickerModal';
+import { M3SegmentedBar, M3SliderTrack, M3Switch } from './components/M3Controls';
 import { PoseInspector } from './components/PoseInspector';
 import { ProjectImportModal } from './components/ProjectImportModal';
 import { SceneActingOverlayModal } from './components/SceneActingOverlayModal';
@@ -4561,7 +4562,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setCharDropdownOpen((v) => !v)}
-              className="flex items-center gap-1.5 px-2.5 py-1.5 lg:py-1 text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer whitespace-nowrap min-h-[36px] lg:min-h-0"
+              className="flex items-center gap-1.5 px-3 py-1.5 lg:py-1 text-xs rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface md-elevation-1 transition-all cursor-pointer whitespace-nowrap min-h-[36px] lg:min-h-0"
               title="Cambiar personaje activo o importar uno nuevo desde PSD"
             >
               <Users className="w-3.5 h-3.5 text-md-primary shrink-0" />
@@ -4570,13 +4571,13 @@ export default function App() {
             </button>
 
             {charDropdownOpen && (
-              <div className="absolute left-0 top-full mt-1.5 w-64 rounded-xl border border-md-outline-variant bg-md-surface-high shadow-xl z-50 overflow-hidden">
-                <div className="px-3 py-2 border-b border-md-outline-variant text-[10px] font-medium uppercase tracking-wide text-md-on-surface-variant">
-                  Biblioteca de Personajes ({characterList.length})
+              <div className="absolute left-0 top-full mt-2 w-68 rounded-2xl border border-md-outline-variant/60 bg-md-surface-high md-elevation-3 z-50 overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-md-outline-variant/60 text-[11px] font-medium tracking-wide text-md-on-surface-variant">
+                  Biblioteca de personajes ({characterList.length})
                 </div>
-                <div className="max-h-60 overflow-y-auto studio-scroll divide-y divide-md-outline-variant">
+                <div className="max-h-60 overflow-y-auto studio-scroll divide-y divide-md-outline-variant/60">
                   {characterList.length === 0 ? (
-                    <div className="px-3 py-3 text-[11px] text-md-on-surface-variant">
+                    <div className="px-3.5 py-3 text-[11px] text-md-on-surface-variant">
                       Todavía no hay personajes guardados. Importa un archivo .PSD para comenzar.
                     </div>
                   ) : (
@@ -4585,7 +4586,7 @@ export default function App() {
                       return (
                         <div
                           key={char.id}
-                          className={`flex items-center justify-between gap-2 px-3 py-2 text-xs transition-colors ${
+                          className={`flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors ${
                             isActive
                               ? 'bg-md-secondary-container text-md-on-secondary-container'
                               : 'text-md-on-surface hover:bg-md-surface-highest'
@@ -4597,7 +4598,7 @@ export default function App() {
                             className="flex-1 min-w-0 text-left cursor-pointer"
                           >
                             <div className="font-medium truncate">{char.name}</div>
-                            <div className="text-[10px] text-md-on-surface-variant truncate font-mono">
+                            <div className="text-[11px] text-md-on-surface-variant truncate font-mono tabular-nums">
                               {char.canvasWidth}×{char.canvasHeight}
                             </div>
                           </button>
@@ -4608,7 +4609,7 @@ export default function App() {
                               handleDeleteCharacter(char.id);
                             }}
                             title="Eliminar personaje guardado"
-                            className="p-1 rounded-md text-md-on-surface-variant hover:text-red-600 dark:hover:text-red-300 hover:bg-red-500/10 cursor-pointer shrink-0"
+                            className="p-1.5 rounded-full text-md-on-surface-variant hover:text-md-on-error-container hover:bg-md-error-container transition-colors cursor-pointer shrink-0"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -4623,7 +4624,7 @@ export default function App() {
                     setCharDropdownOpen(false);
                     navigateSection('psd');
                   }}
-                  className="w-full px-3 py-2 border-t border-md-outline-variant bg-md-surface-container hover:bg-md-surface-highest text-xs font-medium text-md-primary flex items-center gap-1.5 cursor-pointer"
+                  className="w-full px-3.5 py-2.5 border-t border-md-outline-variant/60 bg-md-surface-container hover:bg-md-surface-highest text-xs font-medium text-md-primary flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   Nuevo Personaje (PSD)
@@ -4639,9 +4640,9 @@ export default function App() {
               disabled={projectExportBusy || (!bundle && characterList.length === 0)}
               onClick={handleExportProject}
               title="Exportar proyecto completo (.rigproj.zip): personaje, guías, actuaciones/fichas, escena completa y audio"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <Download className="w-3.5 h-3.5 text-md-primary shrink-0" />
               <span>
                 {projectExportBusy ? 'Exportando…' : 'Exportar'}
                 {!projectExportBusy && <span className="hidden xl:inline"> proyecto</span>}
@@ -4653,9 +4654,9 @@ export default function App() {
               disabled={projectImportBusy}
               onClick={() => projectImportInputRef.current?.click()}
               title="Importar proyecto portátil (.rigproj.zip)"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface disabled:opacity-40 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <Upload className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+              <Upload className="w-3.5 h-3.5 text-md-primary shrink-0" />
               <span>
                 Importar<span className="hidden xl:inline"> proyecto</span>
               </span>
@@ -4687,7 +4688,7 @@ export default function App() {
                 key={id}
                 type="button"
                 onClick={() => navigateSection(id)}
-                className={`relative h-full inline-flex items-center px-3 transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded-t-lg hover:bg-md-surface-high/60 ${
+                className={`relative h-full inline-flex items-center px-3.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer rounded-t-xl hover:bg-md-surface-high/60 ${
                   active
                     ? 'text-md-primary font-semibold'
                     : 'text-md-on-surface-variant hover:text-md-on-surface'
@@ -4697,7 +4698,7 @@ export default function App() {
                 {active && (
                   <span
                     aria-hidden="true"
-                    className="absolute bottom-0 left-2.5 right-2.5 h-[2.5px] rounded-t-full bg-md-primary"
+                    className="absolute bottom-0 left-3 right-3 h-[3px] rounded-t-full bg-md-primary"
                   />
                 )}
               </button>
@@ -4715,7 +4716,7 @@ export default function App() {
               onClick={() => setShowStudioShortcuts(true)}
               title="Atajos de Estudio y Actuación"
               aria-label="Atajos de Estudio y Actuación"
-              className="hidden lg:inline-flex items-center justify-center p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
+              className="hidden lg:inline-flex items-center justify-center p-2 rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface-variant hover:text-md-on-surface transition-colors cursor-pointer shrink-0"
             >
               <Keyboard className="w-3.5 h-3.5" />
             </button>
@@ -4725,11 +4726,11 @@ export default function App() {
             onClick={toggleThemeMode}
             title={themeMode === 'dark' ? 'Cambiar a Modo Claro' : 'Cambiar a Dark Studio'}
             aria-label={themeMode === 'dark' ? 'Cambiar a Modo Claro' : 'Cambiar a Dark Studio'}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[36px] lg:min-h-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer whitespace-nowrap shrink-0 min-h-[36px] lg:min-h-0"
           >
             {themeMode === 'dark' ? (
               <>
-                <Sun className="w-3.5 h-3.5 text-amber-500 dark:text-amber-300 shrink-0" />
+                <Sun className="w-3.5 h-3.5 text-md-warning shrink-0" />
                 <span className="hidden xl:inline">Modo Claro</span>
               </>
             ) : (
@@ -4742,7 +4743,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigateSection('export')}
-            className="hidden lg:inline-flex px-4 py-1.5 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary shadow-sm transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden lg:inline-flex px-4 py-1.5 text-xs font-medium rounded-full bg-md-primary hover:brightness-110 text-md-on-primary md-elevation-1 transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             Exportar Pose JSON
           </button>
@@ -4750,7 +4751,7 @@ export default function App() {
             type="button"
             onClick={() => setMobileNavOpen(true)}
             aria-label="Abrir menú"
-            className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface hover:bg-md-surface-high active:scale-95 transition-transform cursor-pointer"
+            className="lg:hidden min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-md-surface-container text-md-on-surface hover:bg-md-surface-high active:scale-95 transition-transform cursor-pointer"
           >
             <Menu className="w-5 h-5" />
           </button>
@@ -5217,15 +5218,15 @@ export default function App() {
             {isStudioSection && (
             <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
               <span className="text-xs font-semibold text-md-on-surface truncate">Capas</span>
-              <div className="flex items-center gap-1 shrink-0">
-                <div className="flex items-center rounded-lg border border-md-outline-variant bg-md-surface-container overflow-hidden mr-0.5">
+              <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center rounded-full border border-md-outline-variant/75 bg-md-surface-container overflow-hidden mr-0.5">
                   <button
                     type="button"
                     disabled={historyPast.length === 0}
                     onClick={handleUndo}
                     title="Deshacer"
                     aria-label="Deshacer"
-                    className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer border-r border-md-outline-variant"
+                    className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer border-r border-md-outline-variant/60"
                   >
                     <Undo2 className="w-3.5 h-3.5" />
                   </button>
@@ -5245,7 +5246,7 @@ export default function App() {
                   onClick={() => setMobileSheetExpanded((v) => !v)}
                   title={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
                   aria-label={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
-                  className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                 >
                   {mobileSheetExpanded ? (
                     <>
@@ -5267,7 +5268,7 @@ export default function App() {
                   }}
                   title="Ir a Poses Clave"
                   aria-label="Ir a Poses Clave"
-                  className="p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                  className="p-1.5 rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
                 </button>
@@ -5277,7 +5278,7 @@ export default function App() {
                     setMobileSheetExpanded(false);
                     setMobilePanel('canvas');
                   }}
-                  className="px-2 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer"
+                  className="px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-primary text-md-on-primary cursor-pointer"
                 >
                   Lienzo
                 </button>
@@ -5287,7 +5288,7 @@ export default function App() {
             <>
                 <div className="px-3 pt-2.5 pb-2 border-b border-md-outline-variant space-y-2 shrink-0">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-md-on-surface truncate">
+                    <span className="text-xs font-medium text-md-on-surface truncate">
                       Capas <span className="text-md-outline">·</span>{' '}
                       <span className="text-md-on-surface-variant font-normal">
                         {HEAD_ANGLE_LABELS[expr.ang]}
@@ -5298,50 +5299,39 @@ export default function App() {
                       onClick={() => setDesktopOutlinerOpen(false)}
                       title="Plegar panel de capas"
                       aria-label="Plegar panel de capas"
-                      className="hidden lg:inline-flex p-1 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer shrink-0"
+                      className="hidden lg:inline-flex p-1.5 rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer shrink-0 transition-colors"
                     >
                       <PanelLeftClose className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setOutlinerMode('groups')}
-                      className={`flex-1 py-1 px-2 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                        outlinerMode === 'groups'
-                          ? 'bg-md-secondary-container text-md-on-secondary-container'
-                          : 'text-md-on-surface-variant hover:text-md-on-surface'
-                      }`}
-                    >
-                      Anatomía
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setOutlinerMode('zstack')}
-                      className={`flex-1 py-1 px-2 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                        outlinerMode === 'zstack'
-                          ? 'bg-md-primary text-md-on-primary'
-                          : 'text-md-on-surface-variant hover:text-md-on-surface'
-                      }`}
-                    >
-                      Orden Z
-                    </button>
+                  <div className="flex items-center gap-1">
+                    <div className="flex-1 min-w-0">
+                      <M3SegmentedBar<'groups' | 'zstack'>
+                        size="sm"
+                        value={outlinerMode}
+                        onChange={(nextMode) => setOutlinerMode(nextMode)}
+                        options={[
+                          { id: 'groups', label: 'Anatomía', activeTone: 'secondary' },
+                          { id: 'zstack', label: 'Orden Z', activeTone: 'primary' },
+                        ]}
+                      />
+                    </div>
                     <InfoTip
                       title="Anatomía vs Orden Z"
                       text="«Anatomía» agrupa las piezas por cabeza y cuerpo para editarlas rápido. «Orden Z» muestra el apilado exacto de dibujo de arriba a abajo para subir o bajar capas por vista."
-                      className="px-1"
+                      className="px-1 shrink-0"
                     />
                   </div>
 
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
                     <LayerLegendStrip variant="studio" />
                     <div className="flex items-center gap-2 shrink-0">
                       {hiddenSlots.size > 0 && (
                         <button
                           type="button"
                           onClick={handleShowAllLayers}
-                          className="text-cyan-700 dark:text-cyan-300 hover:underline cursor-pointer whitespace-nowrap font-medium"
+                          className="text-md-primary hover:underline cursor-pointer whitespace-nowrap font-medium"
                         >
                           Mostrar ({hiddenSlots.size})
                         </button>
@@ -5350,7 +5340,7 @@ export default function App() {
                         <button
                           type="button"
                           onClick={handleResetZOverrides}
-                          className="text-amber-700 dark:text-amber-400 hover:underline cursor-pointer whitespace-nowrap font-medium"
+                          className="text-md-warning hover:underline cursor-pointer whitespace-nowrap font-medium"
                           title="Restaurar orden anatómico automático"
                         >
                           Restaurar Z
@@ -5387,15 +5377,15 @@ export default function App() {
                     />
                   ) : (
                   <div className="space-y-4">
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="px-2 flex items-center justify-between text-[11px] font-medium text-md-on-surface-variant">
                       <span>Grupos anatómicos</span>
-                      <span className="text-[10px] text-md-on-surface-variant/80">
+                      <span className="text-[11px] text-md-on-surface-variant/80">
                         Z en Orden Z
                       </span>
                     </div>
                     <div
-                      className="px-1 pt-1 flex flex-wrap items-center gap-1"
+                      className="px-1 pt-0.5 flex flex-wrap items-center gap-1.5"
                       title="Selección rápida para editar varias capas a la vez (Ctrl/Cmd+clic para sumar o quitar). Independiente de padre–hijo."
                     >
                       {(
@@ -5418,7 +5408,7 @@ export default function App() {
                             key={grpId}
                             type="button"
                             onClick={() => handleSelectQuickGroup(grpId)}
-                            className="px-1.5 py-0.5 text-[10px] rounded-md border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer whitespace-nowrap"
+                            className="px-2.5 py-1 text-[11px] font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer whitespace-nowrap transition-colors"
                           >
                             {lbl}
                           </button>
@@ -5427,14 +5417,14 @@ export default function App() {
                         <button
                           type="button"
                           onClick={handleClearMultiSelect}
-                          className="ml-auto px-1.5 py-0.5 text-[10px] font-mono rounded-md border border-cyan-600/35 dark:border-cyan-500/40 bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 cursor-pointer"
+                          className="ml-auto px-2.5 py-1 text-[11px] font-mono rounded-full bg-md-secondary-container text-md-on-secondary-container cursor-pointer transition-colors"
                           title="Volver a selección de una sola capa"
                         >
                           {selectedSlots.length} sel ×
                         </button>
                       ) : (
-                        <span className="ml-auto text-[10px] text-md-on-surface-variant/80 whitespace-nowrap">
-                          Ctrl+clic: multiselección
+                        <span className="ml-auto text-[11px] text-md-on-surface-variant/80 whitespace-nowrap">
+                          Ctrl+clic: varias
                         </span>
                       )}
                     </div>
@@ -8464,26 +8454,27 @@ export default function App() {
                       </span>
                     </div>
 
-                    <input
-                      type="range"
-                      min={-1}
-                      max={1}
-                      step={0.02}
-                      value={activeAxisValue}
-                      aria-label={`Deslizador de ${activeAxisLabel}`}
-                      onChange={(e) => {
-                        setTurntablePlaying(false);
-                        const v = parseFloat(e.target.value);
-                        if (inspectorMode === 'groups') {
-                          updateExpr(
-                            buildUnifiedAxisPreviewPatch(studioAxis, v, previewScope, false)
-                          );
-                        } else {
-                          updateExpr(buildAxisPreviewPatch(activeAxisKey, v, false));
-                        }
-                      }}
-                      className="studio-slider flex-1 min-w-[120px]"
-                    />
+                    <div className="flex-1 min-w-[120px]">
+                      <M3SliderTrack
+                        value={activeAxisValue}
+                        min={-1}
+                        max={1}
+                        step={0.02}
+                        neutralValue={0}
+                        defaultValue={0}
+                        ariaLabel={`Deslizador de ${activeAxisLabel}`}
+                        onChange={(v) => {
+                          setTurntablePlaying(false);
+                          if (inspectorMode === 'groups') {
+                            updateExpr(
+                              buildUnifiedAxisPreviewPatch(studioAxis, v, previewScope, false)
+                            );
+                          } else {
+                            updateExpr(buildAxisPreviewPatch(activeAxisKey, v, false));
+                          }
+                        }}
+                      />
+                    </div>
 
                     <div className="flex items-center gap-1 font-mono tabular-nums text-[11px] shrink-0">
                       <button
@@ -8493,7 +8484,7 @@ export default function App() {
                             ? handleStudioExtremeChange('minus1')
                             : snapToKeyExtreme(activeAxisKey, 'minus1')
                         }
-                        className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-amber-600 text-md-on-surface hover:text-white transition-colors cursor-pointer"
+                        className="px-2.5 py-1 rounded-full bg-md-surface-container hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container transition-colors cursor-pointer"
                       >
                         −1
                       </button>
@@ -8506,7 +8497,7 @@ export default function App() {
                             snapToKeyExtreme(activeAxisKey, 'zero');
                           }
                         }}
-                        className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface transition-colors cursor-pointer"
+                        className="px-2.5 py-1 rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface transition-colors cursor-pointer"
                       >
                         0
                       </button>
@@ -8517,19 +8508,19 @@ export default function App() {
                             ? handleStudioExtremeChange('plus1')
                             : snapToKeyExtreme(activeAxisKey, 'plus1')
                         }
-                        className="px-2 py-1 rounded-md bg-md-surface-high hover:bg-md-primary text-md-on-surface hover:text-md-on-primary transition-colors cursor-pointer"
+                        className="px-2.5 py-1 rounded-full bg-md-surface-container hover:bg-md-primary text-md-on-surface hover:text-md-on-primary transition-colors cursor-pointer"
                       >
                         +1
                       </button>
                     </div>
 
-                    <div className="flex items-center gap-1.5 pl-2 border-l border-md-outline-variant shrink-0">
+                    <div className="flex items-center gap-1.5 pl-2.5 border-l border-md-outline-variant shrink-0">
                       <button
                           type="button"
                           onClick={handleToggleTurntable}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded-full md-elevation-1 transition-all cursor-pointer whitespace-nowrap ${
                             turntablePlaying
-                              ? 'bg-amber-600 text-white'
+                              ? 'bg-md-tertiary text-md-on-tertiary'
                               : 'bg-md-primary hover:brightness-110 text-md-on-primary'
                           }`}
                         >
@@ -8558,7 +8549,7 @@ export default function App() {
                             bodyRoll: 0,
                           });
                         }}
-                        className="px-2.5 py-1 text-[11px] rounded-lg border border-md-outline-variant text-md-on-surface hover:bg-md-surface-high cursor-pointer whitespace-nowrap"
+                        className="px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer whitespace-nowrap transition-colors"
                       >
                         Todo a 0
                       </button>
@@ -8566,10 +8557,10 @@ export default function App() {
                         type="button"
                         onClick={() => setProbeAdvancedOpen((v) => !v)}
                         aria-expanded={probeAdvancedOpen}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 text-[11px] font-medium rounded-full transition-colors cursor-pointer whitespace-nowrap ${
                           probeAdvancedOpen
-                            ? 'border-md-primary/45 bg-md-secondary-container text-md-on-secondary-container'
-                            : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
+                            ? 'bg-md-secondary-container text-md-on-secondary-container'
+                            : 'bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
                         }`}
                       >
                         Avanzada
@@ -8584,7 +8575,7 @@ export default function App() {
 
                   {/* Expandable Advanced Drawer (all 4 axes + turntable mode + lateral roll) */}
                   {probeAdvancedOpen && (
-                    <div className="pt-2.5 border-t border-md-outline-variant space-y-2.5">
+                    <div className="pt-3 border-t border-md-outline-variant/60 space-y-3">
                         <div className="flex items-center justify-between gap-2 text-[11px]">
                           <span className="inline-flex items-center gap-1 text-md-on-surface-variant">
                             <span>
@@ -8592,8 +8583,8 @@ export default function App() {
                               {HEAD_ANGLE_LABELS[expr.ang]}
                             </span>
                             <InfoTip
-                              title="Modos de prueba continua (Girar)"
-                              text="Elige qué anima el botón Girar: solo el eje actual, todo el rig, Órbita 3D o pruebas combinadas de estrés (2 y 3 ejes a la vez) para detectar desajustes en diagonales."
+                              title="Modos de prueba continua"
+                              text="Elige qué anima el botón Probar giro: solo el eje actual, todo el rig, Órbita 3D o pruebas combinadas en diagonales."
                             />
                           </span>
                           <select
@@ -8602,7 +8593,7 @@ export default function App() {
                               setTurntableMode(e.target.value as TurntableProbeMode)
                             }
                             title="Alcance contextual de la animación continua de giro"
-                            className="px-2 py-1 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-lowest text-md-on-surface cursor-pointer"
+                            className="px-3 py-1.5 text-[11px] rounded-full border border-md-outline-variant/70 bg-md-surface-lowest text-md-on-surface cursor-pointer"
                           >
                             <option value="active_axis">
                               {inspectorMode === 'groups'
@@ -8640,7 +8631,7 @@ export default function App() {
                           </select>
                         </div>
 
-                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
                         {(
                           [
                             {
@@ -8674,12 +8665,12 @@ export default function App() {
                           return (
                             <div
                               key={item.axis}
-                              className={`space-y-1 rounded-lg px-2 py-1 -mx-2 -my-1 transition-colors ${
+                              className={`space-y-1.5 rounded-2xl px-3 py-2 transition-colors ${
                                 isActive
                                   ? isBp
-                                    ? 'bg-emerald-500/10 ring-1 ring-emerald-600/35 dark:ring-emerald-500/35'
-                                    : 'bg-md-primary-container/35 ring-1 ring-md-primary/35'
-                                  : ''
+                                    ? 'bg-md-tertiary-container/60 ring-1 ring-md-tertiary/40'
+                                    : 'bg-md-secondary-container/70 ring-1 ring-md-primary/35'
+                                  : 'bg-md-surface-container/60'
                               }`}
                             >
                               <div className="flex items-center justify-between text-xs gap-1">
@@ -8687,9 +8678,9 @@ export default function App() {
                                   className={`truncate ${
                                     isActive
                                       ? isBp
-                                        ? 'text-emerald-800 dark:text-emerald-200 font-medium'
+                                        ? 'text-md-on-tertiary-container font-medium'
                                         : 'text-md-primary font-medium'
-                                      : 'text-md-on-surface'
+                                      : 'text-md-on-surface font-medium'
                                   }`}
                                 >
                                   {item.label}
@@ -8698,120 +8689,124 @@ export default function App() {
                                   <button
                                     type="button"
                                     onClick={() => snapToKeyExtreme(item.axis, 'minus1')}
-                                    className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-amber-600 text-md-on-surface hover:text-white cursor-pointer"
+                                    className="px-2 py-0.5 rounded-full bg-md-surface-high hover:bg-md-secondary-container text-md-on-surface hover:text-md-on-secondary-container cursor-pointer transition-colors"
                                   >
                                     −1
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => snapToKeyExtreme(item.axis, 'zero')}
-                                    className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer"
+                                    className="px-2 py-0.5 rounded-full bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer transition-colors"
                                   >
                                     0
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => snapToKeyExtreme(item.axis, 'plus1')}
-                                    className="px-1.5 py-0.5 rounded bg-md-surface-high hover:bg-md-primary text-md-on-surface hover:text-md-on-primary cursor-pointer"
+                                    className="px-2 py-0.5 rounded-full bg-md-surface-high hover:bg-md-primary text-md-on-surface hover:text-md-on-primary cursor-pointer transition-colors"
                                   >
                                     +1
                                   </button>
                                   <span
                                     className={`w-11 text-right ${
-                                      isBp ? 'text-emerald-700 dark:text-emerald-300' : 'text-md-primary'
+                                      isBp ? 'text-md-tertiary' : 'text-md-primary'
                                     }`}
                                   >
                                     {fmtAxis(isBp ? bpEff : item.val)}
                                   </span>
                                 </div>
                               </div>
-                              <input
-                                type="range"
+                              <M3SliderTrack
+                                value={item.val}
                                 min={-1}
                                 max={1}
                                 step={0.02}
-                                value={item.val}
-                                onChange={(e) => {
+                                neutralValue={0}
+                                defaultValue={0}
+                                ariaLabel={item.label}
+                                onChange={(val) => {
                                   setTurntablePlaying(false);
-                                  item.set(parseFloat(e.target.value));
+                                  item.set(val);
                                 }}
-                                className="studio-slider"
                               />
                               {isBp && (
-                                <label className="flex items-center gap-1.5 text-[10px] text-md-on-surface-variant hover:text-md-on-surface cursor-pointer select-none pt-0.5">
-                                  <input
-                                    type="checkbox"
+                                <div className="pt-0.5">
+                                  <M3Switch
+                                    id="probe-body-pitch-follow-head"
                                     checked={Boolean(expr.bodyPitchFollowHead)}
-                                    onChange={(e) =>
-                                      updateExpr({ bodyPitchFollowHead: e.target.checked })
-                                    }
-                                    className="accent-emerald-600 dark:accent-emerald-500 cursor-pointer w-3 h-3"
+                                    onChange={(next) => updateExpr({ bodyPitchFollowHead: next })}
+                                    label="Seguir cabeza"
                                   />
-                                  <span>Seguir cabeza</span>
-                                </label>
+                                </div>
                               )}
                             </div>
                           );
                         })}
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-md-outline-variant">
-                        <span className="text-[11px] font-medium text-violet-700 dark:text-violet-200 shrink-0">
+                      <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-md-outline-variant/60">
+                        <span className="text-[11px] font-medium text-md-primary shrink-0">
                           Ladeo lateral
                         </span>
                         <div className="flex-1 min-w-[160px] flex items-center gap-2">
                           <span className="text-[11px] text-md-on-surface-variant shrink-0">Cabeza</span>
-                          <input
-                            type="range"
-                            min={-1}
-                            max={1}
-                            step={0.02}
-                            value={headRollVal}
-                            onChange={(e) => {
-                              setTurntablePlaying(false);
-                              updateExpr({ headRoll: parseFloat(e.target.value) });
-                            }}
-                            className="studio-slider flex-1"
-                          />
+                          <div className="flex-1">
+                            <M3SliderTrack
+                              value={headRollVal}
+                              min={-1}
+                              max={1}
+                              step={0.02}
+                              neutralValue={0}
+                              defaultValue={0}
+                              ariaLabel="Ladeo lateral de cabeza"
+                              onChange={(val) => {
+                                setTurntablePlaying(false);
+                                updateExpr({ headRoll: val });
+                              }}
+                            />
+                          </div>
                           <button
                             type="button"
                             onClick={() => {
                               setTurntablePlaying(false);
                               updateExpr({ headRoll: 0 });
                             }}
-                            className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer"
+                            className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer transition-colors"
                           >
                             0
                           </button>
-                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-700 dark:text-violet-300">
+                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-md-primary">
                             {headDeg > 0 ? `+${headDeg}°` : `${headDeg}°`}
                           </span>
                         </div>
                         <div className="flex-1 min-w-[160px] flex items-center gap-2">
                           <span className="text-[11px] text-md-on-surface-variant shrink-0">Torso</span>
-                          <input
-                            type="range"
-                            min={-1}
-                            max={1}
-                            step={0.02}
-                            value={bodyRollVal}
-                            onChange={(e) => {
-                              setTurntablePlaying(false);
-                              updateExpr({ bodyRoll: parseFloat(e.target.value) });
-                            }}
-                            className="studio-slider flex-1"
-                          />
+                          <div className="flex-1">
+                            <M3SliderTrack
+                              value={bodyRollVal}
+                              min={-1}
+                              max={1}
+                              step={0.02}
+                              neutralValue={0}
+                              defaultValue={0}
+                              ariaLabel="Ladeo lateral de torso"
+                              onChange={(val) => {
+                                setTurntablePlaying(false);
+                                updateExpr({ bodyRoll: val });
+                              }}
+                            />
+                          </div>
                           <button
                             type="button"
                             onClick={() => {
                               setTurntablePlaying(false);
                               updateExpr({ bodyRoll: 0 });
                             }}
-                            className="px-1.5 py-0.5 text-[10px] font-mono rounded bg-md-surface-high hover:bg-md-surface-highest text-md-on-surface cursor-pointer"
+                            className="px-2 py-0.5 text-[11px] font-mono rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer transition-colors"
                           >
                             0
                           </button>
-                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-violet-700 dark:text-violet-300">
+                          <span className="w-9 text-right font-mono tabular-nums text-[11px] text-md-primary">
                             {bodyDeg > 0 ? `+${bodyDeg}°` : `${bodyDeg}°`}
                           </span>
                         </div>
@@ -8838,15 +8833,15 @@ export default function App() {
                   <span className="text-xs font-semibold text-md-on-surface truncate">
                     Poses Clave
                   </span>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <div className="flex items-center rounded-lg border border-md-outline-variant bg-md-surface-container overflow-hidden mr-0.5">
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center rounded-full border border-md-outline-variant/75 bg-md-surface-container overflow-hidden mr-0.5">
                       <button
                         type="button"
                         disabled={historyPast.length === 0}
                         onClick={handleUndo}
                         title="Deshacer"
                         aria-label="Deshacer"
-                        className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer border-r border-md-outline-variant"
+                        className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer border-r border-md-outline-variant/60"
                       >
                         <Undo2 className="w-3.5 h-3.5" />
                       </button>
@@ -8866,7 +8861,7 @@ export default function App() {
                       onClick={() => setMobileSheetExpanded((v) => !v)}
                       title={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
                       aria-label={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
-                      className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                     >
                       {mobileSheetExpanded ? (
                         <>
@@ -8888,7 +8883,7 @@ export default function App() {
                       }}
                       title="Ir a Capas"
                       aria-label="Ir a Capas"
-                      className="p-1.5 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                      className="p-1.5 rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                     >
                       <Layers className="w-3.5 h-3.5" />
                     </button>
@@ -8898,7 +8893,7 @@ export default function App() {
                         setMobileSheetExpanded(false);
                         setMobilePanel('canvas');
                       }}
-                      className="px-2 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer"
+                      className="px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-primary text-md-on-primary cursor-pointer"
                     >
                       Lienzo
                     </button>
@@ -8907,33 +8902,34 @@ export default function App() {
 
                 {/* Compact inline turn probe kept reachable while editing keyposes on mobile */}
                 {!mobileSheetExpanded && (
-                  <div className="lg:hidden px-3 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest/70 flex items-center gap-2 text-[10px]">
+                  <div className="lg:hidden px-3 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest/70 flex items-center gap-2 text-[11px]">
                     <span className="font-mono text-md-on-surface-variant shrink-0">
                       {studioAxis === 'pitch' ? 'Pitch' : 'Yaw'}
                     </span>
-                    <input
-                      type="range"
-                      min={-1}
-                      max={1}
-                      step={0.05}
-                      value={
-                        inspectorMode === 'groups'
-                          ? getCurrentUnifiedMagnitude(studioAxis, previewScope)
-                          : getCurrentAxisMagnitude(editAxis)
-                      }
-                      aria-label="Prueba rápida de giro"
-                      onChange={(e) => {
-                        setTurntablePlaying(false);
-                        const v = parseFloat(e.target.value);
-                        if (inspectorMode === 'groups') {
-                          updateExpr(buildUnifiedAxisPreviewPatch(studioAxis, v, previewScope, false));
-                        } else {
-                          updateExpr(buildAxisPreviewPatch(editAxis, v, false));
+                    <div className="flex-1">
+                      <M3SliderTrack
+                        value={
+                          inspectorMode === 'groups'
+                            ? getCurrentUnifiedMagnitude(studioAxis, previewScope)
+                            : getCurrentAxisMagnitude(editAxis)
                         }
-                      }}
-                      className="studio-slider flex-1"
-                    />
-                    <div className="flex items-center gap-0.5 shrink-0 font-mono tabular-nums">
+                        min={-1}
+                        max={1}
+                        step={0.05}
+                        neutralValue={0}
+                        defaultValue={0}
+                        ariaLabel="Prueba rápida de giro"
+                        onChange={(v) => {
+                          setTurntablePlaying(false);
+                          if (inspectorMode === 'groups') {
+                            updateExpr(buildUnifiedAxisPreviewPatch(studioAxis, v, previewScope, false));
+                          } else {
+                            updateExpr(buildAxisPreviewPatch(editAxis, v, false));
+                          }
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0 font-mono tabular-nums">
                       {(['minus1', 'zero', 'plus1'] as const).map((ext) => (
                         <button
                           key={ext}
@@ -8943,7 +8939,7 @@ export default function App() {
                               ? handleStudioExtremeChange(ext)
                               : snapToKeyExtreme(editAxis, ext)
                           }
-                          className="min-w-[26px] min-h-[26px] rounded bg-md-surface-high text-md-on-surface cursor-pointer"
+                          className="min-w-[28px] min-h-[26px] rounded-full bg-md-surface-high text-md-on-surface cursor-pointer"
                         >
                           {ext === 'minus1' ? '−1' : ext === 'zero' ? '0' : '+1'}
                         </button>
@@ -8964,29 +8960,17 @@ export default function App() {
               <>
                 {/* Mobile Actuación Single-Row Header: [Expresiones | Posturas | IA] · Expandir · Lienzo */}
                 <div className="lg:hidden shrink-0 px-2.5 py-2 border-b border-md-outline-variant flex items-center justify-between gap-1.5">
-                  <div className="flex-1 min-w-0 grid grid-cols-3 gap-1 p-0.5 bg-md-surface-container border border-md-outline-variant rounded-lg">
-                    {(
-                      [
-                        ['expressions', 'Expresiones'],
-                        ['bodyPhysics', 'Posturas'],
-                        ['ai', 'IA'],
-                      ] as const
-                    ).map(([id, lbl]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setInspectorTab(id)}
-                        className={`min-h-[32px] px-1.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
-                          inspectorTab === id
-                            ? id === 'ai'
-                              ? 'bg-md-primary text-md-on-primary'
-                              : 'bg-md-secondary-container text-md-on-secondary-container'
-                            : 'text-md-on-surface-variant hover:text-md-on-surface'
-                        }`}
-                      >
-                        {lbl}
-                      </button>
-                    ))}
+                  <div className="flex-1 min-w-0">
+                    <M3SegmentedBar<'expressions' | 'bodyPhysics' | 'ai'>
+                      size="sm"
+                      value={inspectorTab}
+                      onChange={(tab) => setInspectorTab(tab)}
+                      options={[
+                        { id: 'expressions', label: 'Expresiones', activeTone: 'secondary' },
+                        { id: 'bodyPhysics', label: 'Posturas', activeTone: 'secondary' },
+                        { id: 'ai', label: 'IA', activeTone: 'primary' },
+                      ]}
+                    />
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     <button
@@ -8994,7 +8978,7 @@ export default function App() {
                       onClick={() => setMobileSheetExpanded((v) => !v)}
                       title={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
                       aria-label={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
-                      className="p-2 rounded-lg border border-md-outline-variant bg-md-surface-container text-md-on-surface cursor-pointer"
+                      className="p-2 rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                     >
                       {mobileSheetExpanded ? (
                         <Minimize2 className="w-3.5 h-3.5" />
@@ -9008,7 +8992,7 @@ export default function App() {
                         setMobileSheetExpanded(false);
                         setMobilePanel('canvas');
                       }}
-                      className="px-2.5 py-1.5 text-[11px] font-medium rounded-lg bg-md-primary text-md-on-primary cursor-pointer whitespace-nowrap"
+                      className="px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-primary text-md-on-primary cursor-pointer whitespace-nowrap"
                     >
                       Lienzo
                     </button>
@@ -9017,37 +9001,16 @@ export default function App() {
 
                 {/* Desktop Actuación Clean Segmented Tabs */}
                 <div className="hidden lg:block p-2.5 border-b border-md-outline-variant shrink-0">
-                  <div className="grid grid-cols-3 gap-1 p-1 bg-md-surface-lowest border border-md-outline-variant rounded-lg">
-                    {(
-                      [
-                        ['expressions', 'Expresiones'],
-                        ['bodyPhysics', 'Posturas'],
-                        ['ai', 'IA'],
-                      ] as const
-                    ).map(([id, lbl]) => (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setInspectorTab(id)}
-                        className={`py-1.5 px-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap truncate ${
-                          inspectorTab === id
-                            ? id === 'ai'
-                              ? 'bg-md-primary text-md-on-primary'
-                              : 'bg-md-secondary-container text-md-on-secondary-container'
-                            : 'text-md-on-surface-variant hover:text-md-on-surface'
-                        }`}
-                      >
-                        {id === 'ai' ? (
-                          <span className="inline-flex items-center justify-center gap-1">
-                            <Sparkles className="w-3 h-3 shrink-0" />
-                            <span>IA</span>
-                          </span>
-                        ) : (
-                          lbl
-                        )}
-                      </button>
-                    ))}
-                  </div>
+                  <M3SegmentedBar<'expressions' | 'bodyPhysics' | 'ai'>
+                    size="sm"
+                    value={inspectorTab}
+                    onChange={(tab) => setInspectorTab(tab)}
+                    options={[
+                      { id: 'expressions', label: 'Expresiones', activeTone: 'secondary' },
+                      { id: 'bodyPhysics', label: 'Posturas', activeTone: 'secondary' },
+                      { id: 'ai', label: 'IA', activeTone: 'primary' },
+                    ]}
+                  />
                 </div>
               </>
             )}

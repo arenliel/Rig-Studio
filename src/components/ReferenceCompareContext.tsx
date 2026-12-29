@@ -165,11 +165,11 @@ export function RefGhostTick({
     <span
       aria-hidden="true"
       title={title}
-      style={{ left: `calc(7px + (100% - 14px) * ${pct})` }}
+      style={{ left: `calc(8px + (100% - 16px) * ${pct})` }}
       className={`pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 rounded-full transition-all duration-150 ${
         active
-          ? 'w-[3px] h-4 bg-amber-500 dark:bg-amber-400 shadow-[0_0_0_1px_rgba(0,0,0,0.28)] z-10'
-          : 'w-[2px] h-2.5 bg-amber-500/75 dark:bg-amber-400/70'
+          ? 'w-[3px] h-4 bg-md-tertiary shadow-[0_0_0_1px_rgba(0,0,0,0.28)] z-10'
+          : 'w-[2px] h-2.5 bg-md-tertiary/80'
       }`}
     />
   );
@@ -193,25 +193,25 @@ export function RefMobileChip({
   isMatched?: boolean;
 }) {
   return (
-    <div className="lg:hidden flex items-center justify-between gap-2 px-2 py-1 rounded-md border border-md-outline bg-md-surface-high/95 text-[10px] text-md-on-surface shadow-sm">
+    <div className="lg:hidden flex items-center justify-between gap-2 px-3 py-1.5 rounded-2xl bg-md-surface-high/95 md-elevation-1 text-[11px] text-md-on-surface">
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
         {comparable ? (
           <>
-            <span className="font-medium text-amber-700 dark:text-amber-300 whitespace-nowrap">
+            <span className="font-medium text-md-on-warning-container whitespace-nowrap">
               {refShortLabel}: <span className="font-mono tabular-nums">{refFormatted}</span>
             </span>
             <span aria-hidden="true" className="text-md-outline">·</span>
             <span
               className={`font-mono tabular-nums whitespace-nowrap ${
                 isMatched
-                  ? 'text-emerald-700 dark:text-emerald-300 font-medium'
+                  ? 'text-md-tertiary font-medium'
                   : 'text-md-on-surface-variant'
               }`}
             >
               {deltaFormatted}
             </span>
             {note && (
-              <span className="text-[9px] text-md-on-surface-variant truncate">({note})</span>
+              <span className="text-[11px] text-md-on-surface-variant truncate">({note})</span>
             )}
           </>
         ) : (
@@ -226,7 +226,7 @@ export function RefMobileChip({
             e.stopPropagation();
             onMatch();
           }}
-          className="px-1.5 py-0.5 rounded bg-md-primary text-md-on-primary text-[10px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
+          className="px-2.5 py-0.5 rounded-full bg-md-primary text-md-on-primary text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer"
         >
           Igualar
         </button>
