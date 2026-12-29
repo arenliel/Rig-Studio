@@ -10,6 +10,7 @@ import {
   neutralHeadMap,
 } from './defaultProfiles';
 import { getPivotPointPx, NEUTRAL_TRANSFORM } from './interpolation';
+import { resolveEffectiveParentMap } from './parentHierarchy';
 import { headAngleToInternalPrefix } from './rigLoader';
 import { detectFrontBackPairs } from './slotMapping';
 import { mirrorKeymapToOpposite, resetSlotsInKeymap } from './studioEditHelpers';
@@ -29,6 +30,7 @@ import type {
   RigCapabilities,
   RigPoseProfile,
   RigSlotId,
+  SlotParentRule,
   StudioAxis,
   StudioGroupId,
   StudioInspectorMode,
@@ -1156,6 +1158,40 @@ export function getEarDepthPlaneSlots(
   };
 }
 
+/**
+ * Excludes any slot whose ancestor in `parentMap` is already inside `slots`
+ * (and propagates position/scale/rotation), preventing double-transforms when
+ * editing unified groups like `face` (mole -> faceGroup) or `hair` (sideHair -> frontHair).
+ */
+export function filterOutNestedDescendants(
+  slots: RigSlotId[],
+  parentMap: Record<string, SlotParentRule>
+): RigSlotId[] {
+  const slotSet = new Set<string>(slots);
+  return slots.filter((slot) => {
+    const visited = new Set<string>([slot]);
+    let cur: string = slot;
+    let inheritsAny = false;
+    while (true) {
+      const rule = parentMap[cur];
+      const pid = rule?.parentSlotId;
+      if (!pid || pid === 'root' || visited.has(pid)) return true;
+      if (
+        rule.inheritance.inheritPosition ||
+        rule.inheritance.inheritScale ||
+        rule.inheritance.inheritRotation
+      ) {
+        inheritsAny = true;
+      } else {
+        return true;
+      }
+      if (slotSet.has(pid) && inheritsAny) return false;
+      visited.add(pid);
+      cur = pid;
+    }
+  });
+}
+
 export interface GroupAxisDeltaInput {
   targetSubGroup?: StudioSubGroupId;
   dispDelta?: number;
@@ -1406,7 +1442,14 @@ export function applyGroupDeltaToProfile(
         return ['armRight', 'armLeft'];
     }
   };
-  const editable = resolveTargetSlots();
+  const rawEditable = resolveTargetSlots();
+  const parentMap = resolveEffectiveParentMap(
+    input.bundle?.rigDefinition,
+    ang,
+    capabilities?.customSlots || []
+  );
+  const editableBase = filterOutNestedDescendants(rawEditable, parentMap);
+  const editableBaseSet = new Set<RigSlotId>(editableBase);
   const facePlanes = getFaceDepthPlaneSlots(ang, studioAxis, extreme);
   const faceBackSet = new Set<RigSlotId>(facePlanes.back);
 
@@ -1466,7 +1509,29 @@ export function applyGroupDeltaToProfile(
       backSet: new Set<RigSlotId>(group.backSlots),
     };
   };
-  const { frontSet, backSet } = getSubGroupParallaxSets();
+  const rawParallaxSets = getSubGroupParallaxSets();
+  // Keep same-side nested descendants excluded (e.g. sideHair under frontHair, mole under faceGroup),
+  // while preserving explicit opposing front-vs-back counter-motion pairs (e.g. torso vs cloak).
+  const frontSet = new Set<RigSlotId>(
+    [...rawParallaxSets.frontSet].filter((s) => editableBaseSet.has(s))
+  );
+  const opposingBackParallaxOnly = new Set<RigSlotId>();
+  const backSet = new Set<RigSlotId>();
+  for (const s of rawParallaxSets.backSet) {
+    if (editableBaseSet.has(s)) {
+      backSet.add(s);
+    } else if (rawEditable.includes(s)) {
+      const parentId = parentMap[s]?.parentSlotId;
+      if (parentId && frontSet.has(parentId as RigSlotId)) {
+        backSet.add(s);
+        opposingBackParallaxOnly.add(s);
+      }
+    }
+  }
+  const editable: RigSlotId[] =
+    input.parallaxDelta !== undefined && input.parallaxDelta !== 0 && opposingBackParallaxOnly.size > 0
+      ? [...editableBase, ...opposingBackParallaxOnly]
+      : editableBase;
 
   const isHeadGroupOrBase =
     group.id === 'headFace' || (group.id as string) === 'headBase';
@@ -1510,7 +1575,26 @@ export function applyGroupDeltaToProfile(
         const maxX = Math.max(...slotBounds.map((b) => b.x + b.w));
         const minY = Math.min(...slotBounds.map((b) => b.y));
         const maxY = Math.max(...slotBounds.map((b) => b.y + b.h));
-        uniformAnchorX = (minX + maxX) * 0.5;
+        let biasX = 0.5;
+        if (input.targetSubGroup === 'face' && studioAxis === 'yaw') {
+          const backBounds = facePlanes.back
+            .map((s) => boundsForUniform[s])
+            .filter((b): b is LayerBounds => Boolean(b));
+          const frontBounds = facePlanes.front
+            .map((s) => boundsForUniform[s])
+            .filter((b): b is LayerBounds => Boolean(b));
+          if (backBounds.length > 0 && frontBounds.length > 0) {
+            const backCx =
+              backBounds.reduce((sum, b) => sum + b.x + b.w * 0.5, 0) / backBounds.length;
+            const frontCx =
+              frontBounds.reduce((sum, b) => sum + b.x + b.w * 0.5, 0) / frontBounds.length;
+            biasX = backCx < frontCx ? 0.3 : 0.7;
+          } else {
+            const recedingLeft = ang === 'fr' || ang === 'back0' ? extreme === 'minus1' : true;
+            biasX = recedingLeft ? 0.3 : 0.7;
+          }
+        }
+        uniformAnchorX = minX + (maxX - minX) * biasX;
         uniformAnchorY = (minY + maxY) * 0.5;
       } else if (boundsForUniform.headBase) {
         uniformAnchorX = boundsForUniform.headBase.x + boundsForUniform.headBase.w * 0.5;
@@ -1522,10 +1606,11 @@ export function applyGroupDeltaToProfile(
   for (const slot of editable) {
     const axis = getStorageAxisForSlot(slot, studioAxis, capabilities);
     const slotBound = boundsForUniform?.[slot];
+    const isParallaxOnlySlot = opposingBackParallaxOnly.has(slot);
     next = updateSlotMapInProfile(next, ang, axis, extreme, slot, capabilities, (cur) => {
       const updated: LayerKeyTransform = { ...cur, editedManually: true };
 
-      if (input.dispDelta !== undefined && input.dispDelta !== 0) {
+      if (!isParallaxOnlySlot && input.dispDelta !== undefined && input.dispDelta !== 0) {
         if (studioAxis === 'yaw') {
           let nextDx = cur.dx + input.dispDelta;
           if (slot === 'neck' && input.bundle) {
@@ -1540,7 +1625,7 @@ export function applyGroupDeltaToProfile(
         }
       }
 
-      if (input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5) {
+      if (!isParallaxOnlySlot && input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5) {
         const isFaceSlot =
           slot === 'nose' ||
           slot === 'faceGroup' ||
@@ -1614,8 +1699,9 @@ export function applyGroupDeltaToProfile(
 
       if (input.parallaxDelta !== undefined && input.parallaxDelta !== 0 && (group.hasParallax || Boolean(input.targetSubGroup))) {
         let half = 0;
-        if (input.targetSubGroup === 'face' && studioAxis === 'pitch') {
-          // Differentiated Pitch depth tiers: nose front (+0.5), mouth mid-front (+0.25), eyes/brows back (-0.5)
+        if (input.targetSubGroup === 'face') {
+          // Differentiated depth tiers in BOTH Yaw & Pitch:
+          // nose front (+0.5), mouth mid-front (+0.25), receding eye/brow back (-0.5)
           half =
             slot === 'nose'
               ? input.parallaxDelta * 0.5
@@ -1640,7 +1726,7 @@ export function applyGroupDeltaToProfile(
         }
       }
 
-      if (input.rotDelta !== undefined && input.rotDelta !== 0) {
+      if (!isParallaxOnlySlot && input.rotDelta !== undefined && input.rotDelta !== 0) {
         const isSymView = ang === 'fr' || ang === 'back0';
         let mirrorSign = 1;
         if (input.targetSubGroup === 'ears') {

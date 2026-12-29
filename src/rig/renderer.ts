@@ -17,6 +17,7 @@ import {
   buildCanvasPivotMat2D,
   buildDualAxisMat2D,
   buildPivotMat2D,
+  computeDefaultSocketAnchor,
   evaluateHierarchyChain,
   hasCustomParentOverride,
   IDENTITY_MAT2D,
@@ -1432,12 +1433,71 @@ function drawRigScene(
       skipParentLocalTransform: isCompatChild('torsoShadow'),
     };
   }
+  // Física coherente de rotación del torso en Pitch de vistas anguladas (q3/profile/back34):
+  // - Cuello (y headBase por herencia) sigue una fracción sutil (35%) para no verse desconectado.
+  // - Brazos compensan parcialmente por gravedad (75%) alrededor del socket del hombro para colgar natural.
+  const isAngledPitchView = s.ang === 'q3' || s.ang === 'profile' || s.ang === 'back34';
+  const torsoBoundsForSocket: LayerBounds | undefined = torsoBase
+    ? { x: torsoBase.x, y: torsoBase.y, w: torsoBase.w, h: torsoBase.h }
+    : undefined;
+  const torsoPitchAxes =
+    isAngledPitchView && torsoBase && Math.abs(effectiveBodyPitch) > 1e-4
+      ? evaluateBodySlotAxes('torso', s.bodyTurn, effectiveBodyPitch, bodyKeys, bodyPitchKeys)
+      : null;
+  const torsoPitchRotRad =
+    torsoPitchAxes && Math.abs(torsoPitchAxes.pitchT.rotation) > 1e-4
+      ? (torsoPitchAxes.pitchT.rotation * Math.PI) / 180
+      : 0;
+  const TORSO_PITCH_HEAD_FOLLOW = 0.35;
+  const TORSO_PITCH_ARM_GRAVITY_COMP = 0.75;
+
+  const armRCompMat =
+    torsoPitchRotRad !== 0 &&
+    torsoBoundsForSocket &&
+    parentRules.armRight?.parentSlotId === 'torso' &&
+    parentRules.armRight.inheritance.inheritRotation &&
+    !isCompatChild('armRight')
+      ? buildCanvasPivotMat2D(
+          computeDefaultSocketAnchor(
+            armRBounds,
+            torsoBoundsForSocket,
+            parentRules.armRight,
+            'armRight'
+          ),
+          0,
+          0,
+          -torsoPitchRotRad * TORSO_PITCH_ARM_GRAVITY_COMP,
+          1,
+          1
+        )
+      : undefined;
+  const armLCompMat =
+    torsoPitchRotRad !== 0 &&
+    torsoBoundsForSocket &&
+    parentRules.armLeft?.parentSlotId === 'torso' &&
+    parentRules.armLeft.inheritance.inheritRotation &&
+    !isCompatChild('armLeft')
+      ? buildCanvasPivotMat2D(
+          computeDefaultSocketAnchor(
+            armLBounds,
+            torsoBoundsForSocket,
+            parentRules.armLeft,
+            'armLeft'
+          ),
+          0,
+          0,
+          -torsoPitchRotRad * TORSO_PITCH_ARM_GRAVITY_COMP,
+          1,
+          1
+        )
+      : undefined;
+
   hierarchyInputs.armRight = {
     slotId: 'armRight',
     bounds: armRBounds,
     localTransform: tArmR,
     localMatrixOverride: getBodyLocalMat('armRight', armRBounds),
-    globalExtraMatrix: parentRules.armRight?.parentSlotId === 'torso' ? undefined : torsoGlobalMat,
+    globalExtraMatrix: parentRules.armRight?.parentSlotId === 'torso' ? armRCompMat : torsoGlobalMat,
     skipParentLocalTransform: isCompatChild('armRight'),
   };
   hierarchyInputs.armLeft = {
@@ -1445,7 +1505,7 @@ function drawRigScene(
     bounds: armLBounds,
     localTransform: tArmL,
     localMatrixOverride: getBodyLocalMat('armLeft', armLBounds),
-    globalExtraMatrix: parentRules.armLeft?.parentSlotId === 'torso' ? undefined : torsoGlobalMat,
+    globalExtraMatrix: parentRules.armLeft?.parentSlotId === 'torso' ? armLCompMat : torsoGlobalMat,
     skipParentLocalTransform: isCompatChild('armLeft'),
   };
   if (neckFrontShirt || neckBackShirt) {
@@ -1519,11 +1579,19 @@ function drawRigScene(
       ? Math.max(0.84, Math.min(1.14, 1 + effectiveBodyPitch * bodyPitchParams.cervicalScaleYDelta))
       : 1;
     const cervicalScaleY = Math.max(0.65, Math.min(1.3, baseCervicalScaleY * cervicalAdj.scaleY));
+    const torsoPitchHeadFollowRad =
+      torsoPitchRotRad !== 0 &&
+      parentRules.neck?.parentSlotId === 'torso' &&
+      !parentRules.neck.inheritance.inheritRotation &&
+      !isCompatChild('neck')
+        ? torsoPitchRotRad * TORSO_PITCH_HEAD_FOLLOW
+        : 0;
     const cervicalRotRad =
       (hasBodyPitch
         ? effectiveBodyPitch * bodyPitchParams.facingSign * bodyPitchParams.cervicalRotRad
         : 0) +
-      ((cervicalRotCustomDeg + bodyYawNeckAdj.rotation) * Math.PI) / 180;
+      ((cervicalRotCustomDeg + bodyYawNeckAdj.rotation) * Math.PI) / 180 +
+      torsoPitchHeadFollowRad;
     const neckMat = buildCanvasPivotMat2D(
       np,
       P.hdx * bodyKeys.neckFollowHeadPos + cervicalExtraDx,

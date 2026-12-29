@@ -13,7 +13,6 @@ import {
 } from 'lucide-react';
 import {
   getBodyPitchKeys,
-  getBodyPoseKeys,
   getSlotMeta,
   HEAD_ANGLE_LABELS,
   resolveEffectiveBrowPivot,
@@ -50,7 +49,6 @@ import {
 import type {
   ArmRigConfig,
   CervicalBodyPitchAdjust,
-  CervicalBodyYawAdjust,
   ExpressionState,
   FacialRigRules,
   HeadAngle,
@@ -244,7 +242,6 @@ export interface UnifiedGroupsInspectorProps {
   onMirrorGroup: (group: StudioGroupDescriptor, fromExtreme: KeyExtreme) => void;
   onResetGroup: (group: StudioGroupDescriptor) => void;
   onUpdateNeckHeadTransform: (patch: { dx?: number; dy?: number; scaleX?: number; scaleY?: number }) => void;
-  onUpdateBodyYawNeck?: (extreme: 'minus1' | 'plus1', patch: Partial<CervicalBodyYawAdjust>) => void;
   onUpdateBodyPitchCervical?: (extreme: 'minus1' | 'plus1', patch: Partial<CervicalBodyPitchAdjust>) => void;
   onUpdateBodyPitchForearmOverlap?: (
     extreme: 'minus1' | 'plus1',
@@ -284,7 +281,6 @@ export function UnifiedGroupsInspector({
   onMirrorGroup,
   onResetGroup,
   onUpdateNeckHeadTransform,
-  onUpdateBodyYawNeck,
   onUpdateBodyPitchCervical,
   onUpdateBodyPitchForearmOverlap,
   onUpdateArmConfig,
@@ -662,7 +658,6 @@ export function UnifiedGroupsInspector({
         const earFarT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'farEar', capabilities);
         const earNearT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'nearEar', capabilities);
         const earForeshorten = hasEarPair ? round2(earFarT.scaleX - earNearT.scaleX) : 0;
-        const earAvgDx = avgField(earIds, 'dx');
         const earAvgDy = avgField(earIds, 'dy');
         const earAvgRot =
           ang === 'fr' || ang === 'back0'
@@ -705,9 +700,9 @@ export function UnifiedGroupsInspector({
             ? 'Nariz al frente, boca intermedia y ojos/cejas más atrás al inclinar.'
             : ang === 'fr' || ang === 'back0'
               ? extreme === 'minus1'
-                ? 'El ojo y ceja del lado izquierdo retroceden detrás de la nariz.'
-                : 'El ojo y ceja del lado derecho retroceden detrás de la nariz.'
-              : 'El ojo y ceja lejanos retroceden detrás de la nariz.';
+                ? 'Nariz al frente, boca intermedia y ojo/ceja izquierda atrás.'
+                : 'Nariz al frente, boca intermedia y ojo/ceja derecha atrás.'
+              : 'Nariz al frente, boca intermedia y ojo/ceja lejanos atrás.';
         const shForeheadT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'foreheadShadow', capabilities);
 
         // 2. Neck & Collar
@@ -731,17 +726,11 @@ export function UnifiedGroupsInspector({
         const collarAvgSY = avgField(collarIds, 'scaleY');
         const collarAvgRot = avgField(collarIds, 'rotation');
         const shNeckT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'neckShadow', capabilities);
-        const bodyYawNeck =
-          studioAxis === 'yaw'
-            ? getBodyPoseKeys(profile, ang).bodyNeckAdjust?.[extreme] || {}
-            : null;
-        const bodyPitchCerv =
-          studioAxis === 'pitch'
-            ? getBodyPitchKeys(profile, ang).cervicalAdjust?.[extreme] || {}
-            : null;
-        const showBodyYawNeckRot =
-          Boolean(bodyYawNeck && onUpdateBodyYawNeck) &&
-          Math.abs(bodyYawNeck?.rotation ?? 0) > 0.01;
+        const isAngledPitchView =
+          studioAxis === 'pitch' && (ang === 'q3' || ang === 'profile' || ang === 'back34');
+        const bodyPitchCerv = isAngledPitchView
+          ? getBodyPitchKeys(profile, ang).cervicalAdjust?.[extreme] || {}
+          : null;
 
         // 3. Body & Legs
         const hasTorso = hasAny('torso');
@@ -772,7 +761,6 @@ export function UnifiedGroupsInspector({
         // 4. Arms
         const armRT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'armRight', capabilities);
         const armLT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'armLeft', capabilities);
-        const armAvgDx = round2((armRT.dx + armLT.dx) * 0.5);
 
         const formatSignedPct = (ratio: number) => {
           const pct = Math.round(ratio * 100);
@@ -1227,20 +1215,6 @@ export function UnifiedGroupsInspector({
                                 }
                               />
                             )}
-                            <GroupSlider
-                              label="Posición X"
-                              value={earAvgDx}
-                              min={-40}
-                              max={40}
-                              step={0.5}
-                              unit="px"
-                              onChange={(nextDx) =>
-                                onApplyGroupDelta(group, {
-                                  dispDelta: nextDx - earAvgDx,
-                                  targetSubGroup: 'ears',
-                                })
-                              }
-                            />
                             {hasEarPair && (
                               <GroupSlider
                                 label="Escorzo (Izq ↔ Der)"
@@ -1342,7 +1316,8 @@ export function UnifiedGroupsInspector({
                               />
                             )}
                             <GroupSlider
-                              label="Ancho"
+                              label="Compresión"
+                              infoTip="Comprime el conjunto facial hacia la mejilla que gira atrás en Yaw."
                               value={faceT.scaleX}
                               min={0.65}
                               max={1.35}
@@ -1394,7 +1369,8 @@ export function UnifiedGroupsInspector({
                               />
                             )}
                             <GroupSlider
-                              label="Alto"
+                              label="Compresión"
+                              infoTip="Comprime el conjunto facial verticalmente al inclinar la cabeza."
                               value={faceT.scaleY}
                               min={0.65}
                               max={1.35}
@@ -1529,34 +1505,6 @@ export function UnifiedGroupsInspector({
                                   : undefined
                               }
                             />
-                            {bodyYawNeck && onUpdateBodyYawNeck && (
-                              <GroupSlider
-                                label="Ancho (giro corporal)"
-                                infoTip="Compresión adicional del cuello al girar el torso."
-                                value={bodyYawNeck.scaleX ?? 1}
-                                min={0.7}
-                                max={1.3}
-                                step={0.01}
-                                unit="%"
-                                displayValue={((bodyYawNeck.scaleX ?? 1) * 100).toFixed(0)}
-                                onChange={(scaleX) =>
-                                  onUpdateBodyYawNeck(extreme, { scaleX })
-                                }
-                              />
-                            )}
-                            {showBodyYawNeckRot && bodyYawNeck && onUpdateBodyYawNeck && (
-                              <GroupSlider
-                                label="Inclinación clavicular"
-                                value={bodyYawNeck.rotation ?? 0}
-                                min={-15}
-                                max={15}
-                                step={0.5}
-                                unit="°"
-                                onChange={(rotation) =>
-                                  onUpdateBodyYawNeck(extreme, { rotation })
-                                }
-                              />
-                            )}
                           </>
                         )}
 
@@ -1755,20 +1703,22 @@ export function UnifiedGroupsInspector({
                             }
                           />
                         )}
-                        <GroupSlider
-                          label="Rotación"
-                          value={collarAvgRot}
-                          min={-20}
-                          max={20}
-                          step={0.5}
-                          unit="°"
-                          onChange={(nextRot) =>
-                            onApplyGroupDelta(group, {
-                              rotDelta: nextRot - collarAvgRot,
-                              targetSubGroup: 'collar',
-                            })
-                          }
-                        />
+                        {isAngledPitchView && (
+                          <GroupSlider
+                            label="Rotación"
+                            value={collarAvgRot}
+                            min={-20}
+                            max={20}
+                            step={0.5}
+                            unit="°"
+                            onChange={(nextRot) =>
+                              onApplyGroupDelta(group, {
+                                rotDelta: nextRot - collarAvgRot,
+                                targetSubGroup: 'collar',
+                              })
+                            }
+                          />
+                        )}
                       </div>
                     )}
 
@@ -2001,20 +1951,23 @@ export function UnifiedGroupsInspector({
                             />
                           </>
                         )}
-                        <GroupSlider
-                          label="Rotación"
-                          value={torsoT.rotation}
-                          min={-20}
-                          max={20}
-                          step={0.5}
-                          unit="°"
-                          onChange={(nextRot) =>
-                            onApplyGroupDelta(group, {
-                              rotDelta: nextRot - torsoT.rotation,
-                              targetSubGroup: 'torso',
-                            })
-                          }
-                        />
+                        {isAngledPitchView && (
+                          <GroupSlider
+                            label="Rotación"
+                            infoTip="Inclinación del torso (negativo = adelante/abajo en vistas 3/4). Cabeza acompaña sutilmente y brazos compensan gravedad."
+                            value={torsoT.rotation}
+                            min={-20}
+                            max={20}
+                            step={0.5}
+                            unit="°"
+                            onChange={(nextRot) =>
+                              onApplyGroupDelta(group, {
+                                rotDelta: nextRot - torsoT.rotation,
+                                targetSubGroup: 'torso',
+                              })
+                            }
+                          />
+                        )}
                       </div>
                     )}
 
@@ -2201,21 +2154,6 @@ export function UnifiedGroupsInspector({
 
                       {studioAxis === 'yaw' ? (
                         <>
-                          <GroupSlider
-                            label="Posición X"
-                            infoTip="Desplaza ambos brazos juntos respecto al torso (útil para meter más el cercano en 3/4)."
-                            value={armAvgDx}
-                            min={-40}
-                            max={40}
-                            step={0.5}
-                            unit="px"
-                            onChange={(nextDx) =>
-                              onApplyGroupDelta(group, {
-                                dispDelta: nextDx - armAvgDx,
-                                targetSubGroup: 'arms',
-                              })
-                            }
-                          />
                           <div className="space-y-0.5">
                             <GroupSlider
                               label="Separación X"

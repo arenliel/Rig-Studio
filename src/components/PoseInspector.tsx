@@ -72,7 +72,6 @@ import type {
   BodySlotId,
   BridgePoseConfig,
   CervicalBodyPitchAdjust,
-  CervicalBodyYawAdjust,
   ExpressionState,
   FacialRigRules,
   HeadAngle,
@@ -213,10 +212,6 @@ interface PoseInspectorProps {
   onApplyStudioGroupDelta?: (group: StudioGroupDescriptor, delta: GroupAxisDeltaInput) => void;
   onMirrorStudioGroup?: (group: StudioGroupDescriptor, fromExtreme: KeyExtreme) => void;
   onResetStudioGroup?: (group: StudioGroupDescriptor) => void;
-  onUpdateBodyYawNeck?: (
-    extreme: 'minus1' | 'plus1',
-    patch: Partial<CervicalBodyYawAdjust>
-  ) => void;
   liveExtreme?: KeyExtreme;
   liveAxis?: StudioAxis;
   onUpdateBodyPitchForearmOverlap?: (
@@ -442,7 +437,6 @@ export function PoseInspector({
   onApplyStudioGroupDelta,
   onMirrorStudioGroup,
   onResetStudioGroup,
-  onUpdateBodyYawNeck,
   liveExtreme,
   liveAxis,
   onUpdateBodyPitchForearmOverlap,
@@ -865,7 +859,6 @@ export function PoseInspector({
                 : patch;
             onUpdateTransform(studioAxis, extreme, 'neck', safePatch);
           }}
-          onUpdateBodyYawNeck={(ext, patch) => onUpdateBodyYawNeck?.(ext, patch)}
           onUpdateBodyPitchCervical={(ext, patch) => onUpdateBodyPitchCervical?.(ext, patch)}
           onUpdateBodyPitchForearmOverlap={onUpdateBodyPitchForearmOverlap}
           onUpdateArmConfig={onUpdateArmConfig}

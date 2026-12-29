@@ -262,9 +262,10 @@ test('Auto-rig head keeps zero hair arc rotation, anchors faceHair to headBase w
     yawPlus.faceHair.scaleX < 1 && yawPlus.faceHair.scaleX > yawPlus.faceGroup.scaleX,
     'faceHair scales moderately with jawline curvature'
   );
-  assert.ok(
-    yawPlus.mole.dx > 0 && yawPlus.mole.dx < yawPlus.faceGroup.dx,
-    'mole adds subtle cheek curvature parallax on top of faceGroup yaw'
+  assert.equal(
+    yawPlus.mole.dx,
+    0,
+    'mole inherits faceGroup yaw cleanly with zero additive double offset'
   );
   assert.equal(yawPlus.mole.pivot9, 'middle-center', 'mole should scale around middle-center');
 
@@ -774,10 +775,16 @@ test('Spherical vertical pitch uses symmetric vertical foreshortening without la
     assert.equal(down[slot].dx, 0, `${slot} pitch-down dx stays strictly centered`);
     assert.equal(up[slot].scaleX, 1, `${slot} pitch-up scaleX stays 1`);
     assert.equal(down[slot].scaleX, 1, `${slot} pitch-down scaleX stays 1`);
-    assert.equal(up[slot].rotation, 0, `${slot} pitch-up rotation stays 0`);
-    assert.equal(down[slot].rotation, 0, `${slot} pitch-down rotation stays 0`);
     assert.equal(up[slot].scaleY, down[slot].scaleY, `${slot} scaleY foreshortening is symmetric`);
+    if (slot === 'nearEar' || slot === 'farEar') {
+      assert.equal(up[slot].rotation, -down[slot].rotation, `${slot} ear pitch tilt is symmetric across -1/+1`);
+      assert.ok(Math.abs(up[slot].rotation) > 0 && Math.abs(up[slot].rotation) <= 2, `${slot} ear pitch tilt is subtle`);
+    } else {
+      assert.equal(up[slot].rotation, 0, `${slot} pitch-up rotation stays 0`);
+      assert.equal(down[slot].rotation, 0, `${slot} pitch-down rotation stays 0`);
+    }
   }
+  assert.equal(up.farEar.rotation, -up.nearEar.rotation, 'frontal ears mirror tilt on pitch-up');
   assert.ok(Math.abs(up.farBrow.dy) > Math.abs(up.farEye.dy), 'Brows travel further than eyes for brow-gap compression');
 
   // Back-view pitch symmetry

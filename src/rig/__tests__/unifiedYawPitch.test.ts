@@ -27,7 +27,10 @@ import {
   updateBodyPitchCervicalAdjustInProfile,
   updateBodyPitchForearmOverlapInProfile,
   updateBodyYawNeckAdjustInProfile,
+  filterOutNestedDescendants,
 } from '../studioGroups';
+import { DEFAULT_PARENT_HIERARCHY } from '../parentHierarchy';
+import { suggestBodyPitchLayerTransform, suggestHeadLayerTransform } from '../rigSuggestions';
 import type { DiscoveredArmPose, RigAssetBundle, RigCapabilities } from '../../types/rig';
 
 function makeTestCapabilities(): RigCapabilities {
@@ -515,16 +518,24 @@ test('face uniform compression scales toward shared anchor, isolates reactions, 
   );
 
   const yaw = getHeadAxisKeys(profile, 'q3', 'yaw').plus1;
-  // Shared positional contraction toward anchor X = 500 (+6 / -6), plus parallax (-5 on farEye, 0 on nearEye)
+  // Biased anchor X toward receding farEye (420 + 160 * 0.3 = 468):
+  // farEye (440): +2.8 compression - 5 parallax = -2.2
+  // nearEye (560): -9.2 compression + 0 mid = -9.2
+  // nose (500): -3.2 compression + 5 front parallax = 1.8
+  // faceGroup (500): -3.2 compression + 2.5 mid-front parallax = -0.7
   // Silhouette protection: farEye compresses more (0.875), nearEye standard (0.9), nose (0.975) & faceGroup (0.965) protected
   assert.equal(yaw.farEye.scaleX, 0.875);
   assert.equal(yaw.nearEye.scaleX, 0.9);
   assert.equal(yaw.nose.scaleX, 0.975);
   assert.equal(yaw.faceGroup.scaleX, 0.965);
-  assert.equal(yaw.farEye.dx, 1); // +6 (compression) - 5 (back parallax)
-  assert.equal(yaw.nearEye.dx, -6); // -6 (compression) + 0 (mid)
-  assert.equal(yaw.nose.dx, 5); // 0 (on anchor) + 5 (front parallax)
-  assert.equal(yaw.faceGroup.dx, 5); // 0 (on anchor) + 5 (front parallax)
+  assert.equal(yaw.farEye.dx, -2.2);
+  assert.equal(yaw.nearEye.dx, -9.2);
+  assert.equal(yaw.nose.dx, 1.8);
+  assert.equal(yaw.faceGroup.dx, -0.7);
+
+  // Nested descendant mole (parented to faceGroup) must NOT be double-edited by face group
+  assert.equal(yaw.mole.dx, 0);
+  assert.equal(yaw.mole.scaleX, 1);
 
   // Reaction overlays stay completely untouched
   assert.equal(yaw.blush.scaleX, 1);
@@ -1135,4 +1146,102 @@ test('Symmetric paired anatomy (ears, sideHair, optional separateLegs) supports 
   assert.equal(legKeys.legRight.dx, 5);
   assert.equal(legKeys.legLeft.dx, -5);
 });
+
+test('filterOutNestedDescendants prevents double-transforms on hair/face and respects custom parent overrides', () => {
+  const caps = makeTestCapabilities();
+  const q3Groups = resolveStudioGroups(caps, 'q3');
+  const headFaceGroup = q3Groups.find((g) => g.id === 'headFace')!;
+
+  // Default hierarchy excludes mole (parent: faceGroup) and sideHair* (parent: frontHair)
+  assert.deepEqual(
+    filterOutNestedDescendants(
+      ['faceGroup', 'mole', 'nose', 'farEye'],
+      DEFAULT_PARENT_HIERARCHY
+    ),
+    ['faceGroup', 'nose', 'farEye']
+  );
+  assert.deepEqual(
+    filterOutNestedDescendants(
+      ['frontHair', 'middleLock', 'sideHairRight', 'sideHairLeft', 'backHair'],
+      DEFAULT_PARENT_HIERARCHY
+    ),
+    ['frontHair', 'middleLock', 'backHair']
+  );
+
+  // Editing Cabello moves/parallaxes frontHair & backHair without double-editing sideHair children
+  let p = createNeutralPoseProfile('nested_hair_test');
+  p = applyGroupDeltaToProfile(
+    p,
+    headFaceGroup,
+    'q3',
+    'yaw',
+    'plus1',
+    { targetSubGroup: 'hair', dispDelta: 10, parallaxDelta: 8, scaleFactor: 0.9 },
+    caps
+  );
+  const hairYaw = getHeadAxisKeys(p, 'q3', 'yaw').plus1;
+  assert.equal(hairYaw.frontHair.dx, 14);
+  assert.equal(hairYaw.frontHair.scaleX, 0.9);
+  assert.equal(hairYaw.sideHairRight.dx, 0);
+  assert.equal(hairYaw.sideHairLeft.dx, 0);
+  assert.equal(hairYaw.sideHairRight.scaleX, 1);
+  assert.equal(hairYaw.sideHairLeft.scaleX, 1);
+
+  // Standalone Mechones laterales edit still applies cleanly (frontHair is not in the list)
+  p = applyGroupDeltaToProfile(
+    p,
+    headFaceGroup,
+    'q3',
+    'yaw',
+    'plus1',
+    { targetSubGroup: 'sideHair', dispDelta: 6 },
+    caps
+  );
+  assert.equal(getHeadAxisKeys(p, 'q3', 'yaw').plus1.sideHairRight.dx, 6);
+  assert.equal(getHeadAxisKeys(p, 'q3', 'yaw').plus1.sideHairLeft.dx, 6);
+
+  // Custom parent override: reparenting mole to headBase makes mole directly editable in face
+  const reparentedMap = {
+    ...DEFAULT_PARENT_HIERARCHY,
+    mole: {
+      parentSlotId: 'headBase' as const,
+      inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: true },
+    },
+  };
+  assert.deepEqual(
+    filterOutNestedDescendants(['faceGroup', 'mole', 'nose'], reparentedMap),
+    ['faceGroup', 'mole', 'nose']
+  );
+});
+
+test('Auto-Rig adds subtle gravity-aligned torso tilt in angled Pitch views and soft sideHair tilt in Pitch', () => {
+  const caps = makeTestCapabilities();
+  const dummyBundle: RigAssetBundle = {
+    manifest: { id: 'test', name: 'Test', rootFolder: '', canvasWidth: 1024, canvasHeight: 1024 },
+    canvasWidth: 1024,
+    canvasHeight: 1024,
+    nodes: {},
+    capabilities: caps,
+  } as unknown as RigAssetBundle;
+
+  // Angled Pitch views (q3/profile/back34): subtle forward bow (-2.2°) and lean back (+1.6°)
+  for (const ang of ['q3', 'profile', 'back34'] as const) {
+    assert.equal(suggestBodyPitchLayerTransform(dummyBundle, 'plus1', 'torso', ang).rotation, -2.2);
+    assert.equal(suggestBodyPitchLayerTransform(dummyBundle, 'minus1', 'torso', ang).rotation, 1.6);
+  }
+  // Symmetric views stay strictly upright (0°)
+  for (const ang of ['fr', 'back0'] as const) {
+    assert.equal(suggestBodyPitchLayerTransform(dummyBundle, 'plus1', 'torso', ang).rotation, 0);
+    assert.equal(suggestBodyPitchLayerTransform(dummyBundle, 'minus1', 'torso', ang).rotation, 0);
+  }
+
+  // Soft sideHair rotation in Pitch (mirrored in fr, directional in q3)
+  const frR = suggestHeadLayerTransform(dummyBundle, 'fr', 'pitch', 'plus1', 'sideHairRight').rotation;
+  const frL = suggestHeadLayerTransform(dummyBundle, 'fr', 'pitch', 'plus1', 'sideHairLeft').rotation;
+  assert.equal(frR, 1.4);
+  assert.equal(frL, -1.4);
+  assert.equal(suggestHeadLayerTransform(dummyBundle, 'q3', 'pitch', 'plus1', 'sideHairRight').rotation, 1.1);
+  assert.equal(suggestHeadLayerTransform(dummyBundle, 'q3', 'pitch', 'minus1', 'sideHairRight').rotation, -1.1);
+});
+
 

@@ -225,7 +225,6 @@ import {
   resolveStudioRestingArmsForView,
   updateBodyPitchCervicalAdjustInProfile,
   updateBodyPitchForearmOverlapInProfile,
-  updateBodyYawNeckAdjustInProfile,
   type GroupAxisDeltaInput,
   type StudioGroupDescriptor,
   type TurntableProbeMode,
@@ -250,7 +249,6 @@ import type {
   BridgePoseConfig,
   CameraViewId,
   CervicalBodyPitchAdjust,
-  CervicalBodyYawAdjust,
   CharacterLibraryEntry,
   CustomArmCombination,
   CustomSlotParent,
@@ -2882,20 +2880,6 @@ export default function App() {
       return next;
     });
     setAutoRigNotice(null);
-  };
-
-  const handleUpdateBodyYawNeck = (
-    extreme: 'minus1' | 'plus1',
-    patch: Partial<CervicalBodyYawAdjust>
-  ) => {
-    const targetVal = extreme === 'plus1' ? 1 : -1;
-    setTurntablePlaying(false);
-    updateExpr(buildUnifiedAxisPreviewPatch('yaw', targetVal, previewScope, isolateAxisPreview));
-    const coalesceKey = `${expr.ang}:bodyYaw:neck:${extreme}`;
-    commitProfileChange(
-      (prev) => updateBodyYawNeckAdjustInProfile(prev, expr.ang, extreme, patch),
-      coalesceKey
-    );
   };
 
   const handleApplyStudioGroupDelta = (
@@ -9115,7 +9099,6 @@ export default function App() {
                   onApplyStudioGroupDelta={handleApplyStudioGroupDelta}
                   onMirrorStudioGroup={handleMirrorStudioGroup}
                   onResetStudioGroup={handleResetStudioGroup}
-                  onUpdateBodyYawNeck={handleUpdateBodyYawNeck}
                   liveExtreme={turntablePlaying ? liveTurntableState.extreme : undefined}
                   liveAxis={turntablePlaying ? liveTurntableState.targetAxis : undefined}
                   onUpdateBodyPitchForearmOverlap={handleUpdateBodyPitchForearmOverlap}

@@ -777,10 +777,10 @@ function suggestHeadLayerTransformBase(
       }
 
       case 'mole': {
-        // Mole is parented to faceGroup by default so it follows the mouth cleanly.
-        // Keep only a tiny cheek-curvature offset when additive; retain full delta for legacy compat.
+        // Mole is parented to faceGroup by default so it follows the mouth at a consistent distance.
+        // Zero local offset in additive mode; retain legacy delta for socket_deltas_only compat.
         const dx = isAdditive
-          ? round2(sign * 0.04 * R * sinT)
+          ? 0
           : round2(sign * 0.52 * R * sinT - headBaseYawDx);
         const scaleX = isAdditive ? 1 : round2(1 - (1 - cosT) * 0.25);
         return {
@@ -792,7 +792,7 @@ function suggestHeadLayerTransformBase(
           pivot9: 'middle-center',
           curve: 'smoothstep',
           midRatio: 0.5,
-          note: 'Sigue a la boca (faceGroup) con un micro-ajuste sutil de curvatura al girar.',
+          note: 'Sigue fielmente a la boca (faceGroup) conservando su distancia relativa al girar.',
         };
       }
 
@@ -1009,18 +1009,23 @@ function suggestHeadLayerTransformBase(
           : 'Contramovimiento esférico simétrico del cabello trasero (hereda escorzo vertical de Head-Base).',
       };
     case 'farEar':
-    case 'nearEar':
+    case 'nearEar': {
+      const isSymView = ang === 'fr' || ang === 'back0';
+      const earRot = isSymView
+        ? round2((slot === 'farEar' ? -1 : 1) * sign * 1.5)
+        : round2(sign * 1.0);
       return {
         dx: 0,
         dy: round2(-sign * cPitch.earShiftZ * Rv * sinP - headBasePitchDy),
         scaleX: 1,
         scaleY: relPitchScaleY(round2(1 - (1 - cosP) * cPitch.earCompressFactor)),
-        rotation: 0,
+        rotation: earRot,
         pivot9: slot === 'farEar' ? 'middle-right' : 'middle-left',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Contramovimiento esférico simétrico de orejas respecto a Head-Base.',
+        note: 'Contramovimiento esférico e inclinación sutil de orejas respecto a Head-Base.',
       };
+    }
     case 'headBase':
       return {
         dx: 0,
@@ -1047,18 +1052,23 @@ function suggestHeadLayerTransformBase(
         note: 'Desplazamiento vertical y escorzo relativo del flequillo anclado en la coronilla.',
       };
     case 'sideHairRight':
-    case 'sideHairLeft':
+    case 'sideHairLeft': {
+      const isSymView = ang === 'fr' || ang === 'back0';
+      const sideHairRot = isSymView
+        ? round2((slot === 'sideHairRight' ? 1 : -1) * sign * 1.4)
+        : round2(sign * 1.1);
       return {
         dx: 0,
         dy: round2(sign * (isAdditive ? 0.32 : 0.25) * Rv * sinP - headBasePitchDy),
         scaleX: 1,
         scaleY: relPitchScaleY(round2(cosP * 0.98)),
-        rotation: 0,
+        rotation: sideHairRot,
         pivot9: 'top-center',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Mechones laterales acompañan de forma simétrica el recorrido vertical anclados a la sien.',
+        note: 'Mechones laterales acompañan el recorrido vertical con caída sutil por gravedad.',
       };
+    }
     case 'nose':
       return {
         dx: 0,
@@ -1583,20 +1593,26 @@ export function suggestBodyPitchLayerTransform(
         midRatio: 0.5,
         note: 'Piernas ancladas fijas al suelo/cadera: no giran ni bajan al inclinar el torso.',
       };
-    case 'torso':
+    case 'torso': {
+      // Subtle gravity-aligned lean in angled views (facingSign = -1 -> CCW forward bow is negative deg).
+      // Neck/head follow a subtle fraction and arms compensate gravity in renderer.ts;
+      // collar (neckBody/shirtBack) inherits torso rotation automatically without double-tilting.
+      const torsoRot =
+        params.facingSign !== 0 ? round2(sign * params.facingSign * (fwd ? 2.2 : 1.6)) : 0;
       return {
         dx: 0,
         dy: torsoShiftDy,
         scaleX: 1,
         scaleY: torsoScaleY,
-        rotation: 0,
+        rotation: torsoRot,
         pivot9: 'bottom-center',
         curve: 'smoothstep',
         midRatio: 0.5,
         note: fwd
-          ? 'Inclinación adelante (+1): compresión vertical y leve asentamiento manteniendo cadera anclada.'
+          ? 'Inclinación adelante (+1): compresión vertical, asentamiento e inclinación sutil con cadera anclada.'
           : 'Pecho arriba (−1): escorzo vertical leve (<100%) con elevación y apertura superior del pecho.',
       };
+    }
     case 'torsoShadow':
       return {
         dx: round2(shoulderShiftX * 0.42),
