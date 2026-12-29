@@ -21,6 +21,14 @@ export const DEFAULT_PARENT_HIERARCHY: Record<string, SlotParentRule> = {
     parentSlotId: 'root',
     inheritance: { inheritPosition: false, inheritRotation: false, inheritScale: false },
   },
+  legRight: {
+    parentSlotId: 'root',
+    inheritance: { inheritPosition: false, inheritRotation: false, inheritScale: false },
+  },
+  legLeft: {
+    parentSlotId: 'root',
+    inheritance: { inheritPosition: false, inheritRotation: false, inheritScale: false },
+  },
   torso: {
     parentSlotId: 'root',
     inheritance: { inheritPosition: false, inheritRotation: false, inheritScale: false },
@@ -119,7 +127,7 @@ export const DEFAULT_PARENT_HIERARCHY: Record<string, SlotParentRule> = {
     socket: { mode: 'auto' },
   },
   mole: {
-    parentSlotId: 'headBase',
+    parentSlotId: 'faceGroup',
     inheritance: { inheritPosition: true, inheritRotation: true, inheritScale: true },
     socket: { mode: 'auto' },
   },

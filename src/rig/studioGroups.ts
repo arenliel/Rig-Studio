@@ -110,7 +110,7 @@ const GROUP_BASE_DEFS: Record<
   bodyLegs: {
     label: 'Cuerpo y Piernas',
     description: 'Torso, capa trasera, piernas y sombra del pecho.',
-    slots: ['torso', 'legs', 'cloak', 'torsoShadow'],
+    slots: ['torso', 'legs', 'legRight', 'legLeft', 'cloak', 'torsoShadow'],
     frontSlots: ['torso'],
     midSlots: ['torsoShadow'],
     backSlots: ['cloak'],
@@ -1085,6 +1085,8 @@ function updateSlotMapInProfile(
 export type StudioSubGroupId =
   | 'headBase'
   | 'hair'
+  | 'sideHair'
+  | 'ears'
   | 'face'
   | 'foreheadShadow'
   | 'neck'
@@ -1093,14 +1095,78 @@ export type StudioSubGroupId =
   | 'torso'
   | 'cloak'
   | 'legs'
+  | 'separateLegs'
   | 'torsoShadow'
   | 'arms';
+
+/**
+ * Resolves front vs receding facial slots dynamically by view, axis, and turn side:
+ * - Pitch (all views): nose/faceGroup vs BOTH eyes & brows (never isolating farEye alone).
+ * - Frontal / Back-0 Yaw: receding eye/brow swaps with turn side (-1 = viewer left/farEye, +1 = viewer right/nearEye).
+ * - 3/4 / Back-3/4 / Profile Yaw: farEye/farBrow are anatomically the receding pair.
+ */
+export function getFaceDepthPlaneSlots(
+  ang: HeadAngle,
+  studioAxis: StudioAxis,
+  extreme: KeyExtreme
+): { front: RigSlotId[]; back: RigSlotId[] } {
+  if (studioAxis === 'pitch') {
+    return {
+      front: ['nose', 'faceGroup'],
+      back: ['farEye', 'nearEye', 'farBrow', 'nearBrow'],
+    };
+  }
+  if (ang === 'fr' || ang === 'back0') {
+    const recedingRight = extreme === 'minus1';
+    return {
+      front: ['nose', 'faceGroup'],
+      back: recedingRight ? ['farEye', 'farBrow'] : ['nearEye', 'nearBrow'],
+    };
+  }
+  return {
+    front: ['nose', 'faceGroup'],
+    back: ['farEye', 'farBrow'],
+  };
+}
+
+/**
+ * Resolves front vs receding ear slots for Yaw parallax:
+ * - Pitch: parallel vertical shift + rotation (no opposing front/back parallax).
+ * - Frontal / Back-0 Yaw: camera-facing ear vs turning-away ear swaps with turn side.
+ * - 3/4 / Back-3/4 / Profile Yaw: nearEar vs farEar.
+ */
+export function getEarDepthPlaneSlots(
+  ang: HeadAngle,
+  studioAxis: StudioAxis,
+  extreme: KeyExtreme
+): { front: RigSlotId[]; back: RigSlotId[] } {
+  if (studioAxis === 'pitch') {
+    return { front: [], back: [] };
+  }
+  if (ang === 'fr' || ang === 'back0') {
+    const recedingRight = extreme === 'minus1';
+    return {
+      front: recedingRight ? ['nearEar'] : ['farEar'],
+      back: recedingRight ? ['farEar'] : ['nearEar'],
+    };
+  }
+  return {
+    front: ['nearEar'],
+    back: ['farEar'],
+  };
+}
 
 export interface GroupAxisDeltaInput {
   targetSubGroup?: StudioSubGroupId;
   dispDelta?: number;
   scaleFactor?: number;
+  /** Optional explicit scale axis (allows editing W% on Pitch for headBase, collar, and torso) */
+  scaleAxis?: 'active' | 'x' | 'y';
+  rotDelta?: number;
   parallaxDelta?: number;
+  earForeshortenDelta?: number;
+  sideHairForeshortenDelta?: number;
+  legForeshortenDelta?: number;
   armDepthSpreadDelta?: number;
   armForeshortenDelta?: number;
   armFollowRotDelta?: number;
@@ -1297,6 +1363,14 @@ export function applyGroupDeltaToProfile(
         return ['frontHair', 'middleLock', 'sideHairRight', 'sideHairLeft', 'backHair'].filter((s) =>
           group.slots.includes(s as RigSlotId)
         ) as RigSlotId[];
+      case 'sideHair':
+        return ['sideHairRight', 'sideHairLeft'].filter((s) =>
+          group.slots.includes(s as RigSlotId)
+        ) as RigSlotId[];
+      case 'ears':
+        return ['farEar', 'nearEar'].filter((s) =>
+          group.slots.includes(s as RigSlotId)
+        ) as RigSlotId[];
       case 'face':
         return [
           'faceGroup',
@@ -1322,6 +1396,10 @@ export function applyGroupDeltaToProfile(
         return ['cloak'];
       case 'legs':
         return ['legs'];
+      case 'separateLegs':
+        return ['legRight', 'legLeft'].filter((s) =>
+          group.slots.includes(s as RigSlotId)
+        ) as RigSlotId[];
       case 'torsoShadow':
         return ['torsoShadow'];
       case 'arms':
@@ -1329,6 +1407,8 @@ export function applyGroupDeltaToProfile(
     }
   };
   const editable = resolveTargetSlots();
+  const facePlanes = getFaceDepthPlaneSlots(ang, studioAxis, extreme);
+  const faceBackSet = new Set<RigSlotId>(facePlanes.back);
 
   const getSubGroupParallaxSets = () => {
     if (input.targetSubGroup === 'hair') {
@@ -1337,10 +1417,31 @@ export function applyGroupDeltaToProfile(
         backSet: new Set<RigSlotId>(['backHair']),
       };
     }
+    if (input.targetSubGroup === 'sideHair') {
+      const recedingRight = (ang === 'fr' || ang === 'back0') ? extreme === 'minus1' : true;
+      return {
+        frontSet: new Set<RigSlotId>([recedingRight ? 'sideHairLeft' : 'sideHairRight']),
+        backSet: new Set<RigSlotId>([recedingRight ? 'sideHairRight' : 'sideHairLeft']),
+      };
+    }
+    if (input.targetSubGroup === 'ears') {
+      const earPlanes = getEarDepthPlaneSlots(ang, studioAxis, extreme);
+      return {
+        frontSet: new Set<RigSlotId>(earPlanes.front),
+        backSet: new Set<RigSlotId>(earPlanes.back),
+      };
+    }
+    if (input.targetSubGroup === 'separateLegs') {
+      const recedingRight = (ang === 'fr' || ang === 'back0') ? extreme === 'minus1' : true;
+      return {
+        frontSet: new Set<RigSlotId>([recedingRight ? 'legLeft' : 'legRight']),
+        backSet: new Set<RigSlotId>([recedingRight ? 'legRight' : 'legLeft']),
+      };
+    }
     if (input.targetSubGroup === 'face') {
       return {
-        frontSet: new Set<RigSlotId>(['nose', 'faceGroup']),
-        backSet: new Set<RigSlotId>(['farEye', 'farBrow']),
+        frontSet: new Set<RigSlotId>(facePlanes.front),
+        backSet: new Set<RigSlotId>(facePlanes.back),
       };
     }
     if (input.targetSubGroup === 'collar' || group.id === 'neckCollar' || (group.id as string) === 'neck') {
@@ -1453,18 +1554,31 @@ export function applyGroupDeltaToProfile(
               ? 0.25
               : slot === 'faceGroup'
                 ? 0.35
-                : studioAxis === 'yaw' && (slot === 'farEye' || slot === 'farBrow')
+                : studioAxis === 'yaw' && faceBackSet.has(slot)
                   ? 1.25
                   : 1
             : 1;
         const slotScaleFactor = 1 + (input.scaleFactor - 1) * faceScaleWeight;
+        const resolvedScaleAxis: 'x' | 'y' =
+          input.scaleAxis === 'x' || input.scaleAxis === 'y'
+            ? input.scaleAxis
+            : studioAxis === 'yaw'
+              ? 'x'
+              : 'y';
 
-        if (studioAxis === 'yaw') {
+        if (resolvedScaleAxis === 'x') {
           const prevSX = cur.scaleX || 1;
           updated.scaleX = round3(clamp(prevSX * slotScaleFactor, 0.55, 1.45));
           if (slot === 'headBase') {
             if (!cur.pivot9) {
-              updated.pivot9 = extreme === 'plus1' ? 'middle-left' : extreme === 'minus1' ? 'middle-right' : 'bottom-center';
+              updated.pivot9 =
+                studioAxis === 'pitch'
+                  ? 'bottom-center'
+                  : extreme === 'plus1'
+                    ? 'middle-left'
+                    : extreme === 'minus1'
+                      ? 'middle-right'
+                      : 'bottom-center';
             }
             nextHeadBaseScaleX = updated.scaleX;
           } else if (useUniformAnchorScale && slotBound && uniformAnchorX !== null && prevSX > 1e-4) {
@@ -1478,10 +1592,16 @@ export function applyGroupDeltaToProfile(
           const prevSY = cur.scaleY || 1;
           updated.scaleY = round3(clamp(prevSY * slotScaleFactor, 0.65, 1.35));
           if (slot === 'headBase') {
+            // Anchor Pitch foreshortening at the skull-neck joint (bottom-center) when unset
             if (!cur.pivot9) {
-              updated.pivot9 = 'middle-center';
+              updated.pivot9 = 'bottom-center';
             }
             nextHeadBaseScaleY = updated.scaleY;
+          } else if (
+            (slot === 'frontHair' || slot === 'middleLock' || slot === 'backHair') &&
+            !cur.pivot9
+          ) {
+            updated.pivot9 = 'top-center';
           } else if (useUniformAnchorScale && slotBound && uniformAnchorY !== null && prevSY > 1e-4) {
             const actualPosF = isFaceSlot ? input.scaleFactor : updated.scaleY / prevSY;
             const pivY = getPivotPointPx(slotBound, updated.pivot9).y;
@@ -1493,16 +1613,91 @@ export function applyGroupDeltaToProfile(
       }
 
       if (input.parallaxDelta !== undefined && input.parallaxDelta !== 0 && (group.hasParallax || Boolean(input.targetSubGroup))) {
-        const half = frontSet.has(slot)
-          ? input.parallaxDelta * 0.5
-          : backSet.has(slot)
-            ? -input.parallaxDelta * 0.5
-            : 0;
+        let half = 0;
+        if (input.targetSubGroup === 'face' && studioAxis === 'pitch') {
+          // Differentiated Pitch depth tiers: nose front (+0.5), mouth mid-front (+0.25), eyes/brows back (-0.5)
+          half =
+            slot === 'nose'
+              ? input.parallaxDelta * 0.5
+              : slot === 'faceGroup'
+                ? input.parallaxDelta * 0.25
+                : backSet.has(slot)
+                  ? -input.parallaxDelta * 0.5
+                  : 0;
+        } else {
+          half = frontSet.has(slot)
+            ? input.parallaxDelta * 0.5
+            : backSet.has(slot)
+              ? -input.parallaxDelta * 0.5
+              : 0;
+        }
         if (half !== 0) {
           if (studioAxis === 'yaw') {
             updated.dx = round2(clamp((updated.dx ?? cur.dx) + half, -90, 90));
           } else {
             updated.dy = round2(clamp((updated.dy ?? cur.dy) + half, -90, 90));
+          }
+        }
+      }
+
+      if (input.rotDelta !== undefined && input.rotDelta !== 0) {
+        const isSymView = ang === 'fr' || ang === 'back0';
+        let mirrorSign = 1;
+        if (input.targetSubGroup === 'ears') {
+          // Ensure ears rotate from their skull attachment edge when not manually pinned elsewhere
+          if (!cur.pivot9 || cur.pivot9 === 'middle-center') {
+            updated.pivot9 = slot === 'farEar' ? 'middle-right' : 'middle-left';
+          }
+          if (isSymView && slot === 'farEar') mirrorSign = -1;
+        } else if (input.targetSubGroup === 'sideHair') {
+          if (!cur.pivot9 || cur.pivot9 === 'middle-center') {
+            updated.pivot9 = 'top-center';
+          }
+          if (isSymView && slot === 'sideHairRight') mirrorSign = -1;
+        } else if (input.targetSubGroup === 'separateLegs') {
+          if (!cur.pivot9 || cur.pivot9 === 'middle-center') {
+            updated.pivot9 = slot === 'legRight' ? 'top-right' : 'top-left';
+          }
+          if (isSymView && slot === 'legRight') mirrorSign = -1;
+        }
+        updated.rotation = round2(
+          clamp((updated.rotation ?? cur.rotation) + input.rotDelta * mirrorSign, -25, 25)
+        );
+      }
+
+      // Symmetric relative horizontal foreshortening (W%) for paired anatomy: ears, sideHair, separateLegs
+      if (studioAxis === 'yaw') {
+        if (input.targetSubGroup === 'ears' && input.earForeshortenDelta !== undefined && input.earForeshortenDelta !== 0) {
+          const sign = slot === 'farEar' ? 0.5 : slot === 'nearEar' ? -0.5 : 0;
+          if (sign !== 0) {
+            if (!cur.pivot9 || cur.pivot9 === 'middle-center') {
+              updated.pivot9 = slot === 'farEar' ? 'middle-right' : 'middle-left';
+            }
+            updated.scaleX = round3(
+              clamp((updated.scaleX ?? cur.scaleX) + input.earForeshortenDelta * sign, 0.65, 1.35)
+            );
+          }
+        }
+        if (input.targetSubGroup === 'sideHair' && input.sideHairForeshortenDelta !== undefined && input.sideHairForeshortenDelta !== 0) {
+          const sign = slot === 'sideHairRight' ? 0.5 : slot === 'sideHairLeft' ? -0.5 : 0;
+          if (sign !== 0) {
+            if (!cur.pivot9 || cur.pivot9 === 'middle-center') {
+              updated.pivot9 = slot === 'sideHairRight' ? 'middle-right' : 'middle-left';
+            }
+            updated.scaleX = round3(
+              clamp((updated.scaleX ?? cur.scaleX) + input.sideHairForeshortenDelta * sign, 0.65, 1.35)
+            );
+          }
+        }
+        if (input.targetSubGroup === 'separateLegs' && input.legForeshortenDelta !== undefined && input.legForeshortenDelta !== 0) {
+          const sign = slot === 'legRight' ? 0.5 : slot === 'legLeft' ? -0.5 : 0;
+          if (sign !== 0) {
+            if (!cur.pivot9 || cur.pivot9 === 'middle-center') {
+              updated.pivot9 = slot === 'legRight' ? 'top-right' : 'top-left';
+            }
+            updated.scaleX = round3(
+              clamp((updated.scaleX ?? cur.scaleX) + input.legForeshortenDelta * sign, 0.65, 1.35)
+            );
           }
         }
       }
@@ -1719,6 +1914,9 @@ export function mirrorStudioGroupInProfile(
   let next: RigPoseProfile = { ...profile, updatedAt: new Date().toISOString() };
 
   const customMap = new Map((capabilities?.customSlots || []).map((c) => [c.id, c]));
+  // Only Frontal and Back-0 swap Left/Right anatomical partners on horizontal mirroring.
+  // Asymmetric views (3/4, Back-3/4, Profile) preserve each slot's near/far identity and flip signs only.
+  const swapHorizontalPartners = ang === 'fr' || ang === 'back0';
 
   if (group.headSlots.length > 0) {
     const headAxis: 'yaw' | 'pitch' = studioAxis === 'pitch' ? 'pitch' : 'yaw';
@@ -1735,7 +1933,14 @@ export function mirrorStudioGroupInProfile(
       ...curMap,
       [toExtreme]:
         stdSlots.length > 0
-          ? (mirrorKeymapToOpposite(curMap[fromExtreme], curMap[toExtreme], stdSlots, headAxis) as typeof curMap.plus1)
+          ? (mirrorKeymapToOpposite(
+              curMap[fromExtreme],
+              curMap[toExtreme],
+              stdSlots,
+              headAxis,
+              undefined,
+              swapHorizontalPartners
+            ) as typeof curMap.plus1)
           : curMap[toExtreme],
       ...(custSlots.length > 0
         ? {
@@ -1746,7 +1951,8 @@ export function mirrorStudioGroupInProfile(
                 curCustom[toExtreme] || {},
                 custSlots,
                 headAxis,
-                (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' })
+                (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' }),
+                swapHorizontalPartners
               ) as Record<string, LayerKeyTransform>,
             },
           }
@@ -1765,7 +1971,14 @@ export function mirrorStudioGroupInProfile(
         ...curBk,
         [toExtreme]:
           stdSlots.length > 0
-            ? (mirrorKeymapToOpposite(curBk[fromExtreme], curBk[toExtreme], stdSlots, 'bodyPitch') as typeof curBk.plus1)
+            ? (mirrorKeymapToOpposite(
+                curBk[fromExtreme],
+                curBk[toExtreme],
+                stdSlots,
+                'bodyPitch',
+                undefined,
+                false
+              ) as typeof curBk.plus1)
             : curBk[toExtreme],
         ...(custSlots.length > 0
           ? {
@@ -1776,7 +1989,8 @@ export function mirrorStudioGroupInProfile(
                   curCustom[toExtreme] || {},
                   custSlots,
                   'bodyPitch',
-                  (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' })
+                  (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' }),
+                  false
                 ) as Record<string, LayerKeyTransform>,
               },
             }
@@ -1794,7 +2008,14 @@ export function mirrorStudioGroupInProfile(
         ...curBk,
         [toExtreme]:
           stdSlots.length > 0
-            ? (mirrorKeymapToOpposite(curBk[fromExtreme], curBk[toExtreme], stdSlots, 'body') as typeof curBk.plus1)
+            ? (mirrorKeymapToOpposite(
+                curBk[fromExtreme],
+                curBk[toExtreme],
+                stdSlots,
+                'body',
+                undefined,
+                swapHorizontalPartners
+              ) as typeof curBk.plus1)
             : curBk[toExtreme],
         ...(custSlots.length > 0
           ? {
@@ -1805,7 +2026,8 @@ export function mirrorStudioGroupInProfile(
                   curCustom[toExtreme] || {},
                   custSlots,
                   'body',
-                  (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' })
+                  (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' }),
+                  swapHorizontalPartners
                 ) as Record<string, LayerKeyTransform>,
               },
             }

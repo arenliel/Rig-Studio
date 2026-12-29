@@ -2480,15 +2480,31 @@ export function buildRigBundleFromRaw(
   if (nodes['Body/Torso/Shadow'] || anyPrefixNode('Body/Torso/Shadow') || rigMode === 'aren_legacy') availableBodySlots.push('torsoShadow');
   if (armPosesRight.length > 0 || rigMode === 'aren_legacy') availableBodySlots.push('armRight');
   if (armPosesLeft.length > 0 || rigMode === 'aren_legacy') availableBodySlots.push('armLeft');
+  const hasLegRight = Boolean(
+    nodes['Body/Right-Leg'] ||
+      nodes['Body/Legs/Right'] ||
+      anyPrefixNode('Body/Right-Leg') ||
+      anyPrefixNode('Body/Legs/Right')
+  );
+  const hasLegLeft = Boolean(
+    nodes['Body/Left-Leg'] ||
+      nodes['Body/Legs/Left'] ||
+      anyPrefixNode('Body/Left-Leg') ||
+      anyPrefixNode('Body/Legs/Left')
+  );
+  if (hasLegRight) availableBodySlots.push('legRight');
+  if (hasLegLeft) availableBodySlots.push('legLeft');
   if (
-    hasLegsFront ||
-    hasLegsQ3 ||
-    hasLegsSide ||
-    nodes['Body/Legs-Back-3Q'] ||
-    nodes['Body/Legs-Back-0'] ||
-    anyPrefixNode('Body/Legs-Back-3Q') ||
-    anyPrefixNode('Body/Legs-Back-0') ||
-    rigMode === 'aren_legacy'
+    !hasLegRight &&
+    !hasLegLeft &&
+    (hasLegsFront ||
+      hasLegsQ3 ||
+      hasLegsSide ||
+      nodes['Body/Legs-Back-3Q'] ||
+      nodes['Body/Legs-Back-0'] ||
+      anyPrefixNode('Body/Legs-Back-3Q') ||
+      anyPrefixNode('Body/Legs-Back-0') ||
+      rigMode === 'aren_legacy')
   ) {
     availableBodySlots.push('legs');
   }

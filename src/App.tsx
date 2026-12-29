@@ -3287,35 +3287,26 @@ export default function App() {
       setAutoRigNotice(null);
       setExpr((prev) => {
         const nextClamped = clampExpressionForBundle({ ...prev, ang: angOption }, bundle);
-        if (studioLockRestingArms && (editExtreme === 'minus1' || editExtreme === 'plus1')) {
-          if (!savedCustomArmsRef.current) {
-            savedCustomArmsRef.current = {
-              armR: prev.armR,
-              armL: prev.armL,
-              forearmRotR: prev.forearmRotR ?? 0,
-              forearmRotL: prev.forearmRotL ?? 0,
-            };
-          }
-          const restArms = resolveStudioRestingArmsForView(bundle.capabilities, angOption);
-          return clampExpressionForBundle(
-            {
-              ...nextClamped,
-              armR: restArms.armR,
-              armL: restArms.armL,
-              forearmRotR: 0,
-              forearmRotL: 0,
-            },
-            bundle
-          );
-        }
-        return nextClamped;
+        if (prev.ang === angOption) return nextClamped;
+        savedCustomArmsRef.current = null;
+        const restArms = resolveStudioRestingArmsForView(bundle.capabilities, angOption);
+        return clampExpressionForBundle(
+          {
+            ...nextClamped,
+            armR: restArms.armR,
+            armL: restArms.armL,
+            forearmRotR: 0,
+            forearmRotL: 0,
+          },
+          bundle
+        );
       });
       setReferenceAng((curRef) => {
         if (curRef !== angOption && availableAngles.includes(curRef)) return curRef;
         return availableAngles.find((a) => a !== angOption) || angOption;
       });
     },
-    [bundle, availableAngles, studioLockRestingArms, editExtreme]
+    [bundle, availableAngles]
   );
 
   const handleToggleCompareView = useCallback(() => {
@@ -3340,36 +3331,38 @@ export default function App() {
     if (targetActive === prevActive) return;
     setExpr((prev) => {
       const nextClamped = clampExpressionForBundle({ ...prev, ang: targetActive }, bundle);
-      if (studioLockRestingArms && (editExtreme === 'minus1' || editExtreme === 'plus1')) {
-        if (!savedCustomArmsRef.current) {
-          savedCustomArmsRef.current = {
-            armR: prev.armR,
-            armL: prev.armL,
-            forearmRotR: prev.forearmRotR ?? 0,
-            forearmRotL: prev.forearmRotL ?? 0,
-          };
-        }
-        const restArms = resolveStudioRestingArmsForView(bundle.capabilities, targetActive);
-        return clampExpressionForBundle(
-          {
-            ...nextClamped,
-            armR: restArms.armR,
-            armL: restArms.armL,
-            forearmRotR: 0,
-            forearmRotL: 0,
-          },
-          bundle
-        );
-      }
-      return nextClamped;
+      savedCustomArmsRef.current = null;
+      const restArms = resolveStudioRestingArmsForView(bundle.capabilities, targetActive);
+      return clampExpressionForBundle(
+        {
+          ...nextClamped,
+          armR: restArms.armR,
+          armL: restArms.armL,
+          forearmRotR: 0,
+          forearmRotL: 0,
+        },
+        bundle
+      );
     });
     setReferenceAng(prevActive);
-  }, [bundle, expr.ang, referenceAng, availableAngles, studioLockRestingArms, editExtreme]);
+  }, [bundle, expr.ang, referenceAng, availableAngles]);
 
   const clampExprForReferenceAngle = useCallback(
     (baseExpr: ExpressionState, targetAng: HeadAngle) => {
       if (!bundle) return baseExpr;
-      return clampExpressionForBundle({ ...baseExpr, ang: targetAng, flipX: false }, bundle);
+      const restArms = resolveStudioRestingArmsForView(bundle.capabilities, targetAng);
+      return clampExpressionForBundle(
+        {
+          ...baseExpr,
+          ang: targetAng,
+          flipX: false,
+          armR: restArms.armR,
+          armL: restArms.armL,
+          forearmRotR: 0,
+          forearmRotL: 0,
+        },
+        bundle
+      );
     },
     [bundle]
   );
@@ -3733,9 +3726,18 @@ export default function App() {
   const handleUpdateShadowRigRules = useCallback(
     (patch: Partial<ShadowRigRules>) => {
       if (!bundle) return;
+      const prevRules = bundle.rigDefinition.shadowRigRules || {};
       const nextRules: ShadowRigRules = {
-        ...(bundle.rigDefinition.shadowRigRules || {}),
+        ...prevRules,
         ...patch,
+        ...(patch.torsoShadowOffsetXByView
+          ? {
+              torsoShadowOffsetXByView: {
+                ...(prevRules.torsoShadowOffsetXByView || {}),
+                ...patch.torsoShadowOffsetXByView,
+              },
+            }
+          : {}),
       };
       const nextBundle: RigAssetBundle = {
         ...bundle,

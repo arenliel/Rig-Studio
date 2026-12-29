@@ -28,6 +28,7 @@ export interface ViewSideAudit {
 export interface StrictPathCheck {
   rawPath: string;
   ok: boolean;
+  isFolder?: boolean;
   issue?: string;
   suggestedPath?: string;
 }
@@ -45,6 +46,25 @@ export interface PsdStandardAuditReport {
 }
 
 const VALID_ROOT_FOLDERS = new Set<string>(['Shared', ...OFFICIAL_VIEW_FOLDERS]);
+const CANONICAL_ROOT_BY_LOWER = new Map<string, string>(
+  Array.from(VALID_ROOT_FOLDERS).map((r) => [r.toLowerCase(), r])
+);
+
+const VIEW_FOLDER_TO_ANGLE: Record<string, HeadAngle> = {
+  'view-front': 'fr',
+  'view-3q': 'q3',
+  'view-side': 'profile',
+  'view-back-3q': 'back34',
+  'view-back-0': 'back0',
+};
+
+function inferScopeFromPath(path: string): HeadAngle | 'shared' | null {
+  const clean = normalizeLayerPath(path);
+  const root = clean.split('/')[0]?.toLowerCase();
+  if (!root) return null;
+  if (root === 'shared') return 'shared';
+  return VIEW_FOLDER_TO_ANGLE[root] ?? null;
+}
 
 const LEGACY_ROOT_SUGGESTIONS: Array<[RegExp, string]> = [
   [/^Front-View\/0-Head\/Head-Front\//i, 'View-Front/'],
@@ -80,10 +100,34 @@ export function evaluateStrictOfficialPath(rawPath: string, isFolder = false): S
   if (segs.length === 0) {
     return { rawPath, ok: true };
   }
+  const finalize = (check: StrictPathCheck): StrictPathCheck => {
+    const withKind: StrictPathCheck = isFolder ? { ...check, isFolder: true } : check;
+    if (withKind.ok || !withKind.suggestedPath) return withKind;
+    const normSuggested = normalizeLayerPath(withKind.suggestedPath);
+    if (
+      !normSuggested ||
+      normSuggested === clean ||
+      (isFolder && normSuggested.startsWith(`${clean}/`))
+    ) {
+      const { suggestedPath: _drop, ...rest } = withKind;
+      return rest;
+    }
+    return { ...withKind, suggestedPath: normSuggested };
+  };
+
   if (isFolder && segs.length === 1) {
     const root = segs[0];
     if (VALID_ROOT_FOLDERS.has(root)) {
-      return { rawPath: clean, ok: true };
+      return { rawPath: clean, ok: true, isFolder: true };
+    }
+    const canonicalRoot = CANONICAL_ROOT_BY_LOWER.get(root.toLowerCase());
+    if (canonicalRoot) {
+      return finalize({
+        rawPath: clean,
+        ok: false,
+        issue: `Usa mayúscula inicial oficial: "${canonicalRoot}".`,
+        suggestedPath: canonicalRoot,
+      });
     }
     let suggested: string | undefined;
     for (const [rx, rep] of LEGACY_ROOT_SUGGESTIONS) {
@@ -92,27 +136,52 @@ export function evaluateStrictOfficialPath(rawPath: string, isFolder = false): S
         break;
       }
     }
-    return {
+    return finalize({
       rawPath: clean,
       ok: false,
       issue: `Carpeta raíz "${root}" no sigue el estándar oficial.`,
       ...(suggested && suggested !== clean ? { suggestedPath: suggested } : {}),
-    };
+    });
   }
   if (segs.length < 2) {
     const root = segs[0];
     if (VALID_ROOT_FOLDERS.has(root)) {
       return { rawPath: clean, ok: true };
     }
-    return {
+    const canonicalRoot = CANONICAL_ROOT_BY_LOWER.get(root.toLowerCase());
+    if (canonicalRoot) {
+      return finalize({
+        rawPath: clean,
+        ok: false,
+        issue: `Usa mayúscula inicial oficial: "${canonicalRoot}".`,
+        suggestedPath: canonicalRoot,
+      });
+    }
+    return finalize({
       rawPath: clean,
       ok: false,
       issue: 'Capa fuera de carpeta oficial (Shared/ o View-*).',
       suggestedPath: `Shared/${clean}`,
-    };
+    });
   }
   const root = segs[0];
   if (!VALID_ROOT_FOLDERS.has(root)) {
+    const canonicalRoot = CANONICAL_ROOT_BY_LOWER.get(root.toLowerCase());
+    if (canonicalRoot) {
+      const folderSegCount = isFolder ? segs.length : segs.length - 1;
+      const collapsed: string[] = [canonicalRoot];
+      for (let i = 1; i < folderSegCount; i++) {
+        if (segs[i].toLowerCase() === collapsed[collapsed.length - 1].toLowerCase()) continue;
+        collapsed.push(segs[i]);
+      }
+      if (!isFolder) collapsed.push(segs[segs.length - 1]);
+      return finalize({
+        rawPath: clean,
+        ok: false,
+        issue: `Usa mayúscula inicial oficial: "${canonicalRoot}".`,
+        suggestedPath: collapsed.join('/'),
+      });
+    }
     let suggested: string | undefined;
     for (const [rx, rep] of LEGACY_ROOT_SUGGESTIONS) {
       if (rx.test(clean)) {
@@ -120,57 +189,89 @@ export function evaluateStrictOfficialPath(rawPath: string, isFolder = false): S
         break;
       }
     }
-    return {
+    return finalize({
       rawPath: clean,
       ok: false,
       issue: `Carpeta raíz "${root}" no sigue el estándar oficial.`,
       suggestedPath: suggested ?? `Shared/${clean}`,
-    };
+    });
   }
-  const lower = rawPath.toLowerCase();
+
+  // Auto-repair accidentally duplicated consecutive folders (e.g. Shared/Shared/...,
+  // View-Front/View-Front/..., Neck/Base/Base/..., Neck/Shirt/Shirt/...).
+  // For leaf layers, only inspect folder segments (exclude matching final leaf name like Nose/Nose).
+  const folderSegCount = isFolder ? segs.length : segs.length - 1;
+  if (folderSegCount >= 2) {
+    const collapsed: string[] = [segs[0]];
+    let foundDuplicateSeg: string | null = null;
+    for (let i = 1; i < folderSegCount; i++) {
+      if (segs[i].toLowerCase() === collapsed[collapsed.length - 1].toLowerCase()) {
+        if (!foundDuplicateSeg) foundDuplicateSeg = segs[i];
+        continue;
+      }
+      collapsed.push(segs[i]);
+    }
+    if (foundDuplicateSeg) {
+      if (!isFolder) collapsed.push(segs[segs.length - 1]);
+      return finalize({
+        rawPath: clean,
+        ok: false,
+        issue: `Carpeta "${foundDuplicateSeg}" duplicada en la ruta.`,
+        suggestedPath: collapsed.join('/'),
+      });
+    }
+  }
+
+  const lower = clean.toLowerCase();
   if (lower.includes('paint layer')) {
-    return {
-      rawPath,
+    return finalize({
+      rawPath: clean,
       ok: false,
       issue: 'Nombre genérico de capa ("Paint Layer"). Renómbrala con su estado artístico.',
-    };
+    });
   }
   if (lower.includes('thin-pupils')) {
-    return {
-      rawPath,
+    return finalize({
+      rawPath: clean,
       ok: false,
       issue: 'Nombre heredado ("Thin-Pupils"). Usa "Narrow-Pupils" o "Wide-Pupils".',
-      suggestedPath: rawPath
+      suggestedPath: clean
         .replace(/Thin-Pupils-2/gi, 'Narrow-Pupils')
         .replace(/Thin-Pupils/gi, 'Wide-Pupils'),
-    };
+    });
   }
-  if (/(^|\/)(frente|medio|trasero)(\/|$)/i.test(rawPath)) {
-    return {
-      rawPath,
+  if (/(^|\/)(frente|medio|trasero)(\/|$)/i.test(clean)) {
+    return finalize({
+      rawPath: clean,
       ok: false,
       issue: 'Usa sufijos oficiales en inglés (Over/Under o Front/Mid/Back).',
-    };
+    });
   }
-  const flatNeckShirt = rawPath.match(/^(.*\/Neck)\/Shirt-(Under|Over)$/i);
-  if (flatNeckShirt) {
-    return {
-      rawPath,
-      ok: false,
-      issue: 'Separa el cuello de camisa en la subcarpeta oficial Neck/Shirt/[Under, Over].',
-      suggestedPath: `${flatNeckShirt[1]}/Shirt/${flatNeckShirt[2]}`,
-    };
+  if (!isFolder) {
+    const flatNeckShirt = clean.match(/^(.*\/Neck)\/Shirt-(Under|Over)$/i);
+    if (flatNeckShirt) {
+      const side = flatNeckShirt[2].toLowerCase() === 'over' ? 'Over' : 'Under';
+      return finalize({
+        rawPath: clean,
+        ok: false,
+        issue: 'Separa el cuello de camisa en la subcarpeta oficial Neck/Shirt/[Under, Over].',
+        suggestedPath: `${flatNeckShirt[1]}/Shirt/${side}`,
+      });
+    }
+    const flatNeckBase = clean.match(/^(.*\/Neck)\/(Color|Base|Shadow|Line)$/i);
+    if (flatNeckBase) {
+      const leafLower = flatNeckBase[2].toLowerCase();
+      const targetLeaf =
+        leafLower === 'shadow' ? 'Shadow' : leafLower === 'line' ? 'Line' : 'Color';
+      return finalize({
+        rawPath: clean,
+        ok: false,
+        issue: 'Separa el cuello base en la subcarpeta oficial Neck/Base/[Color, Shadow, Line].',
+        suggestedPath: `${flatNeckBase[1]}/Base/${targetLeaf}`,
+      });
+    }
   }
-  const flatNeckBase = rawPath.match(/^(.*\/Neck)\/(Color|Base|Shadow|Line)$/i);
-  if (flatNeckBase) {
-    return {
-      rawPath,
-      ok: false,
-      issue: 'Separa el cuello base en la subcarpeta oficial Neck/Base/[Color, Shadow, Line].',
-      suggestedPath: `${flatNeckBase[1]}/Base/${flatNeckBase[2]}`,
-    };
-  }
-  return { rawPath, ok: true };
+  return isFolder ? { rawPath: clean, ok: true, isFolder: true } : { rawPath: clean, ok: true };
 }
 
 export function evaluateMouthChartParity(bundle: RigAssetBundle): MouthChartParityItem[] {
@@ -267,14 +368,30 @@ export function evaluateViewSideCompleteness(bundle: RigAssetBundle): ViewSideAu
   };
 }
 
-export function evaluatePsdStandardAudit(bundle: RigAssetBundle): PsdStandardAuditReport {
+export function evaluatePsdStandardAudit(
+  bundle: RigAssetBundle,
+  extraFolders: string[] = []
+): PsdStandardAuditReport {
   const mouthChartParity = evaluateMouthChartParity(bundle);
   const viewSide = evaluateViewSideCompleteness(bundle);
   const strictPathIssues: StrictPathCheck[] = [];
+  const rawLayerKeys = Object.keys(bundle.rawLayers);
 
-  for (const rp of Object.keys(bundle.rawLayers)) {
-    const check = evaluateStrictOfficialPath(rp);
+  for (const rp of rawLayerKeys) {
+    const check = evaluateStrictOfficialPath(rp, false);
     if (!check.ok) strictPathIssues.push(check);
+  }
+
+  // Also audit empty virtual folders that have no child layers yet.
+  const checkedFolders = new Set<string>();
+  for (const rawFp of extraFolders) {
+    const fp = normalizeLayerPath(rawFp);
+    if (!fp || checkedFolders.has(fp)) continue;
+    checkedFolders.add(fp);
+    const hasLayerInside = rawLayerKeys.some((k) => k === fp || k.startsWith(`${fp}/`));
+    if (hasLayerInside) continue;
+    const check = evaluateStrictOfficialPath(fp, true);
+    if (!check.ok) strictPathIssues.push({ ...check, isFolder: true });
   }
 
   return {
@@ -328,18 +445,35 @@ function buildUniqueLayerPath(existing: Record<string, unknown>, desiredPath: st
 
 export function applyRawPathRename(
   bundle: RigAssetBundle,
-  oldPath: string,
+  oldPathRaw: string,
   newPathRaw: string,
   isFolder: boolean
 ): RigAssetBundle {
+  const oldPath = normalizeLayerPath(oldPathRaw);
   const newPath = normalizeLayerPath(newPathRaw);
-  if (!newPath || newPath === oldPath) return bundle;
+  if (!oldPath || !newPath || newPath === oldPath) return bundle;
+  // Never nest a folder inside itself (prevents Base/Base/Base corruption).
+  if (isFolder && newPath.startsWith(`${oldPath}/`)) return bundle;
 
   const nextRawLayers: RigAssetBundle['rawLayers'] = {};
   const nextRawImages: RigAssetBundle['rawImages'] = {};
+  const remappedLayerPaths = new Map<string, string>();
+
+  // Copy untouched layers first so collisions during merge/flatten are resolved safely.
+  for (const [k, meta] of Object.entries(bundle.rawLayers)) {
+    if (matchesPathOrPrefix(k, oldPath, isFolder)) continue;
+    nextRawLayers[k] = meta;
+    const img = bundle.rawImages[k];
+    if (img) nextRawImages[k] = img;
+  }
 
   for (const [k, meta] of Object.entries(bundle.rawLayers)) {
-    const nk = replacePathPrefix(k, oldPath, newPath, isFolder);
+    if (!matchesPathOrPrefix(k, oldPath, isFolder)) continue;
+    const desired = replacePathPrefix(k, oldPath, newPath, isFolder);
+    const nk = Object.prototype.hasOwnProperty.call(nextRawLayers, desired)
+      ? buildUniqueLayerPath(nextRawLayers, desired)
+      : desired;
+    remappedLayerPaths.set(k, nk);
     nextRawLayers[nk] = {
       ...meta,
       path: nk,
@@ -349,45 +483,78 @@ export function applyRawPathRename(
     if (img) nextRawImages[nk] = img;
   }
 
-  const nextSlotMap: Record<string, string> = {};
-  for (const [slotKey, rawVal] of Object.entries(bundle.slotMap)) {
-    nextSlotMap[slotKey] = replacePathPrefix(rawVal, oldPath, newPath, isFolder);
-  }
-
-  const remapVariantObj = (vf?: VariantGroupAssignments): VariantGroupAssignments | undefined => {
-    if (!vf) return undefined;
-    const out: VariantGroupAssignments = {};
-    for (const [fk, fv] of Object.entries(vf) as Array<[keyof VariantGroupAssignments, string | undefined]>) {
-      if (typeof fv === 'string') {
-        out[fk] = replacePathPrefix(fv, oldPath, newPath, isFolder);
-      }
-    }
-    return out;
+  const remapRef = (val: string): string => {
+    const exact = remappedLayerPaths.get(val);
+    if (exact) return exact;
+    return replacePathPrefix(val, oldPath, newPath, isFolder);
   };
 
+  const nextSlotMap: Record<string, string> = {};
+  for (const [slotKey, rawVal] of Object.entries(bundle.slotMap)) {
+    nextSlotMap[slotKey] = remapRef(rawVal);
+  }
+
+  const nextSharedVariants: VariantGroupAssignments = {};
   const nextViewVariantFolders: Partial<Record<HeadAngle, VariantGroupAssignments>> = {};
+
+  const assignViewField = (ang: HeadAngle, field: keyof VariantGroupAssignments, pathVal: string, prefer: boolean) => {
+    const cur = nextViewVariantFolders[ang] || {};
+    if (prefer || !cur[field]) {
+      nextViewVariantFolders[ang] = { ...cur, [field]: pathVal };
+    }
+  };
+
+  // Remap global Shared variant folders; migrate field to per-view if moved into View-*.
+  for (const [fk, fv] of Object.entries(bundle.rigDefinition.variantFolders || {}) as Array<
+    [keyof VariantGroupAssignments, string | undefined]
+  >) {
+    if (typeof fv !== 'string') continue;
+    const wasTouched = matchesPathOrPrefix(fv, oldPath, isFolder);
+    const remapped = wasTouched ? replacePathPrefix(fv, oldPath, newPath, isFolder) : fv;
+    const destScope = wasTouched ? inferScopeFromPath(remapped) : null;
+    if (wasTouched && destScope && destScope !== 'shared') {
+      assignViewField(destScope, fk, remapped, false);
+    } else {
+      nextSharedVariants[fk] = remapped;
+    }
+  }
+
+  // Remap per-view variant folders; migrate to Shared or another View-* if scope changed.
   if (bundle.rigDefinition.viewVariantFolders) {
     for (const [ang, vf] of Object.entries(bundle.rigDefinition.viewVariantFolders) as Array<
       [HeadAngle, VariantGroupAssignments]
     >) {
-      const remapped = remapVariantObj(vf);
-      if (remapped) nextViewVariantFolders[ang] = remapped;
+      for (const [fk, fv] of Object.entries(vf || {}) as Array<
+        [keyof VariantGroupAssignments, string | undefined]
+      >) {
+        if (typeof fv !== 'string') continue;
+        const wasTouched = matchesPathOrPrefix(fv, oldPath, isFolder);
+        const remapped = wasTouched ? replacePathPrefix(fv, oldPath, newPath, isFolder) : fv;
+        const destScope = wasTouched ? inferScopeFromPath(remapped) : null;
+        if (wasTouched && destScope === 'shared') {
+          if (!nextSharedVariants[fk]) {
+            nextSharedVariants[fk] = remapped;
+          } else {
+            assignViewField(ang, fk, remapped, true);
+          }
+        } else if (wasTouched && destScope && destScope !== 'shared' && destScope !== ang) {
+          assignViewField(destScope, fk, remapped, false);
+        } else {
+          assignViewField(ang, fk, remapped, true);
+        }
+      }
     }
   }
 
   const nextCustomSlots = bundle.rigDefinition.customSlots.map((cs) => ({
     ...cs,
-    sourcePaths: cs.sourcePaths.map((sp) => replacePathPrefix(sp, oldPath, newPath, isFolder)),
+    sourcePaths: cs.sourcePaths.map((sp) => remapRef(sp)),
   }));
 
   const nextCustomArmCombos = bundle.rigDefinition.customArmCombinations?.map((combo) => ({
     ...combo,
-    upperArmPath: combo.upperArmPath
-      ? replacePathPrefix(combo.upperArmPath, oldPath, newPath, isFolder)
-      : combo.upperArmPath,
-    forearmPath: combo.forearmPath
-      ? replacePathPrefix(combo.forearmPath, oldPath, newPath, isFolder)
-      : combo.forearmPath,
+    upperArmPath: combo.upperArmPath ? remapRef(combo.upperArmPath) : combo.upperArmPath,
+    forearmPath: combo.forearmPath ? remapRef(combo.forearmPath) : combo.forearmPath,
   }));
 
   let nextViewOverrides: RigAssetBundle['rigDefinition']['viewOverrides'] | undefined;
@@ -399,7 +566,7 @@ export function applyRawPathRename(
       const nextMap: Record<string, { hidden?: boolean; sourceRawPath?: string }> = {};
       for (const [slotKey, ov] of Object.entries(ovMap || {})) {
         nextMap[slotKey] = ov.sourceRawPath
-          ? { ...ov, sourceRawPath: replacePathPrefix(ov.sourceRawPath, oldPath, newPath, isFolder) }
+          ? { ...ov, sourceRawPath: remapRef(ov.sourceRawPath) }
           : ov;
       }
       nextViewOverrides[ang] = nextMap;
@@ -408,10 +575,9 @@ export function applyRawPathRename(
 
   const nextDef = {
     ...bundle.rigDefinition,
-    variantFolders: remapVariantObj(bundle.rigDefinition.variantFolders) || {},
-    ...(Object.keys(nextViewVariantFolders).length > 0
-      ? { viewVariantFolders: nextViewVariantFolders }
-      : {}),
+    variantFolders: nextSharedVariants,
+    viewVariantFolders:
+      Object.keys(nextViewVariantFolders).length > 0 ? nextViewVariantFolders : undefined,
     ...(nextCustomArmCombos ? { customArmCombinations: nextCustomArmCombos } : {}),
     ...(nextViewOverrides ? { viewOverrides: nextViewOverrides } : {}),
     customSlots: nextCustomSlots,
@@ -1022,7 +1188,11 @@ export function applyMoveRawNode(
       error: 'No puedes mover una carpeta dentro de sí misma.',
     };
   }
-  if (!isFolder && Object.prototype.hasOwnProperty.call(bundle.rawLayers, nextPath)) {
+  const nextLower = nextPath.toLowerCase();
+  if (
+    !isFolder &&
+    Object.keys(bundle.rawLayers).some((k) => k.toLowerCase() === nextLower)
+  ) {
     return {
       bundle,
       movedPath: null,
@@ -1031,9 +1201,10 @@ export function applyMoveRawNode(
   }
   if (
     isFolder &&
-    Object.keys(bundle.rawLayers).some(
-      (k) => k === nextPath || k.startsWith(`${nextPath}/`)
-    )
+    Object.keys(bundle.rawLayers).some((k) => {
+      const kl = k.toLowerCase();
+      return kl === nextLower || kl.startsWith(`${nextLower}/`);
+    })
   ) {
     return {
       bundle,
@@ -1073,8 +1244,12 @@ export function applySilhouetteFilterToCanvas(
 export function findMirrorPairSlot(internalPath: string): string | null {
   if (internalPath.includes('/Left-')) return internalPath.replace('/Left-', '/Right-');
   if (internalPath.includes('/Right-')) return internalPath.replace('/Right-', '/Left-');
-  if (internalPath.includes('Left')) return internalPath.replace('Left', 'Right');
-  if (internalPath.includes('Right')) return internalPath.replace('Right', 'Left');
+  if (/(^|[\/\-_])Left([\/\-_]|$)/.test(internalPath)) {
+    return internalPath.replace(/(^|[\/\-_])Left([\/\-_]|$)/, '$1Right$2');
+  }
+  if (/(^|[\/\-_])Right([\/\-_]|$)/.test(internalPath)) {
+    return internalPath.replace(/(^|[\/\-_])Right([\/\-_]|$)/, '$1Left$2');
+  }
   return null;
 }
 

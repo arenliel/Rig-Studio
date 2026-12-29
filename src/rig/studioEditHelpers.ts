@@ -197,6 +197,8 @@ const HORIZONTAL_MIRROR_PAIRS: Partial<Record<RigSlotId, RigSlotId>> = {
   nearEar: 'farEar',
   sideHairRight: 'sideHairLeft',
   sideHairLeft: 'sideHairRight',
+  legRight: 'legLeft',
+  legLeft: 'legRight',
 };
 
 const SEPARATED_SHADOW_CHILDREN: Partial<Record<RigSlotId, RigSlotId[]>> = {
@@ -238,7 +240,8 @@ export function expandMirrorSlots(
 
 export function mirrorTransformForAxis(
   src: LayerKeyTransform,
-  axis: PoseAxis
+  axis: PoseAxis,
+  swapHorizontalPartners = true
 ): LayerKeyTransform {
   const isVerticalAxis = axis === 'pitch' || axis === 'bodyPitch';
   return {
@@ -246,27 +249,36 @@ export function mirrorTransformForAxis(
     dx: !isVerticalAxis ? (src.dx === 0 ? 0 : -src.dx) : src.dx,
     dy: isVerticalAxis ? (src.dy === 0 ? 0 : -src.dy) : src.dy,
     rotation: !isVerticalAxis ? (src.rotation === 0 ? 0 : -src.rotation) : src.rotation,
-    pivot9: !isVerticalAxis ? mirrorPivotHorizontal(src.pivot9) : src.pivot9,
+    pivot9:
+      !isVerticalAxis && swapHorizontalPartners
+        ? mirrorPivotHorizontal(src.pivot9)
+        : src.pivot9,
     editedManually: true,
   };
 }
 
 /**
  * Mirrors `slots` from an immutable `sourceMap` into a cloned `targetMap` across
- * `axis`, swapping Left/Right anatomical partners on horizontal axes (`yaw`, `body`).
+ * `axis`. When `swapHorizontalPartners` is true (default, used for symmetric
+ * Frontal / Back-0 views), Left/Right anatomical partners swap on horizontal axes.
+ * For asymmetric views (3/4, Back-3/4, Profile), pass `false` so each slot mirrors
+ * its own sign without swapping near/far anatomy.
  */
 export function mirrorKeymapToOpposite<K extends string>(
   sourceMap: Partial<Record<K, LayerKeyTransform>>,
   targetMap: Partial<Record<K, LayerKeyTransform>>,
   slots: RigSlotId[],
   axis: PoseAxis,
-  fallbackTransform: (slot: RigSlotId) => LayerKeyTransform = () => NEUTRAL_TRANSFORM
+  fallbackTransform: (slot: RigSlotId) => LayerKeyTransform = () => NEUTRAL_TRANSFORM,
+  swapHorizontalPartners = true
 ): Partial<Record<K, LayerKeyTransform>> {
   const next = { ...targetMap } as Partial<Record<K, LayerKeyTransform>>;
   for (const slot of slots) {
     const src = sourceMap[slot as K] || fallbackTransform(slot);
-    const dstSlot = getMirrorPartnerSlot(slot, axis) as K;
-    next[dstSlot] = mirrorTransformForAxis(src, axis);
+    const dstSlot = (
+      swapHorizontalPartners ? getMirrorPartnerSlot(slot, axis) : slot
+    ) as K;
+    next[dstSlot] = mirrorTransformForAxis(src, axis, swapHorizontalPartners);
   }
   return next;
 }

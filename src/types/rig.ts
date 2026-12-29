@@ -59,6 +59,8 @@ export type BodySlotId =
   | 'armRight'
   | 'armLeft'
   | 'legs'
+  | 'legRight'
+  | 'legLeft'
   | 'neckBody'
   | 'shirtBack'
   | 'cloak';
@@ -656,8 +658,10 @@ export interface FacialRigRules {
 export interface ShadowRigRules {
   /** Sombra del cuello sigue el movimiento de la cabeza. */
   neckShadowFollowHead?: boolean;
-  /** Offset horizontal base opcional de la sombra del torso (null = automático por perfil). */
+  /** Offset horizontal base opcional de la sombra del torso legado (fallback si no existe por vista). */
   torsoShadowOffsetX?: number | null;
+  /** Offset horizontal base opcional de la sombra del torso separado por vista. */
+  torsoShadowOffsetXByView?: Partial<Record<HeadAngle, number | null>>;
 }
 
 export interface RigViewPivots {

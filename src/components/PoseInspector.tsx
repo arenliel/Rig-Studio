@@ -1732,13 +1732,14 @@ export function PoseInspector({
                 </div>
 
                 {onUpdateShadowRigRules && (() => {
-                  const effTsh = resolveEffectiveTorsoShadowOffsetX(rigDefinition, expr) ?? 0;
-                  const hasManual = rigDefinition?.shadowRigRules?.torsoShadowOffsetX != null;
+                  const effTsh = resolveEffectiveTorsoShadowOffsetX(rigDefinition, expr, expr.ang) ?? 0;
+                  const viewManual = rigDefinition?.shadowRigRules?.torsoShadowOffsetXByView?.[expr.ang];
+                  const hasManual = viewManual != null;
                   return (
                     <div className="space-y-1.5 pt-2 border-t border-md-outline-variant/60">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <span className="text-md-on-surface-variant">
-                          Sombra base del torso (X · todo el rig)
+                          Sombra base del torso (X · esta vista)
                         </span>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <span className="font-mono tabular-nums text-md-on-surface">
@@ -1748,7 +1749,11 @@ export function PoseInspector({
                           {hasManual && (
                             <button
                               type="button"
-                              onClick={() => onUpdateShadowRigRules({ torsoShadowOffsetX: null })}
+                              onClick={() =>
+                                onUpdateShadowRigRules({
+                                  torsoShadowOffsetXByView: { [expr.ang]: null },
+                                })
+                              }
                               className="text-[10px] text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
                             >
                               Auto
@@ -1763,7 +1768,11 @@ export function PoseInspector({
                         step={1}
                         value={effTsh}
                         onChange={(e) =>
-                          onUpdateShadowRigRules({ torsoShadowOffsetX: parseFloat(e.target.value) })
+                          onUpdateShadowRigRules({
+                            torsoShadowOffsetXByView: {
+                              [expr.ang]: parseFloat(e.target.value),
+                            },
+                          })
                         }
                         className="studio-slider"
                       />

@@ -537,28 +537,38 @@ export function PsdImporterView({
 
   const nestedBrowWarnings = useMemo<string[]>(() => {
     if (!bundle) return [];
-    const vf = bundle.rigDefinition.variantFolders;
     const paths = new Set<string>();
-    const eyeFolders = [vf.eyesLeftFolder, vf.eyesRightFolder].filter(
-      (f): f is string => Boolean(f)
-    );
+    const eyeFoldersSet = new Set<string>();
+    const addEyeFolder = (f?: string) => {
+      const clean = f ? normalizeLayerPath(f) : '';
+      if (clean) eyeFoldersSet.add(clean);
+    };
+    addEyeFolder(bundle.rigDefinition.variantFolders.eyesLeftFolder);
+    addEyeFolder(bundle.rigDefinition.variantFolders.eyesRightFolder);
+    if (bundle.rigDefinition.viewVariantFolders) {
+      for (const vf of Object.values(bundle.rigDefinition.viewVariantFolders)) {
+        addEyeFolder(vf?.eyesLeftFolder);
+        addEyeFolder(vf?.eyesRightFolder);
+      }
+    }
+    const eyeFoldersLower = Array.from(eyeFoldersSet).map((ef) => ef.toLowerCase());
     for (const rp of Object.keys(bundle.rawLayers)) {
-      const segs = rp.toLowerCase().split('/');
+      const rpLower = rp.toLowerCase();
+      const segs = rpLower.split('/');
       const hasBrowLeaf = segs.some(
         (s) => s === 'brow' || s === 'brows' || s === 'eyebrow' || s === 'eyebrows' || s === 'ceja' || s === 'cejas'
       );
       if (!hasBrowLeaf) continue;
-      const underAssignedEye =
-        (vf.eyesLeftFolder &&
-          detectNestedBrowInEyesWarning(bundle.rawLayers, vf.eyesLeftFolder) &&
-          rp.startsWith(`${vf.eyesLeftFolder}/`)) ||
-        (vf.eyesRightFolder &&
-          detectNestedBrowInEyesWarning(bundle.rawLayers, vf.eyesRightFolder) &&
-          rp.startsWith(`${vf.eyesRightFolder}/`));
+      const underAssignedEye = eyeFoldersLower.some((ef) => rpLower.startsWith(`${ef}/`));
       const underEyeSeg = segs
         .slice(0, -1)
-        .some((s) => s === 'eye' || s === 'eyes' || s === 'eye-left' || s === 'eye-right' || s === 'ojo' || s === 'ojos');
-      if (underAssignedEye || underEyeSeg || eyeFolders.some((ef) => rp.startsWith(`${ef}/`))) {
+        .some((s) => s === 'eye' || s === 'eyes' || s === 'eye-left' || s === 'eye-right' || s === 'eye-near' || s === 'eye-far' || s === 'eye-side' || s === 'ojo' || s === 'ojos');
+      const underDetectedEye = Array.from(eyeFoldersSet).some(
+        (ef) =>
+          detectNestedBrowInEyesWarning(bundle.rawLayers, ef) &&
+          rpLower.startsWith(`${ef.toLowerCase()}/`)
+      );
+      if (underAssignedEye || underDetectedEye || underEyeSeg) {
         paths.add(rp);
       }
     }
@@ -693,8 +703,8 @@ export function PsdImporterView({
   }, [bundle, profile, previewAng, previewCam, previewBlink, previewOpenMouth, previewFlipX, previewSilhouette]);
 
   const standardAudit = useMemo(
-    () => (bundle ? evaluatePsdStandardAudit(bundle) : null),
-    [bundle]
+    () => (bundle ? evaluatePsdStandardAudit(bundle, virtualFolders) : null),
+    [bundle, virtualFolders]
   );
 
   const pushHistoryAndApply = (
@@ -729,6 +739,7 @@ export function PsdImporterView({
     setRenameCount(prevEntry.renameCount);
     setSelectedTreeNode(null);
     setConfirmDelete(null);
+    setError(null);
     onUpdateBundleAndDef(prevEntry.bundle);
     setPsdStandardNotice('Cambio deshecho.');
   };
@@ -744,6 +755,7 @@ export function PsdImporterView({
     setRenameCount(nextEntry.renameCount);
     setSelectedTreeNode(null);
     setConfirmDelete(null);
+    setError(null);
     onUpdateBundleAndDef(nextEntry.bundle);
     setPsdStandardNotice('Cambio rehecho.');
   };
@@ -808,7 +820,8 @@ export function PsdImporterView({
 
   const focusTreePath = (targetPath: string, isFolderHint?: boolean) => {
     if (!targetPath) return;
-    const clean = targetPath.replace(/^\/+|\/+$/g, '');
+    const clean = normalizeLayerPath(targetPath);
+    if (!clean) return;
     const parts = clean.split('/').filter(Boolean);
     const isLayer =
       isFolderHint === undefined
@@ -857,66 +870,151 @@ export function PsdImporterView({
     );
   };
 
+  const expandAncestorPaths = (
+    prev: Record<string, boolean>,
+    targetPath: string,
+    includeSelf: boolean
+  ): Record<string, boolean> => {
+    const parts = normalizeLayerPath(targetPath).split('/').filter(Boolean);
+    const limit = includeSelf ? parts.length : parts.length - 1;
+    if (limit <= 0) return prev;
+    const next = { ...prev };
+    for (let i = 1; i <= limit; i++) {
+      next[parts.slice(0, i).join('/')] = true;
+    }
+    return next;
+  };
+
+  const pruneMaterializedVirtualFolders = (
+    list: string[],
+    rawLayerKeys: string[]
+  ): string[] => {
+    if (list.length === 0) return list;
+    return Array.from(
+      new Set(
+        list
+          .map(normalizeLayerPath)
+          .filter(
+            (fp) =>
+              Boolean(fp) &&
+              !rawLayerKeys.some((k) => k === fp || k.startsWith(`${fp}/`))
+          )
+      )
+    );
+  };
+
+  const remapVirtualFolderList = (
+    list: string[],
+    oldPath: string,
+    newPath: string,
+    rawLayers: RigAssetBundle['rawLayers']
+  ): string[] => {
+    const mapped = list.map((rawFp) => {
+      const fp = normalizeLayerPath(rawFp);
+      if (fp === oldPath) return newPath;
+      if (fp.startsWith(`${oldPath}/`)) return `${newPath}${fp.slice(oldPath.length)}`;
+      return fp;
+    });
+    return pruneMaterializedVirtualFolders(mapped, Object.keys(rawLayers));
+  };
+
   const handleApplyNodeRename = (oldPath: string, newPath: string, isFolder: boolean) => {
     if (!bundle) return;
+    setError(null);
+    const cleanOld = normalizeLayerPath(oldPath);
     const clean = normalizeLayerPath(newPath);
-    if (!clean || clean === oldPath) {
+    if (!clean || !cleanOld || clean === cleanOld) {
       setRenameDraft(null);
       return;
     }
+    if (isFolder && clean.startsWith(`${cleanOld}/`)) {
+      setError('No puedes mover una carpeta dentro de sí misma.');
+      setRenameDraft(null);
+      return;
+    }
+    const renamedBundle = applyRawPathRename(bundle, cleanOld, clean, isFolder);
     const nextVirtual = isFolder
-      ? virtualFolders.map((fp) =>
-          fp === oldPath ? clean : fp.startsWith(`${oldPath}/`) ? `${clean}${fp.slice(oldPath.length)}` : fp
-        )
+      ? remapVirtualFolderList(virtualFolders, cleanOld, clean, renamedBundle.rawLayers)
       : undefined;
-    const nextBundle = syncTouchedVariants(
-      applyRawPathRename(bundle, oldPath, clean, isFolder),
-      [clean]
-    );
+    if (renamedBundle === bundle) {
+      const virtualChanged =
+        nextVirtual !== undefined &&
+        (nextVirtual.length !== virtualFolders.length ||
+          nextVirtual.some((fp, i) => fp !== virtualFolders[i]));
+      if (!virtualChanged) {
+        setRenameDraft(null);
+        return;
+      }
+    }
+    const touched = isFolder
+      ? Object.keys(renamedBundle.rawLayers).filter(
+          (k) => k === clean || k.startsWith(`${clean}/`)
+        )
+      : [clean];
+    const nextBundle =
+      renamedBundle === bundle ? bundle : syncTouchedVariants(renamedBundle, touched);
     pushHistoryAndApply(nextBundle, { nextVirtualFolders: nextVirtual });
     setRenameDraft(null);
+    setExpandedFolders((prev) => expandAncestorPaths(prev, clean, isFolder));
     setSelectedTreeNode({
       type: isFolder ? 'folder' : 'layer',
       path: clean,
       name: clean.split('/').pop() || clean,
     });
-    setPsdStandardNotice(`Renombrado a "${clean}". Puedes descargar el .PSD normalizado cuando termines.`);
+    setPsdStandardNotice(
+      `Ruta corregida a "${clean}". Los avisos se actualizan al instante; pulsa «Guardar Personaje» para conservar los cambios.`
+    );
   };
 
   const handleMoveNodeToFolder = (sourcePath: string, targetFolder: string, isFolder: boolean) => {
     if (!bundle) return;
     setError(null);
+    const cleanSrc = normalizeLayerPath(sourcePath);
     const cleanTarget = normalizeLayerPath(targetFolder);
+    if (!cleanSrc) return;
     const isVirtualOnlyFolder =
       isFolder &&
-      virtualFolders.includes(sourcePath) &&
-      !Object.keys(bundle.rawLayers).some((k) => k.startsWith(`${sourcePath}/`));
+      virtualFolders.some((fp) => {
+        const nf = normalizeLayerPath(fp);
+        return nf === cleanSrc || nf.startsWith(`${cleanSrc}/`);
+      }) &&
+      !Object.keys(bundle.rawLayers).some((k) => k === cleanSrc || k.startsWith(`${cleanSrc}/`));
 
     if (isVirtualOnlyFolder) {
-      const leaf = sourcePath.split('/').pop() || sourcePath;
+      const leaf = cleanSrc.split('/').pop() || cleanSrc;
       const nextPath = cleanTarget ? `${cleanTarget}/${leaf}` : leaf;
-      if (nextPath === sourcePath) return;
-      if (cleanTarget === sourcePath || cleanTarget.startsWith(`${sourcePath}/`)) {
+      if (nextPath === cleanSrc) return;
+      if (cleanTarget === cleanSrc || cleanTarget.startsWith(`${cleanSrc}/`)) {
         setError('No puedes mover una carpeta dentro de sí misma.');
         return;
       }
-      const nextVirtual = virtualFolders.map((fp) =>
-        fp === sourcePath ? nextPath : fp.startsWith(`${sourcePath}/`) ? `${nextPath}${fp.slice(sourcePath.length)}` : fp
-      );
+      const nextLower = nextPath.toLowerCase();
+      const collidesVirtual = virtualFolders.some((fp) => {
+        const nf = normalizeLayerPath(fp);
+        if (nf === cleanSrc || nf.startsWith(`${cleanSrc}/`)) return false;
+        return nf.toLowerCase() === nextLower || nf.toLowerCase().startsWith(`${nextLower}/`);
+      });
+      const collidesLayer = Object.keys(bundle.rawLayers).some((k) => {
+        const kl = k.toLowerCase();
+        return kl === nextLower || kl.startsWith(`${nextLower}/`);
+      });
+      if (collidesVirtual || collidesLayer) {
+        setError(`Ya existe una carpeta llamada "${leaf}" en "${cleanTarget || 'raíz'}".`);
+        return;
+      }
+      const nextVirtual = remapVirtualFolderList(virtualFolders, cleanSrc, nextPath, bundle.rawLayers);
       setTreeHistory((prev) => ({
         past: [...prev.past.slice(-24), { bundle, virtualFolders, renameCount }],
         future: [],
       }));
       setVirtualFolders(nextVirtual);
-      if (cleanTarget) {
-        setExpandedFolders((prev) => ({ ...prev, [cleanTarget]: true }));
-      }
+      setExpandedFolders((prev) => expandAncestorPaths(prev, nextPath, true));
       setSelectedTreeNode({ type: 'folder', path: nextPath, name: leaf });
       setPsdStandardNotice(`Carpeta movida a "${nextPath}".`);
       return;
     }
 
-    const res = applyMoveRawNode(bundle, sourcePath, cleanTarget, isFolder);
+    const res = applyMoveRawNode(bundle, cleanSrc, cleanTarget, isFolder);
     if (res.error) {
       setError(res.error);
       return;
@@ -924,14 +1022,15 @@ export function PsdImporterView({
     if (!res.movedPath) return;
     const moved = res.movedPath;
     const nextVirtual = isFolder
-      ? virtualFolders.map((fp) =>
-          fp === sourcePath ? moved : fp.startsWith(`${sourcePath}/`) ? `${moved}${fp.slice(sourcePath.length)}` : fp
-        )
+      ? remapVirtualFolderList(virtualFolders, cleanSrc, moved, res.bundle.rawLayers)
       : undefined;
-    pushHistoryAndApply(syncTouchedVariants(res.bundle, [moved]), { nextVirtualFolders: nextVirtual });
-    if (cleanTarget) {
-      setExpandedFolders((prev) => ({ ...prev, [cleanTarget]: true }));
-    }
+    const touched = isFolder
+      ? Object.keys(res.bundle.rawLayers).filter((k) => k === moved || k.startsWith(`${moved}/`))
+      : [moved];
+    pushHistoryAndApply(syncTouchedVariants(res.bundle, touched), {
+      nextVirtualFolders: nextVirtual,
+    });
+    setExpandedFolders((prev) => expandAncestorPaths(prev, moved, isFolder));
     setSelectedTreeNode({
       type: isFolder ? 'folder' : 'layer',
       path: moved,
@@ -963,22 +1062,25 @@ export function PsdImporterView({
   };
 
   const handleCreateFolder = (rawFolderName: string) => {
+    if (!bundle) return;
+    setError(null);
     const clean = normalizeLayerPath(rawFolderName);
     if (!clean) {
       setNewFolderDraft(null);
       return;
     }
-    setVirtualFolders((prev) => (prev.includes(clean) ? prev : [...prev, clean]));
-    const parts = clean.split('/');
-    setExpandedFolders((prev) => {
-      const next = { ...prev };
-      let acc = '';
-      for (const p of parts) {
-        acc = acc ? `${acc}/${p}` : p;
-        next[acc] = true;
-      }
-      return next;
-    });
+    const parts = clean.split('/').filter(Boolean);
+    const existsAlready =
+      virtualFolders.some((fp) => normalizeLayerPath(fp).toLowerCase() === clean.toLowerCase()) ||
+      allTreeFolderPaths.some((fp) => fp.toLowerCase() === clean.toLowerCase());
+    if (!existsAlready) {
+      setTreeHistory((prev) => ({
+        past: [...prev.past.slice(-24), { bundle, virtualFolders, renameCount }],
+        future: [],
+      }));
+      setVirtualFolders((prev) => Array.from(new Set([...prev, clean])));
+    }
+    setExpandedFolders((prev) => expandAncestorPaths(prev, clean, true));
     setSelectedTreeNode({
       type: 'folder',
       path: clean,
@@ -986,26 +1088,39 @@ export function PsdImporterView({
     });
     setNewFolderDraft(null);
     setAddMenuOpen(false);
-    setPsdStandardNotice(`Carpeta "${clean}" creada. Sube PNG/WebP o importa capas desde un .PSD dentro de ella.`);
+    setPsdStandardNotice(
+      existsAlready
+        ? `La carpeta "${clean}" ya existe.`
+        : `Carpeta "${clean}" creada. Sube PNG/WebP o importa capas desde un .PSD dentro de ella.`
+    );
   };
 
   const handleConfirmDeleteNode = (target: { path: string; isFolder: boolean }) => {
     if (!bundle) return;
+    setError(null);
+    const cleanTarget = normalizeLayerPath(target.path);
     const nextVirtual = target.isFolder
-      ? virtualFolders.filter((fp) => fp !== target.path && !fp.startsWith(`${target.path}/`))
+      ? virtualFolders.filter((rawFp) => {
+          const fp = normalizeLayerPath(rawFp);
+          return fp !== cleanTarget && !fp.startsWith(`${cleanTarget}/`);
+        })
       : undefined;
-    const nextBundle = applyRawPathDelete(bundle, target.path, target.isFolder);
+    const nextBundle = applyRawPathDelete(bundle, cleanTarget, target.isFolder);
     if (nextBundle !== bundle) {
       pushHistoryAndApply(nextBundle, { nextVirtualFolders: nextVirtual });
-    } else if (nextVirtual !== undefined) {
+    } else if (nextVirtual !== undefined && nextVirtual.length !== virtualFolders.length) {
+      setTreeHistory((prev) => ({
+        past: [...prev.past.slice(-24), { bundle, virtualFolders, renameCount }],
+        future: [],
+      }));
       setVirtualFolders(nextVirtual);
     }
     clearSelectedNode();
     setConfirmDelete(null);
     setPsdStandardNotice(
       target.isFolder
-        ? `Carpeta "${target.path}" eliminada.`
-        : `Capa "${target.path.split('/').pop()}" eliminada.`
+        ? `Carpeta "${cleanTarget}" eliminada.`
+        : `Capa "${cleanTarget.split('/').pop()}" eliminada.`
     );
   };
 
@@ -1025,9 +1140,23 @@ export function PsdImporterView({
 
   const handleDuplicateNode = (path: string, isFolder: boolean) => {
     if (!bundle) return;
-    const res = applyRawPathDuplicate(bundle, path, isFolder);
+    setError(null);
+    const clean = normalizeLayerPath(path);
+    const res = applyRawPathDuplicate(bundle, clean, isFolder);
     if (res.bundle === bundle) return;
-    pushHistoryAndApply(res.bundle);
+    const dupVirtual = isFolder
+      ? Array.from(
+          new Set([
+            ...virtualFolders,
+            ...virtualFolders
+              .map(normalizeLayerPath)
+              .filter((fp) => fp.startsWith(`${clean}/`))
+              .map((fp) => `${res.newPath}${fp.slice(clean.length)}`),
+          ])
+        )
+      : undefined;
+    pushHistoryAndApply(res.bundle, { nextVirtualFolders: dupVirtual });
+    setExpandedFolders((prev) => expandAncestorPaths(prev, res.newPath, isFolder));
     setSelectedTreeNode({
       type: isFolder ? 'folder' : 'layer',
       path: res.newPath,
@@ -1110,14 +1239,15 @@ export function PsdImporterView({
         });
       }
       const res = applyAddRawImages(bundle, items);
-      const nextVirtual = targetFolder
-        ? virtualFolders.filter((fp) => fp !== targetFolder)
-        : undefined;
+      const nextVirtual = pruneMaterializedVirtualFolders(
+        virtualFolders,
+        Object.keys(res.bundle.rawLayers)
+      );
       pushHistoryAndApply(syncTouchedVariants(res.bundle, res.addedPaths), {
         nextVirtualFolders: nextVirtual,
       });
       if (targetFolder) {
-        setExpandedFolders((prev) => ({ ...prev, [targetFolder]: true }));
+        setExpandedFolders((prev) => expandAncestorPaths(prev, targetFolder, true));
       }
       if (res.addedPaths[0]) {
         const p = res.addedPaths[res.addedPaths.length - 1];
@@ -1207,14 +1337,15 @@ export function PsdImporterView({
         overwriteExisting: opts.overwriteExisting,
       }
     );
-    const nextVirtual = opts.targetFolder
-      ? virtualFolders.filter((fp) => fp !== opts.targetFolder)
-      : undefined;
+    const nextVirtual = pruneMaterializedVirtualFolders(
+      virtualFolders,
+      Object.keys(res.bundle.rawLayers)
+    );
     pushHistoryAndApply(syncTouchedVariants(res.bundle, res.importedPaths), {
       nextVirtualFolders: nextVirtual,
     });
     if (opts.targetFolder) {
-      setExpandedFolders((prev) => ({ ...prev, [opts.targetFolder!]: true }));
+      setExpandedFolders((prev) => expandAncestorPaths(prev, opts.targetFolder!, true));
     }
     if (res.importedPaths[0]) {
       const p = res.importedPaths[0];
@@ -5016,23 +5147,27 @@ export function PsdImporterView({
                           : standardAudit.strictPathIssues.slice(0, 5)
                         ).map((issue) => (
                           <div
-                            key={issue.rawPath}
+                            key={`${issue.isFolder ? 'F' : 'L'}:${issue.rawPath}`}
                             className="text-[10px] px-2 py-1 rounded bg-md-surface-lowest border border-amber-600/30 space-y-0.5"
                           >
                             <button
                               type="button"
-                              onClick={() => focusTreePath(issue.rawPath, false)}
-                              title="Ir a esta capa en el árbol"
+                              onClick={() => focusTreePath(issue.rawPath, Boolean(issue.isFolder))}
+                              title={issue.isFolder ? 'Ir a esta carpeta en el árbol' : 'Ir a esta capa en el árbol'}
                               className="font-mono text-md-on-surface hover:text-md-primary hover:underline truncate block max-w-full text-left cursor-pointer"
                             >
-                              {issue.rawPath}
+                              {issue.isFolder ? `📁 ${issue.rawPath}` : issue.rawPath}
                             </button>
                             <div className="text-md-on-surface-variant">{issue.issue}</div>
                             {issue.suggestedPath && (
                               <button
                                 type="button"
                                 onClick={() =>
-                                  handleApplyNodeRename(issue.rawPath, issue.suggestedPath!, false)
+                                  handleApplyNodeRename(
+                                    issue.rawPath,
+                                    issue.suggestedPath!,
+                                    Boolean(issue.isFolder)
+                                  )
                                 }
                                 className="text-[10px] font-mono text-md-primary hover:underline cursor-pointer truncate block max-w-full"
                               >

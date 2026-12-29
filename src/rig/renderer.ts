@@ -614,10 +614,34 @@ function drawEyeSide(
 
   drawNode(ctx, bundle, `${basePath}/Base`);
   const clipPupils = resolveEffectiveClipPupils(bundle.rigDefinition, s);
-  if (bundle.nodes[`${basePath}/Base`] && bundle.nodes[usePath]) {
-    drawPupilClipped(ctx, bundle, usePath, `${basePath}/Base`, s.gx + cx, s.gy + cy, clipPupils);
+  const eyeBaseNode = bundle.nodes[`${basePath}/Base`];
+  // Subtle optical micro-parallax of the recessed iris/pupil plane relative to the eyelids during Yaw/Pitch.
+  // Strictly zero at Pose 0 and bounded when clipped so expressions remain intact.
+  const pxScale = clipPupils && eyeBaseNode ? 1 : 0;
+  const eyeParallaxX =
+    pxScale *
+    Math.max(
+      -4,
+      Math.min(4, (s.yaw || 0) * Math.max(2, (eyeBaseNode?.w || 60) * 0.04))
+    );
+  const eyeParallaxY =
+    pxScale *
+    Math.max(
+      -3.5,
+      Math.min(3.5, (s.pitch || 0) * Math.max(1.5, (eyeBaseNode?.h || 45) * 0.04))
+    );
+  if (eyeBaseNode && bundle.nodes[usePath]) {
+    drawPupilClipped(
+      ctx,
+      bundle,
+      usePath,
+      `${basePath}/Base`,
+      s.gx + cx + eyeParallaxX,
+      s.gy + cy + eyeParallaxY,
+      clipPupils
+    );
   } else if (bundle.nodes[usePath]) {
-    drawNode(ctx, bundle, usePath, s.gx + cx, s.gy + cy);
+    drawNode(ctx, bundle, usePath, s.gx + cx + eyeParallaxX, s.gy + cy + eyeParallaxY);
   }
   drawNode(ctx, bundle, `${basePath}/Eyelids`);
 }
@@ -1180,6 +1204,18 @@ function drawRigScene(
     getBodyNode(bundle, pfx, 'Body/Legs-F') ||
     getBodyNode(bundle, pfx, 'Body/Legs-S');
 
+  const legRightNode =
+    getBodyNode(bundle, pfx, 'Body/Right-Leg') ||
+    getBodyNode(bundle, pfx, 'Body/Legs/Right') ||
+    null;
+  const legLeftNode =
+    getBodyNode(bundle, pfx, 'Body/Left-Leg') ||
+    getBodyNode(bundle, pfx, 'Body/Legs/Left') ||
+    null;
+  const hasSeparateLegs = Boolean(legRightNode || legLeftNode);
+  const tLegRight = getBodyT('legRight');
+  const tLegLeft = getBodyT('legLeft');
+
   const hasViewTorso = Boolean(
     bundle.nodes[`${pfx}/Body/Torso/Base`] || bundle.nodes[`${pfx}/Body/Torso/Line`]
   );
@@ -1190,7 +1226,7 @@ function drawRigScene(
   const torsoLine = hasViewTorso
     ? bundle.nodes[`${pfx}/Body/Torso/Line`] || null
     : getBodyNode(bundle, pfx, 'Body/Torso/Line');
-  const torsoShadowOffsetOverride = resolveEffectiveTorsoShadowOffsetX(bundle.rigDefinition, s);
+  const torsoShadowOffsetOverride = resolveEffectiveTorsoShadowOffsetX(bundle.rigDefinition, s, s.ang);
   const baseTsh =
     torsoShadowOffsetOverride !== null
       ? torsoShadowOffsetOverride
@@ -1313,13 +1349,33 @@ function drawRigScene(
 
   const hierarchyInputs: Record<string, HierarchicalSlotInput> = {};
 
-  if (legsNode) {
+  if (legsNode && !hasSeparateLegs) {
     const lb: LayerBounds = { x: legsNode.x, y: legsNode.y, w: legsNode.w, h: legsNode.h };
     hierarchyInputs.legs = {
       slotId: 'legs',
       bounds: lb,
       localTransform: tLegs,
       localMatrixOverride: getBodyLocalMat('legs', lb),
+      globalExtraMatrix: bodySqMat,
+    };
+  }
+  if (legRightNode) {
+    const lrb: LayerBounds = { x: legRightNode.x, y: legRightNode.y, w: legRightNode.w, h: legRightNode.h };
+    hierarchyInputs.legRight = {
+      slotId: 'legRight',
+      bounds: lrb,
+      localTransform: tLegRight,
+      localMatrixOverride: getBodyLocalMat('legRight', lrb),
+      globalExtraMatrix: bodySqMat,
+    };
+  }
+  if (legLeftNode) {
+    const llb: LayerBounds = { x: legLeftNode.x, y: legLeftNode.y, w: legLeftNode.w, h: legLeftNode.h };
+    hierarchyInputs.legLeft = {
+      slotId: 'legLeft',
+      bounds: llb,
+      localTransform: tLegLeft,
+      localMatrixOverride: getBodyLocalMat('legLeft', llb),
       globalExtraMatrix: bodySqMat,
     };
   }
@@ -2167,6 +2223,26 @@ function drawRigScene(
   };
 
   const renderLegs = () => {
+    if (hasSeparateLegs) {
+      const drawLegPart = (
+        slotId: 'legRight' | 'legLeft',
+        node: typeof legRightNode,
+        tLeg: typeof tLegRight
+      ) => {
+        if (!node || isHidden(slotId)) return;
+        const b: LayerBounds = { x: node.x, y: node.y, w: node.w, h: node.h };
+        const solved = solvedHierarchy[slotId];
+        ctx.save();
+        if (solved) applyMat2DToCanvas(ctx, solved.worldMatrix);
+        else applyPivotTransform(ctx, b, tLeg);
+        drawTripletAsset(ctx, bundle, node, 0, 0, s.bodyTurn * 8, 0);
+        ctx.restore();
+        recordSlotFromSolved(slotId, b, tLeg, solved);
+      };
+      drawLegPart('legRight', legRightNode, tLegRight);
+      drawLegPart('legLeft', legLeftNode, tLegLeft);
+      return;
+    }
     if (!legsNode || isHidden('legs')) return;
     const b: LayerBounds = { x: legsNode.x, y: legsNode.y, w: legsNode.w, h: legsNode.h };
     const solvedLegs = solvedHierarchy.legs;

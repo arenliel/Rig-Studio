@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createNeutralPoseProfile, getBodyPitchKeys, getBodyPoseKeys, getHeadAxisKeys } from '../defaultProfiles';
+import {
+  createNeutralPoseProfile,
+  getBodyPitchKeys,
+  getBodyPoseKeys,
+  getHeadAxisKeys,
+  resolveEffectiveTorsoShadowOffsetX,
+} from '../defaultProfiles';
 import { evaluateBodyPitchNeckRotation, evaluateBodyYawNeckAdjust } from '../studioEditHelpers';
 import {
   applyGroupDeltaToProfile,
@@ -9,6 +15,8 @@ import {
   computeDynamicNeckSafeRange,
   computeGroupSummary,
   evaluateTurntableTickPatch,
+  getEarDepthPlaneSlots,
+  getFaceDepthPlaneSlots,
   getVisibleControlsForAxis,
   mirrorStudioGroupInProfile,
   resolveContextualTurntablePlan,
@@ -713,5 +721,418 @@ test('resolveStudioRestingArmsForView resolves view-appropriate resting poses wi
   const q3Arms = resolveStudioRestingArmsForView(caps, 'q3');
   assert.equal(q3Arms.armR, 'rest_behind');
   assert.equal(q3Arms.armL, 'rest_front');
+});
+
+test('getFaceDepthPlaneSlots adapts receding eye/brow dynamically in Frontal Yaw and groups both eyes in Pitch', () => {
+  assert.deepEqual(getFaceDepthPlaneSlots('fr', 'yaw', 'minus1'), {
+    front: ['nose', 'faceGroup'],
+    back: ['farEye', 'farBrow'],
+  });
+  assert.deepEqual(getFaceDepthPlaneSlots('fr', 'yaw', 'plus1'), {
+    front: ['nose', 'faceGroup'],
+    back: ['nearEye', 'nearBrow'],
+  });
+  assert.deepEqual(getFaceDepthPlaneSlots('back0', 'yaw', 'plus1'), {
+    front: ['nose', 'faceGroup'],
+    back: ['nearEye', 'nearBrow'],
+  });
+
+  // Asymmetric views always keep farEye/farBrow as receding pair in Yaw
+  assert.deepEqual(getFaceDepthPlaneSlots('q3', 'yaw', 'plus1'), {
+    front: ['nose', 'faceGroup'],
+    back: ['farEye', 'farBrow'],
+  });
+  assert.deepEqual(getFaceDepthPlaneSlots('q3', 'yaw', 'minus1'), {
+    front: ['nose', 'faceGroup'],
+    back: ['farEye', 'farBrow'],
+  });
+
+  // Pitch pairs nose/faceGroup against BOTH eyes and brows across all views
+  for (const view of ['fr', 'q3', 'back0', 'back34', 'profile'] as const) {
+    assert.deepEqual(getFaceDepthPlaneSlots(view, 'pitch', 'plus1'), {
+      front: ['nose', 'faceGroup'],
+      back: ['farEye', 'nearEye', 'farBrow', 'nearBrow'],
+    });
+  }
+});
+
+test('applyGroupDeltaToProfile applies Frontal Yaw +1 receding eye compression & parallax to nearEye/nearBrow', () => {
+  const caps = makeTestCapabilities();
+  const profile = createNeutralPoseProfile('test');
+  const groups = resolveStudioGroups(caps, 'fr');
+  const headFace = groups.find((g) => g.id === 'headFace')!;
+
+  const updated = applyGroupDeltaToProfile(
+    profile,
+    headFace,
+    'fr',
+    'yaw',
+    'plus1',
+    { targetSubGroup: 'face', scaleFactor: 0.9, parallaxDelta: 10 },
+    caps
+  );
+
+  const keys = getHeadAxisKeys(updated, 'fr', 'yaw').plus1;
+  // nearEye is receding on Frontal Yaw +1 -> 1.25 compression weight + back parallax (-5)
+  assert.equal(keys.nearEye.scaleX, 0.875);
+  assert.equal(keys.nearEye.dx, -5);
+  // farEye is camera-facing on Frontal Yaw +1 -> 1.0 compression weight and no back parallax
+  assert.equal(keys.farEye.scaleX, 0.9);
+  assert.equal(keys.farEye.dx, 0);
+  // nose moves forward (+5)
+  assert.equal(keys.nose.dx, 5);
+});
+
+test('ears subgroup supports dynamic Yaw parallax and parallel Pitch vertical shift + rotation', () => {
+  assert.deepEqual(getEarDepthPlaneSlots('fr', 'yaw', 'minus1'), {
+    front: ['nearEar'],
+    back: ['farEar'],
+  });
+  assert.deepEqual(getEarDepthPlaneSlots('fr', 'yaw', 'plus1'), {
+    front: ['farEar'],
+    back: ['nearEar'],
+  });
+  assert.deepEqual(getEarDepthPlaneSlots('q3', 'yaw', 'plus1'), {
+    front: ['nearEar'],
+    back: ['farEar'],
+  });
+  assert.deepEqual(getEarDepthPlaneSlots('fr', 'pitch', 'plus1'), {
+    front: [],
+    back: [],
+  });
+
+  const caps = makeTestCapabilities();
+  const profile = createNeutralPoseProfile('test');
+  const headFace = resolveStudioGroups(caps, 'fr').find((g) => g.id === 'headFace')!;
+
+  const afterFrYaw = applyGroupDeltaToProfile(
+    profile,
+    headFace,
+    'fr',
+    'yaw',
+    'plus1',
+    { targetSubGroup: 'ears', parallaxDelta: 8, dispDelta: 3 },
+    caps
+  );
+  const frYawKeys = getHeadAxisKeys(afterFrYaw, 'fr', 'yaw').plus1;
+  assert.equal(frYawKeys.farEar.dx, 7); // +3 common +4 front
+  assert.equal(frYawKeys.nearEar.dx, -1); // +3 common -4 back
+
+  const afterPitch = applyGroupDeltaToProfile(
+    profile,
+    headFace,
+    'q3',
+    'pitch',
+    'plus1',
+    { targetSubGroup: 'ears', dispDelta: 6, rotDelta: -4 },
+    caps
+  );
+  const pitchKeys = getHeadAxisKeys(afterPitch, 'q3', 'pitch').plus1;
+  assert.equal(pitchKeys.farEar.dy, 6);
+  assert.equal(pitchKeys.nearEar.dy, 6);
+  assert.equal(pitchKeys.farEar.rotation, -4);
+  assert.equal(pitchKeys.nearEar.rotation, -4);
+});
+
+test('applyGroupDeltaToProfile exposes rotDelta on torso/collar and dispDelta on collar/arms', () => {
+  const caps = makeTestCapabilities();
+  const profile = createNeutralPoseProfile('test');
+  const groups = resolveStudioGroups(caps, 'q3');
+  const bodyLegs = groups.find((g) => g.id === 'bodyLegs')!;
+  const neckCollar = groups.find((g) => g.id === 'neckCollar')!;
+  const arms = groups.find((g) => g.id === 'arms')!;
+
+  const withTorso = applyGroupDeltaToProfile(
+    profile,
+    bodyLegs,
+    'q3',
+    'pitch',
+    'plus1',
+    { targetSubGroup: 'torso', rotDelta: 7 },
+    caps
+  );
+  assert.equal(getBodyPitchKeys(withTorso, 'q3').plus1.torso.rotation, 7);
+
+  const withCollar = applyGroupDeltaToProfile(
+    withTorso,
+    neckCollar,
+    'q3',
+    'pitch',
+    'plus1',
+    { targetSubGroup: 'collar', dispDelta: -5, scaleFactor: 0.9, rotDelta: 3 },
+    caps
+  );
+  const collarPlus = getBodyPitchKeys(withCollar, 'q3').plus1;
+  assert.equal(collarPlus.neckBody.dy, -5);
+  assert.equal(collarPlus.neckBody.scaleY, 0.9);
+  assert.equal(collarPlus.neckBody.rotation, 3);
+  assert.equal(collarPlus.shirtBack.dy, -5);
+  assert.equal(collarPlus.shirtBack.scaleY, 0.9);
+  assert.equal(collarPlus.shirtBack.rotation, 3);
+
+  const withArms = applyGroupDeltaToProfile(
+    withCollar,
+    arms,
+    'q3',
+    'yaw',
+    'plus1',
+    { targetSubGroup: 'arms', dispDelta: 4, armDepthSpreadDelta: 6 },
+    caps
+  );
+  const armsPlus = getBodyPoseKeys(withArms, 'q3').plus1;
+  assert.equal(armsPlus.armRight.dx, 7); // +4 common +3 spread
+  assert.equal(armsPlus.armLeft.dx, 1); // +4 common -3 spread
+});
+
+test('mirrorStudioGroupInProfile swaps partners only on Frontal/Back-0 Yaw and flips signs in place on 3/4 & Pitch', () => {
+  const caps = makeTestCapabilities();
+  const base = createNeutralPoseProfile('test');
+  const headFaceFr = resolveStudioGroups(caps, 'fr').find((g) => g.id === 'headFace')!;
+  const armsFr = resolveStudioGroups(caps, 'fr').find((g) => g.id === 'arms')!;
+  const headFaceQ3 = resolveStudioGroups(caps, 'q3').find((g) => g.id === 'headFace')!;
+  const armsQ3 = resolveStudioGroups(caps, 'q3').find((g) => g.id === 'arms')!;
+
+  // 1) Frontal Yaw: swaps farEye <-> nearEye and armRight <-> armLeft, flips dx/rotation/pivot9
+  const frSeed = structuredClone(base);
+  frSeed.headFrontYaw.plus1.farEye = { ...frSeed.headFrontYaw.plus1.farEye, dx: 12, rotation: 5, pivot9: 'middle-left' };
+  frSeed.headFrontYaw.plus1.nearEye = { ...frSeed.headFrontYaw.plus1.nearEye, dx: -4, rotation: -2, pivot9: 'middle-right' };
+  const frBody = getBodyPoseKeys(frSeed, 'fr');
+  frSeed.bodyPoseByView = {
+    ...(frSeed.bodyPoseByView || {}),
+    fr: {
+      ...frBody,
+      plus1: {
+        ...frBody.plus1,
+        armRight: { ...frBody.plus1.armRight, dx: 10, rotation: 4, pivot9: 'top-left' },
+        armLeft: { ...frBody.plus1.armLeft, dx: -6, rotation: -3, pivot9: 'top-right' },
+      },
+    },
+  };
+
+  let frMirrored = mirrorStudioGroupInProfile(frSeed, headFaceFr, 'fr', 'yaw', 'plus1', caps);
+  frMirrored = mirrorStudioGroupInProfile(frMirrored, armsFr, 'fr', 'yaw', 'plus1', caps);
+  assert.equal(getHeadAxisKeys(frMirrored, 'fr', 'yaw').minus1.nearEye.dx, -12);
+  assert.equal(getHeadAxisKeys(frMirrored, 'fr', 'yaw').minus1.nearEye.rotation, -5);
+  assert.equal(getHeadAxisKeys(frMirrored, 'fr', 'yaw').minus1.nearEye.pivot9, 'middle-right');
+  assert.equal(getHeadAxisKeys(frMirrored, 'fr', 'yaw').minus1.farEye.dx, 4);
+  assert.equal(getHeadAxisKeys(frMirrored, 'fr', 'yaw').minus1.farEye.rotation, 2);
+  assert.equal(getHeadAxisKeys(frMirrored, 'fr', 'yaw').minus1.farEye.pivot9, 'middle-left');
+  assert.equal(getBodyPoseKeys(frMirrored, 'fr').minus1.armLeft.dx, -10);
+  assert.equal(getBodyPoseKeys(frMirrored, 'fr').minus1.armLeft.pivot9, 'top-right');
+  assert.equal(getBodyPoseKeys(frMirrored, 'fr').minus1.armRight.dx, 6);
+  assert.equal(getBodyPoseKeys(frMirrored, 'fr').minus1.armRight.pivot9, 'top-left');
+
+  // 2) 3/4 Yaw: flips dx and rotation in place without swapping partners or pivot9
+  const q3Seed = structuredClone(base);
+  q3Seed.head3qYaw.plus1.farEye = { ...q3Seed.head3qYaw.plus1.farEye, dx: 9, rotation: 6, pivot9: 'middle-left' };
+  q3Seed.head3qYaw.plus1.nearEye = { ...q3Seed.head3qYaw.plus1.nearEye, dx: 2, rotation: -1, pivot9: 'middle-left' };
+  const q3Body = getBodyPoseKeys(q3Seed, 'q3');
+  q3Seed.bodyPoseByView = {
+    ...(q3Seed.bodyPoseByView || {}),
+    q3: {
+      ...q3Body,
+      plus1: {
+        ...q3Body.plus1,
+        armRight: { ...q3Body.plus1.armRight, dx: 8, rotation: 3, pivot9: 'top-left' },
+      },
+    },
+  };
+
+  let q3Mirrored = mirrorStudioGroupInProfile(q3Seed, headFaceQ3, 'q3', 'yaw', 'plus1', caps);
+  q3Mirrored = mirrorStudioGroupInProfile(q3Mirrored, armsQ3, 'q3', 'yaw', 'plus1', caps);
+  assert.equal(getHeadAxisKeys(q3Mirrored, 'q3', 'yaw').minus1.farEye.dx, -9);
+  assert.equal(getHeadAxisKeys(q3Mirrored, 'q3', 'yaw').minus1.farEye.rotation, -6);
+  assert.equal(getHeadAxisKeys(q3Mirrored, 'q3', 'yaw').minus1.farEye.pivot9, 'middle-left');
+  assert.equal(getHeadAxisKeys(q3Mirrored, 'q3', 'yaw').minus1.nearEye.dx, -2);
+  assert.equal(getHeadAxisKeys(q3Mirrored, 'q3', 'yaw').minus1.nearEye.rotation, 1);
+  assert.equal(getBodyPoseKeys(q3Mirrored, 'q3').minus1.armRight.dx, -8);
+  assert.equal(getBodyPoseKeys(q3Mirrored, 'q3').minus1.armRight.rotation, -3);
+  assert.equal(getBodyPoseKeys(q3Mirrored, 'q3').minus1.armRight.pivot9, 'top-left');
+
+  // 3) 3/4 Pitch: flips dy in place without swapping partners
+  const pitchSeed = structuredClone(base);
+  pitchSeed.head3qPitch.plus1.farEye = { ...pitchSeed.head3qPitch.plus1.farEye, dy: 7, rotation: 5 };
+  pitchSeed.head3qPitch.plus1.nearEye = { ...pitchSeed.head3qPitch.plus1.nearEye, dy: 3, rotation: -2 };
+  const pitchMirrored = mirrorStudioGroupInProfile(pitchSeed, headFaceQ3, 'q3', 'pitch', 'plus1', caps);
+  assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.farEye.dy, -7);
+  assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.farEye.rotation, 5);
+  assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.nearEye.dy, -3);
+  assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.nearEye.rotation, -2);
+});
+
+test('resolveEffectiveTorsoShadowOffsetX isolates per-view offsets while keeping legacy fallback', () => {
+  const def = {
+    shadowRigRules: {
+      torsoShadowOffsetX: 12,
+      torsoShadowOffsetXByView: { fr: -18, q3: 24 },
+    },
+  };
+  assert.equal(resolveEffectiveTorsoShadowOffsetX(def, { tsh: null }, 'fr'), -18);
+  assert.equal(resolveEffectiveTorsoShadowOffsetX(def, { tsh: null }, 'q3'), 24);
+  // View without explicit per-view entry falls back to legacy global value
+  assert.equal(resolveEffectiveTorsoShadowOffsetX(def, { tsh: null }, 'profile'), 12);
+  // Additive animation override still sums cleanly
+  assert.equal(resolveEffectiveTorsoShadowOffsetX(def, { tsh: 5 }, 'q3'), 29);
+});
+
+test('Pitch pivots anchor headBase at bottom-center and expose cross-axis W% on headBase, collar, and torso', () => {
+  const caps = makeTestCapabilities();
+  const base = createNeutralPoseProfile('test');
+  const groups = resolveStudioGroups(caps, 'q3');
+  const headFace = groups.find((g) => g.id === 'headFace')!;
+  const neckCollar = groups.find((g) => g.id === 'neckCollar')!;
+  const bodyLegs = groups.find((g) => g.id === 'bodyLegs')!;
+
+  const afterHead = applyGroupDeltaToProfile(
+    base,
+    headFace,
+    'q3',
+    'pitch',
+    'minus1',
+    { targetSubGroup: 'headBase', scaleFactor: 0.92, scaleAxis: 'y' },
+    caps
+  );
+  const headAfterY = getHeadAxisKeys(afterHead, 'q3', 'pitch').minus1.headBase;
+  assert.equal(headAfterY.pivot9, 'bottom-center');
+  assert.equal(headAfterY.scaleY, 0.92);
+
+  const afterHeadW = applyGroupDeltaToProfile(
+    afterHead,
+    headFace,
+    'q3',
+    'pitch',
+    'minus1',
+    { targetSubGroup: 'headBase', scaleFactor: 1.05, scaleAxis: 'x' },
+    caps
+  );
+  const headAfterXY = getHeadAxisKeys(afterHeadW, 'q3', 'pitch').minus1.headBase;
+  assert.equal(headAfterXY.scaleY, 0.92);
+  assert.equal(headAfterXY.scaleX, 1.05);
+
+  const afterCollar = applyGroupDeltaToProfile(
+    afterHeadW,
+    neckCollar,
+    'fr',
+    'pitch',
+    'plus1',
+    { targetSubGroup: 'collar', scaleFactor: 0.94, scaleAxis: 'x' },
+    caps
+  );
+  assert.equal(getBodyPitchKeys(afterCollar, 'fr').plus1.neckBody.scaleX, 0.94);
+  assert.equal(getBodyPitchKeys(afterCollar, 'fr').plus1.neckBody.scaleY, 1);
+
+  const afterTorso = applyGroupDeltaToProfile(
+    afterCollar,
+    bodyLegs,
+    'q3',
+    'pitch',
+    'plus1',
+    { targetSubGroup: 'torso', scaleFactor: 1.06, scaleAxis: 'x' },
+    caps
+  );
+  assert.equal(getBodyPitchKeys(afterTorso, 'q3').plus1.torso.scaleX, 1.06);
+  assert.equal(getBodyPitchKeys(afterTorso, 'q3').plus1.torso.scaleY, 1);
+});
+
+test('Pitch facial parallax differentiates nose, mouth, and eyes/brows depth tiers', () => {
+  const caps = makeTestCapabilities();
+  const base = createNeutralPoseProfile('test');
+  const headFace = resolveStudioGroups(caps, 'q3').find((g) => g.id === 'headFace')!;
+
+  const next = applyGroupDeltaToProfile(
+    base,
+    headFace,
+    'q3',
+    'pitch',
+    'plus1',
+    { targetSubGroup: 'face', parallaxDelta: 12 },
+    caps
+  );
+  const keys = getHeadAxisKeys(next, 'q3', 'pitch').plus1;
+  assert.equal(keys.nose.dy, 6); // +0.5
+  assert.equal(keys.faceGroup.dy, 3); // +0.25 (intermediate plane)
+  assert.equal(keys.farEye.dy, -6); // -0.5
+  assert.equal(keys.nearEye.dy, -6); // -0.5
+});
+
+test('Symmetric paired anatomy (ears, sideHair, optional separateLegs) supports relative W% and mirrored rotation', () => {
+  const baseCaps = makeTestCapabilities();
+  const splitLegCaps: RigCapabilities = {
+    ...baseCaps,
+    availableBodySlots: [
+      ...baseCaps.availableBodySlots.filter((s) => s !== 'legs'),
+      'legRight',
+      'legLeft',
+    ],
+  };
+  const base = createNeutralPoseProfile('test');
+  const headFr = resolveStudioGroups(splitLegCaps, 'fr').find((g) => g.id === 'headFace')!;
+  const bodyFr = resolveStudioGroups(splitLegCaps, 'fr').find((g) => g.id === 'bodyLegs')!;
+
+  // Ears: Yaw relative W% + Frontal Pitch mirrored rotation anchored at skull edge
+  let p = applyGroupDeltaToProfile(
+    base,
+    headFr,
+    'fr',
+    'yaw',
+    'plus1',
+    { targetSubGroup: 'ears', earForeshortenDelta: 0.1 },
+    splitLegCaps
+  );
+  assert.equal(getHeadAxisKeys(p, 'fr', 'yaw').plus1.farEar.scaleX, 1.05);
+  assert.equal(getHeadAxisKeys(p, 'fr', 'yaw').plus1.nearEar.scaleX, 0.95);
+
+  p = applyGroupDeltaToProfile(
+    p,
+    headFr,
+    'fr',
+    'pitch',
+    'plus1',
+    { targetSubGroup: 'ears', rotDelta: 6 },
+    splitLegCaps
+  );
+  assert.equal(getHeadAxisKeys(p, 'fr', 'pitch').plus1.farEar.rotation, -6);
+  assert.equal(getHeadAxisKeys(p, 'fr', 'pitch').plus1.nearEar.rotation, 6);
+
+  // Side hair: Yaw relative W% + Frontal Pitch mirrored rotation
+  p = applyGroupDeltaToProfile(
+    p,
+    headFr,
+    'fr',
+    'yaw',
+    'plus1',
+    { targetSubGroup: 'sideHair', sideHairForeshortenDelta: 0.12 },
+    splitLegCaps
+  );
+  assert.equal(getHeadAxisKeys(p, 'fr', 'yaw').plus1.sideHairRight.scaleX, 1.06);
+  assert.equal(getHeadAxisKeys(p, 'fr', 'yaw').plus1.sideHairLeft.scaleX, 0.94);
+
+  p = applyGroupDeltaToProfile(
+    p,
+    headFr,
+    'fr',
+    'pitch',
+    'plus1',
+    { targetSubGroup: 'sideHair', rotDelta: 5 },
+    splitLegCaps
+  );
+  assert.equal(getHeadAxisKeys(p, 'fr', 'pitch').plus1.sideHairRight.rotation, -5);
+  assert.equal(getHeadAxisKeys(p, 'fr', 'pitch').plus1.sideHairLeft.rotation, 5);
+
+  // Optional separateLegs: Yaw relative W% + parallax
+  p = applyGroupDeltaToProfile(
+    p,
+    bodyFr,
+    'fr',
+    'yaw',
+    'plus1',
+    { targetSubGroup: 'separateLegs', legForeshortenDelta: 0.08, parallaxDelta: 10 },
+    splitLegCaps
+  );
+  const legKeys = getBodyPoseKeys(p, 'fr').plus1;
+  assert.equal(legKeys.legRight.scaleX, 1.04);
+  assert.equal(legKeys.legLeft.scaleX, 0.96);
+  assert.equal(legKeys.legRight.dx, 5);
+  assert.equal(legKeys.legLeft.dx, -5);
 });
 

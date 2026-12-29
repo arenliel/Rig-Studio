@@ -286,6 +286,18 @@ function getBodySlotBoundsInPsd(
       'Body/Legs-Back-3Q',
       'Body/Legs-Back-0',
     ],
+    legRight: [
+      `${pfx}/Body/Right-Leg`,
+      'Body/Right-Leg',
+      `${pfx}/Body/Legs/Right`,
+      'Body/Legs/Right',
+    ],
+    legLeft: [
+      `${pfx}/Body/Left-Leg`,
+      'Body/Left-Leg',
+      `${pfx}/Body/Legs/Left`,
+      'Body/Legs/Left',
+    ],
     neckBody: [
       `${pfx}/Neck/Shirt-Front`,
       'Shared/Neck/Shirt-Front',

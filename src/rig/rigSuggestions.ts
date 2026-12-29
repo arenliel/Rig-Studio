@@ -777,8 +777,12 @@ function suggestHeadLayerTransformBase(
       }
 
       case 'mole': {
-        const dx = round2(sign * 0.52 * R * sinT - headBaseYawDx);
-        const scaleX = isAdditive ? 0.992 : round2(1 - (1 - cosT) * 0.25);
+        // Mole is parented to faceGroup by default so it follows the mouth cleanly.
+        // Keep only a tiny cheek-curvature offset when additive; retain full delta for legacy compat.
+        const dx = isAdditive
+          ? round2(sign * 0.04 * R * sinT)
+          : round2(sign * 0.52 * R * sinT - headBaseYawDx);
+        const scaleX = isAdditive ? 1 : round2(1 - (1 - cosT) * 0.25);
         return {
           dx,
           dy: 0,
@@ -788,7 +792,7 @@ function suggestHeadLayerTransformBase(
           pivot9: 'middle-center',
           curve: 'smoothstep',
           midRatio: 0.5,
-          note: 'Anclado a headBase con paralaje de superficie de mejilla al girar.',
+          note: 'Sigue a la boca (faceGroup) con un micro-ajuste sutil de curvatura al girar.',
         };
       }
 
@@ -997,11 +1001,11 @@ function suggestHeadLayerTransformBase(
         scaleX: 1,
         scaleY: relPitchScaleY(isBackView ? round2(cosP * 0.97) : round2(cosP * 0.99)),
         rotation: 0,
-        pivot9: 'middle-center',
+        pivot9: 'top-center',
         curve: 'smoothstep',
         midRatio: 0.5,
         note: isBackView
-          ? 'Contramovimiento vertical simétrico del cabello trasero.'
+          ? 'Contramovimiento vertical simétrico del cabello trasero anclado en la coronilla.'
           : 'Contramovimiento esférico simétrico del cabello trasero (hereda escorzo vertical de Head-Base).',
       };
     case 'farEar':
@@ -1024,10 +1028,10 @@ function suggestHeadLayerTransformBase(
         scaleX: 1,
         scaleY: round2(cosP * 0.99),
         rotation: 0,
-        pivot9: 'middle-center',
+        pivot9: 'bottom-center',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Escorzo vertical simétrico del cráneo conservando el eje horizontal sin inclinación.',
+        note: 'Escorzo vertical anclado en la base craneal (unión con el cuello) sin despegarse.',
       };
     case 'frontHair':
     case 'middleLock':
@@ -1037,10 +1041,10 @@ function suggestHeadLayerTransformBase(
         scaleX: 1,
         scaleY: relPitchScaleY(round2(cosP * 0.96), 0.99),
         rotation: 0,
-        pivot9: 'middle-center',
+        pivot9: 'top-center',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Desplazamiento vertical y escorzo relativo del flequillo sobre la curvatura frontal.',
+        note: 'Desplazamiento vertical y escorzo relativo del flequillo anclado en la coronilla.',
       };
     case 'sideHairRight':
     case 'sideHairLeft':
@@ -1094,14 +1098,14 @@ function suggestHeadLayerTransformBase(
     case 'mole':
       return {
         dx: 0,
-        dy: round2(sign * 0.48 * Rv * sinP - headBasePitchDy),
+        dy: isAdditive ? 0 : round2(sign * 0.48 * Rv * sinP - headBasePitchDy),
         scaleX: 1,
-        scaleY: relPitchScaleY(round2(cosP * 0.98)),
+        scaleY: isAdditive ? 1 : relPitchScaleY(round2(cosP * 0.98)),
         rotation: 0,
         pivot9: 'middle-center',
         curve: 'smoothstep',
         midRatio: 0.5,
-        note: 'Anclado a headBase con recorrido vertical de mejilla al inclinar.',
+        note: 'Sigue por defecto a la boca (faceGroup) al inclinar arriba o abajo.',
       };
     case 'farEye':
     case 'nearEye':
@@ -1323,6 +1327,22 @@ export function suggestBodyLayerTransform(
         midRatio: 0.5,
         note: 'Piernas y cadera acompañan el pivote y compresión horizontal del torso sin sobresalir.',
       };
+    case 'legRight':
+    case 'legLeft': {
+      const isRight = slot === 'legRight';
+      const recedes = isRight ? sign < 0 : sign > 0;
+      return {
+        dx: round2(torsoDx + (isRight ? 1 : -1) * (recedes ? 0.035 : 0.02) * torsoR),
+        dy: 0,
+        scaleX: recedes ? Math.max(0.84, torsoScaleX - 0.04) : torsoScaleX,
+        scaleY: 1,
+        rotation: 0,
+        pivot9: isRight ? 'top-right' : 'top-left',
+        curve: 'smoothstep',
+        midRatio: 0.5,
+        note: 'Pierna individual acompaña el giro con paralaje y escorzo relativo respecto a la cadera.',
+      };
+    }
     case 'neckBody': {
       const neckBodyScaleX = Math.min(torsoScaleX + 0.01, 0.94);
       return {
@@ -1550,13 +1570,15 @@ export function suggestBodyPitchLayerTransform(
 
   switch (slot) {
     case 'legs':
+    case 'legRight':
+    case 'legLeft':
       return {
         dx: 0,
         dy: 0,
         scaleX: 1,
         scaleY: 1,
         rotation: 0,
-        pivot9: 'top-center',
+        pivot9: slot === 'legRight' ? 'top-right' : slot === 'legLeft' ? 'top-left' : 'top-center',
         curve: 'smoothstep',
         midRatio: 0.5,
         note: 'Piernas ancladas fijas al suelo/cadera: no giran ni bajan al inclinar el torso.',

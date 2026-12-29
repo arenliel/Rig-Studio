@@ -247,7 +247,7 @@ test('built-in legacy gestures infer named bodyPoseId and respect frontal view r
 test('Auto-rig head keeps zero hair arc rotation, anchors faceHair to headBase with gentle jaw follow, and avoids mole double-displacement', () => {
   const bundle = buildTestBundle();
 
-  assert.equal(DEFAULT_PARENT_HIERARCHY.mole.parentSlotId, 'headBase');
+  assert.equal(DEFAULT_PARENT_HIERARCHY.mole.parentSlotId, 'faceGroup');
   assert.equal(DEFAULT_PARENT_HIERARCHY.faceHair.parentSlotId, 'headBase');
 
   const yawPlus = suggestFullHeadPose(bundle, 'q3', 'yaw', 'plus1');
@@ -270,11 +270,8 @@ test('Auto-rig head keeps zero hair arc rotation, anchors faceHair to headBase w
 
   const pitchMinus = suggestFullHeadPose(bundle, 'q3', 'pitch', 'minus1');
   const pitchPlus = suggestFullHeadPose(bundle, 'q3', 'pitch', 'plus1');
-  assert.ok(pitchMinus.mole.dy < 0, 'mole moves up subtly on pitch -1');
-  assert.ok(
-    pitchPlus.mole.dy > 0 && pitchPlus.mole.dy < pitchPlus.faceGroup.dy,
-    'mole moves down subtly on pitch +1'
-  );
+  assert.equal(pitchMinus.mole.dy, 0, 'mole inherits faceGroup pitch shift by default (no double shift)');
+  assert.equal(pitchPlus.mole.dy, 0, 'mole inherits faceGroup pitch shift by default (no double shift)');
   assert.ok(
     pitchMinus.faceHair.dy < 0 && pitchPlus.faceHair.dy > 0,
     'faceHair follows subtle vertical pitch on jaw plane'

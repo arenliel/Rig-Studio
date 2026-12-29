@@ -164,6 +164,14 @@ export const BODY_SLOT_META: Record<
     label: 'Piernas (Front / 3Q / Perfil)',
     tip: 'Desplazamiento de cadera/postura; selecciona automáticamente Legs-Front, Legs-3Q, Legs-Side o vista trasera según el ángulo.',
   },
+  legRight: {
+    label: 'Pierna Derecha (Personaje)',
+    tip: 'Pierna derecha separada (solo si el PSD contiene piernas divididas); permite paralaje, escorzo y rotación espejada.',
+  },
+  legLeft: {
+    label: 'Pierna Izquierda (Personaje)',
+    tip: 'Pierna izquierda separada (solo si el PSD contiene piernas divididas); permite paralaje, escorzo y rotación espejada.',
+  },
   neckBody: {
     label: 'Cuello de Camisa Delantero (Shirt-Front)',
     tip: 'Transición frontal entre cuello y hombros del torso.',
@@ -226,6 +234,8 @@ export function neutralBodyMap(): BodyKeyMap {
     armRight: k(0, 0, 1, 1, 0, 'top-right'),
     armLeft: k(0, 0, 1, 1, 0, 'top-left'),
     legs: k(0, 0, 1, 1, 0, 'top-center'),
+    legRight: k(0, 0, 1, 1, 0, 'top-center'),
+    legLeft: k(0, 0, 1, 1, 0, 'top-center'),
     neckBody: k(0, 0, 1, 1, 0, 'bottom-center'),
     shirtBack: k(0, 0, 1, 1, 0, 'bottom-center'),
     cloak: k(0, 0, 1, 1, 0, 'top-center'),
@@ -317,9 +327,14 @@ export function resolveEffectiveShadowFollow(
 
 export function resolveEffectiveTorsoShadowOffsetX(
   rigDef?: Pick<RigDefinition, 'shadowRigRules'> | null,
-  expr?: Pick<ExpressionState, 'tsh'> | null
+  expr?: Pick<ExpressionState, 'tsh'> | null,
+  ang?: HeadAngle | null
 ): number | null {
-  const manual = rigDef?.shadowRigRules?.torsoShadowOffsetX;
+  const byView = ang ? rigDef?.shadowRigRules?.torsoShadowOffsetXByView?.[ang] : undefined;
+  const manual =
+    byView !== undefined
+      ? byView
+      : rigDef?.shadowRigRules?.torsoShadowOffsetX;
   const animTsh =
     typeof expr?.tsh === 'number' && Number.isFinite(expr.tsh) ? expr.tsh : null;
   if (typeof manual === 'number' && Number.isFinite(manual)) {
