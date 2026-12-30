@@ -200,6 +200,7 @@ interface PoseInspectorProps {
     upperArmPath: string;
     upperAngleLabel: string;
   }) => void;
+  onDeleteCustomArmCombination?: (comboId: string, side: 'Right' | 'Left') => void;
   onJumpToPhysicsTab?: () => void;
   onSelectGroupSlots?: (slots: RigSlotId[]) => void;
   inspectorMode?: StudioInspectorMode;
@@ -425,6 +426,7 @@ export function PoseInspector({
   onOpenLayerPicker,
   onRestoreLayerOrigin,
   onOpenAddArmCombo,
+  onDeleteCustomArmCombination,
   onJumpToPhysicsTab,
   onSelectGroupSlots,
   inspectorMode = 'groups',
@@ -868,6 +870,7 @@ export function PoseInspector({
           pickingElbowSide={pickingElbowSide}
           onStartPickingElbowPivot={onStartPickingElbowPivot}
           onOpenAddArmCombo={onOpenAddArmCombo}
+          onDeleteCustomArmCombination={onDeleteCustomArmCombination}
           onChangeExpr={onChangeExpr}
           onEnterPieceMode={(slotId) => {
             onSelectSlot(slotId);
@@ -1320,6 +1323,7 @@ export function PoseInspector({
               onStartPickingElbowPivot ? onStartPickingElbowPivot(s) : onTogglePickingElbowPivot?.()
             }
             onOpenAddArmCombo={onOpenAddArmCombo}
+            onDeleteCustomArmCombination={onDeleteCustomArmCombination}
           />
 
           {onToggleSyncBothArms && (

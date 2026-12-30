@@ -23,7 +23,7 @@ const PSD_LEGEND_ITEMS: Array<{
   },
   {
     tag: 'view',
-    label: 'View',
+    label: 'Vista',
     title: 'Filtrar capas propias de una vista (View-*)',
     idleCls: 'border-transparent text-md-on-surface hover:bg-md-surface-container',
     activeCls: 'border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container font-medium',
@@ -66,8 +66,8 @@ const PSD_LEGEND_ITEMS: Array<{
 ];
 
 /**
- * Shared compact visual legend between the independent .PSD importer tree
- * (now interactive real filters matching row badges) and Studio's Outliner.
+ * Shared compact visual legend between the .PSD layer tree (interactive
+ * filters matching row badges) and Studio's Orden Z stack.
  */
 export function LayerLegendStrip({
   variant,
@@ -106,26 +106,20 @@ export function LayerLegendStrip({
 
   return (
     <div
-      className={`flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-md-on-surface-variant leading-snug ${className}`}
+      className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-md-on-surface-variant leading-snug ${className}`}
       aria-label="Leyenda de tipos de capa"
     >
-      <span className="text-cyan-700 dark:text-cyan-300/90">Shared/</span>
-      <span aria-hidden="true" className="text-md-outline">
-        ·
-      </span>
+      <span className="text-cyan-700 dark:text-cyan-300/90">Shared</span>
+      <span aria-hidden="true" className="text-md-outline">·</span>
       <span className="text-md-on-surface">Vista</span>
-      <span aria-hidden="true" className="text-md-outline">
-        ·
-      </span>
-      <span className="text-amber-700 dark:text-amber-300/90">Editada</span>
-      <span aria-hidden="true" className="text-md-outline">
-        ·
-      </span>
-      <span className="text-purple-700 dark:text-purple-300/90">F/M/B</span>
-      <span aria-hidden="true" className="text-md-outline">
-        ·
-      </span>
+      <span aria-hidden="true" className="text-md-outline">·</span>
+      <span className="text-amber-700 dark:text-amber-300/90">C·S·L</span>
+      <span aria-hidden="true" className="text-md-outline">·</span>
+      <span className="text-purple-700 dark:text-purple-300/90">U/O</span>
+      <span aria-hidden="true" className="text-md-outline">·</span>
       <span className="text-md-on-surface-variant">Sombra</span>
+      <span aria-hidden="true" className="text-md-outline">·</span>
+      <span className="text-md-primary">Editada</span>
     </div>
   );
 }

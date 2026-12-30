@@ -167,22 +167,24 @@ export function isBlueprintItemDetected(
 }
 
 export function buildPsdFolderChecklistText(): string {
-  return `ESTÁNDAR OFICIAL PSD — AREN RIG STUDIO (LIENZO 2048×2048 px)
+  return `ESTÁNDAR OFICIAL PSD — RIG STUDIO 2D (LIENZO 2048×2048 px)
 
-Reglas de oro:
-• Lienzo recomendado: 2048 × 2048 px, perfil de color sRGB, margen de seguridad del 5% alrededor del personaje.
+Reglas esenciales:
+• Lienzo recomendado: 2048 × 2048 px, perfil sRGB, margen de seguridad del 5%.
 • Tripletes de acabado (orden inferior→superior en Photoshop): Color → Shadow → Line. Una sombra independiente superpuesta (p. ej. Forehead-Shadow) NO es un canal C·S·L.
-• Paridad de lip-sync obligatoria: TODOS los mouth charts (Neutral, Smirk, Teeth, Wide-Open, Downward) deben contener las 8 letras A–H.
-  - A: m, b, p (labios cerrados)
-  - B: d, t, s, z, c, k, g, n, r, j, ch, y, ñ, ll, i (dientes cercanos)
-  - C: e (boca media abierta)
-  - D: a (boca abierta)
-  - E: o (redonda abierta)
-  - F: u (fruncida pequeña)
-  - G: f, v (labio inferior bajo dientes)
-  - H: l (lengua visible)
-• Pupilas estándar: Pupil (normal), Narrow-Pupils (tensión/impacto), Wide-Pupils (sorpresa).
-• Nomenclatura estricta: usa solo Left/Right (Frontal y Espalda 0), Near/Far (3/4 y Espalda 3/4) y Over/Under (apilado físico).
+• Perspectiva anatómica Left / Right: siempre respecto al PERSONAJE, no al espectador. En View-Front, Left queda a la derecha de tu pantalla y Right a la izquierda.
+• Planos Front / Mid / Back y Over / Under:
+  - Cabello en 3 planos: Hair-Under (detrás), Middle-Lock (mechón medio), Hair-Over (delante).
+  - Apilado físico fijo (no cambia al espejar): Over / Under (Arm-Left-Over, Neck/Shirt/Under).
+  - Piezas personalizadas agrupables automáticamente: Nombre-Front / Nombre-Mid / Nombre-Back.
+• Perspectiva en 3/4 (sí se invierte al espejar): Near / Far (Eye-Near/Far, Brow-Near/Far, Ear-Near/Far).
+• Anclas invisibles Ref-* dentro de View-* (su centro recoloca grupos Shared/ o pivotes sin dibujarse):
+  - Posición: Ref-Mouth, Ref-Nose, Ref-Mole, Ref-Face-Hair, Ref-Eye-Near/Far, Ref-Brow-Near/Far (o Ref-Shared-*).
+  - Pivotes por vista: Ref-Pivot-Head, Ref-Pivot-Neck, Ref-Pivot-Body.
+• Paridad de lip-sync obligatoria: TODOS los mouth charts (Neutral, Smirk, Teeth, Wide-Open, Downward) y View-Side/Mouth-Side/Neutral deben incluir las 8 letras A–H:
+  - A: m, b, p (labios cerrados) · B: d, t, s, z, c, k, g, n, r, i (dientes cercanos)
+  - C: e · D: a · E: o · F: u · G: f, v · H: l (lengua visible)
+• Ojos y pupilas estándar: Sclera, Pupil (normal), Narrow-Pupils, Wide-Pupils, Lids; parpadeo en Softly-Closed / Closed.
 
 Estructura de carpetas:
 Shared/
@@ -190,13 +192,10 @@ Shared/
   Neck/
     Base/[Color, Shadow, Line]
     Shirt/[Under, Over]
+  Legs/Left, Legs/Right (opcional si separas piernas; si no, Legs-* por vista)
   Mouth/
     Resting/[Neutral, Smirk, Smile-Teeth, Downward-Smile, Downturned-Lips, Open-Jaw-Drop, Wide-Open-Jaw-Drop]
-    Neutral/[A, B, C, D, E, F, G, H]
-    Smirk/[A, B, C, D, E, F, G, H]
-    Teeth/[A, B, C, D, E, F, G, H]
-    Wide-Open/[A, B, C, D, E, F, G, H]
-    Downward/[A, B, C, D, E, F, G, H]
+    Neutral/[A..H], Smirk/[A..H], Teeth/[A..H], Wide-Open/[A..H], Downward/[A..H]
   Eye-Left/<Estado>/[Sclera, Pupil, Narrow-Pupils, Wide-Pupils, Lids]
   Eye-Right/<Estado>/[Sclera, Pupil, Narrow-Pupils, Wide-Pupils, Lids]
   Brow-Left/[Neutral, Raised, Upward, Downward, Furrowed, Furrowed-Frown]
@@ -207,29 +206,27 @@ Shared/
   Secondary/[Cloak, Side-Hair-Left, Side-Hair-Right]
 
 View-Front/
-  Legs-Front/[Color, Shadow, Line]
+  Legs-Front/[Color, Shadow, Line] (o Legs/Left + Legs/Right)
   Head-Base/[Color, Shadow, Line]
   Hair-Under, Hair-Over, Middle-Lock, Ear-Left, Ear-Right, Nose
+  Ref-Pivot-Head, Ref-Pivot-Neck, Ref-Pivot-Body (opcionales)
 
 View-3Q/
   Legs-3Q/[Color, Shadow, Line]
   Head-Base/[Color, Shadow, Line]
   Hair-Under, Hair-Over, Middle-Lock, Ear-Near, Ear-Far, Nose
   Eye-Near/<Estados>, Eye-Far/<Estados>, Brow-Near/<Estados>, Brow-Far/<Estados>
+  Ref-Mouth, Ref-Eye-Near, Ref-Eye-Far, Ref-Pivot-Head (opcionales si hereda Shared/)
 
 View-Side/
   Legs-Side/[Color, Shadow, Line]
   Head-Base/[Color, Shadow, Line]
   Hair-Under, Hair-Over, Middle-Lock, Ear-Side, Nose-Side
-  Eye-Side/<Estados>
-  Brow-Side/<Estados>
-  Mouth-Side/[Resting/*, Neutral/A-H]
+  Eye-Side/<Estados>, Brow-Side/<Estados>, Mouth-Side/[Resting/*, Neutral/A-H]
 
 View-Back-3Q/
-  Head-Base/[Color, Shadow, Line], Hair-Under, Hair-Over, Ear-Near
+  Legs-Back-3Q (opcional), Head-Base/[Color, Shadow, Line], Hair-Under, Hair-Over, Ear-Near
 
 View-Back-0/
-  Head-Base/[Color, Shadow, Line], Hair-Under, Hair-Over, Ear-Left, Ear-Right
-
-Nota: Si tu archivo .PSD ya tiene el arte pero con otros nombres, el importador incluye buscador global de capas, renombrado directo, botones para Compartir o Espejar piezas y descarga del .PSD normalizado.`;
+  Legs-Back-0 (opcional), Head-Base/[Color, Shadow, Line], Hair-Under, Hair-Over, Ear-Left, Ear-Right`;
 }

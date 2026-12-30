@@ -262,6 +262,7 @@ export interface UnifiedGroupsInspectorProps {
     upperArmPath: string;
     upperAngleLabel: string;
   }) => void;
+  onDeleteCustomArmCombination?: (comboId: string, side: 'Right' | 'Left') => void;
   onChangeExpr?: (patch: Partial<ExpressionState>) => void;
   onEnterPieceMode: (slot: RigSlotId) => void;
   onExtremeChange: (extreme: KeyExtreme) => void;
@@ -292,6 +293,7 @@ export function UnifiedGroupsInspector({
   pickingElbowSide = null,
   onStartPickingElbowPivot,
   onOpenAddArmCombo,
+  onDeleteCustomArmCombination,
   onChangeExpr,
   onEnterPieceMode,
 }: UnifiedGroupsInspectorProps) {
@@ -517,6 +519,7 @@ export function UnifiedGroupsInspector({
                   pickingElbowSide={pickingElbowSide}
                   onStartPickingElbowPivot={onStartPickingElbowPivot}
                   onOpenAddArmCombo={onOpenAddArmCombo}
+                  onDeleteCustomArmCombination={onDeleteCustomArmCombination}
                 />
               )}
 

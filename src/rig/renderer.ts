@@ -4625,7 +4625,8 @@ export function findSlotAtCssPoint(
   zoomMultiplier = 1,
   panX = 0,
   panY = 0,
-  bundle?: RigAssetBundle
+  bundle?: RigAssetBundle,
+  lockedSlots?: ReadonlySet<string>
 ): RigSlotId | null {
   const rect = canvas.getBoundingClientRect();
   const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -4645,6 +4646,7 @@ export function findSlotAtCssPoint(
   const rigY = (py - vt.offsetY) / vt.scale;
 
   for (const slot of renderResult.hitOrder) {
+    if (lockedSlots && lockedSlots.has(slot)) continue;
     const info = renderResult.slotBoxes[slot];
     if (!info) continue;
     const b = info.transformedBounds;

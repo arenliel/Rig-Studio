@@ -1,8 +1,11 @@
 import {
+  AlertTriangle,
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
   Columns2,
+  Contrast,
   Crosshair,
   Download,
   Eye,
@@ -16,6 +19,7 @@ import {
   Lock,
   Maximize2,
   Menu,
+  MessageSquare,
   Minimize2,
   Moon,
   PanelLeftClose,
@@ -26,6 +30,7 @@ import {
   Redo2,
   RotateCcw,
   Ruler,
+  Save,
   SlidersHorizontal,
   Smile,
   Sparkles,
@@ -69,6 +74,10 @@ import {
 import { computeWorldProportionGuides } from './rig/modelSheet';
 import { StudioReferenceViewport } from './components/StudioReferenceViewport';
 import { ZStackOutliner } from './components/ZStackOutliner';
+import { RigStatusPanel } from './components/RigStatusPanel';
+import { StageAidsPopover } from './components/StageAidsPopover';
+import type { MontajeUnifiedSlots } from './components/PsdImporterView';
+import { applySilhouetteFilterToCanvas } from './rig/psdStandardTools';
 import type {
   ExternalSceneLoadSignal,
   SceneGestureCommitSignal,
@@ -283,7 +292,7 @@ import type {
   VariantNoteCategory,
 } from './types/rig';
 
-type TopSection = 'studio' | 'workshop' | 'scene' | 'psd' | 'export';
+type TopSection = 'studio' | 'workshop' | 'scene' | 'export';
 type WorkshopMode = 'acting' | 'library' | 'sheet';
 type InspectorTab = 'expressions' | 'bodyPhysics' | 'ai';
 
@@ -479,15 +488,18 @@ export default function App() {
     setThemeMode((prev) => (prev === 'dark' ? 'light' : 'dark'));
   }, []);
 
-  const [section, setSection] = useState<TopSection>('psd');
+  const [section, setSection] = useState<TopSection>('studio');
   const [workshopMode, setWorkshopMode] = useState<WorkshopMode>('acting');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('expressions');
+  const [studioInspectorTab, setStudioInspectorTab] = useState<'asset' | 'poses' | 'status'>('poses');
 
   const [bundle, setBundle] = useState<RigAssetBundle | null>(null);
   const [bootingSaved, setBootingSaved] = useState(true);
   const [characterList, setCharacterList] = useState<CharacterLibraryEntry[]>(loadCharacterIndex);
   const [activeCharacterId, setActiveCharIdState] = useState<string>(getActiveCharacterId);
   const [charDropdownOpen, setCharDropdownOpen] = useState(false);
+  const [confirmDeleteCharId, setConfirmDeleteCharId] = useState<string | null>(null);
+  const [auditFocusSignal, setAuditFocusSignal] = useState(0);
   const charMenuRef = useRef<HTMLDivElement | null>(null);
   const projectImportInputRef = useRef<HTMLInputElement | null>(null);
   const characterImportInputRef = useRef<HTMLInputElement | null>(null);
@@ -531,6 +543,8 @@ export default function App() {
     characterId: string | null;
     profile: RigPoseProfile;
     rigDefinition: RigDefinition | null;
+    bundle?: RigAssetBundle | null;
+    actionLabel?: string;
     viewContext?: HistoryViewContext;
   };
   const [historyPast, setHistoryPast] = useState<HistorySnapshot[]>([]);
@@ -540,6 +554,10 @@ export default function App() {
   historyPastRef.current = historyPast;
   historyFutureRef.current = historyFuture;
   const lastCoalesceRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
+  const [historyToast, setHistoryToast] = useState<{ kind: 'undo' | 'redo'; text: string } | null>(
+    null
+  );
+  const historyToastTimerRef = useRef<number | null>(null);
   const [expr, setExpr] = useState<ExpressionState>(DEFAULT_EXPRESSION);
 
   // Keyframe editing state
@@ -579,9 +597,10 @@ export default function App() {
   const [expandedFrontBackPairs, setExpandedFrontBackPairs] = useState<Record<string, boolean>>({});
   const [expandedArms, setExpandedArms] = useState<Record<string, boolean>>({});
   const [expandedUpperAngles, setExpandedUpperAngles] = useState<Record<string, boolean>>({});
-  const [outlinerMode, setOutlinerMode] = useState<'groups' | 'zstack'>('groups');
-  const [desktopOutlinerOpen, setDesktopOutlinerOpen] = useState(false);
+  const [outlinerMode, setOutlinerMode] = useState<'layers' | 'zstack'>('layers');
+  const [desktopOutlinerOpen, setDesktopOutlinerOpen] = useState(true);
   const [hiddenSlots, setHiddenSlots] = useState<Set<string>>(() => new Set());
+  const [lockedSlots, setLockedSlots] = useState<Set<string>>(() => new Set());
   const [armEditTarget, setArmEditTarget] = useState<'upper' | 'forearm'>('upper');
   const [pickingElbowPivot, setPickingElbowPivot] = useState(false);
   const prePickArmEditTargetRef = useRef<'upper' | 'forearm' | null>(null);
@@ -597,8 +616,12 @@ export default function App() {
   const [hideHair, setHideHair] = useState(false);
   const [autoBlink, setAutoBlink] = useState(false);
   const [blinkClosed, setBlinkClosed] = useState(false);
+  const [studioSilhouette, setStudioSilhouette] = useState(false);
+  const [studioOpenMouth, setStudioOpenMouth] = useState(false);
   const [stageAidsOpen, setStageAidsOpen] = useState(false);
   const stageAidsRef = useRef<HTMLDivElement | null>(null);
+  const [desktopAidsOpen, setDesktopAidsOpen] = useState(false);
+  const desktopAidsRef = useRef<HTMLDivElement | null>(null);
   const [compareEnabled, setCompareEnabled] = useState(false);
   const [referenceAng, setReferenceAng] = useState<HeadAngle>('fr');
   const [pipExpanded, setPipExpanded] = useState(false);
@@ -716,17 +739,21 @@ export default function App() {
     }
   }, [section, inspectorMode, outlinerMode]);
 
-  // Close stage aids popover on outside click
+  // Close stage aids popovers on outside click
   useEffect(() => {
-    if (!stageAidsOpen) return;
+    if (!stageAidsOpen && !desktopAidsOpen) return;
     const onDown = (evt: MouseEvent) => {
-      if (stageAidsRef.current && !stageAidsRef.current.contains(evt.target as Node)) {
+      const target = evt.target as Node;
+      if (stageAidsOpen && stageAidsRef.current && !stageAidsRef.current.contains(target)) {
         setStageAidsOpen(false);
+      }
+      if (desktopAidsOpen && desktopAidsRef.current && !desktopAidsRef.current.contains(target)) {
+        setDesktopAidsOpen(false);
       }
     };
     window.addEventListener('mousedown', onDown);
     return () => window.removeEventListener('mousedown', onDown);
-  }, [stageAidsOpen]);
+  }, [stageAidsOpen, desktopAidsOpen]);
 
   // Empty-start boot: restore saved custom character from IndexedDB if present, otherwise start in PSD Importer
   useEffect(() => {
@@ -766,14 +793,14 @@ export default function App() {
           setActiveCharacterId('');
           setActiveCharIdState('');
           setBundle(null);
-          setSection('psd');
+          setSection('studio');
         }
       } catch (err) {
         if (!cancelled) {
           setLoadError(
             err instanceof Error ? err.message : 'Error al restaurar personaje guardado.'
           );
-          setSection('psd');
+          setSection('studio');
         }
       } finally {
         if (!cancelled) setBootingSaved(false);
@@ -786,7 +813,10 @@ export default function App() {
 
   // Close character dropdown on outside click
   useEffect(() => {
-    if (!charDropdownOpen) return;
+    if (!charDropdownOpen) {
+      setConfirmDeleteCharId(null);
+      return;
+    }
     const onDown = (e: MouseEvent) => {
       if (charMenuRef.current && !charMenuRef.current.contains(e.target as Node)) {
         setCharDropdownOpen(false);
@@ -974,7 +1004,7 @@ export default function App() {
           )
         );
         setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
-        setSection((cur) => (cur === 'psd' ? 'studio' : cur));
+        setSection('studio');
       } catch {
         // ignore
       }
@@ -997,7 +1027,7 @@ export default function App() {
           setBundle(null);
           savedCustomArmsRef.current = null;
           setLastPsdImport(null);
-          setSection('psd');
+          setSection('studio');
         }
       }
     },
@@ -1420,7 +1450,7 @@ export default function App() {
           )
         );
         setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, hydrated.bundle));
-        setSection((cur) => (cur === 'psd' ? 'studio' : cur));
+        setSection('studio');
         setPendingCharacterImport(null);
         setProjectNotice({
           kind: 'ok',
@@ -1541,7 +1571,7 @@ export default function App() {
             )
           );
           setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, hydrated.bundle!));
-          setSection((cur) => (cur === 'psd' ? 'studio' : cur));
+          setSection('studio');
         }
 
         setExternalSceneLoad((prev) => ({
@@ -1747,10 +1777,36 @@ export default function App() {
   ]);
 
   const effectiveExpr = useMemo<ExpressionState>(() => {
-    if (!blinkClosed || !bundle || bundle.capabilities.eyeStates.length === 0) return expr;
-    const closedEye = bundle.capabilities.closedEyeStates[0] || 'Closed';
-    return { ...expr, eyeR: closedEye, eyeL: closedEye };
-  }, [expr, blinkClosed, bundle]);
+    let next = expr;
+    if (blinkClosed && bundle && bundle.capabilities.eyeStates.length > 0) {
+      const closedEye = bundle.capabilities.closedEyeStates[0] || 'Closed';
+      next = { ...next, eyeR: closedEye, eyeL: closedEye };
+    }
+    if (studioOpenMouth && bundle && section === 'studio') {
+      if (bundle.capabilities.mouthCharts.length > 0) {
+        const preferredChart =
+          bundle.capabilities.mouthCharts.find((c) => /wide|open|happy|neutral/i.test(c)) ||
+          bundle.capabilities.mouthCharts[0];
+        const letters = bundle.capabilities.mouthLetters;
+        const openLetter =
+          letters.includes('D')
+            ? 'D'
+            : letters.includes('E')
+              ? 'E'
+              : letters.includes('C')
+                ? 'C'
+                : letters[0] || 'D';
+        next = { ...next, mouthMode: preferredChart, letter: openLetter };
+      } else if (bundle.capabilities.restingMouths.length > 0) {
+        const openRest =
+          bundle.capabilities.restingMouths.find((m) =>
+            /open|wide|ah|laugh|shout|talk|smile/i.test(m)
+          ) || bundle.capabilities.restingMouths[0];
+        next = { ...next, mouthMode: 'rest', rest: openRest };
+      }
+    }
+    return next;
+  }, [expr, blinkClosed, studioOpenMouth, bundle, section]);
 
   // Paint canvas whenever state/profile/view updates
   const redrawStage = useCallback(() => {
@@ -1771,6 +1827,12 @@ export default function App() {
       hideHair: isActingRender ? false : hideHair,
       hiddenSlots: isActingRender ? undefined : hiddenSlots,
     });
+    if (!isActingRender && studioSilhouette) {
+      applySilhouetteFilterToCanvas(
+        cv,
+        themeMode === 'dark' ? [226, 232, 240] : [20, 24, 34]
+      );
+    }
   }, [
     bundle,
     section,
@@ -1787,10 +1849,14 @@ export default function App() {
     hideHair,
     hiddenSlots,
     inspectorMode,
+    studioSilhouette,
+    themeMode,
   ]);
 
   useEffect(() => {
     setHiddenSlots(new Set());
+    setLockedSlots(new Set());
+    setAuditFocusSignal(0);
   }, [activeCharacterId]);
 
   useEffect(() => {
@@ -1831,13 +1897,39 @@ export default function App() {
     []
   );
 
+  const showHistoryToast = useCallback((kind: 'undo' | 'redo', label?: string) => {
+    const text = label ? `${kind === 'undo' ? 'Deshecho' : 'Rehecho'}: ${label}` : kind === 'undo' ? 'Deshecho' : 'Rehecho';
+    setHistoryToast({ kind, text });
+    if (historyToastTimerRef.current !== null) {
+      window.clearTimeout(historyToastTimerRef.current);
+    }
+    historyToastTimerRef.current = window.setTimeout(() => {
+      setHistoryToast(null);
+      historyToastTimerRef.current = null;
+    }, 2600);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (historyToastTimerRef.current !== null) {
+        window.clearTimeout(historyToastTimerRef.current);
+      }
+    };
+  }, []);
+
   const commitProfileChange = useCallback(
-    (updater: (prev: RigPoseProfile) => RigPoseProfile, coalesceKey?: string) => {
+    (
+      updater: (prev: RigPoseProfile) => RigPoseProfile,
+      coalesceKey?: string,
+      actionLabel?: string
+    ) => {
       pushHistorySnapshot(
         {
           characterId: latestBundleRef.current?.rigDefinition.id ?? null,
           profile: latestProfileRef.current,
           rigDefinition: latestBundleRef.current?.rigDefinition ?? null,
+          bundle: latestBundleRef.current,
+          actionLabel: actionLabel || 'pose',
           viewContext: { ...latestViewContextRef.current },
         },
         coalesceKey
@@ -1852,54 +1944,63 @@ export default function App() {
   );
 
   const applyViewOverrideAndRebuildRef = useRef<
-    ((nextBundle: RigAssetBundle, opts?: { skipHistory?: boolean; coalesceKey?: string }) => void) | null
+    | ((
+        nextBundle: RigAssetBundle,
+        opts?: { skipHistory?: boolean; coalesceKey?: string; actionLabel?: string }
+      ) => void)
+    | null
   >(null);
 
-  const restoreHistorySnapshot = useCallback(
-    (target: HistorySnapshot) => {
-      const curBundle = latestBundleRef.current;
-      const curCharId = curBundle?.rigDefinition.id ?? null;
-      if (target.characterId !== curCharId) {
-        return;
-      }
-      latestProfileRef.current = target.profile;
-      setProfile(target.profile);
-      if (
-        target.rigDefinition &&
-        curBundle &&
-        target.rigDefinition.id === curBundle.rigDefinition.id &&
-        target.rigDefinition !== curBundle.rigDefinition
-      ) {
-        const rebuilt = rebuildBundleWithDefinition(
-          curBundle,
-          curBundle.slotMap,
-          target.rigDefinition
-        );
-        applyViewOverrideAndRebuildRef.current?.(rebuilt, { skipHistory: true });
-      }
-      if (target.viewContext) {
-        const vc = target.viewContext;
-        setEditAxis(vc.editAxis);
-        setEditExtreme(vc.editExtreme);
-        setPreviewScope(vc.previewScope);
-        setInspectorMode(vc.inspectorMode);
-        const targetStudioAxis = mapStudioAxisFromPoseAxis(vc.editAxis);
-        const extVal = vc.editExtreme === 'plus1' ? 1 : vc.editExtreme === 'minus1' ? -1 : 0;
-        const previewPatch = buildUnifiedAxisPreviewPatch(
-          targetStudioAxis,
-          extVal,
-          vc.previewScope,
-          true
-        );
-        setExpr((prev) => ({
-          ...prev,
-          ang: vc.ang,
-          ...previewPatch,
-        }));
-      }
-    },
-    []
-  );
+  const restoreHistorySnapshot = useCallback((target: HistorySnapshot) => {
+    const curBundle = latestBundleRef.current;
+    const curCharId = curBundle?.rigDefinition.id ?? null;
+    if (target.characterId !== curCharId) {
+      return;
+    }
+    latestProfileRef.current = target.profile;
+    setProfile(target.profile);
+    if (
+      target.bundle &&
+      curBundle &&
+      target.bundle.rigDefinition.id === curBundle.rigDefinition.id &&
+      target.bundle !== curBundle
+    ) {
+      applyViewOverrideAndRebuildRef.current?.(target.bundle, { skipHistory: true });
+      setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, target.bundle!));
+    } else if (
+      target.rigDefinition &&
+      curBundle &&
+      target.rigDefinition.id === curBundle.rigDefinition.id &&
+      target.rigDefinition !== curBundle.rigDefinition
+    ) {
+      const rebuilt = rebuildBundleWithDefinition(
+        curBundle,
+        curBundle.slotMap,
+        target.rigDefinition
+      );
+      applyViewOverrideAndRebuildRef.current?.(rebuilt, { skipHistory: true });
+    }
+    if (target.viewContext) {
+      const vc = target.viewContext;
+      setEditAxis(vc.editAxis);
+      setEditExtreme(vc.editExtreme);
+      setPreviewScope(vc.previewScope);
+      setInspectorMode(vc.inspectorMode);
+      const targetStudioAxis = mapStudioAxisFromPoseAxis(vc.editAxis);
+      const extVal = vc.editExtreme === 'plus1' ? 1 : vc.editExtreme === 'minus1' ? -1 : 0;
+      const previewPatch = buildUnifiedAxisPreviewPatch(
+        targetStudioAxis,
+        extVal,
+        vc.previewScope,
+        true
+      );
+      setExpr((prev) => ({
+        ...prev,
+        ang: vc.ang,
+        ...previewPatch,
+      }));
+    }
+  }, []);
 
   const handleUndo = useCallback(() => {
     const past = historyPastRef.current;
@@ -1909,6 +2010,8 @@ export default function App() {
       characterId: latestBundleRef.current?.rigDefinition.id ?? null,
       profile: latestProfileRef.current,
       rigDefinition: latestBundleRef.current?.rigDefinition ?? null,
+      bundle: latestBundleRef.current,
+      actionLabel: previous.actionLabel,
       viewContext: { ...latestViewContextRef.current },
     };
     const nextPast = past.slice(0, -1);
@@ -1919,7 +2022,8 @@ export default function App() {
     setHistoryFuture(nextFuture);
     lastCoalesceRef.current = { key: '', ts: 0 };
     restoreHistorySnapshot(previous);
-  }, [restoreHistorySnapshot]);
+    showHistoryToast('undo', previous.actionLabel);
+  }, [restoreHistorySnapshot, showHistoryToast]);
 
   const handleRedo = useCallback(() => {
     const fut = historyFutureRef.current;
@@ -1929,6 +2033,8 @@ export default function App() {
       characterId: latestBundleRef.current?.rigDefinition.id ?? null,
       profile: latestProfileRef.current,
       rigDefinition: latestBundleRef.current?.rigDefinition ?? null,
+      bundle: latestBundleRef.current,
+      actionLabel: next.actionLabel,
       viewContext: { ...latestViewContextRef.current },
     };
     const nextPast = [...historyPastRef.current.slice(-59), currentSnapshot];
@@ -1939,7 +2045,8 @@ export default function App() {
     setHistoryFuture(nextFuture);
     lastCoalesceRef.current = { key: '', ts: 0 };
     restoreHistorySnapshot(next);
-  }, [restoreHistorySnapshot]);
+    showHistoryToast('redo', next.actionLabel);
+  }, [restoreHistorySnapshot, showHistoryToast]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2622,7 +2729,7 @@ export default function App() {
         [extreme]: nextExtMap,
       };
       return next;
-    }, coalesceKey);
+    }, coalesceKey, `Ajustar ${getSlotMeta(slot, bundle?.capabilities.customSlots, expr.ang).label.split(' (')[0]}`);
   };
 
   const handleMirrorToOpposite = (
@@ -2753,7 +2860,7 @@ export default function App() {
           : {}),
       };
       return next;
-    });
+    }, undefined, 'Espejar pieza');
   };
 
   const handleToggleEditedManually = (
@@ -2867,7 +2974,7 @@ export default function App() {
         };
       }
       return next;
-    });
+    }, undefined, 'Ajustar varias capas');
   };
 
   const handleSuggestFullPose = (axis: PoseAxis, extreme: KeyExtreme) => {
@@ -3009,7 +3116,7 @@ export default function App() {
       }
       next[mapKey] = updatedMap;
       return next;
-    });
+    }, undefined, 'Auto-Rig');
 
     const appliedCount = appliedSlots.size;
     const skippedCount = skippedSlots.size;
@@ -3172,7 +3279,7 @@ export default function App() {
           : {}),
       };
       return next;
-    });
+    }, undefined, 'Restaurar pieza');
     setAutoRigNotice(null);
   };
 
@@ -3211,7 +3318,8 @@ export default function App() {
           enrichedDelta,
           bundle?.capabilities
         ),
-      coalesceKey
+      coalesceKey,
+      `Ajustar grupo ${group.label}`
     );
   };
 
@@ -3227,20 +3335,25 @@ export default function App() {
         studioAxis,
         fromExtreme,
         bundle?.capabilities
-      )
+      ),
+      undefined,
+      `Espejar grupo ${group.label}`
     );
   };
 
   const handleResetStudioGroup = (group: StudioGroupDescriptor) => {
-    commitProfileChange((prev) =>
-      resetStudioGroupInProfile(
-        prev,
-        group,
-        expr.ang,
-        studioAxis,
-        editExtreme,
-        bundle?.capabilities
-      )
+    commitProfileChange(
+      (prev) =>
+        resetStudioGroupInProfile(
+          prev,
+          group,
+          expr.ang,
+          studioAxis,
+          editExtreme,
+          bundle?.capabilities
+        ),
+      undefined,
+      `Restaurar grupo ${group.label}`
     );
     setAutoRigNotice(null);
   };
@@ -3336,7 +3449,7 @@ export default function App() {
       }
 
       return next;
-    });
+    }, undefined, 'Auto-Rig');
 
     const viewLabel = HEAD_ANGLE_LABELS[expr.ang];
     const axisLabel = studioAxis === 'yaw' ? 'Yaw' : 'Pitch';
@@ -3371,7 +3484,8 @@ export default function App() {
     const coalesceKey = `${expr.ang}:bodyPitch:cervical:${extreme}`;
     commitProfileChange(
       (prev) => updateBodyPitchCervicalAdjustInProfile(prev, expr.ang, extreme, patch),
-      coalesceKey
+      coalesceKey,
+      'Ajustar cuello / postura'
     );
   };
 
@@ -3386,7 +3500,8 @@ export default function App() {
     const coalesceKey = `${expr.ang}:bodyPitch:forearmOverlap:${extreme}:${side}`;
     commitProfileChange(
       (prev) => updateBodyPitchForearmOverlapInProfile(prev, expr.ang, extreme, side, overlapPx),
-      coalesceKey
+      coalesceKey,
+      'Ajustar superposición antebrazo'
     );
   };
 
@@ -3421,7 +3536,7 @@ export default function App() {
           [expr.ang]: nextOrder,
         },
       };
-    });
+    }, undefined, 'Reordenar capas Z');
   };
 
   const handleToggleHideEntry = (entry: ZStackEntryInfo) => {
@@ -3434,6 +3549,22 @@ export default function App() {
       }
       return next;
     });
+  };
+
+  const handleToggleLockEntry = (entry: ZStackEntryInfo) => {
+    setLockedSlots((prev) => {
+      const next = new Set(prev);
+      if (next.has(entry.slotId)) {
+        next.delete(entry.slotId);
+      } else {
+        next.add(entry.slotId);
+      }
+      return next;
+    });
+  };
+
+  const handleUnlockAllLayers = () => {
+    setLockedSlots(new Set());
   };
 
   const handleToggleHideSlot = (slotId: RigSlotId) => {
@@ -3464,7 +3595,7 @@ export default function App() {
         zOverrides: nextOverrides,
         zStackOrder: nextStack,
       };
-    });
+    }, undefined, 'Restaurar orden Z');
   };
 
   const availableAngles = useMemo<HeadAngle[]>(() => {
@@ -3656,6 +3787,18 @@ export default function App() {
     return [...resolveGlobalZStackOrder(bundle, profile, expr.ang)].reverse();
   }, [bundle, profile, expr.ang]);
 
+  const handleNudgeZStackEntry = (entryId: string, direction: 'up' | 'down') => {
+    const idx = globalZStackTopFirst.findIndex((e) => e.id === entryId);
+    if (idx < 0) return;
+    const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+    if (targetIdx < 0 || targetIdx >= globalZStackTopFirst.length) return;
+    handleReorderZStack(
+      entryId,
+      globalZStackTopFirst[targetIdx].id,
+      direction === 'up' ? 'above' : 'below'
+    );
+  };
+
   const hasZOverridesForAng = useMemo(
     () =>
       (Array.isArray(profile.zStackOrder?.[expr.ang]) &&
@@ -3663,6 +3806,53 @@ export default function App() {
       Object.values(profile.zOverrides?.[expr.ang] || {}).some((v) => v !== undefined && v !== 0),
     [profile.zOverrides, profile.zStackOrder, expr.ang]
   );
+
+  const customModifiedZIds = useMemo<ReadonlySet<string>>(() => {
+    if (!bundle || !hasZOverridesForAng || globalZStackTopFirst.length === 0) {
+      return new Set<string>();
+    }
+    const naturalTopFirst = [
+      ...resolveGlobalZStackOrder(
+        bundle,
+        { ...profile, zStackOrder: undefined, zOverrides: undefined },
+        expr.ang
+      ),
+    ].reverse();
+    const naturalIndexMap = new Map<string, number>();
+    naturalTopFirst.forEach((e, i) => naturalIndexMap.set(e.id, i));
+    const seq = globalZStackTopFirst.map((e) => naturalIndexMap.get(e.id) ?? -1);
+    const n = seq.length;
+    const dp = new Array<number>(n).fill(1);
+    const parent = new Array<number>(n).fill(-1);
+    let bestLen = 0;
+    let bestEnd = -1;
+    for (let i = 0; i < n; i++) {
+      if (seq[i] < 0) continue;
+      for (let j = 0; j < i; j++) {
+        if (seq[j] >= 0 && seq[j] < seq[i] && dp[j] + 1 > dp[i]) {
+          dp[i] = dp[j] + 1;
+          parent[i] = j;
+        }
+      }
+      if (dp[i] > bestLen) {
+        bestLen = dp[i];
+        bestEnd = i;
+      }
+    }
+    const inLis = new Set<number>();
+    for (let cur = bestEnd; cur >= 0; cur = parent[cur]) {
+      inLis.add(cur);
+    }
+    const modified = new Set<string>();
+    const ovMap = profile.zOverrides?.[expr.ang] || {};
+    globalZStackTopFirst.forEach((e, i) => {
+      const hasNumOv = ovMap[e.slotId] !== undefined && ovMap[e.slotId] !== 0;
+      if (!inLis.has(i) || hasNumOv) {
+        modified.add(e.id);
+      }
+    });
+    return modified;
+  }, [bundle, hasZOverridesForAng, globalZStackTopFirst, profile, expr.ang]);
 
   const handleRandomizeExpr = () => {
     const pick = <T,>(arr: readonly T[]): T => arr[Math.floor(Math.random() * arr.length)];
@@ -3785,20 +3975,22 @@ export default function App() {
   const applyViewOverrideAndRebuild = useCallback(
     (
       nextBundle: RigAssetBundle,
-      options?: { skipHistory?: boolean; coalesceKey?: string }
+      options?: { skipHistory?: boolean; coalesceKey?: string; actionLabel?: string }
     ) => {
       const prevBundle = latestBundleRef.current;
       if (
         !options?.skipHistory &&
         prevBundle &&
         prevBundle.rigDefinition.id === nextBundle.rigDefinition.id &&
-        prevBundle.rigDefinition !== nextBundle.rigDefinition
+        prevBundle !== nextBundle
       ) {
         pushHistorySnapshot(
           {
             characterId: prevBundle.rigDefinition.id,
             profile: latestProfileRef.current,
             rigDefinition: prevBundle.rigDefinition,
+            bundle: prevBundle,
+            actionLabel: options?.actionLabel || 'estructura del rig',
             viewContext: { ...latestViewContextRef.current },
           },
           options?.coalesceKey
@@ -3835,6 +4027,29 @@ export default function App() {
     [activeCharacterId, flushPendingBundleSave, pushHistorySnapshot]
   );
   applyViewOverrideAndRebuildRef.current = applyViewOverrideAndRebuild;
+
+  const handleMontajeBundleUpdate = useCallback(
+    (rebuilt: RigAssetBundle, actionLabel?: string) => {
+      const prevBundle = latestBundleRef.current;
+      if (
+        prevBundle &&
+        prevBundle.rigDefinition.id === rebuilt.rigDefinition.id &&
+        prevBundle !== rebuilt
+      ) {
+        applyViewOverrideAndRebuild(rebuilt, {
+          actionLabel: actionLabel || 'capas / asignación',
+        });
+      } else {
+        latestBundleRef.current = rebuilt;
+        setBundle(rebuilt);
+        resetHistoryState();
+      }
+      savedCustomArmsRef.current = null;
+      setExpr((prev) => applyNeutralPoseForView(prev, rebuilt));
+      setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
+    },
+    [applyViewOverrideAndRebuild, resetHistoryState]
+  );
 
   const handleUpdateParentRule = useCallback(
     (
@@ -4600,7 +4815,8 @@ export default function App() {
       zoom,
       pan.x,
       pan.y,
-      bundle || undefined
+      bundle || undefined,
+      lockedSlots
     );
     if (hit) {
       const additive = Boolean(e.ctrlKey || e.metaKey || e.shiftKey);
@@ -4712,7 +4928,8 @@ export default function App() {
         zoom,
         pan.x,
         pan.y,
-        bundle || undefined
+        bundle || undefined,
+        lockedSlots
       );
       if (hit) {
         handleSelectSlot(hit);
@@ -4816,8 +5033,304 @@ export default function App() {
       (typeof localStorage !== 'undefined' && Boolean(localStorage.getItem(SCENE_STORAGE_KEY)))
   );
 
+  const workspaceBarHasCharMenu = Boolean(
+    bundle && (section === 'studio' || (section === 'workshop' && workshopMode === 'acting'))
+  );
+
+  const renderCharacterMenu = (
+    placement: 'header' | 'workspace',
+    montaje?: MontajeUnifiedSlots,
+    totalAuditAlerts = 0
+  ) => (
+    <div className="relative min-w-0 shrink-0" ref={charMenuRef}>
+      {/* Unified Composite M3 Chip: [👤 CharacterName  ⚠ N  ▾] */}
+      <div
+        className={`inline-flex items-center rounded-full transition-all whitespace-nowrap ${
+          placement === 'workspace'
+            ? 'bg-md-surface-container border border-md-outline-variant/80 text-md-on-surface'
+            : 'bg-md-surface-container text-md-on-surface md-elevation-1 min-h-[36px] lg:min-h-0'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setCharDropdownOpen((v) => !v)}
+          className={`inline-flex items-center gap-1.5 text-xs rounded-l-full hover:bg-md-surface-high transition-colors cursor-pointer ${
+            placement === 'workspace' ? 'pl-2.5 pr-1.5 py-1' : 'pl-3 pr-2 py-1.5 lg:py-1'
+          }`}
+          title="Biblioteca de personajes, acciones del personaje activo y guía .PSD"
+        >
+          <Users className="w-3.5 h-3.5 text-md-primary shrink-0" />
+          <span
+            className={`${
+              placement === 'workspace'
+                ? 'max-w-[96px] sm:max-w-[140px] lg:max-w-[170px]'
+                : 'max-w-[100px] sm:max-w-[150px]'
+            } truncate font-medium`}
+          >
+            {activeCharacterLabel}
+          </span>
+        </button>
+
+        {placement === 'workspace' && montaje && totalAuditAlerts > 0 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setCharDropdownOpen(false);
+              setStudioInspectorTab('status');
+              setAuditFocusSignal((c) => c + 1);
+              setMobileSheetExpanded(false);
+              setMobilePanel('inspector');
+            }}
+            title={`${totalAuditAlerts} alerta${totalAuditAlerts === 1 ? '' : 's'} de "${activeCharacterLabel}" — clic para abrir Auditoría`}
+            aria-label={`Ver ${totalAuditAlerts} alertas de auditoría de ${activeCharacterLabel}`}
+            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 my-0.5 text-[10px] font-mono tabular-nums font-semibold rounded-full bg-md-warning/20 hover:bg-md-warning/30 text-md-warning transition-colors cursor-pointer shrink-0"
+          >
+            <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+            <span>{totalAuditAlerts}</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => setCharDropdownOpen((v) => !v)}
+          aria-label="Abrir menú de personaje"
+          className={`inline-flex items-center justify-center rounded-r-full hover:bg-md-surface-high text-md-on-surface-variant transition-colors cursor-pointer shrink-0 ${
+            placement === 'workspace' ? 'pl-1 pr-2 py-1' : 'pl-1 pr-2.5 py-1.5 lg:py-1'
+          }`}
+        >
+          <ChevronDown
+            className={`w-3.5 h-3.5 transition-transform duration-150 ${
+              charDropdownOpen ? 'rotate-180' : ''
+            }`}
+          />
+        </button>
+      </div>
+
+      {charDropdownOpen && (
+        <div className="absolute left-0 top-full mt-2 w-[min(19.5rem,calc(100vw-1rem))] rounded-2xl border border-md-outline-variant/70 bg-md-surface-high md-elevation-3 z-50 overflow-hidden">
+          {/* Scope 1: Active Character Header + Actions on THIS Character */}
+          {montaje && (
+            <div className="p-3 border-b border-md-outline-variant/70 bg-md-surface-lowest space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-xs font-semibold text-md-on-surface truncate">
+                      {activeCharacterLabel}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCharDropdownOpen(false);
+                        setStudioInspectorTab('status');
+                        setAuditFocusSignal((c) => c + 1);
+                        setMobileSheetExpanded(false);
+                        setMobilePanel('inspector');
+                      }}
+                      title="Abrir Auditoría y alertas en Estado"
+                      className={`inline-flex items-center gap-0.5 font-mono tabular-nums text-[10px] font-semibold px-1.5 py-0.5 rounded-full shrink-0 cursor-pointer transition-colors ${
+                        totalAuditAlerts > 0
+                          ? 'bg-md-warning/20 text-md-warning hover:bg-md-warning/30'
+                          : 'bg-md-tertiary-container text-md-on-tertiary-container'
+                      }`}
+                    >
+                      {totalAuditAlerts > 0 && <AlertTriangle className="w-2.5 h-2.5" />}
+                      <span>{totalAuditAlerts > 0 ? totalAuditAlerts : 'OK'}</span>
+                    </button>
+                  </div>
+                  <div className="text-[10px] font-mono text-md-on-surface-variant truncate">
+                    {montaje.sourceName} · {montaje.canvasSizeLabel}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={montaje.savingChar}
+                  onClick={() => {
+                    setCharDropdownOpen(false);
+                    montaje.onSaveCharacter();
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-md-tertiary-container text-md-on-tertiary-container hover:brightness-95 text-[11px] font-medium cursor-pointer disabled:opacity-40 transition-all"
+                >
+                  <Save className="w-3 h-3 shrink-0" />
+                  <span>{montaje.savingChar ? 'Guardando…' : 'Guardar'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCharDropdownOpen(false);
+                    montaje.onTriggerUploadPsd();
+                  }}
+                  title="Actualizar arte del personaje activo desde un .PSD"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-highest text-[11px] font-medium text-md-on-surface cursor-pointer transition-colors"
+                >
+                  <FileUp className="w-3 h-3 text-md-primary shrink-0" />
+                  <span>Reemplazar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCharDropdownOpen(false);
+                    montaje.onExportPsd();
+                  }}
+                  title="Exportar .PSD normalizado"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full border border-md-outline-variant bg-md-surface-container hover:bg-md-surface-highest text-[11px] font-medium text-md-on-surface cursor-pointer transition-colors"
+                >
+                  <Download className="w-3 h-3 text-md-primary shrink-0" />
+                  <span>.PSD</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Scope 2: Switch Character in Library */}
+          <div className="px-3.5 py-2 border-b border-md-outline-variant/60 flex items-center justify-between text-[10px] font-medium uppercase tracking-wider text-md-on-surface-variant">
+            <span>Cambiar personaje ({characterList.length})</span>
+          </div>
+          <div className="max-h-52 overflow-y-auto studio-scroll divide-y divide-md-outline-variant/60">
+            {characterList.length === 0 ? (
+              <div className="px-3.5 py-3 text-[11px] text-md-on-surface-variant">
+                Todavía no hay personajes guardados. Guarda este personaje o importa un archivo .PSD.
+              </div>
+            ) : (
+              characterList.map((char) => {
+                const isActive = char.id === activeCharacterId;
+                const isConfirmDelete = confirmDeleteCharId === char.id;
+                return (
+                  <div
+                    key={char.id}
+                    className={`flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors ${
+                      isActive
+                        ? 'bg-md-secondary-container text-md-on-secondary-container'
+                        : 'text-md-on-surface hover:bg-md-surface-highest'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectCharacter(char.id)}
+                      className="flex-1 min-w-0 text-left cursor-pointer"
+                    >
+                      <div className="font-medium truncate">{char.name}</div>
+                      <div className="text-[11px] text-md-on-surface-variant truncate font-mono tabular-nums">
+                        {char.canvasWidth}×{char.canvasHeight}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={characterExportBusyId === char.id}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCharDropdownOpen(false);
+                        void handleExportCharacter(char.id);
+                      }}
+                      title="Exportar personaje (.rigchar.zip)"
+                      className="p-1.5 rounded-full text-md-on-surface-variant hover:text-md-primary hover:bg-md-surface-highest disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!isConfirmDelete) {
+                          setConfirmDeleteCharId(char.id);
+                        } else {
+                          setConfirmDeleteCharId(null);
+                          void handleDeleteCharacter(char.id);
+                        }
+                      }}
+                      title={
+                        isConfirmDelete
+                          ? 'Clic de nuevo para confirmar eliminación'
+                          : 'Eliminar personaje guardado'
+                      }
+                      className={`inline-flex items-center gap-1 rounded-full transition-colors cursor-pointer shrink-0 ${
+                        isConfirmDelete
+                          ? 'px-2 py-1 text-[10px] font-medium bg-md-error text-md-on-error'
+                          : 'p-1.5 text-md-on-surface-variant hover:text-md-on-error-container hover:bg-md-error-container'
+                      }`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {isConfirmDelete && <span>¿Borrar?</span>}
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Scope 3: Global Library & Reference (never mutates active character) */}
+          <div className="p-2 border-t border-md-outline-variant/60 bg-md-surface-container space-y-1.5">
+            <div className="px-1 text-[10px] font-medium uppercase tracking-wider text-md-on-surface-variant">
+              Biblioteca y guía
+            </div>
+            <div className={`grid ${montaje ? 'grid-cols-3' : 'grid-cols-2'} gap-1.5`}>
+              <button
+                type="button"
+                onClick={() => {
+                  setCharDropdownOpen(false);
+                  if (montaje) {
+                    montaje.onTriggerNewPsd();
+                  } else {
+                    navigateSection('studio');
+                    if (bundle) setStudioInspectorTab('status');
+                  }
+                }}
+                className="px-2 py-2 rounded-xl bg-md-surface-lowest hover:bg-md-surface-highest text-[11px] font-medium text-md-primary flex items-center justify-center gap-1 cursor-pointer transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Nuevo .PSD</span>
+              </button>
+              <button
+                type="button"
+                disabled={characterImportBusy}
+                onClick={() => {
+                  setCharDropdownOpen(false);
+                  characterImportInputRef.current?.click();
+                }}
+                className="px-2 py-2 rounded-xl bg-md-surface-lowest hover:bg-md-surface-highest text-[11px] font-medium text-md-on-surface flex items-center justify-center gap-1 disabled:opacity-40 cursor-pointer transition-colors"
+              >
+                <Upload className="w-3.5 h-3.5 text-md-primary shrink-0" />
+                <span>Importar</span>
+              </button>
+              {montaje && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCharDropdownOpen(false);
+                    montaje.onToggleBlueprint();
+                  }}
+                  className="px-2 py-2 rounded-xl bg-md-surface-lowest hover:bg-md-surface-highest text-[11px] font-medium text-md-on-surface flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-md-primary shrink-0" />
+                  <span>Guía .PSD</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <div className="min-h-dvh h-dvh lg:h-screen flex flex-col bg-md-surface text-md-on-surface overflow-hidden">
+      <input
+        ref={projectImportInputRef}
+        type="file"
+        accept=".zip,.rigproj.zip,.rigchar.zip,application/zip"
+        className="hidden"
+        onChange={handleSelectProjectImportFile}
+      />
+      <input
+        ref={characterImportInputRef}
+        type="file"
+        accept=".zip,.rigchar.zip,.rigproj.zip,application/zip"
+        className="hidden"
+        onChange={handleSelectCharacterImportFile}
+      />
       {/* Top Navigation Bar — Compact on Mobile (< lg), Full 3-Zone M3 Header on Desktop */}
       <header
         className={`${
@@ -4830,114 +5343,14 @@ export default function App() {
         <div className="flex items-center gap-2 lg:gap-2.5 min-w-0 shrink">
           <button
             type="button"
-            onClick={() => navigateSection(bundle ? 'studio' : 'psd')}
+            onClick={() => navigateSection('studio')}
             className="font-display text-sm sm:text-base font-bold tracking-tight text-md-on-surface whitespace-nowrap shrink-0 cursor-pointer"
           >
             Rig Studio 2D
           </button>
 
-          {/* Multi-Character Switcher */}
-          <div className="relative min-w-0" ref={charMenuRef}>
-            <button
-              type="button"
-              onClick={() => setCharDropdownOpen((v) => !v)}
-              className="flex items-center gap-1.5 px-3 py-1.5 lg:py-1 text-xs rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface md-elevation-1 transition-all cursor-pointer whitespace-nowrap min-h-[36px] lg:min-h-0"
-              title="Cambiar personaje activo o importar uno nuevo desde PSD"
-            >
-              <Users className="w-3.5 h-3.5 text-md-primary shrink-0" />
-              <span className="max-w-[100px] sm:max-w-[140px] truncate font-medium">{activeCharacterLabel}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-md-on-surface-variant shrink-0" />
-            </button>
-
-            {charDropdownOpen && (
-              <div className="absolute left-0 top-full mt-2 w-68 rounded-2xl border border-md-outline-variant/60 bg-md-surface-high md-elevation-3 z-50 overflow-hidden">
-                <div className="px-3.5 py-2.5 border-b border-md-outline-variant/60 text-[11px] font-medium tracking-wide text-md-on-surface-variant">
-                  Biblioteca de personajes ({characterList.length})
-                </div>
-                <div className="max-h-60 overflow-y-auto studio-scroll divide-y divide-md-outline-variant/60">
-                  {characterList.length === 0 ? (
-                    <div className="px-3.5 py-3 text-[11px] text-md-on-surface-variant">
-                      Todavía no hay personajes guardados. Importa un archivo .PSD para comenzar.
-                    </div>
-                  ) : (
-                    characterList.map((char) => {
-                      const isActive = char.id === activeCharacterId;
-                      return (
-                        <div
-                          key={char.id}
-                          className={`flex items-center justify-between gap-2 px-3.5 py-2 text-xs transition-colors ${
-                            isActive
-                              ? 'bg-md-secondary-container text-md-on-secondary-container'
-                              : 'text-md-on-surface hover:bg-md-surface-highest'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleSelectCharacter(char.id)}
-                            className="flex-1 min-w-0 text-left cursor-pointer"
-                          >
-                            <div className="font-medium truncate">{char.name}</div>
-                            <div className="text-[11px] text-md-on-surface-variant truncate font-mono tabular-nums">
-                              {char.canvasWidth}×{char.canvasHeight}
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={characterExportBusyId === char.id}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setCharDropdownOpen(false);
-                              void handleExportCharacter(char.id);
-                            }}
-                            title="Exportar este personaje independiente (.rigchar.zip)"
-                            className="p-1.5 rounded-full text-md-on-surface-variant hover:text-md-primary hover:bg-md-surface-highest disabled:opacity-40 transition-colors cursor-pointer shrink-0"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteCharacter(char.id);
-                            }}
-                            title="Eliminar personaje guardado"
-                            className="p-1.5 rounded-full text-md-on-surface-variant hover:text-md-on-error-container hover:bg-md-error-container transition-colors cursor-pointer shrink-0"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-                <div className="grid grid-cols-2 border-t border-md-outline-variant/60 bg-md-surface-container divide-x divide-md-outline-variant/60">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCharDropdownOpen(false);
-                      navigateSection('psd');
-                    }}
-                    className="px-2.5 py-2.5 hover:bg-md-surface-highest text-[11px] font-medium text-md-primary flex items-center justify-center gap-1 cursor-pointer transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5 shrink-0" />
-                    <span>Nuevo (PSD)</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={characterImportBusy}
-                    onClick={() => {
-                      setCharDropdownOpen(false);
-                      characterImportInputRef.current?.click();
-                    }}
-                    className="px-2.5 py-2.5 hover:bg-md-surface-highest text-[11px] font-medium text-md-primary flex items-center justify-center gap-1 disabled:opacity-40 cursor-pointer transition-colors"
-                  >
-                    <Upload className="w-3.5 h-3.5 shrink-0" />
-                    <span>Importar</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+          {/* Character Switcher in global header only when workspace toolbar is not mounted */}
+          {!workspaceBarHasCharMenu && renderCharacterMenu('header')}
 
           {/* Single-file Portable Project Export & Import (desktop top bar; mobile uses Menu sheet) */}
           <div className="hidden lg:flex items-center gap-1.5 shrink-0">
@@ -4967,21 +5380,6 @@ export default function App() {
                 Importar<span className="hidden xl:inline"> proyecto</span>
               </span>
             </button>
-
-            <input
-              ref={projectImportInputRef}
-              type="file"
-              accept=".zip,.rigproj.zip,.rigchar.zip,application/zip"
-              className="hidden"
-              onChange={handleSelectProjectImportFile}
-            />
-            <input
-              ref={characterImportInputRef}
-              type="file"
-              accept=".zip,.rigchar.zip,.rigproj.zip,application/zip"
-              className="hidden"
-              onChange={handleSelectCharacterImportFile}
-            />
           </div>
         </div>
 
@@ -4989,7 +5387,6 @@ export default function App() {
         <nav className="hidden lg:flex h-full items-center gap-1 text-xs font-medium">
           {(
             [
-              ['psd', 'Montaje'],
               ['studio', 'Estudio'],
               ['workshop', 'Actuación y Ficha'],
               ['scene', 'Escenas'],
@@ -5096,7 +5493,6 @@ export default function App() {
             <div className="divide-y divide-md-outline-variant">
               {(
                 [
-                  ['psd', 'Montaje'],
                   ['studio', 'Estudio'],
                   ['workshop', 'Actuación y Ficha'],
                   ['scene', 'Escenas'],
@@ -5190,7 +5586,7 @@ export default function App() {
         >
           <WifiOff className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-300" />
           <span className="leading-snug">
-            Modo sin conexión: Estudio, Montaje PSD, Lip-Sync local y exportaciones PNG/WebM siguen funcionando. Solo la IA y el MP4 de servidor requieren red.
+            Modo sin conexión: Estudio (Capas PSD/PNG y Poses), Lip-Sync local y exportaciones PNG/WebM siguen funcionando. Solo la IA y el MP4 de servidor requieren red.
           </span>
         </div>
       )}
@@ -5263,92 +5659,7 @@ export default function App() {
             Verificando biblioteca de personajes…
           </div>
         </div>
-      ) : section === 'psd' ? (
-        <main className="flex-1 overflow-y-auto studio-scroll">
-          <Suspense
-            fallback={
-              <div className="p-8 text-center text-xs text-md-on-surface-variant">
-                Cargando Montaje…
-              </div>
-            }
-          >
-            <PsdImporterView
-            bundle={bundle}
-            activeCharacterId={activeCharacterId}
-            profile={profile}
-            lastImport={lastPsdImport}
-            onImportComplete={(res) => {
-              latestBundleRef.current = res.bundle;
-              setBundle(res.bundle);
-              setLastPsdImport(res);
-              if (res.mode === 'new_character' || !bundle) {
-                const freshProfile = createNeutralPoseProfile(res.characterName);
-                latestProfileRef.current = freshProfile;
-                setProfile(freshProfile);
-                resetHistoryState();
-                savedCustomArmsRef.current = null;
-                setActiveCharIdState(res.bundle.rigDefinition.id);
-              } else {
-                savedCustomArmsRef.current = null;
-                resetHistoryState();
-              }
-              setExpr((prev) =>
-                applyNeutralPoseForView(
-                  prev,
-                  res.bundle,
-                  res.mode === 'new_character' || !bundle
-                    ? getDefaultAngleFromCapabilities(res.bundle.capabilities)
-                    : undefined
-                )
-              );
-              setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, res.bundle));
-            }}
-            onUpdateBundleAndDef={(rebuilt) => {
-              latestBundleRef.current = rebuilt;
-              setBundle(rebuilt);
-              savedCustomArmsRef.current = null;
-              resetHistoryState();
-              setExpr((prev) => applyNeutralPoseForView(prev, rebuilt));
-              setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, rebuilt));
-            }}
-            onSaveCharacter={async (name, mode, bundleToSave) => {
-              const targetId =
-                mode === 'new_character' || !activeCharacterId
-                  ? bundleToSave.rigDefinition.id.startsWith('char_')
-                    ? bundleToSave.rigDefinition.id
-                    : `char_${Date.now()}`
-                  : activeCharacterId;
-              const finalProfile =
-                mode === 'new_character' || !activeCharacterId
-                  ? createNeutralPoseProfile(name)
-                  : profile;
-              if (activeCharacterId && activeCharacterId !== targetId) {
-                await flushAllPendingRigSaves();
-              }
-              cancelPendingBundleSave(targetId);
-              await saveCustomCharacter(targetId, name, bundleToSave, finalProfile);
-              lastPersistedProfileRef.current = { id: targetId, profile: finalProfile };
-              setActiveCharacterId(targetId);
-              setActiveCharIdState(targetId);
-              setCharacterList(loadCharacterIndex());
-              const finalBundle: RigAssetBundle = {
-                ...bundleToSave,
-                rigDefinition: { ...bundleToSave.rigDefinition, id: targetId, name },
-              };
-              latestBundleRef.current = finalBundle;
-              latestProfileRef.current = finalProfile;
-              if (mode === 'new_character' || !activeCharacterId) {
-                savedCustomArmsRef.current = null;
-                resetHistoryState();
-              }
-              setBundle(finalBundle);
-              setProfile(finalProfile);
-            }}
-            onReturnToStudio={() => setSection('studio')}
-            />
-          </Suspense>
-        </main>
-      ) : !bundle ? (
+      ) : !bundle && section !== 'studio' ? (
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
           <div className="max-w-md rounded-2xl border border-md-outline-variant bg-md-surface-container p-6 space-y-4">
             {loadError ? (
@@ -5363,23 +5674,22 @@ export default function App() {
                     No hay ningún personaje cargado
                   </h2>
                   <p className="text-xs text-md-on-surface-variant leading-relaxed">
-                    El estudio comienza vacío para trabajar con el esquema de capas estandarizado.
-                    Importa un archivo .PSD para activar Estudio, Actuación y Ficha y Escenas.
+                    Importa un archivo .PSD o inicia con PNG en Estudio para activar Actuación y Ficha y Escenas.
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setSection('psd')}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-md-primary hover:brightness-110 text-xs font-medium text-md-on-primary cursor-pointer"
+                  onClick={() => setSection('studio')}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-md-primary hover:brightness-110 text-xs font-medium text-md-on-primary cursor-pointer"
                 >
                   <FileUp className="w-4 h-4" />
-                  Ir a Montaje y Guía Oficial
+                  Ir a Estudio
                 </button>
               </>
             )}
           </div>
         </div>
-      ) : section === 'scene' ? null : section === 'export' ? (
+      ) : section === 'scene' ? null : section === 'export' && bundle ? (
         <main className="flex-1 overflow-y-auto studio-scroll">
           <Suspense fallback={<div className="p-8 text-center text-xs text-md-on-surface-variant">Cargando Exportación…</div>}>
             <PoseExportView
@@ -5387,7 +5697,7 @@ export default function App() {
               profile={profile}
               expr={expr}
               onImportProfileJson={(imported) => {
-                commitProfileChange(() => imported);
+                commitProfileChange(() => imported, undefined, 'Importar perfil JSON');
                 setSection('studio');
               }}
             />
@@ -5450,7 +5760,7 @@ export default function App() {
             </div>
           ) : null;
 
-        if (section === 'workshop' && workshopMode !== 'acting') {
+        if (section === 'workshop' && workshopMode !== 'acting' && bundle) {
           return (
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
               {renderWorkshopModeStrip()}
@@ -5497,7 +5807,11 @@ export default function App() {
                     onUpsertAnimatedGesture={handleUpsertAnimatedGesture}
                     onDeleteAnimatedGesture={handleDeleteAnimatedGesture}
                     onUpdateVariantAiNote={handleUpdateVariantAiNote}
-                    onOpenMontaje={() => navigateSection('psd')}
+                    onOpenMontaje={() => {
+                      navigateSection('studio');
+                      setStudioInspectorTab('asset');
+                      setDesktopOutlinerOpen(true);
+                    }}
                   />
                 </Suspense>
               </main>
@@ -5507,9 +5821,60 @@ export default function App() {
 
         const isStudioSection = section === 'studio';
         const isActingSection = !isStudioSection;
+        const nextUndoLabel = historyPast[historyPast.length - 1]?.actionLabel;
+        const nextRedoLabel = historyFuture[0]?.actionLabel;
 
-        return (
-        /* 3-Column Workspace (Estudio vs Actuación en Vivo cleanly separated across Mobile & Desktop) */
+        const renderWorkspace = (montaje?: MontajeUnifiedSlots) => {
+          if (!bundle) return null;
+          const totalAuditAlerts = montaje
+            ? montaje.alertCount + montaje.importWarningsCount + montaje.nestedBrowWarningsCount
+            : 0;
+          const hasSelectedLayerNode = Boolean(montaje?.selectedTreeNode);
+          const effectiveStudioTab: 'asset' | 'poses' | 'status' =
+            studioInspectorTab === 'asset' && !hasSelectedLayerNode
+              ? 'poses'
+              : studioInspectorTab;
+          const studioRightTabOptions: Array<{
+            id: 'asset' | 'poses' | 'status';
+            label: string;
+            activeTone: 'primary' | 'secondary' | 'tertiary';
+          }> = [
+            ...(hasSelectedLayerNode
+              ? [{ id: 'asset' as const, label: 'Asignación', activeTone: 'secondary' as const }]
+              : []),
+            { id: 'poses' as const, label: 'Poses clave', activeTone: 'primary' as const },
+            ...(montaje
+              ? [
+                  {
+                    id: 'status' as const,
+                    label: 'Estado',
+                    activeTone: 'tertiary' as const,
+                  },
+                ]
+              : []),
+          ];
+          const resolveZStackEntryThumb = (entry: ZStackEntryInfo): string | undefined => {
+            if (!montaje) return undefined;
+            const isCustomEntry = Boolean(
+              entry.isCustom || bundle.capabilities.customSlots.some((c) => c.id === entry.slotId)
+            );
+            const armTargetForEntry: 'upper' | 'forearm' =
+              entry.armPass === 'Behind' ? 'upper' : 'forearm';
+            const mapped = resolveOutlinerSlotMapping(
+              entry.slotId,
+              bundle,
+              effectiveExpr,
+              isCustomEntry,
+              armTargetForEntry
+            );
+            const nodePath =
+              bundle.nodes[mapped.activeNodeKey]?.sourcePath ||
+              bundle.nodes[mapped.overrideKey]?.sourcePath;
+            return nodePath ? montaje.thumbnails[nodePath] : undefined;
+          };
+
+          return (
+        /* 3-Column Workspace (Estudio unificado vs Actuación en Vivo) */
         <ReferenceCompareProvider
           compareEnabled={isStudioSection && compareEnabled && availableAngles.length >= 2}
           referenceAng={referenceAng}
@@ -5599,14 +5964,27 @@ export default function App() {
             </div>
             )}
             <>
-                <div className="px-3 pt-2.5 pb-2 border-b border-md-outline-variant space-y-2 shrink-0">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-md-on-surface truncate">
-                      Capas <span className="text-md-outline">·</span>{' '}
-                      <span className="text-md-on-surface-variant font-normal">
-                        {HEAD_ANGLE_LABELS[expr.ang]}
-                      </span>
-                    </span>
+                <div className="px-3 py-2 border-b border-md-outline-variant space-y-2 shrink-0">
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex-1 min-w-0">
+                      <M3SegmentedBar<'layers' | 'zstack'>
+                        size="sm"
+                        value={outlinerMode}
+                        onChange={(nextMode) => {
+                          setOutlinerMode(nextMode);
+                          if (nextMode === 'layers') {
+                            if (hasSelectedLayerNode) setStudioInspectorTab('asset');
+                            else if (studioInspectorTab === 'asset') setStudioInspectorTab('poses');
+                          } else if (studioInspectorTab === 'asset') {
+                            setStudioInspectorTab('poses');
+                          }
+                        }}
+                        options={[
+                          { id: 'layers', label: 'Capas', activeTone: 'primary' },
+                          { id: 'zstack', label: 'Orden Z', activeTone: 'secondary' },
+                        ]}
+                      />
+                    </div>
                     <button
                       type="button"
                       onClick={() => setDesktopOutlinerOpen(false)}
@@ -5618,2480 +5996,121 @@ export default function App() {
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1">
-                    <div className="flex-1 min-w-0">
-                      <M3SegmentedBar<'groups' | 'zstack'>
-                        size="sm"
-                        value={outlinerMode}
-                        onChange={(nextMode) => setOutlinerMode(nextMode)}
-                        options={[
-                          { id: 'groups', label: 'Anatomía', activeTone: 'secondary' },
-                          { id: 'zstack', label: 'Orden Z', activeTone: 'primary' },
-                        ]}
+                  {outlinerMode === 'zstack' && (
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <LayerLegendStrip variant="studio" />
+                      <div className="flex items-center gap-2 shrink-0">
+                        {lockedSlots.size > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleUnlockAllLayers}
+                            className="text-md-warning hover:underline cursor-pointer whitespace-nowrap font-medium"
+                            title="Desbloquear todas las capas en el lienzo"
+                          >
+                            Desbloq. ({lockedSlots.size})
+                          </button>
+                        )}
+                        {hiddenSlots.size > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleShowAllLayers}
+                            className="text-md-primary hover:underline cursor-pointer whitespace-nowrap font-medium"
+                          >
+                            Mostrar ({hiddenSlots.size})
+                          </button>
+                        )}
+                        {hasZOverridesForAng && (
+                          <button
+                            type="button"
+                            onClick={handleResetZOverrides}
+                            className="text-md-warning hover:underline cursor-pointer whitespace-nowrap font-medium"
+                            title="Restaurar orden anatómico automático"
+                          >
+                            Restaurar Z
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className={`flex-1 min-h-0 flex flex-col ${outlinerMode === 'layers' && montaje ? 'overflow-hidden' : 'overflow-y-auto studio-scroll p-3 space-y-3'}`}>
+                  {outlinerMode === 'layers' && montaje ? (
+                    <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                      {montaje.treePanel}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {/* Quick anatomical selection chips fused cleanly into Orden Z */}
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        title="Selección rápida por grupo anatómico para calibrar varias capas a la vez"
+                      >
+                        {(
+                          [
+                            ['head', 'Cabeza'],
+                            ['features', 'Rasgos'],
+                            ['ears', 'Orejas'],
+                          ] as const
+                        )
+                          .filter(
+                            ([grpId]) =>
+                              getOutlinerQuickGroupSlots(
+                                grpId,
+                                bundle.capabilities.availableHeadSlots,
+                                expr.ang
+                              ).length > 0
+                          )
+                          .map(([grpId, lbl]) => (
+                            <button
+                              key={grpId}
+                              type="button"
+                              onClick={() => handleSelectQuickGroup(grpId)}
+                              className="px-2.5 py-1 text-[11px] font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer whitespace-nowrap transition-colors"
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        {showOutlinerSelection && selectedSlots.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={handleClearMultiSelect}
+                            className="ml-auto px-2 py-0.5 text-[10px] font-mono rounded-full bg-md-secondary-container text-md-on-secondary-container cursor-pointer transition-colors"
+                            title="Volver a selección de una sola capa"
+                          >
+                            {selectedSlots.length} sel ×
+                          </button>
+                        )}
+                      </div>
+
+                      <ZStackOutliner
+                        entriesTopFirst={globalZStackTopFirst}
+                        selectedSlot={selectedSlot}
+                        selectedSlots={selectedSlots}
+                        showSelection={showOutlinerSelection}
+                        hiddenSlots={hiddenSlots}
+                        lockedSlots={lockedSlots}
+                        customModifiedIds={customModifiedZIds}
+                        hasCustomOrder={hasZOverridesForAng}
+                        showHeaderActions={false}
+                        getEntryThumb={resolveZStackEntryThumb}
+                        onSelectEntry={(slotId, isAdditive, armPass) => {
+                          handleSelectSlot(slotId, {
+                            ctrlKey: isAdditive,
+                            metaKey: isAdditive,
+                          } as React.MouseEvent);
+                          if (armPass === 'Behind' || armPass === 'Front') {
+                            setArmEditTarget('upper');
+                          }
+                        }}
+                        onToggleHide={handleToggleHideEntry}
+                        onToggleLock={handleToggleLockEntry}
+                        onShowAll={handleShowAllLayers}
+                        onReorder={handleReorderZStack}
+                        onNudgeEntry={handleNudgeZStackEntry}
+                        onResetOrder={handleResetZOverrides}
                       />
                     </div>
-                    <InfoTip
-                      title="Anatomía vs Orden Z"
-                      text="«Anatomía» agrupa las piezas por cabeza y cuerpo para editarlas rápido. «Orden Z» muestra el apilado exacto de dibujo de arriba a abajo para subir o bajar capas por vista."
-                      className="px-1 shrink-0"
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <LayerLegendStrip variant="studio" />
-                    <div className="flex items-center gap-2 shrink-0">
-                      {hiddenSlots.size > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleShowAllLayers}
-                          className="text-md-primary hover:underline cursor-pointer whitespace-nowrap font-medium"
-                        >
-                          Mostrar ({hiddenSlots.size})
-                        </button>
-                      )}
-                      {hasZOverridesForAng && (
-                        <button
-                          type="button"
-                          onClick={handleResetZOverrides}
-                          className="text-md-warning hover:underline cursor-pointer whitespace-nowrap font-medium"
-                          title="Restaurar orden anatómico automático"
-                        >
-                          Restaurar Z
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex-1 overflow-y-auto studio-scroll p-3 space-y-3">
-                  {outlinerMode === 'zstack' ? (
-                    <ZStackOutliner
-                      entriesTopFirst={globalZStackTopFirst}
-                      selectedSlot={selectedSlot}
-                      selectedSlots={selectedSlots}
-                      showSelection={showOutlinerSelection}
-                      hiddenSlots={hiddenSlots}
-                      hasCustomOrder={hasZOverridesForAng}
-                      showHeaderActions={false}
-                      onSelectEntry={(slotId, isAdditive, armPass) => {
-                        handleSelectSlot(slotId, {
-                          ctrlKey: isAdditive,
-                          metaKey: isAdditive,
-                        } as React.MouseEvent);
-                        if (armPass === 'Behind' || armPass === 'Front') {
-                          setArmEditTarget('upper');
-                        }
-                        
-                      }}
-                      onToggleHide={handleToggleHideEntry}
-                      onShowAll={handleShowAllLayers}
-                      onReorder={handleReorderZStack}
-                      onResetOrder={handleResetZOverrides}
-                    />
-                  ) : (
-                  <div className="space-y-4">
-                  <div className="space-y-1.5">
-                    <div className="px-2 flex items-center justify-between text-[11px] font-medium text-md-on-surface-variant">
-                      <span>Grupos anatómicos</span>
-                      <span className="text-[11px] text-md-on-surface-variant/80">
-                        Z en Orden Z
-                      </span>
-                    </div>
-                    <div
-                      className="px-1 pt-0.5 flex flex-wrap items-center gap-1.5"
-                      title="Selección rápida para editar varias capas a la vez (Ctrl/Cmd+clic para sumar o quitar). Independiente de padre–hijo."
-                    >
-                      {(
-                        [
-                          ['head', 'Cabeza'],
-                          ['features', 'Rasgos'],
-                          ['ears', 'Orejas'],
-                        ] as const
-                      )
-                        .filter(
-                          ([grpId]) =>
-                            getOutlinerQuickGroupSlots(
-                              grpId,
-                              bundle.capabilities.availableHeadSlots,
-                              expr.ang
-                            ).length > 0
-                        )
-                        .map(([grpId, lbl]) => (
-                          <button
-                            key={grpId}
-                            type="button"
-                            onClick={() => handleSelectQuickGroup(grpId)}
-                            className="px-2.5 py-1 text-[11px] font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer whitespace-nowrap transition-colors"
-                          >
-                            {lbl}
-                          </button>
-                        ))}
-                      {showOutlinerSelection && selectedSlots.length > 1 ? (
-                        <button
-                          type="button"
-                          onClick={handleClearMultiSelect}
-                          className="ml-auto px-2.5 py-1 text-[11px] font-mono rounded-full bg-md-secondary-container text-md-on-secondary-container cursor-pointer transition-colors"
-                          title="Volver a selección de una sola capa"
-                        >
-                          {selectedSlots.length} sel ×
-                        </button>
-                      ) : (
-                        <span className="ml-auto text-[11px] text-md-on-surface-variant/80 whitespace-nowrap">
-                          Ctrl+clic: varias
-                        </span>
-                      )}
-                    </div>
-
-                    {(() => {
-                      const headCollapsed = Boolean(collapsedGroups.head);
-                      const headGroupSlots = getOutlinerQuickGroupSlots(
-                        'head',
-                        bundle.capabilities.availableHeadSlots,
-                        expr.ang
-                      );
-                      return (
-                        <>
-                          <div className="w-full px-1 py-0.5 mt-1 flex items-center justify-between text-[11px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
-                            <div className="flex items-center gap-0.5 min-w-0 flex-1">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setCollapsedGroups((prev) => ({ ...prev, head: !prev.head }))
-                                }
-                                className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
-                                aria-label={headCollapsed ? 'Desplegar cabeza' : 'Plegar cabeza'}
-                                title={headCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
-                              >
-                                {headCollapsed ? (
-                                  <ChevronRight className="w-3 h-3" />
-                                ) : (
-                                  <ChevronDown className="w-3 h-3" />
-                                )}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleSelectQuickGroup('head')}
-                                className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
-                                title="Seleccionar todas las piezas de la cabeza (cráneo, cabello, orejas y cara)"
-                              >
-                                Cabeza
-                              </button>
-                            </div>
-                            <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
-                              {headGroupSlots.length}
-                            </span>
-                          </div>
-
-                {!headCollapsed && effectiveHeadStackTopFirst.map((dSlot) => {
-                  const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
-                  const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
-
-                  const renderHeadSubSlotButton = (slot: HeadSlotId) => {
-                    const isSel = showOutlinerSelection && selectedSlot === slot;
-                    const isMultiSel = showOutlinerSelection && !isSel && selectedSlots.includes(slot);
-                    const ev = evaluateHeadSlot(slot, expr.yaw, expr.pitch, yawKeys, pitchKeys);
-                    const changed =
-                      Math.abs(ev.dx) > 0.2 ||
-                      Math.abs(ev.dy) > 0.2 ||
-                      Math.abs(ev.scaleX - 1) > 0.004;
-                    const subZOffset = profile.zOverrides?.[expr.ang]?.[slot] ?? 0;
-                    const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
-                    const node = bundle.nodes[mapping.activeNodeKey];
-                    const editedInView = hasSlotStudioEdits(slot, expr.ang, profile, false, false);
-                    const provTitle = node
-                      ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
-                      : 'Sin capa asignada en esta vista';
-                    const slotDepth = Math.min(getHierarchyDepth(slot, effectiveParentRules), 3);
-                    const faceDepthPad =
-                      slotDepth >= 3
-                        ? 'pl-6'
-                        : slotDepth === 2
-                          ? 'pl-4'
-                          : slotDepth === 1
-                            ? 'pl-3'
-                            : 'pl-2';
-                    const hasCustomParent = hasCustomParentOverride(
-                      bundle.rigDefinition,
-                      expr.ang,
-                      slot
-                    );
-                    const hasViewOverride = hasViewParentOverride(
-                      bundle.rigDefinition,
-                      expr.ang,
-                      slot
-                    );
-                    const customParentName = hasCustomParent
-                      ? getParentShortLabel(
-                          effectiveParentRules[slot]?.parentSlotId || 'root',
-                          bundle.capabilities.customSlots
-                        )
-                      : null;
-
-                    return (
-                      <div
-                        key={slot}
-                        title={provTitle}
-                        className={`group flex items-center justify-between gap-1 ${faceDepthPad} pr-2 py-1 rounded-md text-xs transition-colors ${
-                          isSel
-                            ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                            : isMultiSel
-                              ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                              : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            handleSelectSlot(slot, e);
-                            
-                          }}
-                          className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
-                        >
-                          <span className="flex items-center gap-1.5 min-w-0">
-                            <span className="truncate">
-                              {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
-                            </span>
-                            {customParentName && (
-                              <span
-                                title={
-                                  hasViewOverride
-                                    ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
-                                    : `Padre personalizado: ${customParentName}`
-                                }
-                                className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
-                              >
-                                ↳{customParentName}
-                                {hasViewOverride ? '*' : ''}
-                              </span>
-                            )}
-                            {node?.provenance === 'png_custom' ? (
-                              <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                            ) : node?.provenance === 'mirrored' ? (
-                              <FlipHorizontal2 className="w-3 h-3 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                            ) : node?.provenance === 'shared' ? (
-                              <span
-                                title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
-                                className="inline-flex shrink-0"
-                              >
-                                <Link2
-                                  className={`w-3 h-3 ${
-                                    editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
-                                  }`}
-                                />
-                              </span>
-                            ) : null}
-                            {(() => {
-                              const tripletInfo = node
-                                ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
-                                : null;
-                              return tripletInfo?.hasTriplet ? (
-                                <span
-                                  title={formatTripletTooltip(tripletInfo)}
-                                  className="px-1 py-px rounded border border-cyan-600/35 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                >
-                                  C/S/L
-                                </span>
-                              ) : null;
-                            })()}
-                          </span>
-                          <span className="flex items-center gap-1 shrink-0">
-                            {subZOffset !== 0 && (
-                              <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                                Z{subZOffset > 0 ? `+${subZOffset}` : subZOffset}
-                              </span>
-                            )}
-                            {changed && (
-                              <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
-                                {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
-                                {Math.abs(ev.scaleX - 1) > 0.004
-                                  ? ` · ${Math.round(ev.scaleX * 100)}%`
-                                  : ''}
-                              </span>
-                            )}
-                          </span>
-                        </button>
-                        <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleHideSlot(slot)}
-                            title={
-                              isSlotHiddenInPreview(hiddenSlots, slot)
-                                ? 'Mostrar capa en vista previa'
-                                : 'Ocultar capa temporalmente'
-                            }
-                            aria-label={
-                              isSlotHiddenInPreview(hiddenSlots, slot)
-                                ? `Mostrar ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`
-                                : `Ocultar ${getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label}`
-                            }
-                            className={`p-0.5 rounded hover:bg-md-surface-highest cursor-pointer ${
-                              isSlotHiddenInPreview(hiddenSlots, slot)
-                                ? 'text-cyan-700 dark:text-cyan-300 opacity-100'
-                                : 'text-md-on-surface-variant hover:text-md-on-surface'
-                            }`}
-                          >
-                            {isSlotHiddenInPreview(hiddenSlots, slot) ? (
-                              <EyeOff className="w-3 h-3" />
-                            ) : (
-                              <Eye className="w-3 h-3" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  };
-
-                  if (dSlot === 'faceBlock') {
-                    if (expr.ang === 'back34' || expr.ang === 'back0') return null;
-                    const visibleCoreFaceSubs = CORE_FACE_SUB_SLOTS.filter((slot) => {
-                      if (!bundle.capabilities.availableHeadSlots.includes(slot)) return false;
-                      if (expr.ang === 'profile' && (slot === 'farEye' || slot === 'farBrow')) {
-                        return false;
-                      }
-                      return true;
-                    });
-                    const visibleSkinFeatures = SKIN_FEATURE_SUB_SLOTS.filter((slot) =>
-                      bundle.capabilities.availableHeadSlots.includes(slot)
-                    );
-                    if (visibleCoreFaceSubs.length === 0 && visibleSkinFeatures.length === 0) {
-                      return null;
-                    }
-                    const faceCollapsed = Boolean(collapsedGroups.face);
-                    const featuresCollapsed = Boolean(collapsedGroups.features);
-                    return (
-                      <div key="faceBlock" className="pt-1 pb-1 space-y-1">
-                        {visibleCoreFaceSubs.length > 0 && (
-                          <div className="space-y-0.5">
-                            <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
-                              <div className="flex items-center gap-0.5 min-w-0 flex-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCollapsedGroups((prev) => ({ ...prev, face: !prev.face }))
-                                  }
-                                  className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
-                                  aria-label={faceCollapsed ? 'Desplegar cara' : 'Plegar cara'}
-                                  title={faceCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
-                                >
-                                  {faceCollapsed ? (
-                                    <ChevronRight className="w-3 h-3" />
-                                  ) : (
-                                    <ChevronDown className="w-3 h-3" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'head'));
-                                    setSelectedSlots(visibleCoreFaceSubs);
-                                    setSelectedSlot(visibleCoreFaceSubs[0]);
-                                    setInspectorMode('piece');
-                                    setAutoRigNotice(null);
-                                    
-                                  }}
-                                  className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
-                                  title="Seleccionar ojos, cejas, nariz y boca/cara"
-                                >
-                                  {expr.ang === 'profile' ? 'Cara (Perfil 1 lado)' : 'Cara'}
-                                </button>
-                              </div>
-                              <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
-                                {visibleCoreFaceSubs.length}
-                              </span>
-                            </div>
-                            {!faceCollapsed && visibleCoreFaceSubs.map(renderHeadSubSlotButton)}
-                          </div>
-                        )}
-                        {visibleSkinFeatures.length > 0 && (
-                          <div className="space-y-0.5">
-                            <div className="w-full px-1 py-0.5 flex items-center justify-between text-[10px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
-                              <div className="flex items-center gap-0.5 min-w-0 flex-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setCollapsedGroups((prev) => ({
-                                      ...prev,
-                                      features: !prev.features,
-                                    }))
-                                  }
-                                  className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
-                                  aria-label={featuresCollapsed ? 'Desplegar rasgos' : 'Plegar rasgos'}
-                                  title={featuresCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
-                                >
-                                  {featuresCollapsed ? (
-                                    <ChevronRight className="w-3 h-3" />
-                                  ) : (
-                                    <ChevronDown className="w-3 h-3" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'head'));
-                                    setSelectedSlots(visibleSkinFeatures);
-                                    setSelectedSlot(visibleSkinFeatures[0]);
-                                    setInspectorMode('piece');
-                                    setAutoRigNotice(null);
-                                    
-                                  }}
-                                  className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
-                                  title="Seleccionar lunar y vello facial"
-                                >
-                                  Rasgos
-                                </button>
-                              </div>
-                              <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
-                                {visibleSkinFeatures.length}
-                              </span>
-                            </div>
-                            {!featuresCollapsed && visibleSkinFeatures.map(renderHeadSubSlotButton)}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  }
-
-                  if (dSlot === 'neck') {
-                    // En el Outliner el grupo unificado Cuello se muestra dentro de Cuerpo,
-                    // pero getEffectiveHeadZOrder mantiene su Z real sobre el cabello trasero.
-                    return null;
-                  }
-
-                  const hairPair = frontBackPairs.find((p) => p.pairId === 'hair') || null;
-                  if (hairPair && (dSlot === 'backHair' || dSlot === 'middleLock')) {
-                    return null;
-                  }
-                  if (hairPair && dSlot === 'frontHair') {
-                    const pairMembers = [
-                      hairPair.frontSlot,
-                      ...hairPair.middleSlots,
-                      hairPair.backSlot,
-                    ] as HeadSlotId[];
-                    const isHairPairSel =
-                      showOutlinerSelection &&
-                      (activeFrontBackPair?.pairId === 'hair' ||
-                        selectedSlot === 'frontHair');
-                    const isHairPairMulti =
-                      showOutlinerSelection &&
-                      !isHairPairSel &&
-                      pairMembers.some((s) => selectedSlots.includes(s));
-                    const isHairOpen =
-                      Boolean(expandedFrontBackPairs.hair) ||
-                      (showOutlinerSelection &&
-                        pairMembers.includes(selectedSlot as HeadSlotId) &&
-                        selectedSlots.length === 1);
-                    const fEv = evaluateHeadSlot(
-                      'frontHair',
-                      expr.yaw,
-                      expr.pitch,
-                      yawKeys,
-                      pitchKeys
-                    );
-                    const fChanged =
-                      Math.abs(fEv.dx) > 0.2 ||
-                      Math.abs(fEv.dy) > 0.2 ||
-                      Math.abs(fEv.scaleX - 1) > 0.004;
-                    const fZOffset = profile.zOverrides?.[expr.ang]?.frontHair ?? 0;
-                    const fMapping = resolveOutlinerSlotMapping('frontHair', bundle, expr, false);
-                    const fNode = bundle.nodes[fMapping.activeNodeKey];
-                    const fEdited = hasSlotStudioEdits('frontHair', expr.ang, profile, false, false);
-                    const fTriplet = fNode
-                      ? getNodeTripletInfo(bundle.nodes, fMapping.activeNodeKey)
-                      : null;
-                    return (
-                      <div key="hair-unified" className="space-y-0.5">
-                        <div
-                          title="Cabello unificado (Frontal + Trasero con compresión W% independiente)"
-                          className={`group flex items-center justify-between gap-1 pl-2 pr-2 py-1.5 rounded text-xs transition-colors ${
-                            isHairPairSel
-                              ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                              : isHairPairMulti
-                                ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                                : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                          }`}
-                        >
-                          <div className="flex-1 min-w-0 flex items-center gap-0.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedFrontBackPairs((prev) => ({
-                                  ...prev,
-                                  hair: !isHairOpen,
-                                }))
-                              }
-                              title="Mostrar/ocultar subcapas Frontal, Mechón y Trasero"
-                              aria-label="Desplegar Cabello"
-                              className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
-                            >
-                              {isHairOpen ? (
-                                <ChevronDown className="w-3 h-3" />
-                              ) : (
-                                <ChevronRight className="w-3 h-3" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                if (e.shiftKey || e.ctrlKey || e.metaKey) {
-                                  handleSelectSlot('frontHair', e);
-                                } else {
-                                  setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'head'));
-                                  setSelectedSlots(pairMembers);
-                                  setSelectedSlot('frontHair');
-                                  setInspectorMode('piece');
-                                  setAutoRigNotice(null);
-                                }
-                                
-                              }}
-                              className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
-                            >
-                              <span className="flex items-center gap-1.5 min-w-0">
-                                <span className="truncate">Cabello</span>
-                                {fNode?.provenance === 'shared' && (
-                                  <Link2
-                                    className={`w-3 h-3 shrink-0 ${
-                                      fEdited ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
-                                    }`}
-                                  />
-                                )}
-                                <span className="px-1 py-px rounded border border-purple-600/30 dark:border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-800 dark:text-purple-200 shrink-0">
-                                  {hairPair.middleSlots.length > 0
-                                    ? 'Frente + Medio + Trasero'
-                                    : 'Frente + Trasero'}
-                                </span>
-                                {fTriplet?.hasTriplet && (
-                                  <span
-                                    title={formatTripletTooltip(fTriplet)}
-                                    className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                  >
-                                    C/S/L
-                                  </span>
-                                )}
-                              </span>
-                              <span className="flex items-center gap-1 shrink-0">
-                                {fZOffset !== 0 && (
-                                  <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                                    Z{fZOffset > 0 ? `+${fZOffset}` : fZOffset}
-                                  </span>
-                                )}
-                                {fChanged && (
-                                  <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
-                                    {fEv.dx !== 0
-                                      ? `${fEv.dx > 0 ? '+' : ''}${Math.round(fEv.dx)}`
-                                      : ''}
-                                    {Math.abs(fEv.scaleX - 1) > 0.004
-                                      ? ` · ${Math.round(fEv.scaleX * 100)}%`
-                                      : ''}
-                                  </span>
-                                )}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {isHairOpen &&
-                          pairMembers.map((subSlot) => {
-                            const isSubSel =
-                              showOutlinerSelection &&
-                              selectedSlot === subSlot &&
-                              selectedSlots.length === 1;
-                            const subEv = evaluateHeadSlot(
-                              subSlot,
-                              expr.yaw,
-                              expr.pitch,
-                              yawKeys,
-                              pitchKeys
-                            );
-                            const subZ = profile.zOverrides?.[expr.ang]?.[subSlot] ?? 0;
-                            const subMap = resolveOutlinerSlotMapping(subSlot, bundle, expr, false);
-                            const subNode = bundle.nodes[subMap.activeNodeKey];
-                            const subTriplet = subNode
-                              ? getNodeTripletInfo(bundle.nodes, subMap.activeNodeKey)
-                              : null;
-                            const subLabel =
-                              subSlot === 'frontHair'
-                                ? 'Frontal'
-                                : subSlot === 'middleLock'
-                                  ? 'Mechón Medio'
-                                  : 'Trasero';
-                            return (
-                              <div
-                                key={subSlot}
-                                className={`group flex items-center justify-between gap-1 pl-7 pr-2 py-1 rounded text-[11px] transition-colors ${
-                                  isSubSel
-                                    ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/45'
-                                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    handleSelectSlot(subSlot, e);
-                                    
-                                  }}
-                                  className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
-                                >
-                                  <span className="flex items-center gap-1 min-w-0">
-                                    <span className="truncate">↳ {subLabel}</span>
-                                    {subTriplet?.hasTriplet && (
-                                      <span
-                                        title={formatTripletTooltip(subTriplet)}
-                                        className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                      >
-                                        C/S/L
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span className="flex items-center gap-1 font-mono tabular-nums text-[9px] shrink-0">
-                                    {subZ !== 0 && (
-                                      <span className="text-amber-700 dark:text-amber-400">
-                                        Z{subZ > 0 ? `+${subZ}` : subZ}
-                                      </span>
-                                    )}
-                                    {(Math.abs(subEv.dx) > 0.2 ||
-                                      Math.abs(subEv.scaleX - 1) > 0.004) && (
-                                      <span className="text-md-on-surface-variant">
-                                        {Math.abs(subEv.dx) > 0.2
-                                          ? `${subEv.dx > 0 ? '+' : ''}${Math.round(subEv.dx)}`
-                                          : ''}
-                                        {Math.abs(subEv.scaleX - 1) > 0.004
-                                          ? ` · ${Math.round(subEv.scaleX * 100)}%`
-                                          : ''}
-                                      </span>
-                                    )}
-                                  </span>
-                                </button>
-                              </div>
-                            );
-                          })}
-                      </div>
-                    );
-                  }
-
-                  const slot = dSlot as HeadSlotId;
-                  if (expr.ang === 'profile' && slot === 'farEar') return null;
-                  if (!bundle.capabilities.availableHeadSlots.includes(slot)) {
-                    return null;
-                  }
-                  const isSel = showOutlinerSelection && selectedSlot === slot;
-                  const isMultiSel = showOutlinerSelection && !isSel && selectedSlots.includes(slot);
-                  const ev = evaluateHeadSlot(slot, expr.yaw, expr.pitch, yawKeys, pitchKeys);
-                  const changed =
-                    Math.abs(ev.dx) > 0.2 ||
-                    Math.abs(ev.dy) > 0.2 ||
-                    Math.abs(ev.scaleX - 1) > 0.004;
-                  const zOffset = profile.zOverrides?.[expr.ang]?.[slot] ?? 0;
-                  const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
-                  const node = bundle.nodes[mapping.activeNodeKey];
-                  const editedInView = hasSlotStudioEdits(slot, expr.ang, profile, false, false);
-                  const provTitle = node
-                    ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
-                    : 'Sin capa asignada en esta vista (puedes vincular o subir PNG)';
-                  const slotDepth = Math.min(getHierarchyDepth(slot, effectiveParentRules), 3);
-                  const hasCustomParent = hasCustomParentOverride(
-                    bundle.rigDefinition,
-                    expr.ang,
-                    slot
-                  );
-                  const hasViewOverride = hasViewParentOverride(
-                    bundle.rigDefinition,
-                    expr.ang,
-                    slot
-                  );
-                  const customParentName = hasCustomParent
-                    ? getParentShortLabel(
-                        effectiveParentRules[slot]?.parentSlotId || 'root',
-                        bundle.capabilities.customSlots
-                      )
-                    : null;
-
-                  const slotDepthPad =
-                    slotDepth >= 3
-                      ? 'pl-6'
-                      : slotDepth === 2
-                        ? 'pl-4'
-                        : slotDepth === 1
-                          ? 'pl-3'
-                          : 'pl-2';
-
-                  const nestedShadows = (SEPARATED_SHADOW_MAP[slot] || []).filter((sh) =>
-                    sh.slot in BODY_SLOT_META
-                      ? bundle.capabilities.availableBodySlots.includes(sh.slot as BodySlotId)
-                      : bundle.capabilities.availableHeadSlots.includes(sh.slot as HeadSlotId)
-                  );
-                  const isShadowOpen =
-                    Boolean(expandedShadows[slot]) ||
-                    (showOutlinerSelection && nestedShadows.some((sh) => sh.slot === selectedSlot));
-
-                  return (
-                    <div key={slot} className="space-y-0.5">
-                      <div
-                        title={provTitle}
-                        className={`group flex items-center justify-between gap-1 ${slotDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
-                          isSel
-                            ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                            : isMultiSel
-                              ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                              : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                        }`}
-                      >
-                        <div className="flex-1 min-w-0 flex items-center gap-1">
-                          {nestedShadows.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExpandedShadows((prev) => ({
-                                  ...prev,
-                                  [slot]: !isShadowOpen,
-                                }))
-                              }
-                              title="Mostrar/ocultar sombra separada"
-                              aria-label="Desplegar sombra"
-                              className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
-                            >
-                              {isShadowOpen ? (
-                                <ChevronDown className="w-3 h-3" />
-                              ) : (
-                                <ChevronRight className="w-3 h-3" />
-                              )}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              handleSelectSlot(slot, e);
-                              
-                            }}
-                            className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
-                          >
-                            <span className="flex items-center gap-1.5 min-w-0">
-                              <span className={`truncate ${!node ? 'text-md-on-surface-variant/60' : ''}`}>
-                                {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
-                              </span>
-                              {customParentName && (
-                                <span
-                                  title={
-                                    hasViewOverride
-                                      ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
-                                      : `Padre personalizado: ${customParentName}`
-                                  }
-                                  className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
-                                >
-                                  ↳{customParentName}
-                                  {hasViewOverride ? '*' : ''}
-                                </span>
-                              )}
-                              {node?.provenance === 'png_custom' ? (
-                                <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                              ) : node?.provenance === 'mirrored' ? (
-                                <FlipHorizontal2 className="w-3 h-3 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                              ) : node?.provenance === 'shared' ? (
-                                <span
-                                  title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
-                                  className="inline-flex shrink-0"
-                                >
-                                  <Link2
-                                    className={`w-3 h-3 ${
-                                      editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
-                                    }`}
-                                  />
-                                </span>
-                              ) : null}
-                              {nestedShadows.length > 0 && (
-                                <span className="px-1 py-px rounded border border-indigo-600/30 dark:border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-800 dark:text-indigo-300 shrink-0">
-                                  Sombra
-                                </span>
-                              )}
-                              {(() => {
-                                const tripletInfo = node
-                                  ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
-                                  : null;
-                                return tripletInfo?.hasTriplet ? (
-                                  <span
-                                    title={formatTripletTooltip(tripletInfo)}
-                                    className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                  >
-                                    C/S/L
-                                  </span>
-                                ) : null;
-                              })()}
-                            </span>
-                            <span className="flex items-center gap-1 shrink-0">
-                              {zOffset !== 0 && (
-                                <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                                  Z{zOffset > 0 ? `+${zOffset}` : zOffset}
-                                </span>
-                              )}
-                              {changed && (
-                                <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
-                                  {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
-                                  {Math.abs(ev.scaleX - 1) > 0.004
-                                    ? ` · ${Math.round(ev.scaleX * 100)}%`
-                                    : ''}
-                                </span>
-                              )}
-                            </span>
-                          </button>
-                        </div>
-                      </div>
-                      {isShadowOpen &&
-                        nestedShadows.map((sh) => {
-                          const shSel = showOutlinerSelection && selectedSlot === sh.slot;
-                          return (
-                            <button
-                              key={sh.slot}
-                              type="button"
-                              onClick={(e) => {
-                                handleSelectSlot(sh.slot, e);
-                                
-                              }}
-                              className={`w-full flex items-center justify-between gap-1.5 pl-7 pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
-                                shSel
-                                  ? 'bg-indigo-500/20 text-indigo-900 dark:text-indigo-200 border border-indigo-600/40 dark:border-indigo-500/45'
-                                  : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
-                              }`}
-                            >
-                              <span className="truncate">↳ {sh.label}</span>
-                              <span className="text-[9px] font-mono text-indigo-700 dark:text-indigo-300/80 shrink-0">
-                                Sombra
-                              </span>
-                            </button>
-                          );
-                        })}
-                    </div>
-                  );
-                })}
-                        </>
-                      );
-                    })()}
-              </div>
-
-              <div className="space-y-1 pt-2 border-t border-md-outline-variant">
-                {(() => {
-                  const hasNeckBase = bundle.capabilities.availableHeadSlots.includes('neck');
-                  const hasNeckShadow = bundle.capabilities.availableHeadSlots.includes('neckShadow');
-                  const collarSlots: BodySlotId[] = (['neckBody', 'shirtBack'] as const).filter((s) =>
-                    bundle.capabilities.availableBodySlots.includes(s)
-                  );
-                  const neckPartSlots: Array<HeadSlotId | BodySlotId> = [
-                    ...(hasNeckBase ? (['neck'] as const) : []),
-                    ...(hasNeckShadow ? (['neckShadow'] as const) : []),
-                    ...collarSlots,
-                  ];
-                  const zOffsetNeck = hasNeckBase
-                    ? profile.zOverrides?.[expr.ang]?.neck ?? 0
-                    : 0;
-                  const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
-                  const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
-
-                  const visibleBodySlots = BODY_OUTLINER_SLOTS.filter((slot) => {
-                    if (!bundle.capabilities.availableBodySlots.includes(slot)) return false;
-                    // Ocultar torsoShadow del listado plano cuando su padre torso está visible (se muestra anidado)
-                    if (
-                      slot === 'torsoShadow' &&
-                      bundle.capabilities.availableBodySlots.includes('torso')
-                    ) {
-                      return false;
-                    }
-                    return true;
-                  });
-                  const bodyCollapsed = Boolean(collapsedGroups.body);
-                  const totalBodyCount =
-                    (hasNeckBase || hasNeckShadow ? 1 : 0) +
-                    (collarSlots.length > 0 ? 1 : 0) +
-                    visibleBodySlots.length;
-
-                  const isNeckShadowOpen =
-                    Boolean(expandedShadows.neck) ||
-                    (showOutlinerSelection && selectedSlot === 'neckShadow');
-                  const neckEv = hasNeckBase
-                    ? evaluateHeadSlot('neck', expr.yaw, expr.pitch, yawKeys, pitchKeys)
-                    : null;
-                  const neckChanged = Boolean(
-                    neckEv &&
-                      (Math.abs(neckEv.dx) > 0.2 ||
-                        Math.abs(neckEv.dy) > 0.2 ||
-                        Math.abs(neckEv.scaleX - 1) > 0.004)
-                  );
-                  const neckMapping = hasNeckBase
-                    ? resolveOutlinerSlotMapping('neck', bundle, expr, false)
-                    : null;
-                  const neckNode = neckMapping ? bundle.nodes[neckMapping.activeNodeKey] : undefined;
-                  const neckTripletInfo =
-                    neckNode && neckMapping
-                      ? getNodeTripletInfo(bundle.nodes, neckMapping.activeNodeKey)
-                      : null;
-                  const neckEditedInView = hasNeckBase
-                    ? hasSlotStudioEdits('neck', expr.ang, profile, false, false)
-                    : false;
-
-                  const primaryCollarSlot = collarSlots[0];
-                  const collarEv = primaryCollarSlot
-                    ? evaluateBodySlot(
-                        primaryCollarSlot,
-                        expr.bodyTurn,
-                        getBodyPoseKeys(profile, expr.ang)
-                      )
-                    : null;
-                  const collarChanged = Boolean(
-                    collarEv &&
-                      (Math.abs(collarEv.dx) > 0.2 ||
-                        Math.abs(collarEv.dy) > 0.2 ||
-                        Math.abs(collarEv.scaleX - 1) > 0.004)
-                  );
-                  const collarMapping = primaryCollarSlot
-                    ? resolveOutlinerSlotMapping(primaryCollarSlot, bundle, expr, false)
-                    : null;
-                  const collarNode = collarMapping
-                    ? bundle.nodes[collarMapping.activeNodeKey]
-                    : undefined;
-                  const collarTripletInfo =
-                    collarNode && collarMapping
-                      ? getNodeTripletInfo(bundle.nodes, collarMapping.activeNodeKey)
-                      : null;
-                  const collarEditedInView = collarSlots.some((cs) =>
-                    hasSlotStudioEdits(cs, expr.ang, profile, true, false)
-                  );
-                  const isCollarSelected = Boolean(
-                    showOutlinerSelection &&
-                      collarSlots.length > 0 &&
-                      collarSlots.includes(selectedSlot as BodySlotId)
-                  );
-                  const isCollarMultiSel =
-                    showOutlinerSelection &&
-                    !isCollarSelected &&
-                    collarSlots.some((cs) => selectedSlots.includes(cs));
-
-                  return (
-                    <>
-                      <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
-                        <div className="flex items-center gap-0.5 min-w-0 flex-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCollapsedGroups((prev) => ({ ...prev, body: !prev.body }))
-                            }
-                            className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
-                            aria-label={bodyCollapsed ? 'Desplegar cuerpo' : 'Plegar cuerpo'}
-                            title={bodyCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
-                          >
-                            {bodyCollapsed ? (
-                              <ChevronRight className="w-3 h-3" />
-                            ) : (
-                              <ChevronDown className="w-3 h-3" />
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const allBodyGroupSlots: Array<HeadSlotId | BodySlotId> = [
-                                ...neckPartSlots,
-                                ...visibleBodySlots,
-                              ];
-                              if (allBodyGroupSlots.length === 0) return;
-                              setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'body'));
-                              setSelectedSlots(allBodyGroupSlots);
-                              setSelectedSlot(visibleBodySlots[0] || allBodyGroupSlots[0]);
-                              setSyncBothArms(false);
-                              setInspectorMode('piece');
-                              setAutoRigNotice(null);
-                              
-                            }}
-                            className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
-                            title="Seleccionar todas las piezas del cuerpo (cuello, torso, brazos y piernas)"
-                          >
-                            Cuerpo
-                          </button>
-                        </div>
-                        {visibleBodySlots.includes('armRight') && visibleBodySlots.includes('armLeft') && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'body'));
-                              setSelectedSlots(['armRight', 'armLeft']);
-                              setSelectedSlot('armRight');
-                              setSyncBothArms(true);
-                              setSyncArmsMirror(expr.ang === 'fr' || expr.ang === 'back0');
-                              setInspectorMode('piece');
-                              setAutoRigNotice(null);
-                              
-                            }}
-                            title="Seleccionar y editar ambos brazos a la vez (simetría automática en frontal/trasera)"
-                            className={`px-1.5 py-0.5 rounded-md text-[9px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                              showOutlinerSelection &&
-                              selectedSlots.includes('armRight') &&
-                              selectedSlots.includes('armLeft')
-                                ? 'bg-cyan-500/20 border-cyan-600/45 dark:border-cyan-500/50 text-cyan-800 dark:text-cyan-200'
-                                : 'bg-md-surface-container border-md-outline-variant text-md-on-surface-variant hover:text-md-primary hover:border-md-primary/40'
-                            }`}
-                          >
-                            Brazos
-                          </button>
-                        )}
-                        <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
-                          {totalBodyCount}
-                        </span>
-                      </div>
-
-                      {/* Cuello (mismo patrón visual que Torso: clic edita Cuello base, flecha despliega Sombra del Cuello) */}
-                      {!bodyCollapsed && (hasNeckBase || hasNeckShadow) && (
-                        <div key="neck-torso-style" className="space-y-0.5">
-                          {hasNeckBase ? (
-                            <div
-                              title={
-                                neckNode
-                                  ? `${neckNode.provenanceDetail || ''}${neckEditedInView ? ' · Editada en Estudio' : ''}`
-                                  : 'Cuello base'
-                              }
-                              className={`group flex items-center justify-between gap-1 pl-2 pr-2 py-1.5 rounded text-xs transition-colors ${
-                                showOutlinerSelection && selectedSlot === 'neck'
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                                  : showOutlinerSelection && selectedSlots.includes('neck')
-                                    ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                                    : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                              }`}
-                            >
-                              <div className="flex-1 min-w-0 flex items-center gap-0.5">
-                                {hasNeckShadow && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedShadows((prev) => ({
-                                        ...prev,
-                                        neck: !isNeckShadowOpen,
-                                      }))
-                                    }
-                                    title="Mostrar/ocultar sombra separada"
-                                    aria-label="Desplegar sombra de cuello"
-                                    className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
-                                  >
-                                    {isNeckShadowOpen ? (
-                                      <ChevronDown className="w-3 h-3" />
-                                    ) : (
-                                      <ChevronRight className="w-3 h-3" />
-                                    )}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    handleSelectSlot('neck', e);
-                                    
-                                  }}
-                                  className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
-                                >
-                                  <span className="flex items-center gap-1.5 min-w-0">
-                                    <span className={`truncate ${!neckNode ? 'text-md-on-surface-variant/60' : ''}`}>
-                                      Cuello
-                                    </span>
-                                    <span
-                                      title="Pertenece a los ejes de Cabeza (Yaw / Pitch). Para bajar cuello + cabeza en inclinación corporal, usa «Ajuste cervical» en Torso o Cuerpo."
-                                      className="px-1 py-px rounded border border-md-outline-variant bg-md-surface-container text-[9px] leading-none text-md-on-surface-variant shrink-0"
-                                    >
-                                      Cabeza
-                                    </span>
-                                    {neckNode?.provenance === 'shared' && (
-                                      <Link2
-                                        className={`w-3 h-3 shrink-0 ${
-                                          neckEditedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
-                                        }`}
-                                      />
-                                    )}
-                                    {hasNeckShadow && (
-                                      <span className="px-1 py-px rounded border border-indigo-600/30 dark:border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-800 dark:text-indigo-300 shrink-0">
-                                        Sombra
-                                      </span>
-                                    )}
-                                    {neckTripletInfo?.hasTriplet && (
-                                      <span
-                                        title={formatTripletTooltip(neckTripletInfo)}
-                                        className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                      >
-                                        C/S/L
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span className="flex items-center gap-1 shrink-0">
-                                    {zOffsetNeck !== 0 && (
-                                      <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                                        Z{zOffsetNeck > 0 ? `+${zOffsetNeck}` : zOffsetNeck}
-                                      </span>
-                                    )}
-                                    {neckChanged && neckEv && (
-                                      <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
-                                        {neckEv.dx !== 0
-                                          ? `${neckEv.dx > 0 ? '+' : ''}${Math.round(neckEv.dx)}`
-                                          : ''}
-                                        {Math.abs(neckEv.scaleX - 1) > 0.004
-                                          ? ` · ${Math.round(neckEv.scaleX * 100)}%`
-                                          : ''}
-                                      </span>
-                                    )}
-                                  </span>
-                                </button>
-                              </div>
-                            </div>
-                          ) : null}
-
-                          {hasNeckShadow && (isNeckShadowOpen || !hasNeckBase) && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                handleSelectSlot('neckShadow', e);
-                                
-                              }}
-                              className={`w-full flex items-center justify-between gap-1.5 ${
-                                hasNeckBase ? 'pl-7' : 'pl-2'
-                              } pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
-                                showOutlinerSelection && selectedSlot === 'neckShadow'
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                                  : showOutlinerSelection && selectedSlots.includes('neckShadow')
-                                    ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                                    : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                              }`}
-                            >
-                              <span className="truncate">
-                                {hasNeckBase ? '↳ Sombra del Cuello' : 'Sombra del Cuello'}
-                              </span>
-                              <span className="text-[9px] font-mono text-indigo-700 dark:text-indigo-300/80 shrink-0">
-                                Sombra
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-
-                      {/* Cuello de Camisa (unificado Frente + Trasero con subcapas desplegables) */}
-                      {!bodyCollapsed && collarSlots.length > 0 && primaryCollarSlot && (() => {
-                        const collarZ = profile.zOverrides?.[expr.ang]?.[primaryCollarSlot] ?? 0;
-                        const isCollarOpen =
-                          collarSlots.length > 1 &&
-                          (Boolean(expandedFrontBackPairs.shirt_collar) ||
-                            (showOutlinerSelection &&
-                              collarSlots.includes(selectedSlot as BodySlotId) &&
-                              selectedSlots.length === 1));
-                        return (
-                          <div key="shirt-collar-unified" className="space-y-0.5">
-                            <div
-                              title="Cuello de camisa unificado (Frente y Trasero comparten padre y ajuste de paralaje)"
-                              className={`group flex items-center justify-between gap-1 pl-2 pr-2 py-1.5 rounded text-xs transition-colors ${
-                                isCollarSelected
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                                  : isCollarMultiSel
-                                    ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                                    : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                              }`}
-                            >
-                              <div className="flex-1 min-w-0 flex items-center gap-0.5">
-                                {collarSlots.length > 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedFrontBackPairs((prev) => ({
-                                        ...prev,
-                                        shirt_collar: !isCollarOpen,
-                                      }))
-                                    }
-                                    title="Mostrar/ocultar subcapas Frente y Trasero"
-                                    aria-label="Desplegar Cuello de Camisa"
-                                    className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
-                                  >
-                                    {isCollarOpen ? (
-                                      <ChevronDown className="w-3 h-3" />
-                                    ) : (
-                                      <ChevronRight className="w-3 h-3" />
-                                    )}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    if (e.shiftKey || e.ctrlKey || e.metaKey) {
-                                      handleSelectSlot(primaryCollarSlot, e);
-                                    } else {
-                                      setEditAxis((cur) => mapAxisPreservingOrientation(cur, 'body'));
-                                      setSelectedSlots(collarSlots);
-                                      setSelectedSlot(primaryCollarSlot);
-                                      setSyncBothArms(false);
-                                      setInspectorMode('piece');
-                                      setAutoRigNotice(null);
-                                    }
-                                    
-                                  }}
-                                  className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
-                                >
-                                  <span className="flex items-center gap-1.5 min-w-0">
-                                    <span className={`truncate ${!collarNode ? 'text-md-on-surface-variant/60' : ''}`}>
-                                      Cuello de Camisa
-                                    </span>
-                                    {collarNode?.provenance === 'shared' && (
-                                      <Link2
-                                        className={`w-3 h-3 shrink-0 ${
-                                          collarEditedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
-                                        }`}
-                                      />
-                                    )}
-                                    {collarSlots.length > 1 && (
-                                      <span className="px-1 py-px rounded border border-purple-600/30 dark:border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-800 dark:text-purple-200 shrink-0">
-                                        Frente + Trasero
-                                      </span>
-                                    )}
-                                    {collarTripletInfo?.hasTriplet && (
-                                      <span
-                                        title={formatTripletTooltip(collarTripletInfo)}
-                                        className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                      >
-                                        C/S/L
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span className="flex items-center gap-1 shrink-0">
-                                    {collarZ !== 0 && (
-                                      <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                                        Z{collarZ > 0 ? `+${collarZ}` : collarZ}
-                                      </span>
-                                    )}
-                                    {collarChanged && collarEv && (
-                                      <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
-                                        {collarEv.dx !== 0
-                                          ? `${collarEv.dx > 0 ? '+' : ''}${Math.round(collarEv.dx)}`
-                                          : ''}
-                                        {Math.abs(collarEv.scaleX - 1) > 0.004
-                                          ? ` · ${Math.round(collarEv.scaleX * 100)}%`
-                                          : ''}
-                                      </span>
-                                    )}
-                                  </span>
-                                </button>
-                              </div>
-                            </div>
-
-                            {isCollarOpen &&
-                              collarSlots.map((cSlot) => {
-                                const isSubSel =
-                                  showOutlinerSelection &&
-                                  selectedSlot === cSlot &&
-                                  selectedSlots.length === 1;
-                                const subEv = evaluateBodySlot(
-                                  cSlot,
-                                  expr.bodyTurn,
-                                  getBodyPoseKeys(profile, expr.ang)
-                                );
-                                const subZ = profile.zOverrides?.[expr.ang]?.[cSlot] ?? 0;
-                                const subMap = resolveOutlinerSlotMapping(
-                                  cSlot,
-                                  bundle,
-                                  expr,
-                                  false
-                                );
-                                const subNode = bundle.nodes[subMap.activeNodeKey];
-                                const subTriplet = subNode
-                                  ? getNodeTripletInfo(bundle.nodes, subMap.activeNodeKey)
-                                  : null;
-                                const subLabel = cSlot === 'neckBody' ? 'Frente' : 'Trasero';
-                                return (
-                                  <div
-                                    key={cSlot}
-                                    className={`group flex items-center justify-between gap-1 pl-7 pr-2 py-1 rounded text-[11px] transition-colors ${
-                                      isSubSel
-                                        ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/45'
-                                        : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
-                                    }`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        handleSelectSlot(cSlot, e);
-                                        
-                                      }}
-                                      className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
-                                    >
-                                      <span className="flex items-center gap-1 min-w-0">
-                                        <span className="truncate">↳ {subLabel}</span>
-                                        {subTriplet?.hasTriplet && (
-                                          <span
-                                            title={formatTripletTooltip(subTriplet)}
-                                            className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                          >
-                                            C/S/L
-                                          </span>
-                                        )}
-                                      </span>
-                                      <span className="flex items-center gap-1 font-mono tabular-nums text-[9px] shrink-0">
-                                        {subZ !== 0 && (
-                                          <span className="text-amber-400">
-                                            Z{subZ > 0 ? `+${subZ}` : subZ}
-                                          </span>
-                                        )}
-                                        {(Math.abs(subEv.dx) > 0.2 ||
-                                          Math.abs(subEv.scaleX - 1) > 0.004) && (
-                                          <span className="text-md-on-surface-variant">
-                                            {Math.abs(subEv.dx) > 0.2
-                                              ? `${subEv.dx > 0 ? '+' : ''}${Math.round(subEv.dx)}`
-                                              : ''}
-                                            {Math.abs(subEv.scaleX - 1) > 0.004
-                                              ? ` · ${Math.round(subEv.scaleX * 100)}%`
-                                              : ''}
-                                          </span>
-                                        )}
-                                      </span>
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                          </div>
-                        );
-                      })()}
-                      {!bodyCollapsed && visibleBodySlots.map((slot) => {
-                  const isSel = showOutlinerSelection && selectedSlot === slot;
-                  const isMultiSel = showOutlinerSelection && !isSel && selectedSlots.includes(slot);
-                  const ev = evaluateBodySlot(
-                    slot,
-                    expr.bodyTurn,
-                    getBodyPoseKeys(profile, expr.ang)
-                  );
-                  const changed =
-                    Math.abs(ev.dx) > 0.2 ||
-                    Math.abs(ev.dy) > 0.2 ||
-                    Math.abs(ev.scaleX - 1) > 0.004;
-                  const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
-                  const node = bundle.nodes[mapping.activeNodeKey];
-                  const tripletInfo = node
-                    ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
-                    : null;
-                  const editedInView = hasSlotStudioEdits(slot, expr.ang, profile, true, false);
-                  const bodyDepth = Math.min(getHierarchyDepth(slot, effectiveParentRules), 3);
-                  const hasCustomParent = hasCustomParentOverride(
-                    bundle.rigDefinition,
-                    expr.ang,
-                    slot
-                  );
-                  const hasViewOverride = hasViewParentOverride(
-                    bundle.rigDefinition,
-                    expr.ang,
-                    slot
-                  );
-                  const customParentName = hasCustomParent
-                    ? getParentShortLabel(
-                        effectiveParentRules[slot]?.parentSlotId || 'root',
-                        bundle.capabilities.customSlots
-                      )
-                    : null;
-                  const bodyDepthPad =
-                    bodyDepth >= 3
-                      ? 'pl-6'
-                      : bodyDepth === 2
-                        ? 'pl-4'
-                        : bodyDepth === 1
-                          ? 'pl-3'
-                          : 'pl-2';
-                  const nestedShadows = (SEPARATED_SHADOW_MAP[slot] || []).filter((sh) =>
-                    sh.slot in BODY_SLOT_META
-                      ? bundle.capabilities.availableBodySlots.includes(sh.slot as BodySlotId)
-                      : bundle.capabilities.availableHeadSlots.includes(sh.slot as HeadSlotId)
-                  );
-                  const isShadowOpen =
-                    Boolean(expandedShadows[slot]) ||
-                    (showOutlinerSelection && nestedShadows.some((sh) => sh.slot === selectedSlot));
-
-                  const isArmNode = slot === 'armRight' || slot === 'armLeft';
-                  const armSide: 'Right' | 'Left' = slot === 'armLeft' ? 'Left' : 'Right';
-                  const armPosesForSide = isArmNode
-                    ? filterArmPosesForView(bundle.capabilities, armSide, expr.ang)
-                    : [];
-                  const activeArmPoseId = isArmNode
-                    ? armSide === 'Right'
-                      ? expr.armR
-                      : expr.armL
-                    : '';
-                  const isArmExpanded = isArmNode && Boolean(expandedArms[slot]);
-                  const armRoleInfo = isArmNode ? getArmPerspectiveRole(expr.ang, armSide) : null;
-                  const armLabel = isArmNode
-                    ? armRoleInfo && armRoleInfo.role !== 'neutral'
-                      ? `${armRoleInfo.label}`
-                      : BODY_SLOT_META[slot].label.split(' (')[0]
-                    : BODY_SLOT_META[slot].label.split(' (')[0];
-
-                  const armAngleGroups = isArmNode
-                    ? (() => {
-                        const upperPool =
-                          (armSide === 'Right'
-                            ? bundle.capabilities.availableUpperArmsRight
-                            : bundle.capabilities.availableUpperArmsLeft) || [];
-                        const byUpperKey = new Map<
-                          string,
-                          {
-                            groupKey: string;
-                            label: string;
-                            pass: 'Front' | 'Behind';
-                            upperArmPath?: string;
-                            poses: typeof armPosesForSide;
-                          }
-                        >();
-                        const passFilter = armRoleInfo?.passFilter || null;
-                        for (const u of upperPool) {
-                          if (passFilter && u.pass !== passFilter) continue;
-                          if (!byUpperKey.has(u.path)) {
-                            byUpperKey.set(u.path, {
-                              groupKey: u.path,
-                              label: `${u.key} (${u.pass === 'Behind' ? 'Under' : 'Over'})`,
-                              pass: u.pass,
-                              upperArmPath: u.path,
-                              poses: [],
-                            });
-                          }
-                        }
-                        for (const p of armPosesForSide) {
-                          const foreKey = extractForearmRuleKey(p.forearmPath, p.id) || p.id;
-                          const link = resolveForearmLinkRule(
-                            bundle.rigDefinition,
-                            expr.ang,
-                            foreKey,
-                            p.upperArmPath,
-                            { side: armSide, armPoseId: p.id, forearmPath: p.forearmPath, label: p.label }
-                          );
-                          const matchedUpper = link.upperArmPath
-                            ? upperPool.find((u) => u.path === link.upperArmPath)
-                            : undefined;
-                          const resolvedUpperPath =
-                            p.isSplit
-                              ? matchedUpper?.path ||
-                                (link.upperArmPath && link.upperArmPath !== 'none'
-                                  ? link.upperArmPath
-                                  : undefined)
-                              : undefined;
-                          const groupKey = p.isSplit
-                            ? resolvedUpperPath || `split_none_${p.pass}`
-                            : `full_${p.pass}`;
-                          const groupLabel = p.isSplit
-                            ? matchedUpper
-                              ? `${matchedUpper.key} (${matchedUpper.pass === 'Behind' ? 'Under' : 'Over'})`
-                              : link.upperArmPath && link.upperArmPath !== 'none'
-                                ? `${link.upperArmPath.split('/').pop()} (${p.pass === 'Behind' ? 'Under' : 'Over'})`
-                                : `Sin Upper-Arm (${p.pass === 'Behind' ? 'Under' : 'Over'})`
-                            : `Pieza completa (${p.pass === 'Behind' ? 'Under' : 'Over'})`;
-                          const existing = byUpperKey.get(groupKey);
-                          if (existing) {
-                            existing.poses.push(p);
-                          } else {
-                            byUpperKey.set(groupKey, {
-                              groupKey,
-                              label: groupLabel,
-                              pass: p.pass,
-                              upperArmPath: resolvedUpperPath,
-                              poses: [p],
-                            });
-                          }
-                        }
-                        return Array.from(byUpperKey.values());
-                      })()
-                    : [];
-
-                  const bodyZOffset = profile.zOverrides?.[expr.ang]?.[slot] ?? 0;
-
-                  return (
-                    <div key={slot} className="space-y-0.5">
-                      <div
-                        className={`group flex items-center gap-0.5 ${bodyDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
-                          isSel
-                            ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                            : isMultiSel
-                              ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                              : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                        }`}
-                      >
-                        {(nestedShadows.length > 0 || (isArmNode && armPosesForSide.length > 0)) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (isArmNode) {
-                                setExpandedArms((prev) => ({
-                                  ...prev,
-                                  [slot]: !isArmExpanded,
-                                }));
-                              } else {
-                                setExpandedShadows((prev) => ({
-                                  ...prev,
-                                  [slot]: !isShadowOpen,
-                                }));
-                              }
-                            }}
-                            title={
-                              isArmNode
-                                ? 'Desplegar ángulos de Brazo Superior y poses de Antebrazo'
-                                : 'Mostrar/ocultar sombra separada'
-                            }
-                            aria-label={isArmNode ? 'Desplegar brazo' : 'Desplegar sombra'}
-                            className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
-                          >
-                            {(isArmNode ? isArmExpanded : isShadowOpen) ? (
-                              <ChevronDown className="w-3 h-3" />
-                            ) : (
-                              <ChevronRight className="w-3 h-3" />
-                            )}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            handleSelectSlot(slot, e);
-                            if (isArmNode) setArmEditTarget('upper');
-                            
-                          }}
-                          title={
-                            node
-                              ? `${node.provenanceDetail || 'Base Compartida'}${editedInView ? ' · Editada en Estudio' : ''}`
-                              : 'Capa compartida de cuerpo'
-                          }
-                          className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left cursor-pointer"
-                        >
-                          <span className="flex items-center gap-1.5 min-w-0">
-                            <span className="truncate">{armLabel}</span>
-                            {isArmNode && armPosesForSide.length > 0 && (
-                              <span className="text-[9px] font-mono text-md-on-surface-variant/80 shrink-0">
-                                {armPosesForSide.length}
-                              </span>
-                            )}
-                            {customParentName && (
-                              <span
-                                title={
-                                  hasViewOverride
-                                    ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
-                                    : `Padre personalizado: ${customParentName}`
-                                }
-                                className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[64px] shrink-0"
-                              >
-                                ↳{customParentName}
-                                {hasViewOverride ? '*' : ''}
-                              </span>
-                            )}
-                            {node?.provenance === 'png_custom' ? (
-                              <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                            ) : node?.provenance === 'shared' ? (
-                              <span
-                                title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
-                                className="inline-flex shrink-0"
-                              >
-                                <Link2
-                                  className={`w-3 h-3 ${
-                                    editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
-                                  }`}
-                                />
-                              </span>
-                            ) : null}
-                            {nestedShadows.length > 0 && (
-                              <span className="px-1 py-px rounded border border-indigo-600/30 dark:border-indigo-500/35 bg-indigo-500/10 text-[9px] leading-none text-indigo-800 dark:text-indigo-300 shrink-0">
-                                Sombra
-                              </span>
-                            )}
-                            {tripletInfo?.hasTriplet && (
-                              <span
-                                title={formatTripletTooltip(tripletInfo)}
-                                className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                              >
-                                C/S/L
-                              </span>
-                            )}
-                          </span>
-                          <span className="flex items-center gap-1 shrink-0">
-                            {bodyZOffset !== 0 && (
-                              <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                                Z{bodyZOffset > 0 ? `+${bodyZOffset}` : bodyZOffset}
-                              </span>
-                            )}
-                            {changed && (
-                              <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
-                                {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
-                                {Math.abs(ev.scaleX - 1) > 0.004
-                                  ? ` · ${Math.round(ev.scaleX * 100)}%`
-                                  : ''}
-                              </span>
-                            )}
-                          </span>
-                        </button>
-                        <div className="flex items-center gap-0.5 opacity-60 group-hover:opacity-100 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleToggleHideSlot(slot)}
-                            title={
-                              isSlotHiddenInPreview(hiddenSlots, slot)
-                                ? 'Mostrar capa en vista previa'
-                                : 'Ocultar capa temporalmente'
-                            }
-                            aria-label={
-                              isSlotHiddenInPreview(hiddenSlots, slot)
-                                ? `Mostrar ${armLabel}`
-                                : `Ocultar ${armLabel}`
-                            }
-                            className={`p-0.5 rounded hover:bg-md-surface-highest cursor-pointer ${
-                              isSlotHiddenInPreview(hiddenSlots, slot)
-                                ? 'text-cyan-700 dark:text-cyan-300 opacity-100'
-                                : 'text-md-on-surface-variant hover:text-md-on-surface'
-                            }`}
-                          >
-                            {isSlotHiddenInPreview(hiddenSlots, slot) ? (
-                              <EyeOff className="w-3 h-3" />
-                            ) : (
-                              <Eye className="w-3 h-3" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Hierarchical Arm Tree: Upper-Arm angles -> Forearm poses + inline Anteb. ↑ / Sup. ↑ toggle */}
-                      {isArmExpanded && armAngleGroups.length > 0 && (
-                        <div className="pl-3 space-y-1 pt-0.5 pb-1 border-l border-md-outline-variant ml-2.5">
-                          {armAngleGroups.map((grp) => {
-                            const angleStateKey = `${slot}:${grp.groupKey}`;
-                            const isAngleOpen =
-                              expandedUpperAngles[angleStateKey] ??
-                              (grp.poses.some((p) => p.id === activeArmPoseId) ||
-                                armAngleGroups.length <= 2);
-                            const isUpperGroupSelected =
-                              isSel &&
-                              armEditTarget === 'upper' &&
-                              grp.poses.some((p) => p.id === activeArmPoseId);
-                            return (
-                              <div key={grp.groupKey} className="space-y-0.5">
-                                <div
-                                  className={`flex items-center justify-between gap-1 px-1 py-1 rounded-md text-[10px] font-medium transition-colors ${
-                                    isUpperGroupSelected
-                                      ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                                      : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                                  }`}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setExpandedUpperAngles((prev) => ({
-                                        ...prev,
-                                        [angleStateKey]: !isAngleOpen,
-                                      }))
-                                    }
-                                    title="Desplegar o plegar antebrazos de este ángulo"
-                                    className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
-                                  >
-                                    {isAngleOpen ? (
-                                      <ChevronDown className="w-2.5 h-2.5" />
-                                    ) : (
-                                      <ChevronRight className="w-2.5 h-2.5" />
-                                    )}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      handleSelectSlot(slot);
-                                      if (
-                                        grp.poses.length > 0 &&
-                                        !grp.poses.some((p) => p.id === activeArmPoseId)
-                                      ) {
-                                        updateExpr(
-                                          armSide === 'Right'
-                                            ? { armR: grp.poses[0].id as ArmPoseCode }
-                                            : { armL: grp.poses[0].id as ArmPoseCode }
-                                        );
-                                      }
-                                      setArmEditTarget('upper');
-                                      
-                                    }}
-                                    title="Seleccionar solo este ángulo de Brazo Superior (sin abrir antebrazo)"
-                                    className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
-                                  >
-                                    <span className="truncate">{grp.label}</span>
-                                    <span className="text-[9px] font-mono text-md-on-surface-variant/80 shrink-0">
-                                      {grp.poses.length}
-                                    </span>
-                                  </button>
-                                </div>
-                                {isAngleOpen && (
-                                  <div className="pl-3 space-y-0.5">
-                                    {grp.poses.map((pose) => {
-                                      const isActivePose = pose.id === activeArmPoseId;
-                                      const poseRuleKey = getArmPoseRuleKey(armSide, pose.id);
-                                      const foreKey =
-                                        extractForearmRuleKey(pose.forearmPath, pose.id) || pose.id;
-                                      const linkRule = pose.isSplit
-                                        ? resolveForearmLinkRule(
-                                            bundle.rigDefinition,
-                                            expr.ang,
-                                            foreKey,
-                                            pose.upperArmPath,
-                                            {
-                                              side: armSide,
-                                              armPoseId: pose.id,
-                                              forearmPath: pose.forearmPath,
-                                              label: pose.label,
-                                            }
-                                          )
-                                        : null;
-                                      const isForearmOver =
-                                        linkRule?.elbowOrder === 'forearm_over_upper';
-                                      return (
-                                        <div
-                                          key={pose.id}
-                                          className={`flex items-center justify-between gap-1 pl-1.5 pr-1 py-1 rounded-md text-[10px] transition-colors ${
-                                            isActivePose
-                                              ? 'bg-cyan-500/20 text-cyan-900 dark:text-cyan-200 border border-cyan-600/40 dark:border-cyan-500/40'
-                                              : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
-                                          }`}
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              handleSelectSlot(slot);
-                                              updateExpr(
-                                                armSide === 'Right'
-                                                  ? { armR: pose.id as ArmPoseCode }
-                                                  : { armL: pose.id as ArmPoseCode }
-                                              );
-                                              setArmEditTarget(pose.isSplit ? 'forearm' : 'upper');
-                                              
-                                            }}
-                                            title={
-                                              pose.isSplit
-                                                ? 'Activar y editar posición exacta de este Forearm (Hijo)'
-                                                : 'Activar esta pose de 1 pieza'
-                                            }
-                                            className="flex-1 min-w-0 text-left truncate cursor-pointer"
-                                          >
-                                            ↳ {formatArmPoseLabelClean(pose)}
-                                          </button>
-                                          {pose.isSplit && linkRule && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                const cfg = bundle.rigDefinition.armRigConfig || {};
-                                                const nextForearmLinks = {
-                                                  ...(cfg.forearmLinks || {}),
-                                                };
-                                                const existing = nextForearmLinks[poseRuleKey] || {
-                                                  upperArmPath: linkRule.upperArmPath,
-                                                  elbowOrder: linkRule.elbowOrder,
-                                                };
-                                                nextForearmLinks[poseRuleKey] = {
-                                                  ...existing,
-                                                  elbowOrder: isForearmOver
-                                                    ? 'upper_over_forearm'
-                                                    : 'forearm_over_upper',
-                                                };
-                                                handleUpdateArmConfig({
-                                                  ...cfg,
-                                                  forearmLinks: nextForearmLinks,
-                                                });
-                                              }}
-                                              title={
-                                                isForearmOver
-                                                  ? 'Antebrazo encima del brazo superior (clic para invertir, guardado por pose)'
-                                                  : 'Brazo superior encima del antebrazo (clic para invertir, guardado por pose)'
-                                              }
-                                              className={`px-1 py-px rounded font-mono text-[9px] leading-none border cursor-pointer shrink-0 transition-colors ${
-                                                isForearmOver
-                                                  ? 'bg-md-primary-container border-md-primary/45 text-md-on-primary-container hover:brightness-95 dark:hover:brightness-110'
-                                                  : 'bg-amber-500/20 border-amber-600/40 dark:border-amber-500/45 text-amber-800 dark:text-amber-200 hover:bg-amber-500/30'
-                                              }`}
-                                            >
-                                              {isForearmOver ? 'Anteb. ↑' : 'Sup. ↑'}
-                                            </button>
-                                          )}
-                                          {pose.id.startsWith('custom_arm:') && (
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                handleDeleteCustomArmCombination(pose.id, armSide);
-                                              }}
-                                              title="Eliminar combinación personalizada"
-                                              className="p-0.5 rounded text-md-on-surface-variant hover:text-red-600 dark:hover:text-red-300 cursor-pointer shrink-0"
-                                            >
-                                              <Trash2 className="w-2.5 h-2.5" />
-                                            </button>
-                                          )}
-                                        </div>
-                                      );
-                                    })}
-                                    {grp.upperArmPath && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setAddArmComboContext({
-                                            side: armSide,
-                                            pass: grp.pass,
-                                            upperArmPath: grp.upperArmPath!,
-                                            upperAngleLabel: grp.label,
-                                          })
-                                        }
-                                        className="w-full flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] text-md-primary hover:bg-md-primary-container/40 border border-dashed border-md-outline-variant cursor-pointer"
-                                        title="Combinar este Upper-Arm con otro Forearm del PSD o subir un PNG"
-                                      >
-                                        <Plus className="w-3 h-3 shrink-0" />
-                                        <span>Añadir</span>
-                                      </button>
-                                    )}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {isShadowOpen &&
-                        nestedShadows.map((sh) => {
-                          const shSel = showOutlinerSelection && selectedSlot === sh.slot;
-                          return (
-                            <button
-                              key={sh.slot}
-                              type="button"
-                              onClick={(e) => {
-                                handleSelectSlot(sh.slot, e);
-                                
-                              }}
-                              className={`w-full flex items-center justify-between gap-1.5 pl-7 pr-2 py-1 rounded text-[11px] transition-colors cursor-pointer ${
-                                shSel
-                                  ? 'bg-indigo-500/20 text-indigo-900 dark:text-indigo-200 border border-indigo-600/40 dark:border-indigo-500/45'
-                                  : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
-                              }`}
-                            >
-                              <span className="truncate">↳ {sh.label}</span>
-                              <span className="text-[9px] font-mono text-indigo-700 dark:text-indigo-300/80 shrink-0">
-                                Sombra
-                              </span>
-                            </button>
-                          );
-                        })}
-                    </div>
-                  );
-                })}
-                    </>
-                  );
-                })()}
-              </div>
-
-              {(() => {
-                const visibleSecondary = SECONDARY_OUTLINER_SLOTS.filter((slot) => {
-                  const isBodySlot = slot in BODY_SLOT_META;
-                  const present = isBodySlot
-                    ? bundle.capabilities.availableBodySlots.includes(slot as BodySlotId)
-                    : bundle.capabilities.availableHeadSlots.includes(slot as HeadSlotId);
-                  if (!present) return false;
-                  // Ocultar sombras ya mostradas dentro del grupo Cuello o debajo de su componente dueño
-                  if (
-                    slot === 'neckShadow' &&
-                    (bundle.capabilities.availableHeadSlots.includes('neck') ||
-                      bundle.capabilities.availableBodySlots.includes('neckBody'))
-                  ) {
-                    return false;
-                  }
-                  if (
-                    slot === 'foreheadShadow' &&
-                    bundle.capabilities.availableHeadSlots.includes('headBase')
-                  ) {
-                    return false;
-                  }
-                  return true;
-                });
-                if (visibleSecondary.length === 0) return null;
-                const secondaryCollapsed = Boolean(collapsedGroups.secondary);
-                const yawKeys = getHeadAxisKeys(profile, expr.ang, 'yaw');
-                const pitchKeys = getHeadAxisKeys(profile, expr.ang, 'pitch');
-                return (
-                  <div className="space-y-1 pt-2 border-t border-md-outline-variant">
-                    <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-md-on-surface-variant rounded-md hover:bg-md-surface-high/60">
-                      <div className="flex items-center gap-0.5 min-w-0 flex-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCollapsedGroups((prev) => ({ ...prev, secondary: !prev.secondary }))
-                          }
-                          className="p-0.5 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer"
-                          aria-label={secondaryCollapsed ? 'Desplegar secundarios y reacciones' : 'Plegar secundarios y reacciones'}
-                          title={secondaryCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
-                        >
-                          {secondaryCollapsed ? (
-                            <ChevronRight className="w-3 h-3" />
-                          ) : (
-                            <ChevronDown className="w-3 h-3" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (visibleSecondary.length === 0) return;
-                            const hasBody = visibleSecondary.some((s) => s in BODY_SLOT_META);
-                            setEditAxis((cur) =>
-                              mapAxisPreservingOrientation(cur, hasBody && (cur === 'body' || cur === 'bodyPitch') ? 'body' : 'head')
-                            );
-                            setSelectedSlots(visibleSecondary);
-                            setSelectedSlot(visibleSecondary[0]);
-                            setInspectorMode('piece');
-                            setAutoRigNotice(null);
-                            
-                          }}
-                          className="flex-1 text-left px-1 py-0.5 truncate hover:text-md-primary cursor-pointer"
-                          title="Seleccionar todas las piezas de secundarios y reacciones"
-                        >
-                          Secundarios y Reacciones
-                        </button>
-                      </div>
-                      <span className="px-1 text-[10px] font-mono tabular-nums text-md-on-surface-variant/80">
-                        {visibleSecondary.length}
-                      </span>
-                    </div>
-                    {!secondaryCollapsed &&
-                      visibleSecondary.map((slot) => {
-                        const isSel = showOutlinerSelection && selectedSlot === slot;
-                        const isMultiSel = showOutlinerSelection && !isSel && selectedSlots.includes(slot);
-                        const isBodySlot = slot in BODY_SLOT_META;
-                        const ev = isBodySlot
-                          ? evaluateBodySlot(
-                              slot as BodySlotId,
-                              expr.bodyTurn,
-                              getBodyPoseKeys(profile, expr.ang)
-                            )
-                          : evaluateHeadSlot(
-                              slot as HeadSlotId,
-                              expr.yaw,
-                              expr.pitch,
-                              yawKeys,
-                              pitchKeys
-                            );
-                        const changed =
-                          Math.abs(ev.dx) > 0.2 ||
-                          Math.abs(ev.dy) > 0.2 ||
-                          Math.abs(ev.scaleX - 1) > 0.004;
-                        const mapping = resolveOutlinerSlotMapping(slot, bundle, expr, false);
-                        const node = bundle.nodes[mapping.activeNodeKey];
-                        const tripletInfo = node
-                          ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
-                          : null;
-                        const editedInView = hasSlotStudioEdits(
-                          slot,
-                          expr.ang,
-                          profile,
-                          isBodySlot,
-                          false
-                        );
-                        const secDepth = Math.min(getHierarchyDepth(slot, effectiveParentRules), 3);
-                        const secDepthPad =
-                          secDepth >= 3
-                            ? 'pl-6'
-                            : secDepth === 2
-                              ? 'pl-4'
-                              : secDepth === 1
-                                ? 'pl-3'
-                                : 'pl-2';
-                        const hasCustomParent = hasCustomParentOverride(
-                          bundle.rigDefinition,
-                          expr.ang,
-                          slot
-                        );
-                        const hasViewOverride = hasViewParentOverride(
-                          bundle.rigDefinition,
-                          expr.ang,
-                          slot
-                        );
-                        const customParentName = hasCustomParent
-                          ? getParentShortLabel(
-                              effectiveParentRules[slot]?.parentSlotId || 'root',
-                              bundle.capabilities.customSlots
-                            )
-                          : null;
-                        const secZOffset = profile.zOverrides?.[expr.ang]?.[slot] ?? 0;
-                        return (
-                          <div
-                            key={slot}
-                            title={
-                              node
-                                ? `${node.provenanceDetail || ''}${editedInView ? ' · Editada en Estudio' : ''}`
-                                : 'Capa opcional / reacción'
-                            }
-                            className={`group flex items-center justify-between gap-1 ${secDepthPad} pr-2 py-1 rounded text-xs transition-colors ${
-                              isSel
-                                ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                                : isMultiSel
-                                  ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                                  : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                handleSelectSlot(slot, e);
-                                
-                              }}
-                              className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
-                            >
-                              <span className="flex items-center gap-1.5 min-w-0">
-                                <span className="truncate">
-                                  {getSlotMeta(slot, bundle.capabilities.customSlots, expr.ang).label.split(' (')[0]}
-                                </span>
-                                {customParentName && (
-                                  <span
-                                    title={
-                                      hasViewOverride
-                                        ? `Padre en ${HEAD_ANGLE_LABELS[expr.ang]}: ${customParentName}`
-                                        : `Padre personalizado: ${customParentName}`
-                                    }
-                                    className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
-                                  >
-                                    ↳{customParentName}
-                                    {hasViewOverride ? '*' : ''}
-                                  </span>
-                                )}
-                                {node?.provenance === 'png_custom' ? (
-                                  <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                ) : node?.provenance === 'shared' ? (
-                                  <span
-                                    title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
-                                    className="inline-flex shrink-0"
-                                  >
-                                    <Link2
-                                      className={`w-3 h-3 ${
-                                        editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
-                                      }`}
-                                    />
-                                  </span>
-                                ) : null}
-                                {tripletInfo?.hasTriplet && (
-                                  <span
-                                    title={formatTripletTooltip(tripletInfo)}
-                                    className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                  >
-                                    C/S/L
-                                  </span>
-                                )}
-                              </span>
-                              <span className="flex items-center gap-1 shrink-0">
-                                {secZOffset !== 0 && (
-                                  <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                                    Z{secZOffset > 0 ? `+${secZOffset}` : secZOffset}
-                                  </span>
-                                )}
-                                {changed && (
-                                  <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
-                                    {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
-                                    {Math.abs(ev.scaleX - 1) > 0.004
-                                      ? ` · ${Math.round(ev.scaleX * 100)}%`
-                                      : ''}
-                                  </span>
-                                )}
-                              </span>
-                            </button>
-                          </div>
-                        );
-                      })}
-                  </div>
-                );
-              })()}
-
-              {bundle.capabilities.customSlots.some(
-                (cs) => cs.views === 'all' || cs.views.includes(expr.ang)
-              ) && (
-                <div className="space-y-1 pt-2 border-t border-md-outline-variant">
-                  {(() => {
-                    const visibleCustomSlots = bundle.capabilities.customSlots.filter(
-                      (cs) => cs.views === 'all' || cs.views.includes(expr.ang)
-                    );
-                    const visibleCustomIds = new Set(visibleCustomSlots.map((c) => c.id));
-                    const customFrontPairs = new Map<string, FrontBackPairInfo>();
-                    const customHiddenBackIds = new Set<string>();
-                    for (const pair of frontBackPairs) {
-                      if (
-                        pair.isCustom &&
-                        visibleCustomIds.has(pair.frontSlot) &&
-                        visibleCustomIds.has(pair.backSlot)
-                      ) {
-                        customFrontPairs.set(pair.frontSlot, pair);
-                        customHiddenBackIds.add(pair.backSlot);
-                      }
-                    }
-                    const customCollapsed = Boolean(collapsedGroups.custom);
-                    return (
-                      <>
-                        <div className="w-full px-1 py-0.5 flex items-center justify-between text-[11px] font-medium text-amber-700 dark:text-amber-300/90 rounded-md hover:bg-md-surface-high/60">
-                          <div className="flex items-center gap-0.5 min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setCollapsedGroups((prev) => ({ ...prev, custom: !prev.custom }))
-                              }
-                              className="p-0.5 rounded hover:bg-md-surface-highest text-amber-700/80 dark:text-amber-400/70 hover:text-amber-800 dark:hover:text-amber-200 cursor-pointer"
-                              aria-label={customCollapsed ? 'Desplegar slots personalizados' : 'Plegar slots personalizados'}
-                              title={customCollapsed ? 'Desplegar grupo' : 'Plegar grupo'}
-                            >
-                              {customCollapsed ? (
-                                <ChevronRight className="w-3 h-3" />
-                              ) : (
-                                <ChevronDown className="w-3 h-3" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (visibleCustomSlots.length === 0) return;
-                                const ids = visibleCustomSlots.map((c) => c.id);
-                                const firstAxis = visibleCustomSlots[0].axisGroup;
-                                setEditAxis((cur) =>
-                                  mapAxisPreservingOrientation(cur, firstAxis === 'body' ? 'body' : 'head')
-                                );
-                                setSelectedSlots(ids);
-                                setSelectedSlot(ids[0]);
-                                setInspectorMode('piece');
-                                setAutoRigNotice(null);
-                                
-                              }}
-                              className="flex-1 text-left px-1 py-0.5 truncate hover:text-amber-200 cursor-pointer"
-                              title="Seleccionar todos los slots personalizados visibles"
-                            >
-                              Slots Personalizados
-                            </button>
-                          </div>
-                          <span className="px-1 text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400/70">
-                            {visibleCustomSlots.length}
-                          </span>
-                        </div>
-                        {!customCollapsed && visibleCustomSlots.map((cs) => {
-                      if (customHiddenBackIds.has(cs.id)) return null;
-                      const pairedCustom = customFrontPairs.get(cs.id) || null;
-                      const customBackDef = pairedCustom
-                        ? visibleCustomSlots.find((c) => c.id === pairedCustom.backSlot) || null
-                        : null;
-                      const isSel = showOutlinerSelection && selectedSlot === cs.id;
-                      const isMultiSel = showOutlinerSelection && !isSel && selectedSlots.includes(cs.id);
-                      const ev =
-                        cs.axisGroup === 'body'
-                          ? evaluateCustomBodySlot(
-                              cs.id,
-                              expr.bodyTurn,
-                              getBodyPoseKeys(profile, expr.ang).custom,
-                              cs.defaultPivot9
-                            )
-                          : evaluateCustomHeadSlot(
-                              cs.id,
-                              expr.yaw,
-                              expr.pitch,
-                              getHeadAxisKeys(profile, expr.ang, 'yaw').custom,
-                              getHeadAxisKeys(profile, expr.ang, 'pitch').custom,
-                              cs.defaultPivot9
-                            );
-                      const changed =
-                        Math.abs(ev.dx) > 0.2 ||
-                        Math.abs(ev.dy) > 0.2 ||
-                        Math.abs(ev.scaleX - 1) > 0.004;
-                      const customZOffset = profile.zOverrides?.[expr.ang]?.[cs.id] ?? 0;
-                      const mapping = resolveOutlinerSlotMapping(cs.id, bundle, expr, true);
-                      const node = bundle.nodes[mapping.activeNodeKey];
-                      const editedInView = hasSlotStudioEdits(
-                        cs.id,
-                        expr.ang,
-                        profile,
-                        cs.axisGroup === 'body',
-                        true
-                      );
-                      const customDepth = Math.min(
-                        getHierarchyDepth(cs.id, effectiveParentRules),
-                        3
-                      );
-                      const customDepthPad =
-                        customDepth >= 3
-                          ? 'pl-6'
-                          : customDepth === 2
-                            ? 'pl-4'
-                            : customDepth === 1
-                              ? 'pl-3'
-                              : 'pl-2';
-                      const hasViewOverride = hasViewParentOverride(
-                        bundle.rigDefinition,
-                        expr.ang,
-                        cs.id
-                      );
-                      const customParentName = getParentShortLabel(
-                        effectiveParentRules[cs.id]?.parentSlotId || cs.parentSlotId || 'root',
-                        bundle.capabilities.customSlots
-                      );
-
-                      if (pairedCustom && customBackDef) {
-                        const pairMembers = [pairedCustom.frontSlot, pairedCustom.backSlot];
-                        const isPairSel =
-                          showOutlinerSelection &&
-                          (activeFrontBackPair?.pairId === pairedCustom.pairId ||
-                            selectedSlot === pairedCustom.frontSlot);
-                        const isPairMulti =
-                          showOutlinerSelection &&
-                          !isPairSel &&
-                          pairMembers.some((s) => selectedSlots.includes(s));
-                        const isPairOpen =
-                          Boolean(expandedFrontBackPairs[pairedCustom.pairId]) ||
-                          (showOutlinerSelection &&
-                            pairMembers.includes(selectedSlot) &&
-                            selectedSlots.length === 1);
-                        return (
-                          <div key={pairedCustom.pairId} className="space-y-0.5">
-                            <div
-                              title={`${pairedCustom.label} (par Frente + Trasero detectado automáticamente)`}
-                              className={`group flex items-center justify-between gap-1 ${customDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
-                                isPairSel
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                                  : isPairMulti
-                                    ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                                    : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                              }`}
-                            >
-                              <div className="flex-1 min-w-0 flex items-center gap-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedFrontBackPairs((prev) => ({
-                                      ...prev,
-                                      [pairedCustom.pairId]: !isPairOpen,
-                                    }))
-                                  }
-                                  title="Mostrar/ocultar subcapas Frente y Trasero"
-                                  className="p-0.5 -ml-1 rounded hover:bg-md-surface-highest text-md-on-surface-variant hover:text-md-on-surface cursor-pointer shrink-0"
-                                >
-                                  {isPairOpen ? (
-                                    <ChevronDown className="w-3 h-3" />
-                                  ) : (
-                                    <ChevronRight className="w-3 h-3" />
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    if (e.shiftKey || e.ctrlKey || e.metaKey) {
-                                      handleSelectSlot(pairedCustom.frontSlot, e);
-                                    } else {
-                                      setEditAxis((cur) =>
-                                        mapAxisPreservingOrientation(cur, cs.axisGroup === 'body' ? 'body' : 'head')
-                                      );
-                                      setSelectedSlots(pairMembers);
-                                      setSelectedSlot(pairedCustom.frontSlot);
-                                      setInspectorMode('piece');
-                                      setAutoRigNotice(null);
-                                    }
-                                    
-                                  }}
-                                  className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
-                                >
-                                  <span className="flex items-center gap-1.5 min-w-0">
-                                    <span className="truncate">{pairedCustom.label}</span>
-                                    <span
-                                      title={
-                                        hasViewOverride
-                                          ? `Adjunto en ${HEAD_ANGLE_LABELS[expr.ang]} a: ${customParentName}`
-                                          : `Adjunto a: ${customParentName}`
-                                      }
-                                      className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[56px] shrink-0"
-                                    >
-                                      ↳{customParentName}
-                                      {hasViewOverride ? '*' : ''}
-                                    </span>
-                                    <span className="px-1 py-px rounded border border-purple-600/30 dark:border-purple-500/35 bg-purple-500/10 text-[9px] leading-none text-purple-800 dark:text-purple-200 shrink-0">
-                                      {pairedCustom.middleSlots.length > 0
-                                        ? 'Frente + Medio + Trasero'
-                                        : 'Frente + Trasero'}
-                                    </span>
-                                  </span>
-                                  <span className="flex items-center gap-1 shrink-0">
-                                    {customZOffset !== 0 && (
-                                      <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                                        Z{customZOffset > 0 ? `+${customZOffset}` : customZOffset}
-                                      </span>
-                                    )}
-                                    {changed && (
-                                      <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
-                                        {ev.dx !== 0
-                                          ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}`
-                                          : ''}
-                                        {Math.abs(ev.scaleX - 1) > 0.004
-                                          ? ` · ${Math.round(ev.scaleX * 100)}%`
-                                          : ''}
-                                      </span>
-                                    )}
-                                  </span>
-                                </button>
-                              </div>
-                            </div>
-                            {isPairOpen &&
-                              [
-                                { def: cs, roleLbl: 'Frente' },
-                                { def: customBackDef, roleLbl: 'Trasero' },
-                              ].map(({ def, roleLbl }) => {
-                                const isSubSel =
-                                  showOutlinerSelection &&
-                                  selectedSlot === def.id &&
-                                  selectedSlots.length === 1;
-                                const subEv =
-                                  def.axisGroup === 'body'
-                                    ? evaluateCustomBodySlot(
-                                        def.id,
-                                        expr.bodyTurn,
-                                        getBodyPoseKeys(profile, expr.ang).custom,
-                                        def.defaultPivot9
-                                      )
-                                    : evaluateCustomHeadSlot(
-                                        def.id,
-                                        expr.yaw,
-                                        expr.pitch,
-                                        getHeadAxisKeys(profile, expr.ang, 'yaw').custom,
-                                        getHeadAxisKeys(profile, expr.ang, 'pitch').custom,
-                                        def.defaultPivot9
-                                      );
-                                const subZ = profile.zOverrides?.[expr.ang]?.[def.id] ?? 0;
-                                const subMap = resolveOutlinerSlotMapping(
-                                  def.id,
-                                  bundle,
-                                  expr,
-                                  true
-                                );
-                                const subNode = bundle.nodes[subMap.activeNodeKey];
-                                const subTriplet = subNode
-                                  ? getNodeTripletInfo(bundle.nodes, subMap.activeNodeKey)
-                                  : null;
-                                return (
-                                  <div
-                                    key={def.id}
-                                    className={`group flex items-center justify-between gap-1 pl-7 pr-2 py-1 rounded text-[11px] transition-colors ${
-                                      isSubSel
-                                        ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/45'
-                                        : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high/60 border border-transparent'
-                                    }`}
-                                  >
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        handleSelectSlot(def.id, e);
-                                        
-                                      }}
-                                      className="flex-1 min-w-0 flex items-center justify-between gap-1 text-left cursor-pointer"
-                                    >
-                                      <span className="flex items-center gap-1 min-w-0">
-                                        <span className="truncate">
-                                          ↳ {roleLbl} ({def.label})
-                                        </span>
-                                        {subTriplet?.hasTriplet && (
-                                          <span
-                                            title={formatTripletTooltip(subTriplet)}
-                                            className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[8px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                          >
-                                            C/S/L
-                                          </span>
-                                        )}
-                                      </span>
-                                      <span className="flex items-center gap-1 font-mono tabular-nums text-[9px] shrink-0">
-                                        {subZ !== 0 && (
-                                          <span className="text-amber-400">
-                                            Z{subZ > 0 ? `+${subZ}` : subZ}
-                                          </span>
-                                        )}
-                                        {(Math.abs(subEv.dx) > 0.2 ||
-                                          Math.abs(subEv.scaleX - 1) > 0.004) && (
-                                          <span className="text-md-on-surface-variant">
-                                            {Math.abs(subEv.dx) > 0.2
-                                              ? `${subEv.dx > 0 ? '+' : ''}${Math.round(subEv.dx)}`
-                                              : ''}
-                                            {Math.abs(subEv.scaleX - 1) > 0.004
-                                              ? ` · ${Math.round(subEv.scaleX * 100)}%`
-                                              : ''}
-                                          </span>
-                                        )}
-                                      </span>
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                          </div>
-                        );
-                      }
-
-                      return (
-                        <div
-                          key={cs.id}
-                          className={`group flex items-center justify-between gap-1 ${customDepthPad} pr-2 py-1.5 rounded text-xs transition-colors ${
-                            isSel
-                              ? 'bg-md-secondary-container text-md-on-secondary-container border border-md-primary/40'
-                              : isMultiSel
-                                ? 'bg-cyan-500/15 text-cyan-800 dark:text-cyan-200 border border-cyan-600/35 dark:border-cyan-500/35'
-                                : 'text-md-on-surface hover:bg-md-surface-high/70 border border-transparent'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              handleSelectSlot(cs.id, e);
-                              
-                            }}
-                            className="flex-1 min-w-0 flex items-center justify-between gap-1.5 text-left cursor-pointer"
-                          >
-                            <span className="flex items-center gap-1.5 min-w-0">
-                              <span className="truncate">{cs.label}</span>
-                              <span
-                                title={
-                                  hasViewOverride
-                                    ? `Adjunto en ${HEAD_ANGLE_LABELS[expr.ang]} a: ${customParentName}`
-                                    : `Adjunto a: ${customParentName}`
-                                }
-                                className="text-[9px] text-amber-700 dark:text-amber-300/85 font-mono truncate max-w-[60px] shrink-0"
-                              >
-                                ↳{customParentName}
-                                {hasViewOverride ? '*' : ''}
-                              </span>
-                              {node?.provenance === 'png_custom' ? (
-                                <ImagePlus className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                              ) : node?.provenance === 'shared' ? (
-                                <span
-                                  title={editedInView ? 'Heredada de Shared/ · Editada en Estudio' : 'Heredada de Shared/'}
-                                  className="inline-flex shrink-0"
-                                >
-                                  <Link2
-                                    className={`w-3 h-3 ${
-                                      editedInView ? 'text-amber-600 dark:text-amber-400' : 'text-cyan-600 dark:text-cyan-400/90'
-                                    }`}
-                                  />
-                                </span>
-                              ) : editedInView ? (
-                                <Link2 className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                              ) : null}
-                              {(() => {
-                                const tripletInfo = node
-                                  ? getNodeTripletInfo(bundle.nodes, mapping.activeNodeKey)
-                                  : null;
-                                return tripletInfo?.hasTriplet ? (
-                                  <span
-                                    title={formatTripletTooltip(tripletInfo)}
-                                    className="px-1 py-px rounded border border-cyan-600/30 dark:border-cyan-500/35 bg-cyan-500/10 text-[9px] font-mono leading-none text-cyan-800 dark:text-cyan-300 shrink-0"
-                                  >
-                                    C/S/L
-                                  </span>
-                                ) : null;
-                              })()}
-                            </span>
-                            <span className="flex items-center gap-1 shrink-0">
-                              {customZOffset !== 0 && (
-                                <span className="text-[10px] font-mono tabular-nums text-amber-700 dark:text-amber-400">
-                                  Z{customZOffset > 0 ? `+${customZOffset}` : customZOffset}
-                                </span>
-                              )}
-                              {changed && (
-                                <span className="text-[10px] font-mono tabular-nums text-md-on-surface-variant">
-                                  {ev.dx !== 0 ? `${ev.dx > 0 ? '+' : ''}${Math.round(ev.dx)}` : ''}
-                                  {Math.abs(ev.scaleX - 1) > 0.004
-                                    ? ` · ${Math.round(ev.scaleX * 100)}%`
-                                    : ''}
-                                </span>
-                              )}
-                            </span>
-                          </button>
-                        </div>
-                      );
-                    })}
-                      </>
-                    );
-                  })()}
-                </div>
-              )}
-                  </div>
                   )}
                 </div>
               </>
@@ -8110,9 +6129,10 @@ export default function App() {
           >
             {/* Unified Workspace Stage Toolbar */}
             <div className="flex px-2 lg:px-4 py-1.5 lg:py-2 border-b border-md-outline-variant bg-md-surface-low items-center justify-between gap-2 lg:gap-3 flex-nowrap shrink-0">
-              <div className="relative flex-1 min-w-0 flex items-center">
-              <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar pr-5 lg:pr-0">
-                {/* Desktop Outliner Toggle (Estudio only) */}
+              {/* Non-overflowing left bar: Composite Character+Alert Chip FIRST, then Capas & Undo/Redo */}
+              <div className="flex items-center gap-1.5 lg:gap-2 shrink-0">
+                {renderCharacterMenu('workspace', montaje, totalAuditAlerts)}
+
                 {isStudioSection && (
                 <button
                   type="button"
@@ -8134,53 +6154,132 @@ export default function App() {
                 </button>
                 )}
 
-                {/* View Selector (moved next to framing; preserves live turn angles) */}
-                <div
-                  className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0"
-                  role="group"
-                  aria-label="Vista del personaje"
-                >
-                  {availableAngles.map((angOption) => (
+                {isStudioSection && (
+                  <div className="hidden lg:flex items-center gap-0.5 pl-1 border-l border-md-outline-variant shrink-0">
                     <button
-                      key={angOption}
                       type="button"
-                      onClick={() => handleSwitchViewAngle(angOption)}
-                      className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        expr.ang === angOption
-                          ? 'bg-md-primary text-md-on-primary font-medium'
-                          : 'text-md-on-surface-variant hover:text-md-on-surface'
-                      }`}
+                      disabled={historyPast.length === 0}
+                      onClick={handleUndo}
+                      title={
+                        nextUndoLabel
+                          ? `Deshacer: ${nextUndoLabel} (Ctrl+Z)`
+                          : 'Deshacer (Ctrl+Z)'
+                      }
+                      aria-label="Deshacer"
+                      className="p-1.5 rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
                     >
-                      {HEAD_ANGLE_LABELS[angOption]}
+                      <Undo2 className="w-3.5 h-3.5" />
                     </button>
-                  ))}
-                </div>
+                    <button
+                      type="button"
+                      disabled={historyFuture.length === 0}
+                      onClick={handleRedo}
+                      title={
+                        nextRedoLabel
+                          ? `Rehacer: ${nextRedoLabel} (Ctrl+Shift+Z)`
+                          : 'Rehacer (Ctrl+Shift+Z)'
+                      }
+                      aria-label="Rehacer"
+                      className="p-1.5 rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+                    >
+                      <Redo2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
 
-                {/* Camera Framing */}
-                <div
-                  className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0"
-                  role="group"
-                  aria-label="Encuadre de cámara"
-                >
-                  {(Object.keys(cameraViews) as CameraViewId[]).map((vId) => (
-                    <button
-                      key={vId}
-                      type="button"
-                      onClick={() => {
-                        updateExpr({ view: vId });
-                        setZoom(1);
-                        setPan({ x: 0, y: 0 });
-                      }}
-                      className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                        expr.view === vId
-                          ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
-                          : 'text-md-on-surface-variant hover:text-md-on-surface'
-                      }`}
+              <div className="relative flex-1 min-w-0 flex items-center">
+              <div className="flex items-center gap-2 min-w-0 overflow-x-auto no-scrollbar pr-5 lg:pr-0">
+                {isStudioSection ? (
+                  <>
+                    {/* Mobile quick View + Framing kept accessible on narrow screens */}
+                    <div className="flex lg:hidden items-center gap-1 shrink-0">
+                      <div
+                        className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-full shrink-0"
+                        role="group"
+                        aria-label="Vista del personaje"
+                      >
+                        {availableAngles.map((angOption) => (
+                          <button
+                            key={angOption}
+                            type="button"
+                            onClick={() => handleSwitchViewAngle(angOption)}
+                            className={`px-2 py-1 text-[11px] rounded-full transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                              expr.ang === angOption
+                                ? 'bg-md-primary text-md-on-primary font-medium'
+                                : 'text-md-on-surface-variant hover:text-md-on-surface'
+                            }`}
+                          >
+                            {HEAD_ANGLE_LABELS[angOption]}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => updateExpr({ flipX: !expr.flipX })}
+                        title="Espejear vista actual"
+                        aria-pressed={Boolean(expr.flipX)}
+                        className={`p-1.5 rounded-full border transition-colors cursor-pointer shrink-0 ${
+                          expr.flipX
+                            ? 'border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container'
+                            : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant'
+                        }`}
+                      >
+                        <FlipHorizontal2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* View Selector (Actuación) */}
+                    <div
+                      className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0"
+                      role="group"
+                      aria-label="Vista del personaje"
                     >
-                      {cameraViews[vId].label}
-                    </button>
-                  ))}
-                </div>
+                      {availableAngles.map((angOption) => (
+                        <button
+                          key={angOption}
+                          type="button"
+                          onClick={() => handleSwitchViewAngle(angOption)}
+                          className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            expr.ang === angOption
+                              ? 'bg-md-primary text-md-on-primary font-medium'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface'
+                          }`}
+                        >
+                          {HEAD_ANGLE_LABELS[angOption]}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Camera Framing (Actuación) */}
+                    <div
+                      className="flex items-center gap-0.5 p-0.5 bg-md-surface-lowest border border-md-outline-variant rounded-lg shrink-0"
+                      role="group"
+                      aria-label="Encuadre de cámara"
+                    >
+                      {(Object.keys(cameraViews) as CameraViewId[]).map((vId) => (
+                        <button
+                          key={vId}
+                          type="button"
+                          onClick={() => {
+                            updateExpr({ view: vId });
+                            setZoom(1);
+                            setPan({ x: 0, y: 0 });
+                          }}
+                          className={`px-2 py-1 text-xs rounded-md transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            expr.view === vId
+                              ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface'
+                          }`}
+                        >
+                          {cameraViews[vId].label}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
               <div
                 aria-hidden="true"
@@ -8188,7 +6287,7 @@ export default function App() {
               />
               </div>
 
-              {/* Right Toolbar Cluster: Compare & Aids (Estudio) or Blink (Actuación) · Undo/Redo (Estudio) · Zoom */}
+              {/* Right Toolbar Cluster: Compare · Aids (mobile) · Zoom */}
               <div className="flex items-center gap-1.5 shrink-0">
                 {isStudioSection && availableAngles.length >= 2 && (
                   <button
@@ -8196,7 +6295,7 @@ export default function App() {
                     onClick={handleToggleCompareView}
                     title="Ver otra vista sincronizada al mismo giro"
                     aria-pressed={compareEnabled}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    className={`${isStudioSection ? 'lg:hidden' : ''} inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       compareEnabled
                         ? 'border-md-primary/50 bg-md-secondary-container text-md-on-secondary-container'
                         : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
@@ -8224,206 +6323,31 @@ export default function App() {
                     <span className="hidden sm:inline">Parpadeo</span>
                   </button>
                 ) : (
-                /* Ayudas Popover (Estudio only) */
-                <div ref={stageAidsRef} className="relative shrink-0">
-                  {(() => {
-                    const activeBlink =
-                      autoBlink && expr.ang !== 'back34' && expr.ang !== 'back0';
-                    const activeCount =
-                      (onionSkinZero ? 1 : 0) +
-                      (showGizmo ? 1 : 0) +
-                      (showRefGuides ? 1 : 0) +
-                      (hideHair ? 1 : 0) +
-                      (activeBlink ? 1 : 0);
-                    return (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setStageAidsOpen((v) => !v)}
-                          aria-expanded={stageAidsOpen}
-                          aria-haspopup="menu"
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                            stageAidsOpen
-                              ? 'border-md-primary/45 bg-md-secondary-container text-md-on-secondary-container'
-                              : 'border-md-outline-variant bg-md-surface-container text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high'
-                          }`}
-                        >
-                          <span>Ayudas</span>
-                          {activeCount > 0 && (
-                            <span className="font-mono tabular-nums text-[10px] text-md-on-surface-variant">
-                              · {activeCount}
-                            </span>
-                          )}
-                          <ChevronDown className="w-3 h-3 text-md-on-surface-variant" />
-                        </button>
-                        {stageAidsOpen && (
-                          <div
-                            role="menu"
-                            className="absolute right-0 mt-1.5 w-48 p-1.5 rounded-xl border border-md-outline-variant bg-md-surface-high shadow-xl z-40 space-y-1"
-                          >
-                            <button
-                              type="button"
-                              role="menuitemcheckbox"
-                              aria-checked={onionSkinZero}
-                              onClick={() => setOnionSkinZero((v) => !v)}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
-                                onionSkinZero
-                                  ? 'bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                                  : 'text-md-on-surface hover:bg-md-surface-highest'
-                              }`}
-                            >
-                              <span className="inline-flex items-center gap-2">
-                                <Layers className="w-3.5 h-3.5" />
-                                Cebolla 0
-                              </span>
-                              <span className="text-[10px] font-mono">
-                                {onionSkinZero ? 'ON' : 'OFF'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitemcheckbox"
-                              aria-checked={showGizmo}
-                              onClick={() => setShowGizmo((v) => !v)}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
-                                showGizmo
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container'
-                                  : 'text-md-on-surface hover:bg-md-surface-highest'
-                              }`}
-                            >
-                              <span className="inline-flex items-center gap-2">
-                                <Crosshair className="w-3.5 h-3.5" />
-                                Pivote
-                              </span>
-                              <span className="text-[10px] font-mono">
-                                {showGizmo ? 'ON' : 'OFF'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitemcheckbox"
-                              aria-checked={hideHair}
-                              onClick={() => setHideHair((v) => !v)}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
-                                hideHair
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container'
-                                  : 'text-md-on-surface hover:bg-md-surface-highest'
-                              }`}
-                            >
-                              <span className="inline-flex items-center gap-2">
-                                {hideHair ? (
-                                  <EyeOff className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Eye className="w-3.5 h-3.5" />
-                                )}
-                                Sin pelo
-                              </span>
-                              <span className="text-[10px] font-mono">
-                                {hideHair ? 'ON' : 'OFF'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              role="menuitemcheckbox"
-                              aria-checked={activeBlink}
-                              disabled={expr.ang === 'back34' || expr.ang === 'back0'}
-                              onClick={() => setAutoBlink((v) => !v)}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer disabled:opacity-40 disabled:pointer-events-none ${
-                                activeBlink
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container'
-                                  : 'text-md-on-surface hover:bg-md-surface-highest'
-                              }`}
-                            >
-                              <span>Parpadeo</span>
-                              <span className="text-[10px] font-mono">
-                                {activeBlink ? 'ON' : 'OFF'}
-                              </span>
-                            </button>
-                            <div className="my-1 border-t border-md-outline-variant/70" />
-                            <button
-                              type="button"
-                              role="menuitemcheckbox"
-                              aria-checked={showRefGuides}
-                              onClick={handleToggleRefGuides}
-                              className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs rounded-lg transition-colors cursor-pointer ${
-                                showRefGuides
-                                  ? 'bg-md-secondary-container text-md-on-secondary-container'
-                                  : 'text-md-on-surface hover:bg-md-surface-highest'
-                              }`}
-                            >
-                              <span className="inline-flex items-center gap-2">
-                                <Ruler className="w-3.5 h-3.5" />
-                                Guías de altura
-                              </span>
-                              <span className="text-[10px] font-mono">
-                                {showRefGuides ? 'ON' : 'OFF'}
-                              </span>
-                            </button>
-                            {showRefGuides && (
-                              <div className="flex items-center gap-1 px-1 pt-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setGuidesEditable((v) => !v)}
-                                  className={`flex-1 inline-flex items-center justify-center gap-1 px-2 py-1 text-[11px] rounded-md border transition-colors cursor-pointer ${
-                                    guidesEditable
-                                      ? 'border-amber-500/60 bg-amber-500/18 text-amber-900 dark:text-amber-200 font-medium'
-                                      : 'border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface'
-                                  }`}
-                                >
-                                  {guidesEditable ? (
-                                    <>
-                                      <Unlock className="w-3 h-3" />
-                                      Mover ON
-                                    </>
-                                  ) : (
-                                    <>
-                                      <Lock className="w-3 h-3" />
-                                      Mover guías
-                                    </>
-                                  )}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={handleResetGuideLines}
-                                  title="Restablecer líneas guía"
-                                  aria-label="Restablecer líneas guía"
-                                  className="p-1 rounded-md border border-md-outline-variant bg-md-surface-lowest text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high cursor-pointer"
-                                >
-                                  <RotateCcw className="w-3 h-3" />
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </>
-                    );
-                  })()}
-                </div>
-                )}
-
-                {isStudioSection && (
-                <div className="hidden lg:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
-                  <button
-                    type="button"
-                    disabled={historyPast.length === 0}
-                    onClick={handleUndo}
-                    title="Deshacer (Ctrl+Z)"
-                    aria-label="Deshacer"
-                    className="p-1.5 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
-                  >
-                    <Undo2 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={historyFuture.length === 0}
-                    onClick={handleRedo}
-                    title="Rehacer (Ctrl+Shift+Z)"
-                    aria-label="Rehacer"
-                    className="p-1.5 rounded-md text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
-                  >
-                    <Redo2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
+                <StageAidsPopover
+                  open={stageAidsOpen}
+                  onToggleOpen={() => setStageAidsOpen((v) => !v)}
+                  containerRef={stageAidsRef}
+                  placement="down"
+                  wrapperClassName="relative shrink-0 lg:hidden"
+                  isBackView={expr.ang === 'back34' || expr.ang === 'back0'}
+                  autoBlink={autoBlink}
+                  onToggleAutoBlink={() => setAutoBlink((v) => !v)}
+                  studioOpenMouth={studioOpenMouth}
+                  onToggleOpenMouth={() => setStudioOpenMouth((v) => !v)}
+                  studioSilhouette={studioSilhouette}
+                  onToggleSilhouette={() => setStudioSilhouette((v) => !v)}
+                  onionSkinZero={onionSkinZero}
+                  onToggleOnionSkinZero={() => setOnionSkinZero((v) => !v)}
+                  showGizmo={showGizmo}
+                  onToggleGizmo={() => setShowGizmo((v) => !v)}
+                  hideHair={hideHair}
+                  onToggleHideHair={() => setHideHair((v) => !v)}
+                  showRefGuides={showRefGuides}
+                  onToggleRefGuides={handleToggleRefGuides}
+                  guidesEditable={guidesEditable}
+                  onToggleGuidesEditable={() => setGuidesEditable((v) => !v)}
+                  onResetGuideLines={handleResetGuideLines}
+                />
                 )}
 
                 {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
@@ -8442,7 +6366,7 @@ export default function App() {
                   </button>
                 )}
 
-                <div className="hidden md:flex items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant">
+                <div className={`${isStudioSection ? 'hidden md:flex lg:hidden' : 'hidden md:flex'} items-center gap-0.5 pl-1 ml-0.5 border-l border-md-outline-variant`}>
                   <button
                     type="button"
                     onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
@@ -8512,9 +6436,129 @@ export default function App() {
                   onChangeGuideWorldY={handleChangeGuideWorldY}
                 />
 
+                {/* Floating M3 Camera & View Dock (Estudio desktop): Views · Framing · Mirror · Compare · Zoom */}
+                {isStudioSection && (
+                  <div className="hidden lg:flex pointer-events-auto absolute top-3 left-1/2 -translate-x-1/2 z-20 items-center gap-1.5 px-2.5 py-1 rounded-full bg-md-surface-high/92 backdrop-blur-md border border-md-outline-variant/80 md-elevation-2 max-w-[96%] overflow-x-auto no-scrollbar">
+                    <div
+                      className="flex items-center gap-0.5 shrink-0"
+                      role="group"
+                      aria-label="Vista del personaje"
+                    >
+                      {availableAngles.map((angOption) => (
+                        <button
+                          key={angOption}
+                          type="button"
+                          onClick={() => handleSwitchViewAngle(angOption)}
+                          className={`px-2.5 py-1 text-xs rounded-full transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            expr.ang === angOption
+                              ? 'bg-md-primary text-md-on-primary font-medium'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-highest'
+                          }`}
+                        >
+                          {HEAD_ANGLE_LABELS[angOption]}
+                        </button>
+                      ))}
+                    </div>
+                    <span aria-hidden="true" className="h-4 w-px bg-md-outline-variant shrink-0" />
+                    <div
+                      className="flex items-center gap-0.5 shrink-0"
+                      role="group"
+                      aria-label="Encuadre de cámara"
+                    >
+                      {(Object.keys(cameraViews) as CameraViewId[]).map((vId) => (
+                        <button
+                          key={vId}
+                          type="button"
+                          onClick={() => {
+                            updateExpr({ view: vId });
+                            setZoom(1);
+                            setPan({ x: 0, y: 0 });
+                          }}
+                          className={`px-2.5 py-1 text-xs rounded-full transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                            expr.view === vId
+                              ? 'bg-md-secondary-container text-md-on-secondary-container font-medium'
+                              : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-highest'
+                          }`}
+                        >
+                          {cameraViews[vId].label}
+                        </button>
+                      ))}
+                    </div>
+                    <span aria-hidden="true" className="h-4 w-px bg-md-outline-variant shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => updateExpr({ flipX: !expr.flipX })}
+                      aria-pressed={Boolean(expr.flipX)}
+                      title="Espejear vista actual horizontalmente"
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        expr.flipX
+                          ? 'bg-md-tertiary-container text-md-on-tertiary-container'
+                          : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-highest'
+                      }`}
+                    >
+                      <FlipHorizontal2 className="w-3.5 h-3.5" />
+                      <span>Espejo</span>
+                    </button>
+                    {availableAngles.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={handleToggleCompareView}
+                        aria-pressed={compareEnabled}
+                        title="Comparar otra vista sincronizada al mismo giro"
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-full transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          compareEnabled
+                            ? 'bg-md-secondary-container text-md-on-secondary-container'
+                            : 'text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-highest'
+                        }`}
+                      >
+                        <Columns2 className="w-3.5 h-3.5" />
+                        <span>Comparar</span>
+                      </button>
+                    )}
+                    <span aria-hidden="true" className="h-4 w-px bg-md-outline-variant shrink-0" />
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+                        aria-label="Alejar"
+                        title="Alejar zoom"
+                        className="p-1 rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-highest cursor-pointer"
+                      >
+                        <ZoomOut className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="text-[11px] font-mono tabular-nums text-md-on-surface w-9 text-center">
+                        {Math.round(zoom * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setZoom((z) => Math.min(4, Number((z + 0.15).toFixed(2))))}
+                        aria-label="Acercar"
+                        title="Acercar zoom"
+                        className="p-1 rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-highest cursor-pointer"
+                      >
+                        <ZoomIn className="w-3.5 h-3.5" />
+                      </button>
+                      {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setZoom(1);
+                            setPan({ x: 0, y: 0 });
+                          }}
+                          title="Restablecer cámara al 100%"
+                          aria-label="Restablecer cámara"
+                          className="p-1 rounded-full text-md-on-surface-variant hover:text-md-on-surface hover:bg-md-surface-highest cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {/* Quiet contextual readout: hide noisy slot telemetry in Grupos or Actuación */}
-                {isStudioSection && inspectorMode === 'piece' ? (
-                  <div className="pointer-events-none absolute top-3 left-3 flex flex-wrap items-center gap-2 text-[11px] text-md-on-surface-variant bg-md-surface-container/90 backdrop-blur-sm px-2.5 py-1 rounded-lg border border-md-outline-variant shadow-sm">
+                {isStudioSection && inspectorMode === 'piece' && effectiveStudioTab === 'poses' ? (
+                  <div className="pointer-events-none absolute top-3 lg:top-14 left-3 flex flex-wrap items-center gap-2 text-[11px] text-md-on-surface-variant bg-md-surface-container/90 backdrop-blur-sm px-2.5 py-1 rounded-full border border-md-outline-variant shadow-sm">
                     <span className="font-medium text-md-on-surface">{activeSlotInfo.label}</span>
                     <span aria-hidden="true" className="text-md-outline">
                       ·
@@ -8546,7 +6590,7 @@ export default function App() {
                     </span>
                   </div>
                 ) : isStudioSection && compareEnabled ? (
-                  <div className="pointer-events-none absolute top-2.5 left-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-md-outline-variant/95 bg-md-surface-low/92 backdrop-blur-md shadow-sm text-[11px] text-md-on-surface-variant">
+                  <div className="pointer-events-none absolute top-2.5 lg:top-14 left-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-md-outline-variant/95 bg-md-surface-low/92 backdrop-blur-md shadow-sm text-[11px] text-md-on-surface-variant">
                     <span>Editando</span>
                     <span aria-hidden="true" className="text-md-outline">·</span>
                     <span className="font-medium text-md-on-surface">
@@ -8555,13 +6599,29 @@ export default function App() {
                   </div>
                 ) : null}
 
+                {/* Global Undo/Redo M3 Snackbar / Toast */}
+                {isStudioSection && historyToast && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 z-30 inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-md-inverse-surface text-md-inverse-on-surface md-elevation-3 text-xs font-medium whitespace-nowrap"
+                  >
+                    {historyToast.kind === 'undo' ? (
+                      <Undo2 className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Redo2 className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{historyToast.text}</span>
+                  </div>
+                )}
+
                 {/* Subtle desktop canvas hint */}
-                <div className="hidden lg:block pointer-events-none absolute bottom-2.5 right-3 text-[11px] text-md-on-surface-variant/80">
+                <div className="hidden xl:block pointer-events-none absolute bottom-2.5 right-3 text-[10px] text-md-on-surface-variant/75">
                   {isActingSection
                     ? 'Rueda zoom · Shift+Arrastrar encuadre'
                     : pickingElbowPivot
-                      ? 'Clic sobre la articulación del codo · Shift+Arrastrar vista'
-                      : 'Clic selecciona · Arrastra ΔX/ΔY · Rueda zoom · Shift+Arrastrar'}
+                      ? 'Clic en el codo · Shift+Arrastrar'
+                      : 'Arrastra ΔX/ΔY · Rueda zoom'}
                 </div>
 
                 {/* Tablet/Mobile PiP synchronized reference (Estudio only) */}
@@ -8866,6 +6926,30 @@ export default function App() {
                       >
                         Todo a 0
                       </button>
+                      <StageAidsPopover
+                        open={desktopAidsOpen}
+                        onToggleOpen={() => setDesktopAidsOpen((v) => !v)}
+                        containerRef={desktopAidsRef}
+                        placement="up"
+                        isBackView={expr.ang === 'back34' || expr.ang === 'back0'}
+                        autoBlink={autoBlink}
+                        onToggleAutoBlink={() => setAutoBlink((v) => !v)}
+                        studioOpenMouth={studioOpenMouth}
+                        onToggleOpenMouth={() => setStudioOpenMouth((v) => !v)}
+                        studioSilhouette={studioSilhouette}
+                        onToggleSilhouette={() => setStudioSilhouette((v) => !v)}
+                        onionSkinZero={onionSkinZero}
+                        onToggleOnionSkinZero={() => setOnionSkinZero((v) => !v)}
+                        showGizmo={showGizmo}
+                        onToggleGizmo={() => setShowGizmo((v) => !v)}
+                        hideHair={hideHair}
+                        onToggleHideHair={() => setHideHair((v) => !v)}
+                        showRefGuides={showRefGuides}
+                        onToggleRefGuides={handleToggleRefGuides}
+                        guidesEditable={guidesEditable}
+                        onToggleGuidesEditable={() => setGuidesEditable((v) => !v)}
+                        onResetGuideLines={handleResetGuideLines}
+                      />
                       <button
                         type="button"
                         onClick={() => setProbeAdvancedOpen((v) => !v)}
@@ -9141,18 +7225,25 @@ export default function App() {
           >
             {isStudioSection ? (
               <>
-                {/* Mobile Estudio Inspector Header */}
-                <div className="lg:hidden shrink-0 px-3 py-2 border-b border-md-outline-variant flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-md-on-surface truncate">
-                    Poses Clave
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <div className="flex items-center rounded-full border border-md-outline-variant/75 bg-md-surface-container overflow-hidden mr-0.5">
+                {/* Mobile Estudio Contextual 2-Tab Header */}
+                <div className="lg:hidden shrink-0 px-2.5 py-2 border-b border-md-outline-variant flex items-center justify-between gap-1.5">
+                  <div className="flex-1 min-w-0">
+                    <M3SegmentedBar<'asset' | 'poses' | 'status'>
+                      size="sm"
+                      value={effectiveStudioTab}
+                      onChange={setStudioInspectorTab}
+                      options={studioRightTabOptions}
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center rounded-full border border-md-outline-variant/75 bg-md-surface-container overflow-hidden">
                       <button
                         type="button"
                         disabled={historyPast.length === 0}
                         onClick={handleUndo}
-                        title="Deshacer"
+                        title={
+                          nextUndoLabel ? `Deshacer: ${nextUndoLabel}` : 'Deshacer'
+                        }
                         aria-label="Deshacer"
                         className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer border-r border-md-outline-variant/60"
                       >
@@ -9162,7 +7253,9 @@ export default function App() {
                         type="button"
                         disabled={historyFuture.length === 0}
                         onClick={handleRedo}
-                        title="Rehacer"
+                        title={
+                          nextRedoLabel ? `Rehacer: ${nextRedoLabel}` : 'Rehacer'
+                        }
                         aria-label="Rehacer"
                         className="p-1.5 text-md-on-surface hover:bg-md-surface-high disabled:opacity-30 disabled:pointer-events-none cursor-pointer"
                       >
@@ -9174,18 +7267,12 @@ export default function App() {
                       onClick={() => setMobileSheetExpanded((v) => !v)}
                       title={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
                       aria-label={mobileSheetExpanded ? 'Ver personaje' : 'Expandir panel'}
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer"
+                      className="p-1.5 rounded-full bg-md-surface-container hover:bg-md-surface-high text-md-on-surface cursor-pointer"
                     >
                       {mobileSheetExpanded ? (
-                        <>
-                          <Minimize2 className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Ver personaje</span>
-                        </>
+                        <Minimize2 className="w-3.5 h-3.5" />
                       ) : (
-                        <>
-                          <Maximize2 className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">Expandir</span>
-                        </>
+                        <Maximize2 className="w-3.5 h-3.5" />
                       )}
                     </button>
                     <button
@@ -9206,7 +7293,7 @@ export default function App() {
                         setMobileSheetExpanded(false);
                         setMobilePanel('canvas');
                       }}
-                      className="px-3 py-1.5 text-[11px] font-medium rounded-full bg-md-primary text-md-on-primary cursor-pointer"
+                      className="px-2.5 py-1.5 text-[11px] font-medium rounded-full bg-md-primary text-md-on-primary cursor-pointer"
                     >
                       Lienzo
                     </button>
@@ -9214,7 +7301,7 @@ export default function App() {
                 </div>
 
                 {/* Compact inline turn probe kept reachable while editing keyposes on mobile */}
-                {!mobileSheetExpanded && (
+                {!mobileSheetExpanded && effectiveStudioTab === 'poses' && (
                   <div className="lg:hidden px-3 py-1.5 border-b border-md-outline-variant bg-md-surface-lowest/70 flex items-center gap-2 text-[11px]">
                     <span className="font-mono text-md-on-surface-variant shrink-0">
                       {studioAxis === 'pitch' ? 'Pitch' : 'Yaw'}
@@ -9261,12 +7348,16 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Desktop Estudio Inspector Header */}
-                <div className="hidden lg:flex items-center justify-between gap-2 px-4 py-2.5 border-b border-md-outline-variant shrink-0">
-                  <span className="text-xs font-semibold text-md-on-surface">Poses Clave</span>
-                  <span className="text-[11px] text-md-on-surface-variant">
-                    Movimiento, ±1 y pivotes
-                  </span>
+                {/* Desktop Estudio Contextual 2-Tab Inspector Header */}
+                <div className="hidden lg:flex items-center gap-2 px-3 py-2 border-b border-md-outline-variant shrink-0">
+                  <div className="flex-1 min-w-0">
+                    <M3SegmentedBar<'asset' | 'poses' | 'status'>
+                      size="sm"
+                      value={effectiveStudioTab}
+                      onChange={setStudioInspectorTab}
+                      options={studioRightTabOptions}
+                    />
+                  </div>
                 </div>
               </>
             ) : (
@@ -9329,7 +7420,39 @@ export default function App() {
             )}
 
             <div className="flex-1 overflow-y-auto studio-scroll p-3 lg:p-4">
-              {isStudioSection ? (
+              {isStudioSection && effectiveStudioTab === 'asset' && montaje ? (
+                montaje.selectionInspector
+              ) : isStudioSection && effectiveStudioTab === 'status' && montaje ? (
+                <RigStatusPanel
+                  characterName={activeCharacterLabel}
+                  sourceName={montaje.sourceName}
+                  canvasSizeLabel={montaje.canvasSizeLabel}
+                  alertCount={montaje.alertCount}
+                  savingChar={montaje.savingChar}
+                  saveFeedback={montaje.saveFeedback}
+                  error={montaje.error}
+                  importWarningsCount={montaje.importWarningsCount}
+                  nestedBrowWarningsCount={montaje.nestedBrowWarningsCount}
+                  focusAuditSignal={auditFocusSignal}
+                  onSaveCharacter={montaje.onSaveCharacter}
+                  onExportPsd={montaje.onExportPsd}
+                  onExportCharacterArchive={
+                    activeCharacterId ? () => void handleExportCharacter(activeCharacterId) : undefined
+                  }
+                  onTriggerNewPsd={montaje.onTriggerNewPsd}
+                  onTriggerUploadPsd={montaje.onTriggerUploadPsd}
+                  onDeleteCharacter={
+                    activeCharacterId ? () => void handleDeleteCharacter(activeCharacterId) : undefined
+                  }
+                  canDeleteCharacter={Boolean(activeCharacterId)}
+                  onImportCharacterArchive={() => characterImportInputRef.current?.click()}
+                  onOpenGuide={montaje.onToggleBlueprint}
+                  warningsBanner={montaje.warningsBanner}
+                  summarySection={montaje.summarySection}
+                  inheritanceSection={montaje.inheritanceSection}
+                  auditSection={montaje.auditSection}
+                />
+              ) : isStudioSection ? (
                 <PoseInspector
                   ang={expr.ang}
                   axis={editAxis}
@@ -9399,8 +7522,10 @@ export default function App() {
                   onResetSlots={handleResetSlots}
                   onUpdateBodyPitchCervical={handleUpdateBodyPitchCervical}
                   onResetProfileToDefault={() => {
-                    commitProfileChange(() =>
-                      createNeutralPoseProfile(bundle.rigDefinition.name)
+                    commitProfileChange(
+                      () => createNeutralPoseProfile(bundle.rigDefinition.name),
+                      undefined,
+                      'Restablecer perfil'
                     );
                     setAutoRigNotice(null);
                   }}
@@ -9408,6 +7533,7 @@ export default function App() {
                   onOpenLayerPicker={() => setLayerPickerOpen(true)}
                   onRestoreLayerOrigin={handleRestoreSelectedLayerOrigin}
                   onOpenAddArmCombo={(ctx) => setAddArmComboContext(ctx)}
+                  onDeleteCustomArmCombination={handleDeleteCustomArmCombination}
                   onSelectGroupSlots={handleSelectGroupSlots}
                   onJumpToPhysicsTab={() => {
                     setInspectorTab('bodyPhysics');
@@ -9571,7 +7697,118 @@ export default function App() {
           onClose={() => setShowStudioShortcuts(false)}
         />
         </ReferenceCompareProvider>
-        );
+          );
+        };
+
+        if (section === 'studio') {
+          return (
+            <Suspense
+              fallback={
+                <div className="flex-1 flex items-center justify-center p-8 text-xs text-md-on-surface-variant">
+                  Cargando Estudio…
+                </div>
+              }
+            >
+              <PsdImporterView
+                bundle={bundle}
+                activeCharacterId={activeCharacterId}
+                profile={profile}
+                lastImport={lastPsdImport}
+                embeddedUndoActive
+                externalViewAngle={expr.ang}
+                onExternalViewAngleChange={(ang) => handleSwitchViewAngle(ang)}
+                onNodeSelectedInTree={() => {
+                  setStudioInspectorTab('asset');
+                }}
+                onImportCharacterArchive={() => characterImportInputRef.current?.click()}
+                onImportProjectArchive={() => projectImportInputRef.current?.click()}
+                onImportComplete={(res) => {
+                  latestBundleRef.current = res.bundle;
+                  setBundle(res.bundle);
+                  setLastPsdImport(res);
+                  if (res.mode === 'new_character' || !bundle) {
+                    const freshProfile = createNeutralPoseProfile(res.characterName);
+                    latestProfileRef.current = freshProfile;
+                    setProfile(freshProfile);
+                    resetHistoryState();
+                    savedCustomArmsRef.current = null;
+                    setActiveCharIdState(res.bundle.rigDefinition.id);
+                  } else {
+                    savedCustomArmsRef.current = null;
+                    resetHistoryState();
+                  }
+                  setExpr((prev) =>
+                    applyNeutralPoseForView(
+                      prev,
+                      res.bundle,
+                      res.mode === 'new_character' || !bundle
+                        ? getDefaultAngleFromCapabilities(res.bundle.capabilities)
+                        : undefined
+                    )
+                  );
+                  setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, res.bundle));
+                  setStudioInspectorTab('poses');
+                }}
+                onUpdateBundleAndDef={handleMontajeBundleUpdate}
+                onSaveCharacter={async (name, mode, bundleToSave) => {
+                  const targetId =
+                    mode === 'new_character' || !activeCharacterId
+                      ? bundleToSave.rigDefinition.id.startsWith('char_')
+                        ? bundleToSave.rigDefinition.id
+                        : `char_${Date.now()}`
+                      : activeCharacterId;
+                  const finalProfile =
+                    mode === 'new_character' || !activeCharacterId
+                      ? createNeutralPoseProfile(name)
+                      : profile;
+                  if (activeCharacterId && activeCharacterId !== targetId) {
+                    await flushAllPendingRigSaves();
+                  }
+                  cancelPendingBundleSave(targetId);
+                  await saveCustomCharacter(targetId, name, bundleToSave, finalProfile);
+                  lastPersistedProfileRef.current = { id: targetId, profile: finalProfile };
+                  setActiveCharacterId(targetId);
+                  setActiveCharIdState(targetId);
+                  setCharacterList(loadCharacterIndex());
+                  const finalBundle: RigAssetBundle = {
+                    ...bundleToSave,
+                    rigDefinition: { ...bundleToSave.rigDefinition, id: targetId, name },
+                  };
+                  latestBundleRef.current = finalBundle;
+                  latestProfileRef.current = finalProfile;
+                  if (mode === 'new_character' || !activeCharacterId) {
+                    savedCustomArmsRef.current = null;
+                    resetHistoryState();
+                  }
+                  setBundle(finalBundle);
+                  setProfile(finalProfile);
+                }}
+                onReturnToStudio={() => {
+                  setSection('studio');
+                }}
+                renderUnifiedLayout={(montaje) => {
+                  if (!bundle) {
+                    return (
+                      <main className="flex-1 overflow-y-auto studio-scroll">
+                        {loadError && (
+                          <div className="mx-auto max-w-4xl px-4 pt-4">
+                            <div className="rounded-2xl border border-md-error/40 bg-md-error-container px-4 py-3 text-xs text-md-on-error-container">
+                              {loadError}
+                            </div>
+                          </div>
+                        )}
+                        {montaje.preImportView}
+                      </main>
+                    );
+                  }
+                  return renderWorkspace(montaje);
+                }}
+              />
+            </Suspense>
+          );
+        }
+
+        return renderWorkspace(undefined);
       })()}
 
       {bundle && selectedOutlinerMapping && (

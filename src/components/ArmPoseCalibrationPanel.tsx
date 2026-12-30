@@ -6,6 +6,7 @@ import {
   Crosshair,
   Plus,
   RotateCcw,
+  Trash2,
 } from 'lucide-react';
 import { M3SegmentedBar, M3SliderTrack } from './M3Controls';
 import {
@@ -59,6 +60,7 @@ interface ArmPoseCalibrationPanelProps {
     upperArmPath: string;
     upperAngleLabel: string;
   }) => void;
+  onDeleteCustomArmCombination?: (comboId: string, side: 'Right' | 'Left') => void;
 }
 
 interface CalibSliderProps {
@@ -135,6 +137,7 @@ export function ArmPoseCalibrationPanel({
   pickingElbowSide = null,
   onStartPickingElbowPivot,
   onOpenAddArmCombo,
+  onDeleteCustomArmCombination,
 }: ArmPoseCalibrationPanelProps) {
   const [limitsOpen, setLimitsOpen] = useState(false);
 
@@ -391,6 +394,17 @@ export function ArmPoseCalibrationPanel({
             >
               <ChevronRight className="w-4 h-4" />
             </button>
+            {poseId.startsWith('custom_arm:') && onDeleteCustomArmCombination && (
+              <button
+                type="button"
+                onClick={() => onDeleteCustomArmCombination(poseId, side)}
+                title="Eliminar combinación personalizada"
+                aria-label="Eliminar combinación personalizada"
+                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-md-surface-container hover:bg-md-error-container text-md-on-surface-variant hover:text-md-on-error-container transition-colors cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
       )}

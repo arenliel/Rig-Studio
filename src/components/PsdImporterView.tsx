@@ -1,7 +1,6 @@
 import {
   AlertTriangle,
   BookOpen,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -59,11 +58,7 @@ import {
   scanMouthFolder,
   scanSimpleFolder,
 } from '../rig/nomenclature';
-import {
-  buildPsdFolderChecklistText,
-  isBlueprintItemDetected,
-  PSD_BLUEPRINT_TIERS,
-} from '../rig/psdBlueprint';
+import { PsdGuideModal } from './PsdGuideModal';
 import {
   detectVariantScopeFromPath,
   getContextualBaseSlotGroups,
@@ -143,19 +138,65 @@ import type {
   VariantGroupAssignments,
 } from '../types/rig';
 
+export interface MontajeUnifiedSlots {
+  hasBundle: boolean;
+  preImportView: React.ReactNode;
+  treePanel: React.ReactNode;
+  selectionInspector: React.ReactNode;
+  summarySection: React.ReactNode;
+  inheritanceSection: React.ReactNode;
+  auditSection: React.ReactNode;
+  warningsBanner: React.ReactNode;
+  thumbnails: Record<string, string>;
+  selectedTreeNode: { type: 'folder' | 'layer'; path: string; name: string } | null;
+  clearSelectedNode: () => void;
+  sourceName: string;
+  canvasSizeLabel: string;
+  rawLayerCount: number;
+  unusedCount: number;
+  alertCount: number;
+  importWarningsCount: number;
+  nestedBrowWarningsCount: number;
+  savingChar: boolean;
+  saveFeedback: string | null;
+  error: string | null;
+  showBlueprint: boolean;
+  onToggleBlueprint: () => void;
+  onSaveCharacter: () => void;
+  onExportPsd: () => void;
+  onTriggerNewPsd: () => void;
+  onTriggerUploadPsd: () => void;
+  onOpenSelectivePsdImport: (targetFolder?: string) => void;
+  onTriggerAddPng: (targetFolder?: string) => void;
+  onCreateFolderPrompt: () => void;
+  onCleanUnusedPrompt: () => void;
+}
+
 interface PsdImporterViewProps {
   bundle: RigAssetBundle | null;
   activeCharacterId: string;
   profile: RigPoseProfile;
   lastImport: PsdImportResult | null;
   onImportComplete: (result: PsdImportResult) => void;
-  onUpdateBundleAndDef: (nextBundle: RigAssetBundle) => void;
+  onUpdateBundleAndDef: (nextBundle: RigAssetBundle, actionLabel?: string) => void;
   onSaveCharacter: (
     name: string,
     mode: PsdImportMode,
     bundleToSave: RigAssetBundle
   ) => Promise<void>;
   onReturnToStudio: () => void;
+  /** When provided, Montaje renders headless and passes its real UI panels into the unified Estudio workspace. */
+  renderUnifiedLayout?: (slots: MontajeUnifiedSlots) => React.ReactNode;
+  /** When true, Ctrl+Z / Ctrl+Y are owned by the host global Undo/Redo stack. */
+  embeddedUndoActive?: boolean;
+  /** Notifies host workspace when the user picks a folder or layer in the Montaje tree. */
+  onNodeSelectedInTree?: (node: { type: 'folder' | 'layer'; path: string; name: string }) => void;
+  /** Syncs active angle with Estudio stage when embedded. */
+  externalViewAngle?: HeadAngle;
+  onExternalViewAngleChange?: (ang: HeadAngle) => void;
+  /** Optional quick actions in the compact pre-import state. */
+  onImportCharacterArchive?: () => void;
+  onImportProjectArchive?: () => void;
 }
 
 type CenterTab = 'selection' | 'summary';
@@ -341,8 +382,16 @@ export function PsdImporterView({
   onUpdateBundleAndDef,
   onSaveCharacter,
   onReturnToStudio,
+  renderUnifiedLayout,
+  embeddedUndoActive = false,
+  onNodeSelectedInTree,
+  externalViewAngle,
+  onExternalViewAngleChange,
+  onImportCharacterArchive,
+  onImportProjectArchive,
 }: PsdImporterViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingUploadModeRef = useRef<PsdImportMode | null>(null);
   const slotPngInputRef = useRef<HTMLInputElement | null>(null);
   const treePngInputRef = useRef<HTMLInputElement | null>(null);
   const treeReplacePngInputRef = useRef<HTMLInputElement | null>(null);
@@ -384,8 +433,7 @@ export function PsdImporterView({
   const [slotSearch, setSlotSearch] = useState('');
   const [showAuditDrawer, setShowAuditDrawer] = useState(false);
   const [showInheritanceMatrix, setShowInheritanceMatrix] = useState(false);
-  const [showBlueprint, setShowBlueprint] = useState(!bundle);
-  const [copiedTree, setCopiedTree] = useState(false);
+  const [showBlueprint, setShowBlueprint] = useState(false);
 
   // Tree state
   const [treeSearch, setTreeSearch] = useState('');
@@ -709,26 +757,29 @@ export function PsdImporterView({
 
   const pushHistoryAndApply = (
     nextBundle: RigAssetBundle,
-    opts?: { nextVirtualFolders?: string[]; incrementChanges?: boolean }
+    opts?: { nextVirtualFolders?: string[]; incrementChanges?: boolean; actionLabel?: string }
   ) => {
     if (!bundle) return;
-    setTreeHistory((prev) => ({
-      past: [
-        ...prev.past.slice(-24),
-        { bundle, virtualFolders, renameCount },
-      ],
-      future: [],
-    }));
+    if (!embeddedUndoActive) {
+      setTreeHistory((prev) => ({
+        past: [
+          ...prev.past.slice(-24),
+          { bundle, virtualFolders, renameCount },
+        ],
+        future: [],
+      }));
+    }
     if (opts?.nextVirtualFolders !== undefined) {
       setVirtualFolders(opts.nextVirtualFolders);
     }
     if (opts?.incrementChanges !== false) {
       setRenameCount((c) => c + 1);
     }
-    onUpdateBundleAndDef(nextBundle);
+    onUpdateBundleAndDef(nextBundle, opts?.actionLabel);
   };
 
   const handleTreeUndo = () => {
+    if (embeddedUndoActive) return;
     if (!bundle || treeHistory.past.length === 0) return;
     const prevEntry = treeHistory.past[treeHistory.past.length - 1];
     setTreeHistory((prev) => ({
@@ -745,6 +796,7 @@ export function PsdImporterView({
   };
 
   const handleTreeRedo = () => {
+    if (embeddedUndoActive) return;
     if (!bundle || treeHistory.future.length === 0) return;
     const nextEntry = treeHistory.future[0];
     setTreeHistory((prev) => ({
@@ -761,6 +813,7 @@ export function PsdImporterView({
   };
 
   useEffect(() => {
+    if (embeddedUndoActive) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -953,7 +1006,10 @@ export function PsdImporterView({
       : [clean];
     const nextBundle =
       renamedBundle === bundle ? bundle : syncTouchedVariants(renamedBundle, touched);
-    pushHistoryAndApply(nextBundle, { nextVirtualFolders: nextVirtual });
+    pushHistoryAndApply(nextBundle, {
+      nextVirtualFolders: nextVirtual,
+      actionLabel: `Renombrar ${isFolder ? 'carpeta' : 'capa'} «${clean.split('/').pop() || clean}»`,
+    });
     setRenameDraft(null);
     setExpandedFolders((prev) => expandAncestorPaths(prev, clean, isFolder));
     setSelectedTreeNode({
@@ -1029,6 +1085,7 @@ export function PsdImporterView({
       : [moved];
     pushHistoryAndApply(syncTouchedVariants(res.bundle, touched), {
       nextVirtualFolders: nextVirtual,
+      actionLabel: `Mover ${isFolder ? 'carpeta' : 'capa'} «${moved.split('/').pop() || moved}»`,
     });
     setExpandedFolders((prev) => expandAncestorPaths(prev, moved, isFolder));
     setSelectedTreeNode({
@@ -1049,7 +1106,9 @@ export function PsdImporterView({
       return;
     }
     const next = res.bundle.rawLayers[targetPath];
-    pushHistoryAndApply(res.bundle);
+    pushHistoryAndApply(res.bundle, {
+      actionLabel: `Recortar bordes de «${prev.name}»`,
+    });
     setPsdStandardNotice(
       `Recortado "${prev.name}": ${prev.w}×${prev.h} → ${next.w}×${next.h}px (posición intacta).`
     );
@@ -1107,7 +1166,10 @@ export function PsdImporterView({
       : undefined;
     const nextBundle = applyRawPathDelete(bundle, cleanTarget, target.isFolder);
     if (nextBundle !== bundle) {
-      pushHistoryAndApply(nextBundle, { nextVirtualFolders: nextVirtual });
+      pushHistoryAndApply(nextBundle, {
+        nextVirtualFolders: nextVirtual,
+        actionLabel: `Eliminar ${target.isFolder ? 'carpeta' : 'capa'} «${cleanTarget.split('/').pop() || cleanTarget}»`,
+      });
     } else if (nextVirtual !== undefined && nextVirtual.length !== virtualFolders.length) {
       setTreeHistory((prev) => ({
         past: [...prev.past.slice(-24), { bundle, virtualFolders, renameCount }],
@@ -1131,7 +1193,9 @@ export function PsdImporterView({
     }
     const count = unassignedRawPaths.length;
     const nextBundle = applyRawPathsDeleteBatch(bundle, unassignedRawPaths);
-    pushHistoryAndApply(nextBundle);
+    pushHistoryAndApply(nextBundle, {
+      actionLabel: `Eliminar ${count} capa${count === 1 ? '' : 's'} en desuso`,
+    });
     clearSelectedNode();
     setConfirmDelete(null);
     setTreeOnlyUnassigned(false);
@@ -1155,7 +1219,10 @@ export function PsdImporterView({
           ])
         )
       : undefined;
-    pushHistoryAndApply(res.bundle, { nextVirtualFolders: dupVirtual });
+    pushHistoryAndApply(res.bundle, {
+      nextVirtualFolders: dupVirtual,
+      actionLabel: `Duplicar ${isFolder ? 'carpeta' : 'capa'} «${clean.split('/').pop() || clean}»`,
+    });
     setExpandedFolders((prev) => expandAncestorPaths(prev, res.newPath, isFolder));
     setSelectedTreeNode({
       type: isFolder ? 'folder' : 'layer',
@@ -1245,6 +1312,7 @@ export function PsdImporterView({
       );
       pushHistoryAndApply(syncTouchedVariants(res.bundle, res.addedPaths), {
         nextVirtualFolders: nextVirtual,
+        actionLabel: `Añadir ${items.length} capa${items.length === 1 ? '' : 's'} PNG`,
       });
       if (targetFolder) {
         setExpandedFolders((prev) => expandAncestorPaths(prev, targetFolder, true));
@@ -1276,7 +1344,9 @@ export function PsdImporterView({
         h: finalImg.height,
         adoptBounds: Boolean(trimRes && trimRes.trimmed),
       });
-      pushHistoryAndApply(nextBundle);
+      pushHistoryAndApply(nextBundle, {
+        actionLabel: `Reemplazar PNG de «${targetPath.split('/').pop() || targetPath}»`,
+      });
       setReplaceMenuOpen(false);
       setPsdStandardNotice(
         `Capa "${targetPath.split('/').pop()}" reemplazada desde "${file.name}"${trimRes && trimRes.trimmed ? ' (recortada)' : ''}.`
@@ -1343,6 +1413,7 @@ export function PsdImporterView({
     );
     pushHistoryAndApply(syncTouchedVariants(res.bundle, res.importedPaths), {
       nextVirtualFolders: nextVirtual,
+      actionLabel: `Importar ${res.importedPaths.length} capa${res.importedPaths.length === 1 ? '' : 's'} .PSD`,
     });
     if (opts.targetFolder) {
       setExpandedFolders((prev) => expandAncestorPaths(prev, opts.targetFolder!, true));
@@ -1373,7 +1444,9 @@ export function PsdImporterView({
       h: srcMeta.h,
       adoptBounds: opts.adoptBounds,
     });
-    pushHistoryAndApply(nextBundle);
+    pushHistoryAndApply(nextBundle, {
+      actionLabel: `Reemplazar «${selectivePsdModal.replacePath.split('/').pop() || ''}» desde .PSD`,
+    });
     setSelectivePsdModal({ open: false, mode: 'import', inspected: null });
     setPsdStandardNotice(
       `Capa "${selectivePsdModal.replacePath.split('/').pop()}" reemplazada por "${srcMeta.name}".`
@@ -1408,7 +1481,9 @@ export function PsdImporterView({
     setSaveFeedback(null);
     setLoading(true);
     try {
-      const effectiveMode: PsdImportMode = bundle ? importMode : 'new_character';
+      const requestedMode = pendingUploadModeRef.current ?? importMode;
+      pendingUploadModeRef.current = null;
+      const effectiveMode: PsdImportMode = bundle ? requestedMode : 'new_character';
       const cleanName =
         effectiveMode === 'new_character'
           ? characterNameInput !== 'Nuevo Personaje' && characterNameInput.trim()
@@ -1443,11 +1518,12 @@ export function PsdImporterView({
 
   const applyDefinitionUpdate = (
     nextDef: RigDefinition,
-    nextSlotMap: Record<string, string> = bundle?.slotMap || {}
+    nextSlotMap: Record<string, string> = bundle?.slotMap || {},
+    actionLabel = 'Asignar asset del rig'
   ) => {
     if (!bundle) return;
     const rebuilt = rebuildBundleWithDefinition(bundle, nextSlotMap, nextDef);
-    pushHistoryAndApply(rebuilt, { incrementChanges: false });
+    pushHistoryAndApply(rebuilt, { incrementChanges: false, actionLabel });
   };
 
   const handleRemapChange = (internalPath: string, newRawPath: string) => {
@@ -1467,9 +1543,9 @@ export function PsdImporterView({
     setError(null);
     setImportMode('new_character');
     setShowBlueprint(false);
-    setCenterTab('summary');
+    if (!renderUnifiedLayout) setCenterTab('summary');
     setSummaryFilter('all');
-    onUpdateBundleAndDef(emptyBundle);
+    onUpdateBundleAndDef(emptyBundle, 'Crear rig vacío PNG');
   };
 
   const handleTriggerSlotPngUpload = (internalPath: string, defaultRawPath: string) => {
@@ -1526,7 +1602,9 @@ export function PsdImporterView({
         bundle.rigDefinition
       );
       URL.revokeObjectURL(url);
-      pushHistoryAndApply(rebuilt);
+      pushHistoryAndApply(rebuilt, {
+        actionLabel: `Subir PNG a «${internalPath.split('/').pop() || internalPath}»`,
+      });
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
@@ -1728,11 +1806,6 @@ export function PsdImporterView({
     }
   };
 
-  const handleCopyBlueprint = async () => {
-    await navigator.clipboard.writeText(buildPsdFolderChecklistText());
-    setCopiedTree(true);
-    setTimeout(() => setCopiedTree(false), 1800);
-  };
 
   const filterTreeNode = (node: PsdTreeNode): PsdTreeNode | null => {
     const q = treeSearch.trim().toLowerCase();
@@ -1786,7 +1859,7 @@ export function PsdImporterView({
 
   const clearSelectedNode = () => {
     setSelectedTreeNode(null);
-    setCenterTab('summary');
+    if (!renderUnifiedLayout) setCenterTab('summary');
     setRenameDraft(null);
     setReplaceMenuOpen(false);
     setConfirmDelete(null);
@@ -1813,6 +1886,7 @@ export function PsdImporterView({
     const inferred = inferDefaultCustomParent(node.path);
     setCustomParent(inferred.parent);
     setCustomAxis(inferred.axis);
+    onNodeSelectedInTree?.(node);
   };
 
   const renderTreeNodes = (nodes: PsdTreeNode[], depth = 0) =>
@@ -2074,240 +2148,56 @@ export function PsdImporterView({
       );
     });
 
-  if (!bundle) {
-    return (
-      <div className="max-w-[1280px] mx-auto px-4 lg:px-6 py-6 space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
-          <div>
-            <h1 className="text-lg font-semibold text-md-on-surface">
-              Importar Personaje (.PSD) · Esquema Oficial
-            </h1>
-            <p className="text-xs text-md-on-surface-variant mt-0.5">
-              El espacio inicia vacío. Importa un PSD estructurado con Base Compartida (<span className="font-mono text-md-on-surface">Shared/</span>), carpetas de vista de cuerpo completo (<span className="font-mono text-md-on-surface">View-Front/</span>, <span className="font-mono text-md-on-surface">View-3Q/</span>, etc.) y tripletes opcionales <span className="font-mono text-md-on-surface">[Color, Shadow, Line]</span>.
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={downloadOfficialPsdTemplate}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-md-primary/50 bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer whitespace-nowrap transition-all"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Descargar Plantilla .PSD Oficial
-            </button>
-            <button
-              type="button"
-              onClick={handleCopyBlueprint}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-low hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap transition-colors"
-            >
-              {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              {copiedTree ? 'Plantilla Copiada' : 'Copiar Plantilla de Carpetas'}
-            </button>
-          </div>
-        </div>
+  // Sync active angle with host Estudio workspace when embedded
+  useEffect(() => {
+    if (externalViewAngle && externalViewAngle !== previewAng) {
+      setPreviewAng(externalViewAngle);
+    }
+  }, [externalViewAngle]);
 
-        {/* Clean Autodiagnostic Card */}
-        <div className="rounded-xl border border-md-outline-variant bg-md-surface-low p-4 flex flex-col md:flex-row items-center justify-between gap-4 text-xs">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-md-secondary-container border border-md-primary/35 flex items-center justify-center text-md-on-secondary-container shrink-0">
-              <Layers className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="font-medium text-md-on-surface">Autodiagnóstico y Estándar de Rig 2D</div>
-              <div className="text-md-on-surface-variant">Compatible con ag-psd, jerarquía Shared/, vistas View-* y mapeo automático de extremidades y boca.</div>
-            </div>
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="px-2.5 py-1 rounded border border-emerald-600/35 dark:border-emerald-500/35 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200 font-medium">
-              Estructura lista para importar
-            </span>
-          </div>
-        </div>
+  const handlePreviewAngleSync = (nextAng: HeadAngle) => {
+    setPreviewAng(nextAng);
+    onExternalViewAngleChange?.(nextAng);
+  };
 
-        {/* Empty State Dropzone */}
-        <div
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={() => setDragging(false)}
-          onDrop={onDrop}
-          className={`rounded-xl border-2 border-dashed p-8 transition-colors flex flex-col md:flex-row items-center justify-between gap-6 ${
-            dragging ? 'border-md-primary bg-md-primary/10' : 'border-md-outline-variant bg-md-surface-low'
-          }`}
-        >
-          <div className="space-y-2 max-w-xl">
-            <div className="text-base font-semibold text-md-on-surface">
-              Arrastra tu archivo .PSD aquí o selecciónalo desde tu equipo
-            </div>
-            <p className="text-xs text-md-on-surface-variant leading-relaxed">
-              La herramienta detecta automáticamente vistas de cuerpo completo (<span className="font-mono text-md-on-surface">View-Front</span>, <span className="font-mono text-md-on-surface">View-3Q</span>, <span className="font-mono text-md-on-surface">View-Side</span>, <span className="font-mono text-md-on-surface">View-Back-3Q</span>, <span className="font-mono text-md-on-surface">View-Back-0</span>), clasifica por <span className="text-md-on-surface font-medium">Rol · Lado/Perspectiva · Profundidad · Vista</span>, soporta tripletes <span className="font-mono text-md-on-surface">[Color, Shadow, Line]</span> en cualquier carpeta y aplica espejado bidireccional (<span className="font-mono text-md-on-surface">Left ↔ Right</span>) <span className="text-md-on-surface font-medium">solo en Frontal</span> para ojos, cejas, orejas, brazos y manos (incluso si omites el lado en el nombre).
-            </p>
-            <div className="flex flex-wrap items-center gap-2 pt-2">
-              <label htmlFor="empty-char-name" className="text-xs text-md-on-surface-variant">
-                Nombre del personaje:
-              </label>
-              <input
-                id="empty-char-name"
-                type="text"
-                value={characterNameInput}
-                onChange={(e) => setCharacterNameInput(e.target.value)}
-                placeholder="Ej. Elena, Kaoru..."
-                className="w-52 px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
-              />
-            </div>
-          </div>
-
-          <div className="shrink-0 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.currentTarget.files?.[0];
-                e.currentTarget.value = '';
-                handleFile(file);
-              }}
-            />
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => fileInputRef.current?.click()}
-              className="flex items-center justify-center gap-2 px-5 py-3 text-sm font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-50 text-md-on-primary transition-all cursor-pointer whitespace-nowrap"
-            >
-              <FileUp className="w-4 h-4" />
-              {loading ? 'Leyendo archivo PSD…' : 'Cargar archivo .psd'}
-            </button>
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleStartEmptyPngRig}
-              className="flex items-center justify-center gap-2 px-4 py-3 text-sm font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface transition-colors cursor-pointer whitespace-nowrap"
-              title="Abre el árbol vacío y sube tus capas PNG a tamaño de lienzo una por una sin necesitar Photoshop"
-            >
-              <Upload className="w-4 h-4" />
-              Crear desde PNGs
-            </button>
-          </div>
-        </div>
-
-        {error && (
-          <div className="flex items-center gap-2.5 p-3 rounded-lg bg-red-500/12 border border-red-600/35 dark:border-red-500/30 text-xs text-red-700 dark:text-red-200">
-            <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Over/Under vs Near/Far Conceptual Guide */}
-        <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-3.5 text-xs text-md-on-surface leading-relaxed space-y-1.5">
-          <div className="font-semibold text-amber-700 dark:text-amber-300">
-            ¿Por qué existen Over/Under y Near/Far por separado?
-          </div>
-          <p className="text-[11px] text-md-on-surface-variant">
-            <span className="font-mono text-md-on-surface">Over/Under</span> define el apilado físico entre piezas del cuerpo (qué va delante o detrás de otra pieza en tu rig, como <span className="font-mono">Shirt-Over/Under</span> o <span className="font-mono">Arm-Over/Under</span> respecto al torso) y nunca se invierte al girar o espejar. En cambio, <span className="font-mono text-md-on-surface">Near/Far</span> define perspectiva respecto a la cámara en vistas 3/4 (<span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>) y sí cambia cuando el personaje voltea hacia el otro lado.
-          </p>
-        </div>
-
-        {/* Full Official PSD Structure Guide */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-          <div className="lg:col-span-7 space-y-4">
-            {PSD_BLUEPRINT_TIERS.map((tier) => (
-              <div
-                key={tier.id}
-                className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3"
-              >
-                <div>
-                  <h2 className="text-sm font-semibold text-md-on-surface">{tier.title}</h2>
-                  <p className="text-xs text-md-on-surface-variant mt-0.5">{tier.summary}</p>
-                </div>
-                <div className="divide-y divide-md-outline-variant/70 border border-md-outline-variant rounded-lg bg-md-surface-lowest">
-                  {tier.items.map((item) => (
-                    <div key={item.path} className="p-2.5 space-y-1 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[11px] font-medium text-md-primary truncate">
-                          {item.path}
-                        </span>
-                        <span className="text-[10px] font-mono text-md-on-surface-variant shrink-0">
-                          {item.tag}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-md-on-surface">{item.purpose}</p>
-                      <p className="text-[11px] text-md-on-surface-variant">{item.economyTip}</p>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="lg:col-span-5 bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-sm font-semibold text-md-on-surface">
-                Árbol Oficial de Referencia (.PSD)
-              </span>
-              <button
-                type="button"
-                onClick={handleCopyBlueprint}
-                className="text-[11px] text-md-primary hover:underline cursor-pointer"
-              >
-                {copiedTree ? 'Copiado' : 'Copiar'}
-              </button>
-            </div>
-            <pre className="text-[11px] font-mono text-md-on-surface bg-md-surface-lowest border border-md-outline-variant rounded-lg p-3 overflow-x-auto leading-relaxed whitespace-pre">
-              {buildPsdFolderChecklistText()}
-            </pre>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  const effectiveReadiness = readiness!;
-
-  return (
-    <div className="max-w-[1520px] mx-auto px-4 lg:px-6 py-5 space-y-5">
-      {/* Top Header & Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-md-outline-variant pb-4">
-        <div>
-          <h1 className="text-lg font-semibold text-md-on-surface">
-            Montaje del Personaje · .PSD y Capas
+  const compactPreImportContent = (
+    <div className="max-w-[920px] mx-auto px-4 lg:px-6 py-8 lg:py-12 space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="space-y-1">
+          <h1 className="font-display text-xl lg:text-2xl font-semibold tracking-tight text-md-on-surface">
+            Importar personaje
           </h1>
-          <p className="text-xs text-md-on-surface-variant mt-0.5">
-            Clasificación automática por Rol · Lado · Profundidad · Vista, base compartida (<span className="font-mono text-md-on-surface">Shared/</span>) con overrides por ángulo y simetría Frontal.
+          <p className="text-xs lg:text-sm text-md-on-surface-variant flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-mono text-md-on-surface">Shared/</span>
+            <span aria-hidden="true" className="text-md-outline">·</span>
+            <span className="font-mono text-md-on-surface">View-*</span>
+            <span aria-hidden="true" className="text-md-outline">·</span>
+            <span className="font-mono text-md-on-surface">Color · Shadow · Line</span>
+            <span aria-hidden="true" className="text-md-outline">·</span>
+            <span>Espejado auto en Frontal</span>
           </p>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => setShowBlueprint((v) => !v)}
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-low text-md-on-surface hover:bg-md-surface-container transition-colors cursor-pointer whitespace-nowrap"
+            onClick={() => setShowBlueprint(true)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap transition-colors"
           >
             <BookOpen className="w-3.5 h-3.5 text-md-primary" />
-            {showBlueprint ? 'Ocultar Guía .PSD' : 'Guía Oficial .PSD'}
+            <span>Guía .PSD</span>
           </button>
-
           <button
             type="button"
-            disabled={savingChar}
-            onClick={handleSave}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white transition-colors cursor-pointer whitespace-nowrap"
+            onClick={downloadOfficialPsdTemplate}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-full border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap transition-colors"
           >
-            <Save className="w-3.5 h-3.5" />
-            {savingChar ? 'Guardando…' : 'Guardar Personaje'}
-          </button>
-
-          <button
-            type="button"
-            onClick={onReturnToStudio}
-            className="px-4 py-2 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 text-md-on-primary transition-all cursor-pointer whitespace-nowrap"
-          >
-            Abrir en Estudio
+            <Download className="w-3.5 h-3.5 text-md-primary" />
+            <span>Plantilla .PSD</span>
           </button>
         </div>
       </div>
 
-      {/* Mode Selection + Dropzone Bar */}
+      {/* Slim M3 Dropzone */}
       <div
         onDragOver={(e) => {
           e.preventDefault();
@@ -2315,73 +2205,35 @@ export function PsdImporterView({
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
-        className={`rounded-xl border border-dashed p-4 transition-colors flex flex-col xl:flex-row xl:items-center justify-between gap-4 ${
-          dragging ? 'border-md-primary bg-md-primary/10' : 'border-md-outline-variant bg-md-surface-low'
+        className={`rounded-2xl border-2 border-dashed p-6 lg:p-8 transition-colors flex flex-col items-center text-center gap-5 ${
+          dragging
+            ? 'border-md-primary bg-md-primary/8'
+            : 'border-md-outline-variant bg-md-surface-low md-elevation-1'
         }`}
       >
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="inline-flex p-1 rounded-lg bg-md-surface-lowest border border-md-outline-variant">
-            <button
-              type="button"
-              onClick={() => setImportMode('new_character')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                importMode === 'new_character'
-                  ? 'bg-md-primary text-md-on-primary'
-                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-              }`}
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              Añadir como nuevo personaje
-            </button>
-            <button
-              type="button"
-              onClick={() => setImportMode('update_current')}
-              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                importMode === 'update_current'
-                  ? 'bg-md-primary text-md-on-primary'
-                  : 'text-md-on-surface-variant hover:text-md-on-surface'
-              }`}
-            >
-              <Layers className="w-3.5 h-3.5" />
-              Actualizar personaje actual
-            </button>
-            <InfoTip
-              title="Nuevo vs Actualizar personaje"
-              text="«Nuevo personaje» crea una ficha independiente desde cero. «Actualizar actual» reemplaza las ilustraciones del PSD manteniendo tus calibraciones de pose, jerarquías y poses guardadas."
-              className="px-1"
-            />
-          </div>
-
-          <div className="flex items-center gap-2">
-            <label htmlFor="char-name-input" className="text-xs text-md-on-surface-variant whitespace-nowrap">
-              Nombre:
-            </label>
-            <input
-              id="char-name-input"
-              type="text"
-              value={characterNameInput}
-              onChange={(e) => setCharacterNameInput(e.target.value)}
-              placeholder="Ej. Elena, Kaoru..."
-              className="w-44 px-2.5 py-1.5 text-xs bg-md-surface-lowest border border-md-outline-variant rounded text-md-on-surface placeholder:text-md-on-surface-variant/60 focus:outline-none focus:border-md-primary"
-            />
-          </div>
-
-          <div className="text-[11px] text-md-on-surface-variant">
-            {importMode === 'new_character'
-              ? 'Pizarra limpia: solo usará las capas de tu PSD.'
-              : `Actualizando rig «${bundle.rigDefinition.name}».`}
-          </div>
+        <div className="w-12 h-12 rounded-2xl bg-md-primary-container text-md-on-primary-container flex items-center justify-center">
+          <FileUp className="w-6 h-6" />
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="text-right hidden sm:block">
-            <div className="text-xs text-md-on-surface font-medium truncate max-w-[200px]">
-              {bundle.sourceName}
-            </div>
-            <div className="text-[11px] font-mono tabular-nums text-md-on-surface-variant">
-              {bundle.canvasWidth}×{bundle.canvasHeight}px · {rawPaths.length} capas
-            </div>
+        <div className="space-y-1.5 max-w-md">
+          <div className="font-display text-base font-semibold text-md-on-surface">
+            Arrastra tu archivo .PSD aquí
           </div>
+          <p className="text-xs text-md-on-surface-variant">
+            Clasifica vistas, capas y variantes automáticamente para entrar directo al Estudio.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-center gap-2.5 w-full max-w-xl">
+          <input
+            id="empty-char-name"
+            type="text"
+            value={characterNameInput}
+            onChange={(e) => setCharacterNameInput(e.target.value)}
+            placeholder="Nombre del personaje (opcional)"
+            aria-label="Nombre del personaje"
+            className="w-full sm:w-56 px-3.5 py-2 text-xs bg-md-surface-lowest border border-md-outline-variant rounded-full text-md-on-surface placeholder:text-md-on-surface-variant/65 focus:outline-none focus:border-md-primary"
+          />
 
           <input
             ref={fileInputRef}
@@ -2393,27 +2245,191 @@ export function PsdImporterView({
               handleFile(file);
             }}
           />
+
           <button
             type="button"
             disabled={loading}
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-2 px-4 py-2 text-xs font-medium rounded-lg bg-md-primary hover:brightness-110 disabled:opacity-50 text-md-on-primary transition-all cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2 text-xs font-medium rounded-full bg-md-primary hover:brightness-110 disabled:opacity-50 text-md-on-primary md-elevation-1 transition-all cursor-pointer whitespace-nowrap"
           >
             <FileUp className="w-4 h-4" />
-            {loading ? 'Leyendo PSD…' : 'Cargar .psd'}
+            <span>{loading ? 'Leyendo .PSD…' : 'Cargar archivo .psd'}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={handleStartEmptyPngRig}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-full border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface transition-colors cursor-pointer whitespace-nowrap"
+            title="Abre el árbol vacío y sube tus capas PNG una por una sin necesitar Photoshop"
+          >
+            <Upload className="w-3.5 h-3.5 text-md-primary" />
+            <span>Crear desde PNGs</span>
           </button>
         </div>
+
+        {(onImportCharacterArchive || onImportProjectArchive) && (
+          <div className="pt-2 border-t border-md-outline-variant/60 w-full max-w-md flex flex-wrap items-center justify-center gap-3 text-[11px] text-md-on-surface-variant">
+            <span>O abrir guardado:</span>
+            {onImportCharacterArchive && (
+              <button
+                type="button"
+                onClick={onImportCharacterArchive}
+                className="font-medium text-md-primary hover:underline cursor-pointer"
+              >
+                Importar personaje (.rigchar.zip)
+              </button>
+            )}
+            {onImportCharacterArchive && onImportProjectArchive && (
+              <span aria-hidden="true" className="text-md-outline">·</span>
+            )}
+            {onImportProjectArchive && (
+              <button
+                type="button"
+                onClick={onImportProjectArchive}
+                className="font-medium text-md-primary hover:underline cursor-pointer"
+              >
+                Importar proyecto (.rigproj.zip)
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {error && (
-        <div className="flex items-center gap-2.5 p-3 rounded-lg bg-red-500/12 border border-red-600/35 dark:border-red-500/30 text-xs text-red-700 dark:text-red-200">
-          <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+        <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-md-error-container text-xs text-md-on-error-container">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
           <span>{error}</span>
         </div>
       )}
 
+    </div>
+  );
+
+  if (!bundle) {
+    const preImportGuideModal = (
+      <PsdGuideModal
+        open={showBlueprint}
+        onClose={() => setShowBlueprint(false)}
+        onDownloadOfficialPsd={downloadOfficialPsdTemplate}
+      />
+    );
+    if (renderUnifiedLayout) {
+      return (
+        <>
+          {renderUnifiedLayout({
+            hasBundle: false,
+            preImportView: compactPreImportContent,
+            treePanel: null,
+            selectionInspector: null,
+            summarySection: null,
+            inheritanceSection: null,
+            auditSection: null,
+            warningsBanner: null,
+            thumbnails: {},
+            selectedTreeNode: null,
+            clearSelectedNode,
+            sourceName: '',
+            canvasSizeLabel: '',
+            rawLayerCount: 0,
+            unusedCount: 0,
+            alertCount: 0,
+            importWarningsCount: 0,
+            nestedBrowWarningsCount: 0,
+            savingChar: false,
+            saveFeedback: null,
+            error,
+            showBlueprint,
+            onToggleBlueprint: () => setShowBlueprint((v) => !v),
+            onSaveCharacter: () => {},
+            onExportPsd: () => {},
+            onTriggerNewPsd: () => {
+              pendingUploadModeRef.current = 'new_character';
+              fileInputRef.current?.click();
+            },
+            onTriggerUploadPsd: () => {
+              pendingUploadModeRef.current = 'new_character';
+              fileInputRef.current?.click();
+            },
+            onOpenSelectivePsdImport: () => {},
+            onTriggerAddPng: () => {},
+            onCreateFolderPrompt: () => {},
+            onCleanUnusedPrompt: () => {},
+          })}
+          {preImportGuideModal}
+        </>
+      );
+    }
+    return (
+      <>
+        {compactPreImportContent}
+        {preImportGuideModal}
+      </>
+    );
+  }
+
+  const effectiveReadiness = readiness!;
+  const hiddenInputsNode = (
+    <>
+      <input
+        ref={fileInputRef}
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          e.currentTarget.value = '';
+          handleFile(file);
+        }}
+      />
+      <input
+        ref={treePngInputRef}
+        type="file"
+        accept="image/png,image/webp"
+        multiple
+        className="hidden"
+        onChange={(e) => {
+          void handleUploadTreePngs(e.target.files, pendingTreeFolderRef.current);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={treeReplacePngInputRef}
+        type="file"
+        accept="image/png,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          void handleReplaceLayerFromPng(pendingReplaceLayerRef.current, e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={treePsdInputRef}
+        type="file"
+        accept=".psd"
+        className="hidden"
+        onChange={(e) => {
+          void handleSelectivePsdFileSelected(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={slotPngInputRef}
+        type="file"
+        accept="image/png,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          handleSlotPngFileSelected(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+    </>
+  );
+
+  const isEmbedded = Boolean(renderUnifiedLayout);
+  const warningsBannerNode = (
+    <>
       {nestedBrowWarnings.length > 0 && (
-        <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/35 text-xs text-amber-800 dark:text-amber-200">
+        <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/35 text-xs text-amber-800 dark:text-amber-200">
           <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-1 flex-1 min-w-0">
             <div className="font-medium">
@@ -2440,7 +2456,7 @@ export function PsdImporterView({
       )}
 
       {bundle.capabilities.importWarnings && bundle.capabilities.importWarnings.length > 0 && (
-        <div className="flex items-start gap-2.5 p-3 rounded-lg bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/35 text-xs text-amber-800 dark:text-amber-200">
+        <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/12 border border-amber-600/35 dark:border-amber-500/35 text-xs text-amber-800 dark:text-amber-200">
           <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-1 flex-1 min-w-0">
             <div className="font-medium">
@@ -2463,9 +2479,9 @@ export function PsdImporterView({
                     <button
                       type="button"
                       onClick={() => {
-                        setPreviewAng(w.view);
+                        handlePreviewAngleSync(w.view);
                         setExpandedSummaryGroups((prev) => ({ ...prev, [w.view]: true }));
-                        setCenterTab('summary');
+                        if (!isEmbedded) setCenterTab('summary');
                         const existsFolder = allTreeFolderPaths.includes(viewFolder);
                         if (existsFolder && w.code.includes('misaligned')) {
                           focusTreePath(viewFolder, true);
@@ -2483,106 +2499,29 @@ export function PsdImporterView({
           </div>
         </div>
       )}
+    </>
+  );
 
-      {saveFeedback && (
-        <div className="flex items-center gap-2.5 p-3 rounded-lg bg-emerald-500/12 border border-emerald-600/35 dark:border-emerald-500/30 text-xs text-emerald-800 dark:text-emerald-200">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>{saveFeedback}</span>
-        </div>
-      )}
 
-      {/* Collapsible PSD Nomenclature & Blueprint Drawer */}
-      {showBlueprint && (
-        <div className="bg-md-surface-low border border-md-outline-variant rounded-xl p-4 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-md-outline-variant pb-3">
-            <div>
-              <h2 className="text-sm font-semibold text-md-on-surface">
-                Guía Oficial de Estructura .PSD (Rol + Lado + Profundidad + Vista)
-              </h2>
-              <p className="text-xs text-md-on-surface-variant mt-0.5">
-                Usa <span className="font-mono text-md-on-surface">Shared/</span> para piezas compartidas y <span className="font-mono text-md-on-surface">View-Front / View-3Q / View-Side / View-Back-3Q / View-Back-0</span> solo para lo específico de cada ángulo. Cualquier carpeta admite <span className="font-mono text-md-on-surface">[Color, Shadow, Line]</span>.
-              </p>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={downloadOfficialPsdTemplate}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-md-primary/50 bg-md-secondary-container hover:brightness-95 dark:hover:brightness-110 text-md-on-secondary-container cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Descargar .PSD Oficial
-              </button>
-              <button
-                type="button"
-                onClick={handleCopyBlueprint}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-md-outline-variant bg-md-surface-lowest hover:bg-md-surface-container text-md-on-surface cursor-pointer whitespace-nowrap"
-              >
-                {copiedTree ? <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedTree ? 'Árbol Copiado' : 'Copiar Árbol'}
-              </button>
-            </div>
-          </div>
-
-          <div className="p-2.5 rounded-lg bg-md-surface-lowest border border-md-outline-variant text-[11px] text-md-on-surface-variant leading-relaxed">
-            <span className="font-semibold text-amber-700 dark:text-amber-300">Por qué Over/Under vs Near/Far:</span>{' '}
-            <span className="font-mono text-md-on-surface">Over/Under</span> describe apilado físico dentro del cuerpo (ej. <span className="font-mono">Shirt-Over/Under</span> sobre el cuello o <span className="font-mono">Arm-Over/Under</span> sobre el torso) y nunca cambia al girar o espejar.{' '}
-            <span className="font-mono text-md-on-surface">Near/Far</span> describe perspectiva respecto a la cámara en vistas 3/4 (ej. <span className="font-mono">Eye-Near/Far</span>, <span className="font-mono">Brow-Near/Far</span>, <span className="font-mono">Ear-Near/Far</span>) y sí se intercambia cuando el personaje gira o se voltea horizontalmente.
-          </div>
-          {bundle.capabilities.refAnchors && bundle.capabilities.refAnchors.length > 0 && (
-            <div className="p-2.5 rounded-lg bg-emerald-500/12 border border-emerald-600/35 dark:border-emerald-500/30 text-[11px] text-emerald-800 dark:text-emerald-200">
-              <span className="font-semibold">Anclas <span className="font-mono">Ref-</span> activas:</span>{' '}
-              {bundle.capabilities.refAnchors
-                .map((a) => `${a.rawPath.split('/').pop()} (${a.view}: ${a.dx >= 0 ? '+' : ''}${a.dx}, ${a.dy >= 0 ? '+' : ''}${a.dy}px)`)
-                .join(' · ')}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-            {PSD_BLUEPRINT_TIERS.map((tier) => (
-              <div key={tier.id} className="p-3 rounded-lg bg-md-surface-lowest border border-md-outline-variant space-y-2">
-                <div className="font-semibold text-md-primary">{tier.title}</div>
-                <div className="space-y-1.5">
-                  {tier.items.map((item) => {
-                    const ok = isBlueprintItemDetected(item, bundle);
-                    return (
-                      <div key={item.path} className="flex items-center justify-between gap-2 text-[11px]">
-                        <span className="font-mono text-md-on-surface truncate" title={item.path}>
-                          {item.tag}
-                        </span>
-                        <span className={`font-mono shrink-0 ${ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-md-on-surface-variant/60'}`}>
-                          {ok ? 'OK' : '—'}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <pre className="text-[11px] font-mono text-md-on-surface bg-md-surface-lowest border border-md-outline-variant rounded-lg p-3 overflow-x-auto leading-relaxed whitespace-pre">
-            {buildPsdFolderChecklistText()}
-          </pre>
-        </div>
-      )}
-
-      {/* Main 3-Column Visual Studio Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-        {/* LEFT COLUMN: Unified PSD Outliner (Files + Rig Roles) */}
-        <div className="order-3 lg:order-1 lg:col-span-4 bg-md-surface-low border border-md-outline-variant rounded-xl flex flex-col max-h-[480px] lg:max-h-[820px] relative">
+  const treePanelNode = (
+    <div className={isEmbedded ? 'flex flex-col flex-1 min-h-0 relative' : 'order-3 lg:order-1 lg:col-span-4 bg-md-surface-low border border-md-outline-variant rounded-xl flex flex-col max-h-[480px] lg:max-h-[820px] relative'}>
           <div className="p-3 border-b border-md-outline-variant space-y-2">
             {/* Row 1: Title + compact Collapse/Expand/Add toolbar */}
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0 flex items-baseline gap-1.5">
-                <span className="text-xs font-semibold text-md-on-surface whitespace-nowrap">
-                  Capas
-                </span>
+                {!isEmbedded && (
+                  <span className="text-xs font-semibold text-md-on-surface whitespace-nowrap">
+                    Capas
+                  </span>
+                )}
                 <span className="text-[11px] font-mono tabular-nums text-md-on-surface-variant whitespace-nowrap">
-                  {rawPaths.length}
+                  {isEmbedded ? `${rawPaths.length} elem.` : rawPaths.length}
                 </span>
               </div>
 
               <div className="flex items-center gap-0.5 shrink-0 relative">
+                {!embeddedUndoActive && (
+                  <>
                 <button
                   type="button"
                   disabled={treeHistory.past.length === 0}
@@ -2603,6 +2542,8 @@ export function PsdImporterView({
                 >
                   <Redo2 className="w-3.5 h-3.5" />
                 </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => handleSetAllFoldersExpanded(true)}
@@ -2906,96 +2847,10 @@ export function PsdImporterView({
             )}
           </div>
 
-          {/* Hidden file inputs for tree actions */}
-          <input
-            ref={treePngInputRef}
-            type="file"
-            accept="image/png,image/webp"
-            multiple
-            className="hidden"
-            onChange={(e) => {
-              void handleUploadTreePngs(e.target.files, pendingTreeFolderRef.current);
-              e.target.value = '';
-            }}
-          />
-          <input
-            ref={treeReplacePngInputRef}
-            type="file"
-            accept="image/png,image/webp"
-            className="hidden"
-            onChange={(e) => {
-              void handleReplaceLayerFromPng(pendingReplaceLayerRef.current, e.target.files?.[0]);
-              e.target.value = '';
-            }}
-          />
-          <input
-            ref={treePsdInputRef}
-            type="file"
-            accept=".psd"
-            className="hidden"
-            onChange={(e) => {
-              void handleSelectivePsdFileSelected(e.target.files?.[0]);
-              e.target.value = '';
-            }}
-          />
         </div>
+  );
 
-        {/* CENTER COLUMN: Unified Contextual Inspector (Selección | Resumen) */}
-        <div className="order-2 lg:order-2 lg:col-span-4 space-y-4">
-          <input
-            ref={slotPngInputRef}
-            type="file"
-            accept="image/png,image/webp"
-            className="hidden"
-            onChange={(e) => {
-              handleSlotPngFileSelected(e.target.files?.[0]);
-              e.target.value = '';
-            }}
-          />
-
-          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden flex flex-col max-h-[820px]">
-            {/* Contextual Inspector Header: shows "Selección" ONLY when a layer/folder is active */}
-            {selectedTreeNode ? (
-              <div className="grid grid-cols-2 border-b border-md-outline-variant bg-md-surface-lowest shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setCenterTab('selection')}
-                  title={`Inspeccionando: ${selectedTreeNode.path}`}
-                  className={`px-3 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer truncate ${
-                    centerTab === 'selection'
-                      ? 'border-md-primary text-md-on-surface bg-md-surface-low'
-                      : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
-                  }`}
-                >
-                  Selección · {selectedTreeNode.name}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCenterTab('summary')}
-                  title="Ver estado general, vistas opcionales y partes del rig"
-                  className={`px-3 py-2.5 text-xs font-medium border-b-2 transition-colors cursor-pointer truncate ${
-                    centerTab === 'summary'
-                      ? 'border-md-primary text-md-on-surface bg-md-surface-low'
-                      : 'border-transparent text-md-on-surface-variant hover:text-md-on-surface'
-                  }`}
-                >
-                  Resumen del rig
-                </button>
-              </div>
-            ) : (
-              <div className="px-3.5 py-2.5 border-b border-md-outline-variant bg-md-surface-lowest shrink-0 flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-md-on-surface">
-                  Resumen del rig
-                </span>
-                <span className="text-[10px] text-md-on-surface-variant truncate">
-                  Selecciona una capa o carpeta para editarla
-                </span>
-              </div>
-            )}
-
-            <div className="p-3 overflow-y-auto studio-scroll flex-1 space-y-3">
-              {/* MODE A: CONTEXTUAL NODE INSPECTOR (active only when a node is selected) */}
-              {selectedTreeNode && centerTab === 'selection' && (() => {
+  const selectionInspectorNode = selectedTreeNode ? (() => {
                   const isFolder = selectedTreeNode.type === 'folder';
                   const nodePath = selectedTreeNode.path;
                   const sem = getNodeSemantics(nodePath, isFolder);
@@ -4044,10 +3899,21 @@ export function PsdImporterView({
                       </div>
                     </div>
                   );
-                })()}
+                })() : (
+                  <div className="py-10 px-4 text-center space-y-2.5">
+                    <div className="w-10 h-10 rounded-xl bg-md-surface-container text-md-on-surface-variant flex items-center justify-center mx-auto">
+                      <Layers className="w-5 h-5" />
+                    </div>
+                    <div className="text-xs font-medium text-md-on-surface">
+                      Ninguna capa seleccionada
+                    </div>
+                    <p className="text-[11px] text-md-on-surface-variant leading-relaxed">
+                      Elige una capa o carpeta en el árbol <span className="font-medium text-md-on-surface">Capas</span> para asignar su rol, vista, variante, canales <span className="font-mono">C·S·L</span> o reemplazar su imagen PNG.
+                    </p>
+                  </div>
+                );
 
-              {/* MODE B: UNIFIED RIG INSPECTOR BY VIEW (no isolated Partes Base / Variantes / Custom islands) */}
-              {(!selectedTreeNode || centerTab === 'summary') && (() => {
+  const summarySectionNode = (() => {
                 const statusBadgeFor = (
                   st: 'own' | 'inherited_shared' | 'mirrored' | 'partial' | 'empty',
                   opts?: { optional?: boolean; hasTriplet?: boolean }
@@ -4631,7 +4497,7 @@ export function PsdImporterView({
                               type="button"
                               onClick={() => {
                                 if (vs.angle && vs.status !== 'inactive') {
-                                  setPreviewAng(vs.angle);
+                                  handlePreviewAngleSync(vs.angle);
                                 }
                                 setExpandedSummaryGroups((prev) => ({
                                   ...prev,
@@ -4747,7 +4613,7 @@ export function PsdImporterView({
                                 type="button"
                                 onClick={() => {
                                   if (sec.angle && sec.status !== 'inactive') {
-                                    setPreviewAng(sec.angle);
+                                    handlePreviewAngleSync(sec.angle);
                                   }
                                   setExpandedSummaryGroups((prev) => ({
                                     ...prev,
@@ -4810,123 +4676,71 @@ export function PsdImporterView({
                     </div>
                   </div>
                 );
-              })()}
-            </div>
-          </div>
-        </div>
+              })();
 
-        {/* RIGHT COLUMN: Assembled Live Preview & View Readiness Matrix */}
-        <div className="order-1 lg:order-3 lg:col-span-4 space-y-4">
-          <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
-            <div className="px-3.5 py-2.5 border-b border-md-outline-variant flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-md-on-surface">
-                <Eye className="w-3.5 h-3.5 text-md-primary" />
-                Vista Previa Ensamblada
+  const inheritanceSectionNode = isEmbedded ? (
+          <div className="overflow-x-auto">
+                <table className="w-full text-[10px] font-mono border-collapse">
+                  <thead>
+                    <tr className="text-md-on-surface-variant border-b border-md-outline-variant">
+                      <th className="text-left py-1 pr-1.5 font-normal">Vista</th>
+                      <th className="text-center py-1 px-0.5 font-normal">Cráneo</th>
+                      <th className="text-center py-1 px-0.5 font-normal">Torso</th>
+                      <th className="text-center py-1 px-0.5 font-normal">Cuello</th>
+                      <th className="text-center py-1 px-0.5 font-normal">Ojos</th>
+                      <th className="text-center py-1 px-0.5 font-normal">Boca</th>
+                      <th className="text-center py-1 pl-0.5 font-normal">Brazos</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-md-outline-variant/60">
+                    {inheritanceMatrix.map((row) => (
+                      <tr
+                        key={row.angle}
+                        onClick={() => {
+                          handlePreviewAngleSync(row.angle);
+                          setExpandedSummaryGroups((prev) => ({ ...prev, [row.angle]: true }));
+                          if (!isEmbedded) setCenterTab('summary');
+                        }}
+                        className="hover:bg-md-surface-container cursor-pointer"
+                        title={`Ir a ${row.label} en el Inspector y la vista previa`}
+                      >
+                        <td className="py-1.5 pr-1.5 text-md-on-surface whitespace-nowrap">
+                          {row.label}
+                        </td>
+                        {row.cells.map((cell) => {
+                          const style =
+                            cell.status === 'own'
+                              ? {
+                                  txt: cell.hasTriplet ? 'C·S·L' : 'Propia',
+                                  cls: 'border-emerald-600/35 bg-emerald-500/12 text-emerald-800 dark:text-emerald-300',
+                                }
+                              : cell.status === 'inherited_shared'
+                                ? {
+                                    txt: cell.hasTriplet ? 'S·CSL' : 'Shared',
+                                    cls: 'border-cyan-600/35 bg-cyan-500/12 text-cyan-800 dark:text-cyan-300',
+                                  }
+                                : cell.status === 'mirrored'
+                                  ? {
+                                      txt: 'Espejo',
+                                      cls: 'border-md-primary/40 bg-md-secondary-container text-md-on-secondary-container',
+                                    }
+                                  : cell.status === 'na'
+                                    ? { txt: 'N/A', cls: 'border-transparent text-md-on-surface-variant/45' }
+                                    : { txt: '—', cls: 'border-transparent text-md-on-surface-variant/50' };
+                          return (
+                            <td key={cell.key} className="py-1 px-0.5 text-center">
+                              <span className={`inline-block px-1 py-0.5 rounded border text-[9px] leading-none whitespace-nowrap ${style.cls}`}>
+                                {style.txt}
+                              </span>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
-              <div className="flex items-center gap-1">
-                {(['full', 'bust', 'head'] as CameraViewId[]).map((cam) => (
-                  <button
-                    key={cam}
-                    type="button"
-                    onClick={() => setPreviewCam(cam)}
-                    className={`px-2 py-0.5 text-[11px] rounded cursor-pointer ${
-                      previewCam === cam
-                        ? 'bg-md-primary text-md-on-primary font-medium'
-                        : 'text-md-on-surface-variant hover:bg-md-surface-container'
-                    }`}
-                  >
-                    {cam === 'full' ? 'Completo' : cam === 'bust' ? 'Busto' : 'Cabeza'}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* View Selector Tabs */}
-            <div className="px-3 py-2 border-b border-md-outline-variant/70 flex flex-wrap gap-1 bg-md-surface-lowest">
-              {VIEW_OPTIONS.map((v) => {
-                const info = effectiveReadiness.views.find((r) => r.ang === v.id);
-                const disabled = info?.status === 'inactive';
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    disabled={disabled}
-                    onClick={() => setPreviewAng(v.id)}
-                    className={`px-2.5 py-1 text-[11px] rounded transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
-                      previewAng === v.id
-                        ? 'bg-md-primary text-md-on-primary font-medium'
-                        : 'text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
-                    }`}
-                  >
-                    {v.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Live Rig Canvas */}
-            <div className="relative h-[360px] bg-md-surface-lowest stage-checker flex items-center justify-center">
-              <canvas ref={previewCanvasRef} className="w-full h-full block" />
-              <div className="absolute bottom-2 left-2 px-2 py-0.5 rounded bg-md-surface-low/90 border border-md-outline-variant text-[10px] font-mono text-md-on-surface">
-                {HEAD_ANGLE_LABELS[previewAng]}
-              </div>
-            </div>
-
-            {/* Quick Test Toggles */}
-            <div className="px-3 py-2.5 border-t border-md-outline-variant flex flex-wrap items-center gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => setPreviewBlink((v) => !v)}
-                title="Prueba los estados de ojo cerrado (Blink) configurados en Variantes"
-                className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
-                  previewBlink
-                    ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
-                    : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
-                }`}
-              >
-                Parpadeo
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewOpenMouth((v) => !v)}
-                title="Prueba la boca abierta (carta D o abierta) para verificar alineación de boca"
-                className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
-                  previewOpenMouth
-                    ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
-                    : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
-                }`}
-              >
-                Boca Abierta
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewFlipX((v) => !v)}
-                title="Voltea horizontalmente la vista previa (como en espejo) para detectar asimetrías de dibujo"
-                className={`px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
-                  previewFlipX
-                    ? 'border-md-primary/60 bg-md-secondary-container text-md-on-secondary-container font-medium'
-                    : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
-                }`}
-              >
-                Espejo X
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewSilhouette((v) => !v)}
-                title="Convierte la vista en silueta sólida B/N para evaluar legibilidad de pose y diseño"
-                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] rounded border cursor-pointer ${
-                  previewSilhouette
-                    ? 'border-md-primary/60 bg-md-on-surface text-md-surface font-medium'
-                    : 'border-md-outline-variant text-md-on-surface-variant hover:bg-md-surface-container hover:text-md-on-surface'
-                }`}
-              >
-                <Contrast className="w-3 h-3" />
-                Silueta
-              </button>
-            </div>
-          </div>
-
-          {/* Collapsible Inheritance Matrix (single source of truth from unifiedSections) */}
+  ) : (
           <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
             <button
               type="button"
@@ -4969,12 +4783,11 @@ export function PsdImporterView({
                       <tr
                         key={row.angle}
                         onClick={() => {
-                          setPreviewAng(row.angle);
+                          handlePreviewAngleSync(row.angle);
                           setExpandedSummaryGroups((prev) => ({ ...prev, [row.angle]: true }));
                           setCenterTab('summary');
                         }}
                         className="hover:bg-md-surface-container cursor-pointer"
-                        title={`Ir a ${row.label} en el Inspector y la vista previa`}
                       >
                         <td className="py-1.5 pr-1.5 text-md-on-surface whitespace-nowrap">
                           {row.label}
@@ -5014,41 +4827,43 @@ export function PsdImporterView({
               </div>
             )}
           </div>
+  );
 
-          {/* Merged Collapsible Drawer: Auditoría .PSD y Herramientas (replaces Checklist + blind Anchor numeric inputs) */}
-          {standardAudit && (
-            <div className="bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowAuditDrawer((v) => !v)}
-                className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-md-on-surface hover:bg-md-surface-container cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Sliders className="w-3.5 h-3.5 text-md-primary" />
-                  <span>Auditoría .PSD y Herramientas</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5 shrink-0">
-                  <span
-                    className={`text-[10px] font-mono ${
-                      standardAudit.nonStandardCount === 0 && standardAudit.isStandardCanvas
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-amber-700 dark:text-amber-300'
-                    }`}
-                  >
-                    {standardAudit.nonStandardCount === 0
-                      ? 'OK'
-                      : `${standardAudit.nonStandardCount} alerta${standardAudit.nonStandardCount === 1 ? '' : 's'}`}
+  const auditSectionNode = standardAudit ? (
+            <div className={isEmbedded ? '' : 'bg-md-surface-low border border-md-outline-variant rounded-xl overflow-hidden'}>
+              {!isEmbedded && (
+                <button
+                  type="button"
+                  onClick={() => setShowAuditDrawer((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-semibold text-md-on-surface hover:bg-md-surface-container cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <Sliders className="w-3.5 h-3.5 text-md-primary" />
+                    <span>Auditoría .PSD y Herramientas</span>
                   </span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 text-md-on-surface-variant transition-transform ${
-                      showAuditDrawer ? 'rotate-180' : ''
-                    }`}
-                  />
-                </span>
-              </button>
+                  <span className="inline-flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`text-[10px] font-mono ${
+                        standardAudit.nonStandardCount === 0 && standardAudit.isStandardCanvas
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {standardAudit.nonStandardCount === 0
+                        ? 'OK'
+                        : `${standardAudit.nonStandardCount} alerta${standardAudit.nonStandardCount === 1 ? '' : 's'}`}
+                    </span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 text-md-on-surface-variant transition-transform ${
+                        showAuditDrawer ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </span>
+                </button>
+              )}
 
-              {showAuditDrawer && (
-                <div className="p-3.5 pt-2.5 border-t border-md-outline-variant space-y-2.5 text-[11px]">
+              {(isEmbedded || showAuditDrawer) && (
+                <div className={`${isEmbedded ? 'pt-0.5' : 'p-3.5 pt-2.5 border-t border-md-outline-variant'} space-y-2.5 text-[11px]`}>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
@@ -5193,10 +5008,10 @@ export function PsdImporterView({
                 </div>
               )}
             </div>
-          )}
-        </div>
-      </div>
+  ) : null;
 
+  const modalsNode = (
+    <>
       {pickerState && (
         <LayerPickerModal
           isOpen={Boolean(pickerState)}
@@ -5275,6 +5090,102 @@ export function PsdImporterView({
         onConfirmImport={handleConfirmSelectiveImport}
         onConfirmReplace={handleConfirmSelectiveReplace}
       />
+
+      <PsdGuideModal
+        open={showBlueprint}
+        onClose={() => setShowBlueprint(false)}
+        onDownloadOfficialPsd={downloadOfficialPsdTemplate}
+      />
+    </>
+  );
+
+  if (renderUnifiedLayout) {
+    return (
+      <>
+        {hiddenInputsNode}
+        {renderUnifiedLayout({
+          hasBundle: true,
+          preImportView: compactPreImportContent,
+          treePanel: treePanelNode,
+          selectionInspector: selectionInspectorNode,
+          summarySection: summarySectionNode,
+          inheritanceSection: inheritanceSectionNode,
+          auditSection: auditSectionNode,
+          warningsBanner: warningsBannerNode,
+          thumbnails,
+          selectedTreeNode,
+          clearSelectedNode,
+          sourceName: bundle.sourceName,
+          canvasSizeLabel: `${bundle.canvasWidth}×${bundle.canvasHeight}px`,
+          rawLayerCount: rawPaths.length,
+          unusedCount: unassignedRawPaths.length,
+          alertCount: standardAudit?.nonStandardCount ?? 0,
+          importWarningsCount: bundle.capabilities.importWarnings?.length ?? 0,
+          nestedBrowWarningsCount: nestedBrowWarnings.length,
+          savingChar,
+          saveFeedback,
+          error,
+          showBlueprint,
+          onToggleBlueprint: () => setShowBlueprint((v) => !v),
+          onSaveCharacter: () => {
+            void handleSave();
+          },
+          onExportPsd: () => downloadNormalizedPsd(bundle),
+          onTriggerNewPsd: () => {
+            pendingUploadModeRef.current = 'new_character';
+            fileInputRef.current?.click();
+          },
+          onTriggerUploadPsd: () => {
+            pendingUploadModeRef.current = 'update_current';
+            fileInputRef.current?.click();
+          },
+          onOpenSelectivePsdImport: (targetFolder?: string) =>
+            handleOpenSelectivePsdPicker({
+              mode: 'import',
+              targetFolder:
+                targetFolder ??
+                (selectedTreeNode?.type === 'folder' ? selectedTreeNode.path : ''),
+            }),
+          onTriggerAddPng: (targetFolder?: string) => {
+            pendingTreeFolderRef.current =
+              targetFolder ??
+              (selectedTreeNode?.type === 'folder' ? selectedTreeNode.path : '');
+            treePngInputRef.current?.click();
+          },
+          onCreateFolderPrompt: () => {
+            const base =
+              selectedTreeNode?.type === 'folder' ? `${selectedTreeNode.path}/` : '';
+            setNewFolderDraft(base || 'Shared/');
+          },
+          onCleanUnusedPrompt: () => {
+            if (unassignedRawPaths.length > 0) {
+              setConfirmDelete({ kind: 'unused', count: unassignedRawPaths.length });
+            }
+          },
+        })}
+        {modalsNode}
+      </>
+    );
+  }
+
+  return (
+    <div className="max-w-[1520px] mx-auto px-4 lg:px-6 py-5 space-y-5">
+      {hiddenInputsNode}
+      {warningsBannerNode}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {treePanelNode}
+        <div className="order-2 lg:order-2 lg:col-span-4 bg-md-surface-low border border-md-outline-variant rounded-xl p-3 space-y-3 max-h-[820px] overflow-y-auto studio-scroll">
+          {selectedTreeNode && centerTab === 'selection'
+            ? selectionInspectorNode
+            : summarySectionNode}
+        </div>
+        <div className="order-1 lg:order-3 lg:col-span-4 space-y-4">
+          {inheritanceSectionNode}
+          {auditSectionNode}
+        </div>
+      </div>
+      {modalsNode}
     </div>
   );
 }
+
