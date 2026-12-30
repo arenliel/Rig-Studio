@@ -7,7 +7,6 @@ import {
   getFaceClusterDeformer,
   getHeadAxisKeys,
   resolveEffectiveTorsoShadowOffsetX,
-  sanitizeStaleMoleOffsetsInProfile,
 } from '../defaultProfiles';
 import { evaluateBodyPitchNeckRotation, evaluateBodyYawNeckAdjust } from '../studioEditHelpers';
 import {
@@ -1318,27 +1317,6 @@ test('faceCluster deformer supports strict orthogonality, mirroring, and reset',
   });
 });
 
-test('mole disables inheritScale and sanitizeStaleMoleOffsetsInProfile cleans legacy double-offsets safely', () => {
+test('mole disables inheritScale so faceCluster foreshortening does not distort it', () => {
   assert.equal(DEFAULT_PARENT_HIERARCHY.mole.inheritance.inheritScale, false);
-
-  const clean = createNeutralPoseProfile('clean');
-  assert.equal(sanitizeStaleMoleOffsetsInProfile(clean), clean, 'already clean profile keeps same ref');
-
-  const legacy = createNeutralPoseProfile('legacy');
-  // Case 1: unflagged old Auto-Rig mole offset -> cleaned
-  legacy.head3qPitch.plus1.mole = { ...legacy.head3qPitch.plus1.mole, dx: 0, dy: 14, scaleY: 0.9 };
-  // Case 2: legacy group-duplicated manual mole offset matching faceGroup -> cleaned
-  legacy.head3qYaw.plus1.faceGroup = { ...legacy.head3qYaw.plus1.faceGroup, dx: 10, scaleX: 0.9 };
-  legacy.head3qYaw.plus1.mole = { ...legacy.head3qYaw.plus1.mole, dx: 9.5, scaleX: 0.91, editedManually: true };
-  // Case 3: intentional single-piece manual tweak (opposite/distinct from faceGroup) -> preserved
-  legacy.headFrontPitch.minus1.faceGroup = { ...legacy.headFrontPitch.minus1.faceGroup, dy: 18 };
-  legacy.headFrontPitch.minus1.mole = { ...legacy.headFrontPitch.minus1.mole, dx: -3, dy: -2, editedManually: true };
-
-  const sanitized = sanitizeStaleMoleOffsetsInProfile(legacy);
-  assert.equal(sanitized.head3qPitch.plus1.mole.dy, 0);
-  assert.equal(sanitized.head3qPitch.plus1.mole.scaleY, 1);
-  assert.equal(sanitized.head3qYaw.plus1.mole.dx, 0);
-  assert.equal(sanitized.head3qYaw.plus1.mole.scaleX, 1);
-  assert.equal(sanitized.headFrontPitch.minus1.mole.dx, -3);
-  assert.equal(sanitized.headFrontPitch.minus1.mole.dy, -2);
 });

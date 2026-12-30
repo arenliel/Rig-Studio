@@ -54,6 +54,7 @@ import { LayerLegendStrip } from './components/LayerLegendStrip';
 import { LayerPickerModal } from './components/LayerPickerModal';
 import { M3SegmentedBar, M3SliderTrack, M3Switch } from './components/M3Controls';
 import { PoseInspector } from './components/PoseInspector';
+import { CharacterImportModal } from './components/CharacterImportModal';
 import { ProjectImportModal } from './components/ProjectImportModal';
 import { SceneActingOverlayModal } from './components/SceneActingOverlayModal';
 import { StudioAiAssistant } from './components/StudioAiAssistant';
@@ -112,6 +113,7 @@ import {
   getActiveCharacterId,
   loadCharacterIndex,
   loadCustomCharacter,
+  loadStoredCharacterRecord,
   saveCustomCharacter,
   setActiveCharacterId,
   updateCustomCharacterProfileOnly,
@@ -132,7 +134,6 @@ import {
   neutralHeadMap,
   resolveEffectiveBodyPitch,
   RIG_CONSTANTS,
-  sanitizeStaleMoleOffsetsInProfile,
 } from './rig/defaultProfiles';
 import {
   evaluateBodySlot,
@@ -153,10 +154,18 @@ import {
 } from './rig/parentHierarchy';
 import { rebuildBundleWithDefinition, type PsdImportResult } from './rig/psdImporter';
 import {
+  applyParsedCharacterArchive,
   applyParsedProjectArchive,
+  detectArchiveFormat,
+  exportCharacterToZipBlob,
   exportProjectToZipBlob,
+  exportStoredCharacterToZipBlob,
+  parseCharacterArchiveInput,
   parseProjectArchiveInput,
+  type ArchiveCharacterInput,
+  type CharacterImportConflictMode,
   type LiveSceneMediaSnapshot,
+  type ParsedCharacterArchive,
   type ParsedProjectArchive,
   type ProjectImportConflictMode,
 } from './rig/projectArchive';
@@ -481,14 +490,22 @@ export default function App() {
   const [charDropdownOpen, setCharDropdownOpen] = useState(false);
   const charMenuRef = useRef<HTMLDivElement | null>(null);
   const projectImportInputRef = useRef<HTMLInputElement | null>(null);
+  const characterImportInputRef = useRef<HTMLInputElement | null>(null);
   const sceneSnapshotGetterRef = useRef<(() => LiveSceneMediaSnapshot) | null>(null);
 
   const [projectExportBusy, setProjectExportBusy] = useState(false);
   const [projectImportBusy, setProjectImportBusy] = useState(false);
+  const [characterExportBusyId, setCharacterExportBusyId] = useState<string | null>(null);
+  const [characterImportBusy, setCharacterImportBusy] = useState(false);
   const [projectNotice, setProjectNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [pendingProjectImport, setPendingProjectImport] = useState<{
     fileName: string;
     parsed: ParsedProjectArchive | null;
+    parseError: string | null;
+  } | null>(null);
+  const [pendingCharacterImport, setPendingCharacterImport] = useState<{
+    fileName: string;
+    parsed: ParsedCharacterArchive | null;
     parseError: string | null;
   } | null>(null);
   const [externalSceneLoad, setExternalSceneLoad] = useState<ExternalSceneLoadSignal | null>(null);
@@ -730,9 +747,8 @@ export default function App() {
               customData.slotMap,
               customData.rigDefinition
             );
-            const cleanProfile = sanitizeStaleMoleOffsetsInProfile(customData.profile);
             setBundle(restoredBundle);
-            setProfile(cleanProfile);
+            setProfile(customData.profile);
             setExpr((prev) =>
               applyNeutralPoseForView(
                 prev,
@@ -939,15 +955,14 @@ export default function App() {
           data.slotMap,
           data.rigDefinition
         );
-        const cleanProfile = sanitizeStaleMoleOffsetsInProfile(data.profile);
         cancelPendingBundleSave(data.id);
-        lastPersistedProfileRef.current = { id: data.id, profile: cleanProfile };
+        lastPersistedProfileRef.current = { id: data.id, profile: data.profile };
         latestBundleRef.current = rebuilt;
-        latestProfileRef.current = cleanProfile;
+        latestProfileRef.current = data.profile;
         setActiveCharacterId(data.id);
         setActiveCharIdState(data.id);
         setBundle(rebuilt);
-        setProfile(cleanProfile);
+        setProfile(data.profile);
         savedCustomArmsRef.current = null;
         resetHistoryState();
         setLastPsdImport(null);
@@ -1114,11 +1129,32 @@ export default function App() {
       };
 
       const customAnimated = animatedGestures.filter((g) => !g.isBuiltIn);
+      const additionalCharacters: ArchiveCharacterInput[] = [];
+      for (const entry of characterList) {
+        if (entry.id === activeCharacterId && bundle) continue;
+        const stored = await loadStoredCharacterRecord(entry.id);
+        if (!stored) continue;
+        additionalCharacters.push({
+          id: stored.id,
+          name: stored.name,
+          sourceName: stored.sourceName,
+          updatedAt: stored.updatedAt,
+          canvasWidth: stored.canvasWidth,
+          canvasHeight: stored.canvasHeight,
+          rawLayers: stored.rawLayers,
+          layerBlobs: stored.layerBlobs,
+          slotMap: stored.slotMap,
+          rigDefinition: stored.rigDefinition,
+          profile: stored.profile,
+        });
+      }
+
       const res = await exportProjectToZipBlob({
         bundle,
         profile,
         characterId: activeCharacterId,
         characterName: charName,
+        additionalCharacters,
         scene: liveSnapshot.scene,
         expressionLibrary,
         customAnimatedGestures: customAnimated,
@@ -1137,7 +1173,11 @@ export default function App() {
       window.setTimeout(() => URL.revokeObjectURL(url), 2000);
 
       const extras = [
-        res.spriteCount > 0 ? `${res.spriteCount} capas` : 'sin personaje',
+        res.characterCount > 1
+          ? `${res.characterCount} personajes (${res.spriteCount} capas)`
+          : res.spriteCount > 0
+            ? `${res.spriteCount} capas`
+            : 'sin personaje',
         res.includesCustomGuides ? 'guías' : null,
         `escena "${liveSnapshot.scene.name}"`,
         `${expressionLibrary.length} expresiones`,
@@ -1180,12 +1220,86 @@ export default function App() {
     showRefGuides,
   ]);
 
+  const handleExportCharacter = useCallback(
+    async (charId: string) => {
+      if (characterExportBusyId) return;
+      setCharacterExportBusyId(charId);
+      try {
+        const guidePrefix = `${charId}:`;
+        const overridesByView: Record<string, Record<string, number>> = {};
+        for (const [scopeKey, map] of Object.entries(guideWorldOverrides)) {
+          if (!scopeKey.startsWith(guidePrefix) || !map) continue;
+          const viewKey = scopeKey.slice(guidePrefix.length);
+          if (viewKey && Object.keys(map).length > 0) {
+            overridesByView[viewKey] = { ...map };
+          }
+        }
+        const studioGuides = {
+          visible: showRefGuides,
+          ...(Object.keys(overridesByView).length > 0 ? { overridesByView } : {}),
+        };
+
+        const isActiveLive = Boolean(bundle && charId === activeCharacterId);
+        const charName =
+          characterList.find((c) => c.id === charId)?.name ||
+          (isActiveLive ? bundle?.rigDefinition.name : null) ||
+          'Personaje';
+
+        const res = isActiveLive
+          ? await exportCharacterToZipBlob({
+              bundle: bundle!,
+              profile,
+              characterId: charId,
+              characterName: charName,
+              studioGuides,
+            })
+          : await exportStoredCharacterToZipBlob({
+              characterId: charId,
+              studioGuides,
+            });
+
+        const url = URL.createObjectURL(res.blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = res.filename;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+
+        setProjectNotice({
+          kind: 'ok',
+          text: `Personaje exportado (${res.filename}): ${res.spriteCount} capas${res.includesCustomGuides ? ' · guías' : ''}.`,
+        });
+      } catch (err) {
+        setProjectNotice({
+          kind: 'err',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'No se pudo exportar el archivo de personaje.',
+        });
+      } finally {
+        setCharacterExportBusyId(null);
+      }
+    },
+    [characterExportBusyId, bundle, activeCharacterId, characterList, profile, guideWorldOverrides, showRefGuides]
+  );
+
   const handleSelectProjectImportFile = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       e.target.value = '';
       if (!file) return;
       try {
+        const format = await detectArchiveFormat(file);
+        if (format === 'character') {
+          const parsedChar = await parseCharacterArchiveInput(file);
+          setPendingCharacterImport({
+            fileName: file.name,
+            parsed: parsedChar,
+            parseError: null,
+          });
+          return;
+        }
         const parsed = await parseProjectArchiveInput(file);
         setPendingProjectImport({
           fileName: file.name,
@@ -1204,6 +1318,141 @@ export default function App() {
       }
     },
     []
+  );
+
+  const handleSelectCharacterImportFile = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      try {
+        const format = await detectArchiveFormat(file);
+        if (format === 'project') {
+          const parsedProj = await parseProjectArchiveInput(file);
+          setPendingProjectImport({
+            fileName: file.name,
+            parsed: parsedProj,
+            parseError: null,
+          });
+          return;
+        }
+        const parsed = await parseCharacterArchiveInput(file);
+        setPendingCharacterImport({
+          fileName: file.name,
+          parsed,
+          parseError: null,
+        });
+      } catch (err) {
+        setPendingCharacterImport({
+          fileName: file.name,
+          parsed: null,
+          parseError:
+            err instanceof Error
+              ? err.message
+              : 'No se pudo leer el archivo de personaje.',
+        });
+      }
+    },
+    []
+  );
+
+  const handleConfirmCharacterImport = useCallback(
+    async (mode: CharacterImportConflictMode) => {
+      if (!pendingCharacterImport?.parsed || characterImportBusy) return;
+      setCharacterImportBusy(true);
+      try {
+        if (mode === 'replace_active') {
+          cancelPendingBundleSave(activeCharacterId);
+        } else {
+          await flushAllPendingRigSaves();
+        }
+        const hydrated = await applyParsedCharacterArchive({
+          parsed: pendingCharacterImport.parsed,
+          mode,
+          currentActiveCharacterId: activeCharacterId,
+        });
+        setCharacterList(hydrated.characterList);
+        resetHistoryState();
+        setLastPsdImport(null);
+
+        if (hydrated.studioGuides) {
+          if (typeof hydrated.studioGuides.visible === 'boolean') {
+            setShowRefGuides(hydrated.studioGuides.visible);
+            try {
+              localStorage.setItem(
+                'studio_ref_guides_on',
+                hydrated.studioGuides.visible ? '1' : '0'
+              );
+            } catch {
+              // ignore storage errors
+            }
+          }
+          if (hydrated.studioGuides.overridesByView) {
+            setGuideWorldOverrides((prev) => {
+              const next = { ...prev };
+              for (const [viewKey, guideMap] of Object.entries(
+                hydrated.studioGuides!.overridesByView!
+              )) {
+                next[`${hydrated.characterId}:${viewKey}`] = { ...guideMap };
+              }
+              try {
+                localStorage.setItem('studio_ref_guide_world_v2', JSON.stringify(next));
+              } catch {
+                // ignore storage errors
+              }
+              return next;
+            });
+          }
+        }
+
+        cancelPendingBundleSave(hydrated.characterId);
+        lastPersistedProfileRef.current = { id: hydrated.characterId, profile: hydrated.profile };
+        latestBundleRef.current = hydrated.bundle;
+        latestProfileRef.current = hydrated.profile;
+        setActiveCharIdState(hydrated.characterId);
+        setBundle(hydrated.bundle);
+        setProfile(hydrated.profile);
+        setExpr((prev) =>
+          applyNeutralPoseForView(
+            prev,
+            hydrated.bundle,
+            getDefaultAngleFromCapabilities(hydrated.bundle.capabilities)
+          )
+        );
+        setSelectedSlot((prev) => clampSelectedSlotForBundle(prev, hydrated.bundle));
+        setSection((cur) => (cur === 'psd' ? 'studio' : cur));
+        setPendingCharacterImport(null);
+        setProjectNotice({
+          kind: 'ok',
+          text:
+            mode === 'replace_active'
+              ? `Personaje activo reemplazado por "${hydrated.characterName}" (escena intacta).`
+              : `Personaje "${hydrated.characterName}" agregado a la biblioteca (escena intacta).`,
+        });
+      } catch (err) {
+        setPendingCharacterImport((prev) =>
+          prev
+            ? {
+                ...prev,
+                parseError:
+                  err instanceof Error
+                    ? err.message
+                    : 'Error al importar el personaje.',
+              }
+            : null
+        );
+      } finally {
+        setCharacterImportBusy(false);
+      }
+    },
+    [
+      pendingCharacterImport,
+      characterImportBusy,
+      activeCharacterId,
+      cancelPendingBundleSave,
+      flushAllPendingRigSaves,
+      resetHistoryState,
+    ]
   );
 
   const handleConfirmProjectImport = useCallback(
@@ -1277,14 +1526,13 @@ export default function App() {
         }
 
         if (hydrated.bundle && hydrated.profile) {
-          const cleanProfile = sanitizeStaleMoleOffsetsInProfile(hydrated.profile);
           cancelPendingBundleSave(hydrated.characterId);
-          lastPersistedProfileRef.current = { id: hydrated.characterId, profile: cleanProfile };
+          lastPersistedProfileRef.current = { id: hydrated.characterId, profile: hydrated.profile };
           latestBundleRef.current = hydrated.bundle;
-          latestProfileRef.current = cleanProfile;
+          latestProfileRef.current = hydrated.profile;
           setActiveCharIdState(hydrated.characterId);
           setBundle(hydrated.bundle);
-          setProfile(cleanProfile);
+          setProfile(hydrated.profile);
           setExpr((prev) =>
             applyNeutralPoseForView(
               prev,
@@ -4635,6 +4883,19 @@ export default function App() {
                           </button>
                           <button
                             type="button"
+                            disabled={characterExportBusyId === char.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCharDropdownOpen(false);
+                              void handleExportCharacter(char.id);
+                            }}
+                            title="Exportar este personaje independiente (.rigchar.zip)"
+                            className="p-1.5 rounded-full text-md-on-surface-variant hover:text-md-primary hover:bg-md-surface-highest disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleDeleteCharacter(char.id);
@@ -4649,17 +4910,31 @@ export default function App() {
                     })
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCharDropdownOpen(false);
-                    navigateSection('psd');
-                  }}
-                  className="w-full px-3.5 py-2.5 border-t border-md-outline-variant/60 bg-md-surface-container hover:bg-md-surface-highest text-xs font-medium text-md-primary flex items-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Nuevo Personaje (PSD)
-                </button>
+                <div className="grid grid-cols-2 border-t border-md-outline-variant/60 bg-md-surface-container divide-x divide-md-outline-variant/60">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCharDropdownOpen(false);
+                      navigateSection('psd');
+                    }}
+                    className="px-2.5 py-2.5 hover:bg-md-surface-highest text-[11px] font-medium text-md-primary flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Nuevo (PSD)</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={characterImportBusy}
+                    onClick={() => {
+                      setCharDropdownOpen(false);
+                      characterImportInputRef.current?.click();
+                    }}
+                    className="px-2.5 py-2.5 hover:bg-md-surface-highest text-[11px] font-medium text-md-primary flex items-center justify-center gap-1 disabled:opacity-40 cursor-pointer transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    <span>Importar</span>
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -4696,9 +4971,16 @@ export default function App() {
             <input
               ref={projectImportInputRef}
               type="file"
-              accept=".zip,.rigproj.zip,application/zip"
+              accept=".zip,.rigproj.zip,.rigchar.zip,application/zip"
               className="hidden"
               onChange={handleSelectProjectImportFile}
+            />
+            <input
+              ref={characterImportInputRef}
+              type="file"
+              accept=".zip,.rigchar.zip,.rigproj.zip,application/zip"
+              className="hidden"
+              onChange={handleSelectCharacterImportFile}
             />
           </div>
         </div>
@@ -5105,7 +5387,7 @@ export default function App() {
               profile={profile}
               expr={expr}
               onImportProfileJson={(imported) => {
-                commitProfileChange(() => sanitizeStaleMoleOffsetsInProfile(imported));
+                commitProfileChange(() => imported);
                 setSection('studio');
               }}
             />
@@ -9342,6 +9624,24 @@ export default function App() {
         onConfirm={handleConfirmProjectImport}
         onClose={() => {
           if (!projectImportBusy) setPendingProjectImport(null);
+        }}
+      />
+
+      <CharacterImportModal
+        isOpen={Boolean(pendingCharacterImport)}
+        fileName={pendingCharacterImport?.fileName || ''}
+        parsed={pendingCharacterImport?.parsed || null}
+        parseError={pendingCharacterImport?.parseError || null}
+        hasActiveCharacter={Boolean(bundle && activeCharacterId)}
+        currentCharacterName={
+          characterList.find((c) => c.id === activeCharacterId)?.name ||
+          bundle?.rigDefinition.name ||
+          null
+        }
+        busy={characterImportBusy}
+        onConfirm={handleConfirmCharacterImport}
+        onClose={() => {
+          if (!characterImportBusy) setPendingCharacterImport(null);
         }}
       />
     </div>

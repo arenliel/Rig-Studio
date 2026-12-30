@@ -4,7 +4,10 @@ import JSZip from 'jszip';
 import { createNeutralPoseProfile } from '../defaultProfiles';
 import { DEFAULT_ANIMATED_GESTURES } from '../animatedGestures';
 import {
+  buildCharacterArchiveBytes,
   buildProjectArchiveBytes,
+  detectArchiveFormat,
+  parseCharacterArchiveInput,
   parseProjectArchiveInput,
   resolveAnimatedGesturesForImportMode,
   resolveLibraryForImportMode,
@@ -214,25 +217,47 @@ test('Proyecto portátil (.rigproj.zip): exporta e importa personaje, escena, tr
   };
 
   const built = await buildProjectArchiveBytes({
-    character: {
-      id: 'char_orig',
-      name: 'Aren Test',
-      sourceName: 'aren.psd',
-      updatedAt: '2026-12-19T10:00:00.000Z',
-      canvasWidth: 1274,
-      canvasHeight: 1274,
-      rawLayers,
-      layerBlobs: {
-        'View-Front/Head-Base': fakePngA,
-        'Shared/Torso/Color': fakePngB,
+    characters: [
+      {
+        id: 'char_orig',
+        name: 'Aren Test',
+        sourceName: 'aren.psd',
+        updatedAt: '2026-12-19T10:00:00.000Z',
+        canvasWidth: 1274,
+        canvasHeight: 1274,
+        rawLayers,
+        layerBlobs: {
+          'View-Front/Head-Base': fakePngA,
+          'Shared/Torso/Color': fakePngB,
+        },
+        slotMap: {
+          'Frt/Head-Base': 'View-Front/Head-Base',
+          'Body/Torso/Base': 'Shared/Torso/Color',
+        },
+        rigDefinition: rigDef,
+        profile,
       },
-      slotMap: {
-        'Frt/Head-Base': 'View-Front/Head-Base',
-        'Body/Torso/Base': 'Shared/Torso/Color',
+      {
+        id: 'char_second',
+        name: 'Luna Coestrella',
+        sourceName: 'luna.psd',
+        updatedAt: '2026-12-19T11:00:00.000Z',
+        canvasWidth: 1000,
+        canvasHeight: 1400,
+        rawLayers: {
+          'View-Front/Head-Base': makeLayer('View-Front/Head-Base'),
+        },
+        layerBlobs: {
+          'View-Front/Head-Base': fakePngB,
+        },
+        slotMap: {
+          'Frt/Head-Base': 'View-Front/Head-Base',
+        },
+        rigDefinition: createFlexibleRigDefinition('char_second', 'Luna Coestrella'),
+        profile: createNeutralPoseProfile('Luna Coestrella'),
       },
-      rigDefinition: rigDef,
-      profile,
-    },
+    ],
+    activeCharacterId: 'char_orig',
     scene,
     expressionLibrary: [...DEFAULT_GESTURES, customExpr],
     backgroundImage: { data: fakeBg, mimeType: 'image/png' },
@@ -240,21 +265,26 @@ test('Proyecto portátil (.rigproj.zip): exporta e importa personaje, escena, tr
   });
 
   assert.match(built.filename, /^Aren_Test_Escena_Pilot_01_.*\.rigproj\.zip$/);
-  assert.equal(built.spriteCount, 2);
+  assert.equal(built.characterCount, 2);
+  assert.equal(built.spriteCount, 3);
   assert.equal(built.includesBackground, true);
   assert.equal(built.includesAudio, true);
 
+  assert.equal(await detectArchiveFormat(built.bytes), 'project');
   const parsed = await parseProjectArchiveInput(built.bytes);
+  assert.equal(parsed.summary.characterCount, 2);
+  assert.deepEqual(parsed.summary.characterNames, ['Aren Test', 'Luna Coestrella']);
   assert.equal(parsed.summary.characterName, 'Aren Test');
-  assert.equal(parsed.summary.spriteCount, 2);
+  assert.equal(parsed.summary.spriteCount, 3);
   assert.equal(parsed.summary.sceneName, 'Escena Pilot 01');
   assert.equal(parsed.summary.hasTranscript, true);
   assert.equal(parsed.summary.transcriptWordCount, 2);
   assert.equal(parsed.summary.customExpressionCount, 1);
   assert.equal(parsed.summary.hasBackgroundImage, true);
   assert.equal(parsed.summary.hasAudio, true);
-  assert.deepEqual(parsed.spriteData['View-Front/Head-Base'], fakePngA);
-  assert.deepEqual(parsed.spriteData['Shared/Torso/Color'], fakePngB);
+  assert.deepEqual(parsed.characterSpritesById['char_orig']['View-Front/Head-Base'], fakePngA);
+  assert.deepEqual(parsed.characterSpritesById['char_orig']['Shared/Torso/Color'], fakePngB);
+  assert.deepEqual(parsed.characterSpritesById['char_second']['View-Front/Head-Base'], fakePngB);
   assert.deepEqual(parsed.backgroundImageData, fakeBg);
   assert.deepEqual(parsed.audioData, fakeAudio);
   assert.equal(parsed.manifest.scene.transcript?.words.length, 2);
@@ -361,7 +391,7 @@ test('Gestos animados propios: persistencia en .rigproj.zip, .scene.json, paquet
 
   // 1. Round-trip .rigproj.zip con customAnimatedGestures + remapeo en colisión create_copy
   const built = await buildProjectArchiveBytes({
-    character: null,
+    characters: [],
     scene,
     expressionLibrary: DEFAULT_GESTURES,
     customAnimatedGestures: [customAg],
@@ -459,25 +489,28 @@ test('Proyecto portátil (.rigproj.zip): conserva guías personalizadas, poses d
   };
 
   const built = await buildProjectArchiveBytes({
-    character: {
-      id: 'char_guides_test',
-      name: 'Aren Guías',
-      sourceName: 'aren_guias.psd',
-      updatedAt: '2026-12-24T10:00:00.000Z',
-      canvasWidth: 1200,
-      canvasHeight: 1600,
-      rawLayers: {
-        'View-Front/Head-Base': makeLayer('View-Front/Head-Base', 100, 80, 200, 220, 1),
+    characters: [
+      {
+        id: 'char_guides_test',
+        name: 'Aren Guías',
+        sourceName: 'aren_guias.psd',
+        updatedAt: '2026-12-24T10:00:00.000Z',
+        canvasWidth: 1200,
+        canvasHeight: 1600,
+        rawLayers: {
+          'View-Front/Head-Base': makeLayer('View-Front/Head-Base', 100, 80, 200, 220, 1),
+        },
+        layerBlobs: {
+          'View-Front/Head-Base': fakePng,
+        },
+        slotMap: {
+          'Frt/Head-Base': 'View-Front/Head-Base',
+        },
+        rigDefinition: rigDef,
+        profile,
       },
-      layerBlobs: {
-        'View-Front/Head-Base': fakePng,
-      },
-      slotMap: {
-        'Frt/Head-Base': 'View-Front/Head-Base',
-      },
-      rigDefinition: rigDef,
-      profile,
-    },
+    ],
+    activeCharacterId: 'char_guides_test',
     scene,
     expressionLibrary: DEFAULT_GESTURES,
     customAnimatedGestures: [],
@@ -502,13 +535,61 @@ test('Proyecto portátil (.rigproj.zip): conserva guías personalizadas, poses d
     q3: { crown: 112.5, eyes: 245, chin: 390 },
     fr: { crown: 110 },
   });
-  assert.equal(parsed.manifest.character?.rigDefinition.bodyPoses?.[0]?.id, 'bp_custom_hero');
+  assert.equal(parsed.manifest.characters[0]?.rigDefinition.bodyPoses?.[0]?.id, 'bp_custom_hero');
   assert.equal(
-    parsed.manifest.character?.rigDefinition.variantAiNotes?.mouthCharts?.Smirk,
+    parsed.manifest.characters[0]?.rigDefinition.variantAiNotes?.mouthCharts?.Smirk,
     'Solo para ironía leve.'
   );
   assert.deepEqual(parsed.audioData, fakeWav);
   assert.equal(parsed.manifest.media?.audioName, 'dialogo_largo.wav');
 });
 
+test('Personaje independiente (.rigchar.zip): round-trip sin escena ni audio y autodetección de formato', async () => {
+  const rigDef = createFlexibleRigDefinition('char_solo', 'Aren Solo');
+  const profile = createNeutralPoseProfile('Aren Solo');
+  const fakePng = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7, 8, 9]);
 
+  const built = await buildCharacterArchiveBytes({
+    character: {
+      id: 'char_solo',
+      name: 'Aren Solo',
+      sourceName: 'aren_solo.psd',
+      updatedAt: '2026-12-29T18:00:00.000Z',
+      canvasWidth: 1080,
+      canvasHeight: 1440,
+      rawLayers: {
+        'View-Front/Head-Base': makeLayer('View-Front/Head-Base', 100, 80, 200, 220, 1),
+      },
+      layerBlobs: {
+        'View-Front/Head-Base': fakePng,
+      },
+      slotMap: {
+        'Frt/Head-Base': 'View-Front/Head-Base',
+      },
+      rigDefinition: rigDef,
+      profile,
+    },
+    studioGuides: {
+      visible: true,
+      overridesByView: {
+        fr: { crown: 98, chin: 360 },
+      },
+    },
+  });
+
+  assert.match(built.filename, /^Aren_Solo_.*\.rigchar\.zip$/);
+  assert.equal(built.spriteCount, 1);
+  assert.equal(built.includesCustomGuides, true);
+  assert.equal(await detectArchiveFormat(built.bytes), 'character');
+
+  const parsed = await parseCharacterArchiveInput(built.bytes);
+  assert.equal(parsed.summary.characterName, 'Aren Solo');
+  assert.equal(parsed.summary.canvasWidth, 1080);
+  assert.equal(parsed.summary.canvasHeight, 1440);
+  assert.equal(parsed.summary.spriteCount, 1);
+  assert.equal(parsed.summary.hasCustomGuides, true);
+  assert.deepEqual(parsed.spriteData['View-Front/Head-Base'], fakePng);
+  assert.deepEqual(parsed.manifest.studioGuides?.overridesByView, {
+    fr: { crown: 98, chin: 360 },
+  });
+});

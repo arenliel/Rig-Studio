@@ -406,19 +406,22 @@ test('360° Archivo .rigproj.zip & Schema IA: conserva cubemap 6 caras y waypoin
   }
 
   const built = await buildProjectArchiveBytes({
-    character: {
-      id: 'char_360',
-      name: 'Aren 360',
-      sourceName: 'aren360.psd',
-      updatedAt: '2026-12-22T00:00:00.000Z',
-      canvasWidth: 1200,
-      canvasHeight: 1200,
-      rawLayers: {},
-      layerBlobs: {},
-      slotMap: {},
-      rigDefinition: bundle.rigDefinition,
-      profile,
-    },
+    characters: [
+      {
+        id: 'char_360',
+        name: 'Aren 360',
+        sourceName: 'aren360.psd',
+        updatedAt: '2026-12-22T00:00:00.000Z',
+        canvasWidth: 1200,
+        canvasHeight: 1200,
+        rawLayers: {},
+        layerBlobs: {},
+        slotMap: {},
+        rigDefinition: bundle.rigDefinition,
+        profile,
+      },
+    ],
+    activeCharacterId: 'char_360',
     scene,
     expressionLibrary: DEFAULT_GESTURES,
     cubemapFaces,

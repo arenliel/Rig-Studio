@@ -80,9 +80,18 @@ export function ProjectImportModal({
             <>
               <div className="rounded-xl border border-md-outline-variant bg-md-surface-lowest divide-y divide-md-outline-variant/70">
                 <div className="px-3 py-2 flex items-center justify-between gap-4">
-                  <span className="text-md-on-surface-variant">Personaje</span>
+                  <span className="text-md-on-surface-variant">
+                    {summary.characterCount > 1 ? 'Personajes' : 'Personaje'}
+                  </span>
                   <span className="font-medium text-md-on-surface text-right truncate">
-                    {summary.characterName ? (
+                    {summary.characterCount > 1 ? (
+                      <>
+                        {summary.characterCount} ({summary.characterNames.join(', ')}){' '}
+                        <span className="font-mono tabular-nums text-[11px] text-md-on-surface-variant">
+                          · {summary.spriteCount} capas totales
+                        </span>
+                      </>
+                    ) : summary.characterName ? (
                       <>
                         {summary.characterName}{' '}
                         <span className="font-mono tabular-nums text-[11px] text-md-on-surface-variant">

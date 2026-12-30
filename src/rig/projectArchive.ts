@@ -11,6 +11,7 @@ import {
   blobToImage,
   imageToPngBlob,
   loadCharacterIndex,
+  loadStoredCharacterRecord,
   saveStoredCharacterRecord,
   setActiveCharacterId,
   type StoredCharacterRecord,
@@ -20,8 +21,11 @@ import { CUBEMAP_FACE_ORDER, type CubemapFaceId } from './scene360';
 import { DEFAULT_GESTURES, type GestureAction, type SceneProject } from './sceneDirector';
 
 export const PROJECT_ARCHIVE_FORMAT = 'rig-studio-2d-project';
-export const PROJECT_ARCHIVE_VERSION = '1.0.0';
+export const PROJECT_ARCHIVE_VERSION = '2.0.0';
 export const PROJECT_ARCHIVE_EXTENSION = '.rigproj.zip';
+export const CHARACTER_ARCHIVE_FORMAT = 'rig-studio-2d-character';
+export const CHARACTER_ARCHIVE_VERSION = '1.0.0';
+export const CHARACTER_ARCHIVE_EXTENSION = '.rigchar.zip';
 export const MAX_EMBEDDED_AUDIO_BYTES = 256 * 1024 * 1024;
 export const MAX_ARCHIVE_INPUT_BYTES = 350 * 1024 * 1024;
 export const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
@@ -133,7 +137,8 @@ export interface ProjectArchiveManifest {
   format: typeof PROJECT_ARCHIVE_FORMAT;
   version: typeof PROJECT_ARCHIVE_VERSION;
   exportedAt: string;
-  character: ProjectArchiveCharacterManifest | null;
+  activeCharacterId: string | null;
+  characters: ProjectArchiveCharacterManifest[];
   scene: SceneProject;
   expressionLibrary: GestureAction[];
   customAnimatedGestures?: AnimatedGesturePreset[];
@@ -141,25 +146,36 @@ export interface ProjectArchiveManifest {
   media?: ProjectArchiveMediaManifest;
 }
 
+export interface CharacterArchiveManifest {
+  format: typeof CHARACTER_ARCHIVE_FORMAT;
+  version: typeof CHARACTER_ARCHIVE_VERSION;
+  exportedAt: string;
+  character: ProjectArchiveCharacterManifest;
+  studioGuides?: ProjectArchiveStudioGuides;
+}
+
 export interface ProjectArchiveBinaryEntry {
   data: Blob | Uint8Array;
   mimeType?: string;
 }
 
+export interface ArchiveCharacterInput {
+  id: string;
+  name: string;
+  sourceName: string;
+  updatedAt: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  rawLayers: Record<string, RawLayerEntry>;
+  layerBlobs: Record<string, Blob | Uint8Array>;
+  slotMap: Record<string, string>;
+  rigDefinition: RigDefinition;
+  profile: RigPoseProfile;
+}
+
 export interface BuildProjectArchiveInput {
-  character: {
-    id: string;
-    name: string;
-    sourceName: string;
-    updatedAt: string;
-    canvasWidth: number;
-    canvasHeight: number;
-    rawLayers: Record<string, RawLayerEntry>;
-    layerBlobs: Record<string, Blob | Uint8Array>;
-    slotMap: Record<string, string>;
-    rigDefinition: RigDefinition;
-    profile: RigPoseProfile;
-  } | null;
+  characters: ArchiveCharacterInput[];
+  activeCharacterId?: string | null;
   scene: SceneProject;
   expressionLibrary: GestureAction[];
   customAnimatedGestures?: AnimatedGesturePreset[];
@@ -170,9 +186,15 @@ export interface BuildProjectArchiveInput {
   secondaryAudio?: ProjectArchiveBinaryEntry | null;
 }
 
+export interface BuildCharacterArchiveInput {
+  character: ArchiveCharacterInput;
+  studioGuides?: ProjectArchiveStudioGuides;
+}
+
 export interface BuiltProjectArchiveResult {
   bytes: Uint8Array;
   filename: string;
+  characterCount: number;
   spriteCount: number;
   includesBackground: boolean;
   includesAudio: boolean;
@@ -180,8 +202,17 @@ export interface BuiltProjectArchiveResult {
   audioOmittedReason?: string;
 }
 
+export interface BuiltCharacterArchiveResult {
+  bytes: Uint8Array;
+  filename: string;
+  spriteCount: number;
+  includesCustomGuides: boolean;
+}
+
 export interface ParsedProjectArchiveSummary {
   exportedAt: string;
+  characterCount: number;
+  characterNames: string[];
   characterName: string | null;
   canvasWidth: number;
   canvasHeight: number;
@@ -204,12 +235,27 @@ export interface ParsedProjectArchiveSummary {
 
 export interface ParsedProjectArchive {
   manifest: ProjectArchiveManifest;
-  spriteData: Record<string, Uint8Array>;
+  characterSpritesById: Record<string, Record<string, Uint8Array>>;
   backgroundImageData: Uint8Array | null;
   cubemapFaceData?: Partial<Record<CubemapFaceId, Uint8Array>>;
   audioData: Uint8Array | null;
   secondaryAudioData?: Uint8Array | null;
   summary: ParsedProjectArchiveSummary;
+}
+
+export interface ParsedCharacterArchiveSummary {
+  exportedAt: string;
+  characterName: string;
+  canvasWidth: number;
+  canvasHeight: number;
+  spriteCount: number;
+  hasCustomGuides: boolean;
+}
+
+export interface ParsedCharacterArchive {
+  manifest: CharacterArchiveManifest;
+  spriteData: Record<string, Uint8Array>;
+  summary: ParsedCharacterArchiveSummary;
 }
 
 export interface LiveSceneMediaSnapshot {
@@ -221,6 +267,8 @@ export interface LiveSceneMediaSnapshot {
 }
 
 export type ProjectImportConflictMode = 'create_copy' | 'update_current';
+export type CharacterImportConflictMode = 'add_new' | 'replace_active';
+export type ArchiveFormatKind = 'project' | 'character' | 'unknown';
 
 function sanitizeZipSegment(raw: string): string {
   const cleaned = raw
@@ -283,46 +331,273 @@ export function buildProjectArchiveFilename(
   return `${charSlug}_${sceneSlug}_${datePart}${PROJECT_ARCHIVE_EXTENSION}`;
 }
 
+export function buildCharacterArchiveFilename(
+  characterName: string | null | undefined,
+  now = new Date()
+): string {
+  const charSlug = sanitizeFileSlug(characterName || 'Personaje', 'Personaje');
+  const datePart = now.toISOString().slice(0, 10);
+  return `${charSlug}_${datePart}${CHARACTER_ARCHIVE_EXTENSION}`;
+}
+
+async function writeCharacterToZip(
+  zip: JSZip,
+  character: ArchiveCharacterInput,
+  spritePrefix: string,
+  exportedAt: string
+): Promise<{ manifest: ProjectArchiveCharacterManifest; spriteCount: number }> {
+  const spriteFiles: Record<string, string> = {};
+  const orderedPaths = Object.keys(character.rawLayers).sort((a, b) => a.localeCompare(b));
+  let idx = 1;
+  let spriteCount = 0;
+  for (const rawPath of orderedPaths) {
+    const bin = character.layerBlobs[rawPath];
+    if (!bin) continue;
+    const safeName = sanitizeZipSegment(rawPath.replace(/\//g, '__'));
+    const zipPath = `${spritePrefix}/${String(idx).padStart(4, '0')}_${safeName}.png`;
+    idx += 1;
+    spriteFiles[rawPath] = zipPath;
+    zip.file(zipPath, await toZipInput(bin));
+    spriteCount += 1;
+  }
+
+  return {
+    manifest: {
+      id: character.id,
+      name: character.name,
+      sourceName: character.sourceName,
+      updatedAt: character.updatedAt || exportedAt,
+      canvasWidth: character.canvasWidth,
+      canvasHeight: character.canvasHeight,
+      rawLayers: character.rawLayers,
+      spriteFiles,
+      slotMap: character.slotMap,
+      rigDefinition: character.rigDefinition,
+      profile: character.profile,
+    },
+    spriteCount,
+  };
+}
+
+function validateCharacterManifest(
+  raw: unknown,
+  contextLabel: string
+): asserts raw is ProjectArchiveCharacterManifest {
+  if (
+    !isPlainObject(raw) ||
+    typeof raw.id !== 'string' ||
+    !raw.id.trim() ||
+    !isPlainObject(raw.rawLayers) ||
+    !isPlainObject(raw.spriteFiles) ||
+    !isPlainObject(raw.slotMap) ||
+    !isPlainObject(raw.rigDefinition) ||
+    !isPlainObject(raw.profile)
+  ) {
+    throw new Error(`Los datos del personaje dentro de "${contextLabel}" son inválidos o están incompletos.`);
+  }
+}
+
+async function readCharacterSpritesFromZip(
+  zip: JSZip,
+  charManifest: ProjectArchiveCharacterManifest,
+  addExtractedBytes: (count: number) => void,
+  contextLabel: string,
+  currentSpriteTotal: number
+): Promise<Record<string, Uint8Array>> {
+  const entries = Object.entries(charManifest.spriteFiles);
+  if (currentSpriteTotal + entries.length > MAX_ARCHIVE_SPRITE_COUNT) {
+    throw new Error(
+      `El archivo incluye demasiadas capas (${currentSpriteTotal + entries.length}). El máximo permitido es ${MAX_ARCHIVE_SPRITE_COUNT}.`
+    );
+  }
+  const spriteData: Record<string, Uint8Array> = {};
+  for (const [rawPath, zipPath] of entries) {
+    if (!isSafeObjectKey(rawPath) || typeof zipPath !== 'string' || !isSafeZipPath(zipPath, 'sprites/')) {
+      throw new Error(`El archivo de ${contextLabel} contiene rutas de sprite no válidas.`);
+    }
+    const entry = zip.file(zipPath);
+    if (!entry) {
+      throw new Error(`Falta el sprite "${rawPath}" dentro del archivo de ${contextLabel}.`);
+    }
+    const data = await entry.async('uint8array');
+    addExtractedBytes(data.byteLength);
+    spriteData[rawPath] = data;
+  }
+  return spriteData;
+}
+
+function createBundleCharacterInput(
+  bundle: RigAssetBundle,
+  profile: RigPoseProfile,
+  characterId: string,
+  characterName: string
+): Promise<ArchiveCharacterInput> {
+  return (async () => {
+    const layerBlobs: Record<string, Blob> = {};
+    const entries = Object.entries(bundle.rawImages);
+    await Promise.all(
+      entries.map(async ([path, img]) => {
+        if (!bundle.rawLayers[path]) return;
+        const blob = await imageToPngBlob(img);
+        if (blob) layerBlobs[path] = blob;
+      })
+    );
+    return {
+      id: characterId || bundle.rigDefinition.id,
+      name: characterName || bundle.rigDefinition.name || 'Personaje',
+      sourceName: bundle.sourceName,
+      updatedAt: new Date().toISOString(),
+      canvasWidth: bundle.canvasWidth,
+      canvasHeight: bundle.canvasHeight,
+      rawLayers: bundle.rawLayers,
+      layerBlobs,
+      slotMap: bundle.slotMap,
+      rigDefinition: bundle.rigDefinition,
+      profile,
+    };
+  })();
+}
+
+function toZipBlob(bytes: Uint8Array): Blob {
+  const arrayBufferCopy = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(arrayBufferCopy).set(bytes);
+  return new Blob([arrayBufferCopy], { type: 'application/zip' });
+}
+
+export async function buildCharacterArchiveBytes(
+  input: BuildCharacterArchiveInput
+): Promise<BuiltCharacterArchiveResult> {
+  const zip = new JSZip();
+  const exportedAt = new Date().toISOString();
+  const { manifest: characterManifest, spriteCount } = await writeCharacterToZip(
+    zip,
+    input.character,
+    'sprites',
+    exportedAt
+  );
+  const sanitizedGuides = sanitizeStudioGuides(input.studioGuides);
+  const includesCustomGuides = Boolean(
+    sanitizedGuides?.overridesByView &&
+      Object.keys(sanitizedGuides.overridesByView).length > 0
+  );
+
+  const manifest: CharacterArchiveManifest = {
+    format: CHARACTER_ARCHIVE_FORMAT,
+    version: CHARACTER_ARCHIVE_VERSION,
+    exportedAt,
+    character: characterManifest,
+    ...(sanitizedGuides ? { studioGuides: sanitizedGuides } : {}),
+  };
+
+  zip.file('character.json', JSON.stringify(manifest, null, 2));
+
+  const bytes = await zip.generateAsync({
+    type: 'uint8array',
+    compression: 'DEFLATE',
+    compressionOptions: { level: 6 },
+  });
+
+  return {
+    bytes,
+    filename: buildCharacterArchiveFilename(input.character.name),
+    spriteCount,
+    includesCustomGuides,
+  };
+}
+
+export async function exportCharacterToZipBlob(params: {
+  bundle: RigAssetBundle;
+  profile: RigPoseProfile;
+  characterId: string;
+  characterName: string;
+  studioGuides?: ProjectArchiveStudioGuides;
+}): Promise<{
+  blob: Blob;
+  filename: string;
+  spriteCount: number;
+  includesCustomGuides: boolean;
+}> {
+  const characterPayload = await createBundleCharacterInput(
+    params.bundle,
+    params.profile,
+    params.characterId,
+    params.characterName
+  );
+  const built = await buildCharacterArchiveBytes({
+    character: characterPayload,
+    studioGuides: params.studioGuides,
+  });
+  return {
+    blob: toZipBlob(built.bytes),
+    filename: built.filename,
+    spriteCount: built.spriteCount,
+    includesCustomGuides: built.includesCustomGuides,
+  };
+}
+
+export async function exportStoredCharacterToZipBlob(params: {
+  characterId: string;
+  studioGuides?: ProjectArchiveStudioGuides;
+}): Promise<{
+  blob: Blob;
+  filename: string;
+  spriteCount: number;
+  includesCustomGuides: boolean;
+  characterName: string;
+}> {
+  const record = await loadStoredCharacterRecord(params.characterId);
+  if (!record) {
+    throw new Error('No se encontró el personaje en la biblioteca local.');
+  }
+  const built = await buildCharacterArchiveBytes({
+    character: {
+      id: record.id,
+      name: record.name,
+      sourceName: record.sourceName,
+      updatedAt: record.updatedAt,
+      canvasWidth: record.canvasWidth,
+      canvasHeight: record.canvasHeight,
+      rawLayers: record.rawLayers,
+      layerBlobs: record.layerBlobs,
+      slotMap: record.slotMap,
+      rigDefinition: record.rigDefinition,
+      profile: record.profile,
+    },
+    studioGuides: params.studioGuides,
+  });
+  return {
+    blob: toZipBlob(built.bytes),
+    filename: built.filename,
+    spriteCount: built.spriteCount,
+    includesCustomGuides: built.includesCustomGuides,
+    characterName: record.name,
+  };
+}
+
 export async function buildProjectArchiveBytes(
   input: BuildProjectArchiveInput
 ): Promise<BuiltProjectArchiveResult> {
   const zip = new JSZip();
   const exportedAt = new Date().toISOString();
 
-  let characterManifest: ProjectArchiveCharacterManifest | null = null;
+  const characterManifests: ProjectArchiveCharacterManifest[] = [];
   let spriteCount = 0;
 
-  if (input.character) {
-    const spriteFiles: Record<string, string> = {};
-    const orderedPaths = Object.keys(input.character.rawLayers).sort((a, b) =>
-      a.localeCompare(b)
-    );
-    let idx = 1;
-    for (const rawPath of orderedPaths) {
-      const bin = input.character.layerBlobs[rawPath];
-      if (!bin) continue;
-      const safeName = sanitizeZipSegment(rawPath.replace(/\//g, '__'));
-      const zipPath = `sprites/${String(idx).padStart(4, '0')}_${safeName}.png`;
-      idx += 1;
-      spriteFiles[rawPath] = zipPath;
-      zip.file(zipPath, await toZipInput(bin));
-      spriteCount += 1;
-    }
-
-    characterManifest = {
-      id: input.character.id,
-      name: input.character.name,
-      sourceName: input.character.sourceName,
-      updatedAt: input.character.updatedAt || exportedAt,
-      canvasWidth: input.character.canvasWidth,
-      canvasHeight: input.character.canvasHeight,
-      rawLayers: input.character.rawLayers,
-      spriteFiles,
-      slotMap: input.character.slotMap,
-      rigDefinition: input.character.rigDefinition,
-      profile: input.character.profile,
-    };
+  for (let i = 0; i < input.characters.length; i += 1) {
+    const ch = input.characters[i];
+    const folderSlug = sanitizeFileSlug(ch.name || ch.id, `char_${i + 1}`);
+    const spritePrefix = `sprites/char_${String(i + 1).padStart(2, '0')}_${folderSlug}`;
+    const res = await writeCharacterToZip(zip, ch, spritePrefix, exportedAt);
+    characterManifests.push(res.manifest);
+    spriteCount += res.spriteCount;
   }
+
+  const activeCharacterId =
+    input.activeCharacterId && characterManifests.some((c) => c.id === input.activeCharacterId)
+      ? input.activeCharacterId
+      : characterManifests[0]?.id ?? null;
+  const activeCharManifest =
+    characterManifests.find((c) => c.id === activeCharacterId) ?? null;
 
   const mediaManifest: ProjectArchiveMediaManifest = {};
   let includesBackground = false;
@@ -417,7 +692,8 @@ export async function buildProjectArchiveBytes(
     format: PROJECT_ARCHIVE_FORMAT,
     version: PROJECT_ARCHIVE_VERSION,
     exportedAt,
-    character: characterManifest,
+    activeCharacterId,
+    characters: characterManifests,
     scene: input.scene,
     expressionLibrary: input.expressionLibrary,
     customAnimatedGestures,
@@ -435,7 +711,8 @@ export async function buildProjectArchiveBytes(
 
   return {
     bytes,
-    filename: buildProjectArchiveFilename(input.character?.name, input.scene.name),
+    filename: buildProjectArchiveFilename(activeCharManifest?.name, input.scene.name),
+    characterCount: characterManifests.length,
     spriteCount,
     includesBackground,
     includesAudio,
@@ -449,6 +726,7 @@ export async function exportProjectToZipBlob(params: {
   profile: RigPoseProfile;
   characterId: string;
   characterName: string;
+  additionalCharacters?: ArchiveCharacterInput[];
   scene: SceneProject;
   expressionLibrary: GestureAction[];
   customAnimatedGestures?: AnimatedGesturePreset[];
@@ -460,38 +738,31 @@ export async function exportProjectToZipBlob(params: {
 }): Promise<{
   blob: Blob;
   filename: string;
+  characterCount: number;
   spriteCount: number;
   includesBackground: boolean;
   includesAudio: boolean;
   includesCustomGuides: boolean;
   audioOmittedReason?: string;
 }> {
-  let characterPayload: BuildProjectArchiveInput['character'] = null;
+  const characters: ArchiveCharacterInput[] = [];
+  const seenIds = new Set<string>();
 
   if (params.bundle) {
-    const layerBlobs: Record<string, Blob> = {};
-    const entries = Object.entries(params.bundle.rawImages);
-    await Promise.all(
-      entries.map(async ([path, img]) => {
-        if (!params.bundle?.rawLayers[path]) return;
-        const blob = await imageToPngBlob(img);
-        if (blob) layerBlobs[path] = blob;
-      })
+    const activePayload = await createBundleCharacterInput(
+      params.bundle,
+      params.profile,
+      params.characterId,
+      params.characterName
     );
+    characters.push(activePayload);
+    seenIds.add(activePayload.id);
+  }
 
-    characterPayload = {
-      id: params.characterId || params.bundle.rigDefinition.id,
-      name: params.characterName || params.bundle.rigDefinition.name || 'Personaje',
-      sourceName: params.bundle.sourceName,
-      updatedAt: new Date().toISOString(),
-      canvasWidth: params.bundle.canvasWidth,
-      canvasHeight: params.bundle.canvasHeight,
-      rawLayers: params.bundle.rawLayers,
-      layerBlobs,
-      slotMap: params.bundle.slotMap,
-      rigDefinition: params.bundle.rigDefinition,
-      profile: params.profile,
-    };
+  for (const extra of params.additionalCharacters || []) {
+    if (seenIds.has(extra.id)) continue;
+    characters.push(extra);
+    seenIds.add(extra.id);
   }
 
   const cubemapFacesPayload: Partial<Record<CubemapFaceId, ProjectArchiveBinaryEntry | null>> = {};
@@ -505,7 +776,8 @@ export async function exportProjectToZipBlob(params: {
   }
 
   const built = await buildProjectArchiveBytes({
-    character: characterPayload,
+    characters,
+    activeCharacterId: params.characterId || characters[0]?.id || null,
     scene: params.scene,
     expressionLibrary: params.expressionLibrary,
     customAnimatedGestures: params.customAnimatedGestures,
@@ -529,12 +801,10 @@ export async function exportProjectToZipBlob(params: {
       : {}),
   });
 
-  const arrayBufferCopy = new ArrayBuffer(built.bytes.byteLength);
-  new Uint8Array(arrayBufferCopy).set(built.bytes);
-
   return {
-    blob: new Blob([arrayBufferCopy], { type: 'application/zip' }),
+    blob: toZipBlob(built.bytes),
     filename: built.filename,
+    characterCount: built.characterCount,
     spriteCount: built.spriteCount,
     includesBackground: built.includesBackground,
     includesAudio: built.includesAudio,
@@ -543,11 +813,115 @@ export async function exportProjectToZipBlob(params: {
   };
 }
 
+export async function detectArchiveFormat(
+  input: ArrayBuffer | Uint8Array | Blob
+): Promise<ArchiveFormatKind> {
+  try {
+    const payload = input instanceof Blob ? await input.arrayBuffer() : input;
+    const zip = await JSZip.loadAsync(payload);
+    if (zip.file('character.json')) return 'character';
+    if (zip.file('project.json')) return 'project';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+export async function parseCharacterArchiveInput(
+  input: ArrayBuffer | Uint8Array | Blob
+): Promise<ParsedCharacterArchive> {
+  const inputSize = input instanceof Blob ? input.size : input.byteLength;
+  if (inputSize > MAX_ARCHIVE_INPUT_BYTES) {
+    throw new Error(
+      `El archivo de personaje supera el límite máximo permitido (${Math.round(MAX_ARCHIVE_INPUT_BYTES / (1024 * 1024))} MB).`
+    );
+  }
+
+  let zip: JSZip;
+  try {
+    const payload = input instanceof Blob ? await input.arrayBuffer() : input;
+    zip = await JSZip.loadAsync(payload);
+  } catch {
+    throw new Error('El archivo seleccionado no es un paquete ZIP válido de Rig Studio 2D.');
+  }
+
+  const manifestFile = zip.file('character.json');
+  if (!manifestFile) {
+    throw new Error(
+      'El archivo ZIP no contiene "character.json". Asegúrate de elegir un personaje exportado (.rigchar.zip) desde Rig Studio 2D.'
+    );
+  }
+
+  let manifest: CharacterArchiveManifest;
+  try {
+    const rawBytes = await manifestFile.async('uint8array');
+    if (rawBytes.byteLength > MAX_MANIFEST_JSON_BYTES) {
+      throw new Error('manifest_too_large');
+    }
+    manifest = JSON.parse(new TextDecoder('utf-8').decode(rawBytes)) as CharacterArchiveManifest;
+  } catch (err) {
+    if (err instanceof Error && err.message === 'manifest_too_large') {
+      throw new Error('El manifiesto "character.json" supera el tamaño máximo permitido.');
+    }
+    throw new Error('El manifiesto "character.json" del personaje está dañado o ilegible.');
+  }
+
+  if (!isPlainObject(manifest) || manifest.format !== CHARACTER_ARCHIVE_FORMAT) {
+    throw new Error('Formato de personaje incompatible. Este archivo no pertenece a Rig Studio 2D.');
+  }
+
+  if (hasUnsafeObjectStructure(manifest, MAX_MANIFEST_DEPTH)) {
+    throw new Error(
+      'El manifiesto "character.json" contiene claves no permitidas o una estructura demasiado profunda.'
+    );
+  }
+
+  validateCharacterManifest(manifest.character, 'character.json');
+
+  let totalExtractedBytes = 0;
+  const addExtractedBytes = (count: number) => {
+    totalExtractedBytes += count;
+    if (totalExtractedBytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+      throw new Error(
+        `El personaje descomprimido supera el límite de memoria seguro (${Math.round(MAX_ARCHIVE_UNCOMPRESSED_BYTES / (1024 * 1024))} MB).`
+      );
+    }
+  };
+
+  const spriteData = await readCharacterSpritesFromZip(
+    zip,
+    manifest.character,
+    addExtractedBytes,
+    'personaje',
+    0
+  );
+
+  const studioGuides = sanitizeStudioGuides(manifest.studioGuides);
+  const hasCustomGuides = Boolean(
+    studioGuides?.overridesByView && Object.keys(studioGuides.overridesByView).length > 0
+  );
+
+  return {
+    manifest: {
+      ...manifest,
+      ...(studioGuides ? { studioGuides } : {}),
+    },
+    spriteData,
+    summary: {
+      exportedAt: manifest.exportedAt || new Date().toISOString(),
+      characterName: manifest.character.name || manifest.character.rigDefinition.name || 'Personaje',
+      canvasWidth: manifest.character.canvasWidth || 0,
+      canvasHeight: manifest.character.canvasHeight || 0,
+      spriteCount: Object.keys(spriteData).length,
+      hasCustomGuides,
+    },
+  };
+}
+
 export async function parseProjectArchiveInput(
   input: ArrayBuffer | Uint8Array | Blob
 ): Promise<ParsedProjectArchive> {
-  const inputSize =
-    input instanceof Blob ? input.size : input.byteLength;
+  const inputSize = input instanceof Blob ? input.size : input.byteLength;
   if (inputSize > MAX_ARCHIVE_INPUT_BYTES) {
     throw new Error(
       `El archivo de proyecto supera el límite máximo permitido (${Math.round(MAX_ARCHIVE_INPUT_BYTES / (1024 * 1024))} MB).`
@@ -606,6 +980,10 @@ export async function parseProjectArchiveInput(
     throw new Error('La escena incluida en el archivo de proyecto es inválida o está incompleta.');
   }
 
+  if (!Array.isArray(manifest.characters)) {
+    throw new Error('Los datos de personajes dentro de "project.json" son inválidos o están incompletos.');
+  }
+
   let totalExtractedBytes = 0;
   const addExtractedBytes = (count: number) => {
     totalExtractedBytes += count;
@@ -616,40 +994,24 @@ export async function parseProjectArchiveInput(
     }
   };
 
-  const spriteData: Record<string, Uint8Array> = {};
-  if (manifest.character !== null && manifest.character !== undefined) {
-    if (
-      !isPlainObject(manifest.character) ||
-      !isPlainObject(manifest.character.rawLayers) ||
-      !isPlainObject(manifest.character.spriteFiles) ||
-      !isPlainObject(manifest.character.slotMap) ||
-      !isPlainObject(manifest.character.rigDefinition) ||
-      !isPlainObject(manifest.character.profile)
-    ) {
-      throw new Error('Los datos del personaje dentro de "project.json" son inválidos o están incompletos.');
+  const characterSpritesById: Record<string, Record<string, Uint8Array>> = {};
+  let totalSpriteCount = 0;
+  const seenCharIds = new Set<string>();
+  for (const ch of manifest.characters) {
+    validateCharacterManifest(ch, 'project.json');
+    if (seenCharIds.has(ch.id)) {
+      throw new Error(`El proyecto contiene un identificador de personaje duplicado ("${ch.id}").`);
     }
-
-    const entries = Object.entries(manifest.character.spriteFiles);
-    if (entries.length > MAX_ARCHIVE_SPRITE_COUNT) {
-      throw new Error(
-        `El proyecto incluye demasiadas capas (${entries.length}). El máximo permitido es ${MAX_ARCHIVE_SPRITE_COUNT}.`
-      );
-    }
-
-    for (const [rawPath, zipPath] of entries) {
-      if (!isSafeObjectKey(rawPath) || typeof zipPath !== 'string' || !isSafeZipPath(zipPath, 'sprites/')) {
-        throw new Error('El archivo de proyecto contiene rutas de sprite no válidas.');
-      }
-      const entry = zip.file(zipPath);
-      if (!entry) {
-        throw new Error(
-          `Falta el sprite "${rawPath}" dentro del archivo de proyecto.`
-        );
-      }
-      const data = await entry.async('uint8array');
-      addExtractedBytes(data.byteLength);
-      spriteData[rawPath] = data;
-    }
+    seenCharIds.add(ch.id);
+    const sprites = await readCharacterSpritesFromZip(
+      zip,
+      ch,
+      addExtractedBytes,
+      'proyecto',
+      totalSpriteCount
+    );
+    characterSpritesById[ch.id] = sprites;
+    totalSpriteCount += Object.keys(sprites).length;
   }
 
   let backgroundImageData: Uint8Array | null = null;
@@ -732,12 +1094,19 @@ export async function parseProjectArchiveInput(
     studioGuides?.overridesByView && Object.keys(studioGuides.overridesByView).length > 0
   );
 
+  const activeChar =
+    manifest.characters.find((c) => c.id === manifest.activeCharacterId) ??
+    manifest.characters[0] ??
+    null;
+
   const summary: ParsedProjectArchiveSummary = {
     exportedAt: manifest.exportedAt || new Date().toISOString(),
-    characterName: manifest.character?.name || null,
-    canvasWidth: manifest.character?.canvasWidth || 0,
-    canvasHeight: manifest.character?.canvasHeight || 0,
-    spriteCount: Object.keys(spriteData).length,
+    characterCount: manifest.characters.length,
+    characterNames: manifest.characters.map((c) => c.name || c.rigDefinition.name || 'Personaje'),
+    characterName: activeChar?.name || null,
+    canvasWidth: activeChar?.canvasWidth || 0,
+    canvasHeight: activeChar?.canvasHeight || 0,
+    spriteCount: totalSpriteCount,
     sceneName: manifest.scene.name || 'Escena 01',
     durationSec: Number(manifest.scene.durationSec) || 0,
     viewBeatCount: manifest.scene.viewBeats.length,
@@ -758,11 +1127,12 @@ export async function parseProjectArchiveInput(
   return {
     manifest: {
       ...manifest,
+      activeCharacterId: activeChar?.id ?? null,
       expressionLibrary,
       ...(Array.isArray(manifest.customAnimatedGestures) ? { customAnimatedGestures } : {}),
       ...(studioGuides ? { studioGuides } : {}),
     },
-    spriteData,
+    characterSpritesById,
     backgroundImageData,
     ...(Object.keys(cubemapFaceData).length > 0 ? { cubemapFaceData } : {}),
     audioData,
@@ -1036,6 +1406,122 @@ export function resolveImportedCopyName(baseName: string, existingNames: string[
   return `${baseName} (Copia ${n})`;
 }
 
+async function hydrateCharacterFromArchive(params: {
+  charManifest: ProjectArchiveCharacterManifest;
+  spriteData: Record<string, Uint8Array>;
+  targetCharId: string;
+  finalName: string;
+  fallbackSourceName: string;
+  activate?: boolean;
+}): Promise<{ bundle: RigAssetBundle; profile: RigPoseProfile }> {
+  const { charManifest, spriteData, targetCharId, finalName, fallbackSourceName, activate = false } = params;
+  const layerBlobs: Record<string, Blob> = {};
+  const rawImages: Record<string, HTMLImageElement> = {};
+
+  await Promise.all(
+    Object.entries(spriteData).map(async ([rawPath, bytes]) => {
+      const zipPath = charManifest.spriteFiles?.[rawPath];
+      const mime = detectImageMime(bytes, zipPath || rawPath);
+      const blob = uint8ToBlob(bytes, mime);
+      layerBlobs[rawPath] = blob;
+      rawImages[rawPath] = await blobToImage(blob);
+    })
+  );
+
+  const now = new Date().toISOString();
+  const updatedRigDef: RigDefinition = {
+    ...charManifest.rigDefinition,
+    id: targetCharId,
+    name: finalName,
+    isSystemDefault: false,
+  };
+  const updatedProfile: RigPoseProfile = {
+    ...charManifest.profile,
+    name: finalName,
+    updatedAt: now,
+  };
+
+  const record: StoredCharacterRecord = {
+    id: targetCharId,
+    name: finalName,
+    sourceName: charManifest.sourceName || fallbackSourceName,
+    updatedAt: now,
+    canvasWidth: charManifest.canvasWidth,
+    canvasHeight: charManifest.canvasHeight,
+    rawLayers: charManifest.rawLayers,
+    layerBlobs,
+    slotMap: charManifest.slotMap,
+    rigDefinition: updatedRigDef,
+    profile: updatedProfile,
+  };
+
+  await saveStoredCharacterRecord(record);
+  if (activate) {
+    setActiveCharacterId(targetCharId);
+  }
+
+  const bundle = buildRigBundleFromRaw(
+    record.sourceName,
+    true,
+    record.canvasWidth,
+    record.canvasHeight,
+    record.rawLayers,
+    rawImages,
+    record.slotMap,
+    record.rigDefinition
+  );
+  return { bundle, profile: updatedProfile };
+}
+
+export interface HydratedCharacterImportResult {
+  bundle: RigAssetBundle;
+  profile: RigPoseProfile;
+  characterId: string;
+  characterName: string;
+  characterList: CharacterLibraryEntry[];
+  studioGuides?: ProjectArchiveStudioGuides;
+}
+
+export async function applyParsedCharacterArchive(params: {
+  parsed: ParsedCharacterArchive;
+  mode: CharacterImportConflictMode;
+  currentActiveCharacterId: string;
+}): Promise<HydratedCharacterImportResult> {
+  const { parsed, mode, currentActiveCharacterId } = params;
+  const { manifest, spriteData } = parsed;
+  const existingList = loadCharacterIndex();
+  const hasCurrentActive = Boolean(
+    currentActiveCharacterId && existingList.some((c) => c.id === currentActiveCharacterId)
+  );
+  const targetCharId =
+    mode === 'replace_active' && hasCurrentActive
+      ? currentActiveCharacterId
+      : generateImportedCharacterId();
+  const baseName = manifest.character.name || manifest.character.rigDefinition.name || 'Personaje';
+  const finalName =
+    mode === 'add_new'
+      ? resolveImportedCopyName(baseName, existingList.map((c) => c.name))
+      : baseName;
+
+  const { bundle, profile } = await hydrateCharacterFromArchive({
+    charManifest: manifest.character,
+    spriteData,
+    targetCharId,
+    finalName,
+    fallbackSourceName: 'personaje.rigchar.zip',
+    activate: true,
+  });
+
+  return {
+    bundle,
+    profile,
+    characterId: targetCharId,
+    characterName: finalName,
+    characterList: loadCharacterIndex(),
+    ...(manifest.studioGuides ? { studioGuides: manifest.studioGuides } : {}),
+  };
+}
+
 export interface HydratedProjectImportResult {
   bundle: RigAssetBundle | null;
   profile: RigPoseProfile | null;
@@ -1065,7 +1551,7 @@ export async function applyParsedProjectArchive(params: {
     existingLibrary,
     existingAnimatedLibrary = [...DEFAULT_ANIMATED_GESTURES],
   } = params;
-  const { manifest, spriteData, backgroundImageData, audioData } = parsed;
+  const { manifest, characterSpritesById, backgroundImageData, audioData } = parsed;
 
   const { nextLibrary, nextScene: sceneAfterExpr } = resolveLibraryForImportMode(
     mode,
@@ -1082,79 +1568,55 @@ export async function applyParsedProjectArchive(params: {
 
   let hydratedBundle: RigAssetBundle | null = null;
   let hydratedProfile: RigPoseProfile | null = null;
-  let targetCharId = currentActiveCharacterId;
+  let targetActiveCharId = currentActiveCharacterId;
 
-  if (manifest.character) {
+  if (manifest.characters.length > 0) {
     const existingList = loadCharacterIndex();
+    const usedNames = existingList.map((c) => c.name);
     const hasCurrentActive = Boolean(
       currentActiveCharacterId && existingList.some((c) => c.id === currentActiveCharacterId)
     );
+    const archiveActiveId =
+      manifest.activeCharacterId &&
+      manifest.characters.some((c) => c.id === manifest.activeCharacterId)
+        ? manifest.activeCharacterId
+        : manifest.characters[0].id;
 
-    targetCharId =
-      mode === 'update_current' && hasCurrentActive
-        ? currentActiveCharacterId
-        : generateImportedCharacterId();
+    for (const ch of manifest.characters) {
+      const isArchiveActive = ch.id === archiveActiveId;
+      const sprites = characterSpritesById[ch.id] || {};
+      const baseName = ch.name || ch.rigDefinition.name || 'Personaje';
 
-    const baseName = manifest.character.name || manifest.character.rigDefinition.name || 'Personaje';
-    const finalName =
-      mode === 'create_copy'
-        ? resolveImportedCopyName(baseName, existingList.map((c) => c.name))
-        : baseName;
+      let targetCharId: string;
+      let finalName: string;
+      if (mode === 'update_current') {
+        if (isArchiveActive && hasCurrentActive) {
+          targetCharId = currentActiveCharacterId;
+        } else {
+          targetCharId = ch.id;
+        }
+        finalName = baseName;
+      } else {
+        targetCharId = generateImportedCharacterId();
+        finalName = resolveImportedCopyName(baseName, usedNames);
+        usedNames.push(finalName);
+      }
 
-    const layerBlobs: Record<string, Blob> = {};
-    const rawImages: Record<string, HTMLImageElement> = {};
+      const hydrated = await hydrateCharacterFromArchive({
+        charManifest: ch,
+        spriteData: sprites,
+        targetCharId,
+        finalName,
+        fallbackSourceName: 'proyecto.rigproj.zip',
+        activate: isArchiveActive,
+      });
 
-    await Promise.all(
-      Object.entries(spriteData).map(async ([rawPath, bytes]) => {
-        const zipPath = manifest.character?.spriteFiles?.[rawPath];
-        const mime = detectImageMime(bytes, zipPath || rawPath);
-        const blob = uint8ToBlob(bytes, mime);
-        layerBlobs[rawPath] = blob;
-        rawImages[rawPath] = await blobToImage(blob);
-      })
-    );
-
-    const now = new Date().toISOString();
-    const updatedRigDef: RigDefinition = {
-      ...manifest.character.rigDefinition,
-      id: targetCharId,
-      name: finalName,
-      isSystemDefault: false,
-    };
-    const updatedProfile: RigPoseProfile = {
-      ...manifest.character.profile,
-      name: finalName,
-      updatedAt: now,
-    };
-
-    const record: StoredCharacterRecord = {
-      id: targetCharId,
-      name: finalName,
-      sourceName: manifest.character.sourceName || 'proyecto.rigproj.zip',
-      updatedAt: now,
-      canvasWidth: manifest.character.canvasWidth,
-      canvasHeight: manifest.character.canvasHeight,
-      rawLayers: manifest.character.rawLayers,
-      layerBlobs,
-      slotMap: manifest.character.slotMap,
-      rigDefinition: updatedRigDef,
-      profile: updatedProfile,
-    };
-
-    await saveStoredCharacterRecord(record);
-    setActiveCharacterId(targetCharId);
-
-    hydratedBundle = buildRigBundleFromRaw(
-      record.sourceName,
-      true,
-      record.canvasWidth,
-      record.canvasHeight,
-      record.rawLayers,
-      rawImages,
-      record.slotMap,
-      record.rigDefinition
-    );
-    hydratedProfile = updatedProfile;
+      if (isArchiveActive) {
+        targetActiveCharId = targetCharId;
+        hydratedBundle = hydrated.bundle;
+        hydratedProfile = hydrated.profile;
+      }
+    }
   }
 
   const backgroundImageBlob = backgroundImageData
@@ -1188,7 +1650,7 @@ export async function applyParsedProjectArchive(params: {
   return {
     bundle: hydratedBundle,
     profile: hydratedProfile,
-    characterId: targetCharId,
+    characterId: targetActiveCharId,
     characterList: loadCharacterIndex(),
     scene: nextScene,
     expressionLibrary: nextLibrary,

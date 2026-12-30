@@ -384,7 +384,9 @@ export async function updateCustomCharacterProfileOnly(
   }
 }
 
-export async function loadCustomCharacter(id: string): Promise<LoadedCharacterData | null> {
+export async function loadStoredCharacterRecord(
+  id: string
+): Promise<StoredCharacterRecord | null> {
   const record = await withDb(async (db) => {
     return new Promise<StoredCharacterRecord | undefined>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
@@ -393,6 +395,11 @@ export async function loadCustomCharacter(id: string): Promise<LoadedCharacterDa
       req.onerror = () => reject(req.error);
     });
   });
+  return record || null;
+}
+
+export async function loadCustomCharacter(id: string): Promise<LoadedCharacterData | null> {
+  const record = await loadStoredCharacterRecord(id);
   if (!record) return null;
 
   const rawImages: Record<string, HTMLImageElement> = {};
