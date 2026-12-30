@@ -85,6 +85,13 @@ export interface LayerKeyTransform {
 export type HeadKeyMap = Record<HeadSlotId, LayerKeyTransform>;
 export type BodyKeyMap = Record<BodySlotId, LayerKeyTransform>;
 
+export interface FaceClusterDeformer {
+  dx?: number;
+  dy?: number;
+  scaleX?: number;
+  scaleY?: number;
+}
+
 export interface HeadAxisKeySet {
   minus1: HeadKeyMap;
   zero?: HeadKeyMap;
@@ -93,6 +100,11 @@ export interface HeadAxisKeySet {
     minus1?: Record<string, LayerKeyTransform>;
     zero?: Record<string, LayerKeyTransform>;
     plus1?: Record<string, LayerKeyTransform>;
+  };
+  /** Optional Live2D-style parent deformer for unified facial translation/foreshortening orthogonal to child parallax */
+  faceCluster?: {
+    minus1?: FaceClusterDeformer;
+    plus1?: FaceClusterDeformer;
   };
 }
 

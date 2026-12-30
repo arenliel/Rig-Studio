@@ -2,9 +2,12 @@ import type {
   BodyKeyMap,
   BodySlotId,
   ExpressionState,
+  FaceClusterDeformer,
   HeadAngle,
+  HeadAxisKeySet,
   HeadKeyMap,
   HeadSlotId,
+  KeyExtreme,
   LayerKeyTransform,
   Pivot9,
   RigDefinition,
@@ -672,4 +675,127 @@ export function getSlotMeta(
   };
 }
 
+export const NEUTRAL_FACE_CLUSTER: Required<FaceClusterDeformer> = {
+  dx: 0,
+  dy: 0,
+  scaleX: 1,
+  scaleY: 1,
+};
 
+export function normalizeFaceCluster(
+  raw?: FaceClusterDeformer | null
+): Required<FaceClusterDeformer> {
+  return {
+    dx: typeof raw?.dx === 'number' && Number.isFinite(raw.dx) ? raw.dx : 0,
+    dy: typeof raw?.dy === 'number' && Number.isFinite(raw.dy) ? raw.dy : 0,
+    scaleX: typeof raw?.scaleX === 'number' && Number.isFinite(raw.scaleX) ? raw.scaleX : 1,
+    scaleY: typeof raw?.scaleY === 'number' && Number.isFinite(raw.scaleY) ? raw.scaleY : 1,
+  };
+}
+
+export function getFaceClusterDeformer(
+  axisKeys: HeadAxisKeySet | undefined,
+  extreme: KeyExtreme
+): Required<FaceClusterDeformer> {
+  if (!axisKeys || extreme === 'zero') return { ...NEUTRAL_FACE_CLUSTER };
+  return normalizeFaceCluster(axisKeys.faceCluster?.[extreme]);
+}
+
+const HEAD_AXIS_MAP_KEYS: Array<
+  | 'head3qYaw'
+  | 'head3qPitch'
+  | 'headFrontYaw'
+  | 'headFrontPitch'
+  | 'headProfileYaw'
+  | 'headProfilePitch'
+  | 'headBack34Yaw'
+  | 'headBack34Pitch'
+  | 'headBack0Yaw'
+  | 'headBack0Pitch'
+> = [
+  'head3qYaw',
+  'head3qPitch',
+  'headFrontYaw',
+  'headFrontPitch',
+  'headProfileYaw',
+  'headProfilePitch',
+  'headBack34Yaw',
+  'headBack34Pitch',
+  'headBack0Yaw',
+  'headBack0Pitch',
+];
+
+function isStaleMoleOffset(
+  mole: LayerKeyTransform,
+  faceGroup?: LayerKeyTransform
+): boolean {
+  const hasOffset =
+    Math.abs(mole.dx) > 1e-4 ||
+    Math.abs(mole.dy) > 1e-4 ||
+    Math.abs(mole.scaleX - 1) > 1e-4 ||
+    Math.abs(mole.scaleY - 1) > 1e-4;
+  if (!hasOffset) return false;
+  // Auto-rigged legacy offset (not manually edited in Piece mode)
+  if (!mole.editedManually) return true;
+  // Legacy unified `face` group edit copied dx/dy/scale onto mole alongside faceGroup
+  if (faceGroup) {
+    const dupDx =
+      Math.abs(mole.dx) > 1e-4 &&
+      Math.abs(faceGroup.dx) > 1e-4 &&
+      Math.sign(mole.dx) === Math.sign(faceGroup.dx) &&
+      Math.abs(mole.dx - faceGroup.dx) <= Math.max(4, Math.abs(faceGroup.dx) * 0.45);
+    const dupDy =
+      Math.abs(mole.dy) > 1e-4 &&
+      Math.abs(faceGroup.dy) > 1e-4 &&
+      Math.sign(mole.dy) === Math.sign(faceGroup.dy) &&
+      Math.abs(mole.dy - faceGroup.dy) <= Math.max(4, Math.abs(faceGroup.dy) * 0.45);
+    const dupScale =
+      (Math.abs(mole.scaleX - 1) > 0.005 && Math.abs(mole.scaleX - faceGroup.scaleX) < 0.08) ||
+      (Math.abs(mole.scaleY - 1) > 0.005 && Math.abs(mole.scaleY - faceGroup.scaleY) < 0.08);
+    if (dupDx || dupDy || dupScale) return true;
+  }
+  return false;
+}
+
+/**
+ * Cleans stale pre-hierarchy `mole` double-offsets from saved profiles while
+ * preserving intentional single-piece tweaks and returning the original profile
+ * reference when no changes are needed.
+ */
+export function sanitizeStaleMoleOffsetsInProfile(profile: RigPoseProfile): RigPoseProfile {
+  let changed = false;
+  const next: RigPoseProfile = { ...profile };
+
+  for (const mapKey of HEAD_AXIS_MAP_KEYS) {
+    const axisSet = profile[mapKey];
+    if (!axisSet) continue;
+    let axisChanged = false;
+    const nextAxisSet: HeadAxisKeySet = { ...axisSet };
+    for (const ext of ['minus1', 'plus1'] as const) {
+      const extMap = axisSet[ext];
+      const mole = extMap?.mole;
+      if (!mole) continue;
+      if (isStaleMoleOffset(mole, extMap.faceGroup)) {
+        axisChanged = true;
+        changed = true;
+        nextAxisSet[ext] = {
+          ...extMap,
+          mole: {
+            ...mole,
+            dx: 0,
+            dy: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rotation: 0,
+            editedManually: false,
+          },
+        };
+      }
+    }
+    if (axisChanged) {
+      next[mapKey] = nextAxisSet;
+    }
+  }
+
+  return changed ? next : profile;
+}

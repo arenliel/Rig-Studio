@@ -71,12 +71,13 @@ test('mirrorTransformForAxis avoids -0, flips horizontal pivot on yaw/body, and 
   );
   assert.equal(vert.dx, 7);
   assert.ok(Object.is(vert.dy, 0), 'expected +0, not -0');
-  assert.equal(vert.rotation, 5);
+  assert.equal(vert.rotation, -5);
   assert.equal(vert.pivot9, 'bottom-left');
   assert.equal(vert.editedManually, true);
 
-  const vertNonZero = mirrorTransformForAxis(tr({ dy: -12 }), 'pitch');
+  const vertNonZero = mirrorTransformForAxis(tr({ dy: -12, rotation: -3 }), 'pitch');
   assert.equal(vertNonZero.dy, 12);
+  assert.equal(vertNonZero.rotation, 3);
 });
 
 test('mirrorKeymapToOpposite atomically swaps arms, torso, and torsoShadow without clobbering', () => {

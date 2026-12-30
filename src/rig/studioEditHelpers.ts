@@ -248,7 +248,7 @@ export function mirrorTransformForAxis(
     ...src,
     dx: !isVerticalAxis ? (src.dx === 0 ? 0 : -src.dx) : src.dx,
     dy: isVerticalAxis ? (src.dy === 0 ? 0 : -src.dy) : src.dy,
-    rotation: !isVerticalAxis ? (src.rotation === 0 ? 0 : -src.rotation) : src.rotation,
+    rotation: src.rotation === 0 ? 0 : -src.rotation,
     pivot9:
       !isVerticalAxis && swapHorizontalPartners
         ? mirrorPivotHorizontal(src.pivot9)

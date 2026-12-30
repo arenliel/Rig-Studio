@@ -3,6 +3,7 @@ import {
   BODY_SLOT_META,
   getBodyPitchKeys,
   getBodyPoseKeys,
+  getFaceClusterDeformer,
   getHeadAxisKeys,
   getProfileMapKey,
   HEAD_SLOT_META,
@@ -20,6 +21,7 @@ import type {
   CervicalBodyPitchAdjust,
   CervicalBodyYawAdjust,
   ExpressionState,
+  FaceClusterDeformer,
   HeadAngle,
   HeadSlotId,
   KeyExtreme,
@@ -97,8 +99,8 @@ const GROUP_BASE_DEFS: Record<
       'sweatDrop',
       'angerVein',
     ],
-    frontSlots: ['nose', 'faceGroup', 'frontHair', 'sideHairRight', 'sideHairLeft'],
-    midSlots: ['headBase', 'middleLock', 'nearEye', 'nearBrow', 'mole', 'faceHair'],
+    frontSlots: ['nose', 'faceGroup', 'middleLock', 'frontHair', 'sideHairRight', 'sideHairLeft'],
+    midSlots: ['headBase', 'nearEye', 'nearBrow', 'mole', 'faceHair'],
     backSlots: ['farEar', 'nearEar', 'backHair', 'farEye', 'farBrow'],
   },
   neckCollar: {
@@ -1340,20 +1342,15 @@ export function collectHeadSlotSourceBounds(
     );
   }
   if (!out.faceGroup) {
-    const mouthB = findFirstMatchingNodeBounds(
-      bundle,
-      (p) =>
-        p.startsWith(`${pfx}/Face/Resting-Mouth/`) && !p.endsWith('/Face-Hair')
-    );
-    const parts = [mouthB, out.nose, out.farEye, out.nearEye].filter(
-      (b): b is LayerBounds => Boolean(b)
-    );
-    if (parts.length > 0) {
-      const minX = Math.min(...parts.map((b) => b.x));
-      const minY = Math.min(...parts.map((b) => b.y));
-      const maxX = Math.max(...parts.map((b) => b.x + b.w));
-      const maxY = Math.max(...parts.map((b) => b.y + b.h));
-      out.faceGroup = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+    const mouthB =
+      nodeToBounds(bundle.nodes[`${pfx}/Face/Resting-Mouth/Neutral`]) ||
+      findFirstMatchingNodeBounds(
+        bundle,
+        (p) =>
+          p.startsWith(`${pfx}/Face/Resting-Mouth/`) && !p.endsWith('/Face-Hair')
+      );
+    if (mouthB) {
+      out.faceGroup = mouthB;
     }
   }
   for (const cs of bundle.capabilities.customSlots) {
@@ -1451,12 +1448,11 @@ export function applyGroupDeltaToProfile(
   const editableBase = filterOutNestedDescendants(rawEditable, parentMap);
   const editableBaseSet = new Set<RigSlotId>(editableBase);
   const facePlanes = getFaceDepthPlaneSlots(ang, studioAxis, extreme);
-  const faceBackSet = new Set<RigSlotId>(facePlanes.back);
 
   const getSubGroupParallaxSets = () => {
     if (input.targetSubGroup === 'hair') {
       return {
-        frontSet: new Set<RigSlotId>(['frontHair', 'sideHairRight', 'sideHairLeft']),
+        frontSet: new Set<RigSlotId>(['middleLock', 'frontHair', 'sideHairRight', 'sideHairLeft']),
         backSet: new Set<RigSlotId>(['backHair']),
       };
     }
@@ -1542,18 +1538,13 @@ export function applyGroupDeltaToProfile(
   let nextHeadBaseScaleX = prevHeadBaseScale?.scaleX ?? 1;
   let nextHeadBaseScaleY = prevHeadBaseScale?.scaleY ?? 1;
 
-  // Shared anchor-aware uniform compression for `face` and `hair` (both Yaw & Pitch)
-  const isFaceOrHair =
-    input.targetSubGroup === 'face' ||
-    input.targetSubGroup === 'hair' ||
-    ((group.id === 'headFace' || (group.id as string) === 'face' || (group.id as string) === 'hair') &&
-      !input.targetSubGroup);
-  const useUniformAnchorScale =
-    isFaceOrHair &&
+  // Anchor-aware uniform compression for `hair` (facial block lives on orthogonal `faceCluster`)
+  const isHairUniformScale =
+    input.targetSubGroup === 'hair' &&
     input.scaleFactor !== undefined &&
     Math.abs(input.scaleFactor - 1) > 1e-5;
   const boundsForUniform =
-    useUniformAnchorScale ||
+    isHairUniformScale ||
     (isHeadGroupOrBase &&
       input.scaleFactor !== undefined &&
       Math.abs(input.scaleFactor - 1) > 1e-5)
@@ -1562,55 +1553,83 @@ export function applyGroupDeltaToProfile(
 
   let uniformAnchorX: number | null = null;
   let uniformAnchorY: number | null = null;
-  if (useUniformAnchorScale && boundsForUniform) {
-    if ((input.targetSubGroup === 'hair' || (group.id as string) === 'hair') && boundsForUniform.headBase) {
-      uniformAnchorX = boundsForUniform.headBase.x + boundsForUniform.headBase.w * 0.5;
-      uniformAnchorY = boundsForUniform.headBase.y + boundsForUniform.headBase.h * 0.5;
-    } else {
-      const slotBounds = editable
-        .map((s) => boundsForUniform[s])
-        .filter((b): b is LayerBounds => Boolean(b));
-      if (slotBounds.length > 0) {
-        const minX = Math.min(...slotBounds.map((b) => b.x));
-        const maxX = Math.max(...slotBounds.map((b) => b.x + b.w));
-        const minY = Math.min(...slotBounds.map((b) => b.y));
-        const maxY = Math.max(...slotBounds.map((b) => b.y + b.h));
-        let biasX = 0.5;
-        if (input.targetSubGroup === 'face' && studioAxis === 'yaw') {
-          const backBounds = facePlanes.back
-            .map((s) => boundsForUniform[s])
-            .filter((b): b is LayerBounds => Boolean(b));
-          const frontBounds = facePlanes.front
-            .map((s) => boundsForUniform[s])
-            .filter((b): b is LayerBounds => Boolean(b));
-          if (backBounds.length > 0 && frontBounds.length > 0) {
-            const backCx =
-              backBounds.reduce((sum, b) => sum + b.x + b.w * 0.5, 0) / backBounds.length;
-            const frontCx =
-              frontBounds.reduce((sum, b) => sum + b.x + b.w * 0.5, 0) / frontBounds.length;
-            biasX = backCx < frontCx ? 0.3 : 0.7;
-          } else {
-            const recedingLeft = ang === 'fr' || ang === 'back0' ? extreme === 'minus1' : true;
-            biasX = recedingLeft ? 0.3 : 0.7;
-          }
-        }
-        uniformAnchorX = minX + (maxX - minX) * biasX;
-        uniformAnchorY = (minY + maxY) * 0.5;
-      } else if (boundsForUniform.headBase) {
-        uniformAnchorX = boundsForUniform.headBase.x + boundsForUniform.headBase.w * 0.5;
-        uniformAnchorY = boundsForUniform.headBase.y + boundsForUniform.headBase.h * 0.5;
+  if (isHairUniformScale && boundsForUniform?.headBase) {
+    uniformAnchorX = boundsForUniform.headBase.x + boundsForUniform.headBase.w * 0.5;
+    uniformAnchorY = boundsForUniform.headBase.y + boundsForUniform.headBase.h * 0.5;
+  }
+
+  const isFaceSubGroup = input.targetSubGroup === 'face';
+  const useFaceClusterChannel =
+    isFaceSubGroup && (studioAxis === 'yaw' || studioAxis === 'pitch') && extreme !== 'zero';
+  if (
+    useFaceClusterChannel &&
+    ((input.dispDelta !== undefined && input.dispDelta !== 0) ||
+      (input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5))
+  ) {
+    const mapKey = getProfileMapKey(ang, studioAxis);
+    const curMap = next[mapKey] || {
+      minus1: neutralHeadMap(),
+      zero: neutralHeadMap(),
+      plus1: neutralHeadMap(),
+    };
+    const curCluster = getFaceClusterDeformer(curMap, extreme);
+    const nextCluster: FaceClusterDeformer = { ...curCluster };
+    if (input.dispDelta !== undefined && input.dispDelta !== 0) {
+      if (studioAxis === 'yaw') {
+        nextCluster.dx = round2(clamp(curCluster.dx + input.dispDelta, -90, 90));
+      } else {
+        nextCluster.dy = round2(clamp(curCluster.dy + input.dispDelta, -90, 90));
       }
     }
+    if (input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5) {
+      const resolvedScaleAxis: 'x' | 'y' =
+        input.scaleAxis === 'x' || input.scaleAxis === 'y'
+          ? input.scaleAxis
+          : studioAxis === 'yaw'
+            ? 'x'
+            : 'y';
+      if (resolvedScaleAxis === 'x') {
+        nextCluster.scaleX = round3(clamp(curCluster.scaleX * input.scaleFactor, 0.55, 1.45));
+      } else {
+        nextCluster.scaleY = round3(clamp(curCluster.scaleY * input.scaleFactor, 0.65, 1.35));
+      }
+    }
+    next = {
+      ...next,
+      updatedAt: new Date().toISOString(),
+      [mapKey]: {
+        ...curMap,
+        faceCluster: {
+          ...(curMap.faceCluster || {}),
+          [extreme]: nextCluster,
+        },
+      },
+    };
   }
 
   for (const slot of editable) {
     const axis = getStorageAxisForSlot(slot, studioAxis, capabilities);
     const slotBound = boundsForUniform?.[slot];
     const isParallaxOnlySlot = opposingBackParallaxOnly.has(slot);
+    // When using the Live2D faceCluster parent deformer, Posición & Escorzo stay strictly
+    // on faceCluster and NEVER mutate child slot dx/dy/scale.
+    const skipSlotDisp = isParallaxOnlySlot || useFaceClusterChannel;
+    const skipSlotScale = isParallaxOnlySlot || useFaceClusterChannel;
+    if (
+      skipSlotDisp &&
+      skipSlotScale &&
+      (!input.parallaxDelta || input.parallaxDelta === 0) &&
+      (!input.rotDelta || input.rotDelta === 0) &&
+      (!input.earForeshortenDelta || input.earForeshortenDelta === 0) &&
+      (!input.sideHairForeshortenDelta || input.sideHairForeshortenDelta === 0) &&
+      (!input.legForeshortenDelta || input.legForeshortenDelta === 0)
+    ) {
+      continue;
+    }
     next = updateSlotMapInProfile(next, ang, axis, extreme, slot, capabilities, (cur) => {
       const updated: LayerKeyTransform = { ...cur, editedManually: true };
 
-      if (!isParallaxOnlySlot && input.dispDelta !== undefined && input.dispDelta !== 0) {
+      if (!skipSlotDisp && input.dispDelta !== undefined && input.dispDelta !== 0) {
         if (studioAxis === 'yaw') {
           let nextDx = cur.dx + input.dispDelta;
           if (slot === 'neck' && input.bundle) {
@@ -1625,25 +1644,8 @@ export function applyGroupDeltaToProfile(
         }
       }
 
-      if (!isParallaxOnlySlot && input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5) {
-        const isFaceSlot =
-          slot === 'nose' ||
-          slot === 'faceGroup' ||
-          slot === 'farEye' ||
-          slot === 'farBrow' ||
-          slot === 'nearEye' ||
-          slot === 'nearBrow';
-        const faceScaleWeight =
-          isFaceSlot && (group.id === 'headFace' || (group.id as string) === 'face')
-            ? slot === 'nose'
-              ? 0.25
-              : slot === 'faceGroup'
-                ? 0.35
-                : studioAxis === 'yaw' && faceBackSet.has(slot)
-                  ? 1.25
-                  : 1
-            : 1;
-        const slotScaleFactor = 1 + (input.scaleFactor - 1) * faceScaleWeight;
+      if (!skipSlotScale && input.scaleFactor !== undefined && Math.abs(input.scaleFactor - 1) > 1e-5) {
+        const slotScaleFactor = input.scaleFactor;
         const resolvedScaleAxis: 'x' | 'y' =
           input.scaleAxis === 'x' || input.scaleAxis === 'y'
             ? input.scaleAxis
@@ -1666,8 +1668,8 @@ export function applyGroupDeltaToProfile(
                       : 'bottom-center';
             }
             nextHeadBaseScaleX = updated.scaleX;
-          } else if (useUniformAnchorScale && slotBound && uniformAnchorX !== null && prevSX > 1e-4) {
-            const actualPosF = isFaceSlot ? input.scaleFactor : updated.scaleX / prevSX;
+          } else if (isHairUniformScale && slotBound && uniformAnchorX !== null && prevSX > 1e-4) {
+            const actualPosF = updated.scaleX / prevSX;
             const pivX = getPivotPointPx(slotBound, updated.pivot9).x;
             const curPosX = pivX + (updated.dx ?? cur.dx);
             const nextPosX = uniformAnchorX + (curPosX - uniformAnchorX) * actualPosF;
@@ -1687,8 +1689,8 @@ export function applyGroupDeltaToProfile(
             !cur.pivot9
           ) {
             updated.pivot9 = 'top-center';
-          } else if (useUniformAnchorScale && slotBound && uniformAnchorY !== null && prevSY > 1e-4) {
-            const actualPosF = isFaceSlot ? input.scaleFactor : updated.scaleY / prevSY;
+          } else if (isHairUniformScale && slotBound && uniformAnchorY !== null && prevSY > 1e-4) {
+            const actualPosF = updated.scaleY / prevSY;
             const pivY = getPivotPointPx(slotBound, updated.pivot9).y;
             const curPosY = pivY + (updated.dy ?? cur.dy);
             const nextPosY = uniformAnchorY + (curPosY - uniformAnchorY) * actualPosF;
@@ -1710,6 +1712,25 @@ export function applyGroupDeltaToProfile(
                 : backSet.has(slot)
                   ? -input.parallaxDelta * 0.5
                   : 0;
+        } else if (input.targetSubGroup === 'hair') {
+          // Differentiated 3-plane hair parallax: middleLock leads (+0.65) over frontHair (+0.45) vs backHair (-0.5)
+          half =
+            slot === 'middleLock'
+              ? input.parallaxDelta * 0.65
+              : slot === 'frontHair'
+                ? input.parallaxDelta * 0.45
+                : backSet.has(slot)
+                  ? -input.parallaxDelta * 0.5
+                  : 0;
+        } else if (
+          input.targetSubGroup === 'ears' &&
+          studioAxis === 'yaw' &&
+          (ang === 'fr' || ang === 'back0')
+        ) {
+          // Rectangular ears in symmetric Yaw: both ears translate opposite the face turn so the
+          // turning-away ear tucks clearly behind the cheek while the camera-facing ear opens outward.
+          const turnDir = extreme === 'minus1' ? 1 : -1;
+          half = frontSet.has(slot) || backSet.has(slot) ? input.parallaxDelta * 0.5 * turnDir : 0;
         } else {
           half = frontSet.has(slot)
             ? input.parallaxDelta * 0.5
@@ -2015,6 +2036,10 @@ export function mirrorStudioGroupInProfile(
     const stdSlots = group.headSlots.filter((s) => !customMap.has(s));
     const custSlots = group.headSlots.filter((s) => customMap.has(s));
     const curCustom = curMap.custom || {};
+    const srcCluster = curMap.faceCluster?.[fromExtreme];
+    const shouldMirrorCluster =
+      srcCluster !== undefined &&
+      (group.id === 'headFace' || (group.id as string) === 'face');
     next[mapKey] = {
       ...curMap,
       [toExtreme]:
@@ -2040,6 +2065,19 @@ export function mirrorStudioGroupInProfile(
                 (s) => ({ ...NEUTRAL_TRANSFORM, pivot9: customMap.get(s)?.defaultPivot9 || 'middle-center' }),
                 swapHorizontalPartners
               ) as Record<string, LayerKeyTransform>,
+            },
+          }
+        : {}),
+      ...(shouldMirrorCluster
+        ? {
+            faceCluster: {
+              ...(curMap.faceCluster || {}),
+              [toExtreme]: {
+                dx: headAxis === 'yaw' && srcCluster.dx ? -srcCluster.dx : srcCluster.dx ?? 0,
+                dy: headAxis === 'pitch' && srcCluster.dy ? -srcCluster.dy : srcCluster.dy ?? 0,
+                scaleX: srcCluster.scaleX ?? 1,
+                scaleY: srcCluster.scaleY ?? 1,
+              },
             },
           }
         : {}),
@@ -2152,7 +2190,7 @@ export function mirrorStudioGroupInProfile(
                   clamp(2 - src.scaleY, CERVICAL_PITCH_LIMITS.scaleYMin, CERVICAL_PITCH_LIMITS.scaleYMax)
                 )
               : undefined,
-          rotation: src.rotation,
+          rotation: src.rotation ? -src.rotation : 0,
         });
       }
     }
@@ -2183,6 +2221,16 @@ export function resetStudioGroupInProfile(
     const stdSlots = group.headSlots.filter((s) => !customMap.has(s));
     const custSlots = group.headSlots.filter((s) => customMap.has(s));
     const curCustom = curMap.custom || {};
+    const shouldResetCluster =
+      extreme !== 'zero' &&
+      Boolean(curMap.faceCluster?.[extreme]) &&
+      (group.id === 'headFace' || (group.id as string) === 'face');
+    const nextFaceCluster = shouldResetCluster
+      ? {
+          ...(curMap.faceCluster || {}),
+          [extreme]: undefined,
+        }
+      : curMap.faceCluster;
     next[mapKey] = {
       ...curMap,
       [extreme]:
@@ -2200,6 +2248,7 @@ export function resetStudioGroupInProfile(
             },
           }
         : {}),
+      ...(shouldResetCluster ? { faceCluster: nextFaceCluster } : {}),
     };
   }
 

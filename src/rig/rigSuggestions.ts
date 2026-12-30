@@ -83,7 +83,6 @@ export const TURN_ROLE_COEFFICIENTS = {
     faceGroupCompressFactor: 1.4,
     eyeBrowShiftZ: 0.62,
     eyeBrowCompressFactor: 1.6,
-    neckShiftFrac: 0.045,
   },
   body: {
     angleDeg: 7.5,
@@ -602,19 +601,19 @@ function suggestHeadLayerTransformBase(
           const turningAwayBehindCheek = sign < 0;
           return {
             dx: round2(
-              (turningAwayBehindCheek ? -sign * 0.08 * R * sinT : sign * 0.12 * R * sinT) -
+              (turningAwayBehindCheek ? -sign * 0.14 * R * sinT : -sign * 0.12 * R * sinT) -
                 headBaseYawDx
             ),
             dy: 0,
-            scaleX: turningAwayBehindCheek ? 0.84 : 1.06,
+            scaleX: turningAwayBehindCheek ? 0.78 : 1.09,
             scaleY: 1,
             rotation: 0,
             pivot9: 'middle-right',
             curve: 'smoothstep',
             midRatio: 0.5,
             note: turningAwayBehindCheek
-              ? 'Oreja derecha gira hacia atrás y se comprime detrás de la mejilla.'
-              : 'Oreja derecha gira hacia cámara abriendo levemente su ancho proyectado.',
+              ? 'Oreja derecha gira hacia atrás y se oculta claramente detrás de la mejilla.'
+              : 'Oreja derecha gira hacia cámara y asoma hacia el exterior.',
           };
         }
         const dx = round2(-sign * cYaw.farEarQ3ShiftZ * R * sinT - headBaseYawDx);
@@ -705,19 +704,19 @@ function suggestHeadLayerTransformBase(
           const turningAwayBehindCheek = sign > 0;
           return {
             dx: round2(
-              (turningAwayBehindCheek ? -sign * 0.08 * R * sinT : sign * 0.12 * R * sinT) -
+              (turningAwayBehindCheek ? -sign * 0.14 * R * sinT : -sign * 0.12 * R * sinT) -
                 headBaseYawDx
             ),
             dy: 0,
-            scaleX: turningAwayBehindCheek ? 0.84 : 1.06,
+            scaleX: turningAwayBehindCheek ? 0.78 : 1.09,
             scaleY: 1,
             rotation: 0,
             pivot9: 'middle-left',
             curve: 'smoothstep',
             midRatio: 0.5,
             note: turningAwayBehindCheek
-              ? 'Oreja izquierda gira hacia atrás y se comprime detrás de la mejilla.'
-              : 'Oreja izquierda gira hacia cámara abriendo levemente su ancho proyectado.',
+              ? 'Oreja izquierda gira hacia atrás y se oculta claramente detrás de la mejilla.'
+              : 'Oreja izquierda gira hacia cámara y asoma hacia el exterior.',
           };
         }
         const zFactor =
@@ -1146,14 +1145,14 @@ function suggestHeadLayerTransformBase(
     case 'neck':
       return {
         dx: 0,
-        dy: round2(sign * cPitch.neckShiftFrac * Rv),
+        dy: 0,
         scaleX: 1,
-        scaleY: up ? 1.04 : 0.96,
+        scaleY: up ? 1 : 0.94,
         rotation: 0,
         pivot9: 'bottom-center',
         curve: 'linear',
         midRatio: 0.5,
-        note: 'El cuello se descubre suavemente al mirar arriba y se comprime bajo el mentón al mirar abajo.',
+        note: 'Altura única del cuello anclada a la base clavicular (100% neutro arriba, compresión sutil abajo).',
       };
     case 'neckShadow':
       return {
@@ -1429,10 +1428,6 @@ export interface BodyPitchPerspectiveParams {
   /** Compresión/escorzo vertical del torso alrededor de la cintura (< 1 tanto adelante como atrás) */
   torsoScaleYFwd: number;
   torsoScaleYBack: number;
-  /** Caída/tuck cervical adicional en cuello respecto a torsoH */
-  cervicalDropFracH: number;
-  /** Escorzo vertical relativo del cilindro cervical en +1 */
-  cervicalScaleYDelta: number;
   /** Rotación cervical sutil (radianes positivos en sentido horario; se multiplica por facingSign) */
   cervicalRotRad: number;
 }
@@ -1453,8 +1448,6 @@ export function getBodyPitchPerspectiveParams(ang: HeadAngle): BodyPitchPerspect
         spineArcDxFracW: 0,
         torsoScaleYFwd: 0.88,
         torsoScaleYBack: 0.95,
-        cervicalDropFracH: 0.038,
-        cervicalScaleYDelta: -0.09,
         cervicalRotRad: 0,
       };
     case 'q3':
@@ -1466,8 +1459,6 @@ export function getBodyPitchPerspectiveParams(ang: HeadAngle): BodyPitchPerspect
         spineArcDxFracW: 0.075,
         torsoScaleYFwd: 0.89,
         torsoScaleYBack: 0.95,
-        cervicalDropFracH: 0.036,
-        cervicalScaleYDelta: -0.085,
         cervicalRotRad: 0.07,
       };
     case 'profile':
@@ -1479,8 +1470,6 @@ export function getBodyPitchPerspectiveParams(ang: HeadAngle): BodyPitchPerspect
         spineArcDxFracW: 0.135,
         torsoScaleYFwd: 0.9,
         torsoScaleYBack: 0.96,
-        cervicalDropFracH: 0.03,
-        cervicalScaleYDelta: -0.07,
         cervicalRotRad: 0.12,
       };
     case 'back34':
@@ -1492,8 +1481,6 @@ export function getBodyPitchPerspectiveParams(ang: HeadAngle): BodyPitchPerspect
         spineArcDxFracW: 0.062,
         torsoScaleYFwd: 0.9,
         torsoScaleYBack: 0.96,
-        cervicalDropFracH: 0.032,
-        cervicalScaleYDelta: -0.075,
         cervicalRotRad: 0.06,
       };
     case 'back0':
@@ -1505,8 +1492,6 @@ export function getBodyPitchPerspectiveParams(ang: HeadAngle): BodyPitchPerspect
         spineArcDxFracW: 0,
         torsoScaleYFwd: 0.89,
         torsoScaleYBack: 0.95,
-        cervicalDropFracH: 0.032,
-        cervicalScaleYDelta: -0.075,
         cervicalRotRad: 0,
       };
   }

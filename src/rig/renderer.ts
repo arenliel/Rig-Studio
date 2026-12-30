@@ -40,6 +40,7 @@ import {
 import {
   getBodyPitchKeys,
   getBodyPoseKeys,
+  getFaceClusterDeformer,
   getHeadAxisKeys,
   resolveEffectiveBodyPitch,
   resolveEffectiveBrowPivot,
@@ -931,12 +932,15 @@ function computeFaceGroupBounds(
   pfx: string,
   s: ExpressionState
 ): LayerBounds {
-  const candidates = [
+  const stableMouthNode =
+    bundle.nodes[`${pfx}/Face/Resting-Mouth/Neutral`] ||
     bundle.nodes[
       s.mouthMode === 'rest'
         ? `${pfx}/Face/Resting-Mouth/${s.rest}`
         : `${pfx}/Face/Mouth-${s.mouthMode}/${s.letter}`
-    ],
+    ];
+  const candidates = [
+    stableMouthNode,
     bundle.nodes[`${pfx}/Face/Nose`],
     eyeRefNode(bundle, pfx, 'Right', s.eyeR),
     eyeRefNode(bundle, pfx, 'Left', s.eyeL),
@@ -1294,7 +1298,18 @@ function drawRigScene(
   const frontHairNode = bundle.nodes[`${pfx}/Front-Hair`];
   const midLockNode = bundle.nodes[`${pfx}/Middle-Lock`];
   const nearEarNode = bundle.nodes[`${pfx}/Left-Ear`];
-  const faceBounds = computeFaceGroupBounds(bundle, pfx, s);
+  const faceClusterBounds = computeFaceGroupBounds(bundle, pfx, s);
+  const activeMouthNode =
+    isProfile && bundle.nodes['Prof/Face/Mouth']
+      ? bundle.nodes['Prof/Face/Mouth']
+      : bundle.nodes[
+          s.mouthMode === 'rest'
+            ? `${pfx}/Face/Resting-Mouth/${s.rest}`
+            : `${pfx}/Face/Mouth-${s.mouthMode}/${s.letter}`
+        ];
+  const faceBounds: LayerBounds = activeMouthNode
+    ? { x: activeMouthNode.x, y: activeMouthNode.y, w: activeMouthNode.w, h: activeMouthNode.h }
+    : faceClusterBounds;
   const noseNode = bundle.nodes[`${pfx}/Face/Nose`];
   const farEyeRef = eyeRefNode(bundle, pfx, 'Right', s.eyeR);
   const nearEyeRef = isProfile
@@ -1552,7 +1567,6 @@ function drawRigScene(
     // Canal Cuerpo: aporta seguimiento cervical en Pitch (cervicalAdjust) + ajuste clavicular en Yaw (bodyNeckAdjust).
     // Canal Cabeza: conserva íntegros los keyframes propios del cuello en head*Yaw / head*Pitch (tNeckHead).
     const bodyPitchParams = getBodyPitchPerspectiveParams(s.ang);
-    const cervicalRefH = torsoBase?.h || nb.h * 2.6;
     const cervicalRefW = torsoBase?.w || nb.w * 2.6;
     const hasBodyPitch = Math.abs(effectiveBodyPitch) > 1e-4;
     const cervicalAdj = evaluateCervicalAdjust(bodyPitchKeys, effectiveBodyPitch);
@@ -1571,14 +1585,8 @@ function drawRigScene(
         : 0) +
       cervicalAdj.dx +
       bodyYawNeckAdj.dx;
-    const cervicalExtraDy =
-      (hasBodyPitch
-        ? effectiveBodyPitch * bodyPitchParams.cervicalDropFracH * cervicalRefH
-        : 0) + cervicalAdj.dy;
-    const baseCervicalScaleY = hasBodyPitch
-      ? Math.max(0.84, Math.min(1.14, 1 + effectiveBodyPitch * bodyPitchParams.cervicalScaleYDelta))
-      : 1;
-    const cervicalScaleY = Math.max(0.65, Math.min(1.3, baseCervicalScaleY * cervicalAdj.scaleY));
+    const cervicalExtraDy = cervicalAdj.dy;
+    const cervicalScaleY = Math.max(0.65, Math.min(1.3, cervicalAdj.scaleY));
     const torsoPitchHeadFollowRad =
       torsoPitchRotRad !== 0 &&
       parentRules.neck?.parentSlotId === 'torso' &&
@@ -1688,13 +1696,78 @@ function drawRigScene(
       skipParentLocalTransform: isCompatChild('nearEar'),
     };
   }
+  // Live2D-style orthogonal parent deformer (`faceCluster`) above facial features.
+  // Separates block Posición X/Y and Escorzo from individual child parallax without mutating children.
+  const smoothT = (v: number) => {
+    const t = Math.max(0, Math.min(1, Math.abs(v || 0)));
+    return t * t * (3 - 2 * t);
+  };
+  const buildFaceClusterMat = (): Mat2D => {
+    const yawAmt = smoothT(s.yaw);
+    const pitchAmt = smoothT(s.pitch);
+    const yDef = yawAmt > 1e-4 ? getFaceClusterDeformer(yawKeys, s.yaw < 0 ? 'minus1' : 'plus1') : null;
+    const pDef = pitchAmt > 1e-4 ? getFaceClusterDeformer(pitchKeys, s.pitch < 0 ? 'minus1' : 'plus1') : null;
+
+    let mat: Mat2D = IDENTITY_MAT2D;
+    if (yDef) {
+      const dx = yDef.dx * yawAmt;
+      const dy = yDef.dy * yawAmt;
+      const sx = 1 + (yDef.scaleX - 1) * yawAmt;
+      const sy = 1 + (yDef.scaleY - 1) * yawAmt;
+      if (
+        Math.abs(dx) > 1e-4 ||
+        Math.abs(dy) > 1e-4 ||
+        Math.abs(sx - 1) > 1e-4 ||
+        Math.abs(sy - 1) > 1e-4
+      ) {
+        let biasX = 0.5;
+        if (s.ang === 'fr' || s.ang === 'back0') {
+          biasX = s.yaw < 0 ? 0.3 : 0.7;
+        } else if (farEyeRef && noseNode) {
+          const backCx = farEyeRef.x + farEyeRef.w * 0.5;
+          const frontCx = noseNode.x + noseNode.w * 0.5;
+          biasX = backCx < frontCx ? 0.3 : 0.7;
+        } else {
+          biasX = 0.3;
+        }
+        const yPiv = {
+          x: faceClusterBounds.x + faceClusterBounds.w * biasX,
+          y: faceClusterBounds.y + faceClusterBounds.h * 0.5,
+        };
+        mat = mulMat2D(buildCanvasPivotMat2D(yPiv, dx, dy, 0, sx, sy), mat);
+      }
+    }
+    if (pDef) {
+      const dx = pDef.dx * pitchAmt;
+      const dy = pDef.dy * pitchAmt;
+      const sx = 1 + (pDef.scaleX - 1) * pitchAmt;
+      const sy = 1 + (pDef.scaleY - 1) * pitchAmt;
+      if (
+        Math.abs(dx) > 1e-4 ||
+        Math.abs(dy) > 1e-4 ||
+        Math.abs(sx - 1) > 1e-4 ||
+        Math.abs(sy - 1) > 1e-4
+      ) {
+        const pPiv = {
+          x: faceClusterBounds.x + faceClusterBounds.w * 0.5,
+          y: faceClusterBounds.y + faceClusterBounds.h * 0.5,
+        };
+        mat = mulMat2D(buildCanvasPivotMat2D(pPiv, dx, dy, 0, sx, sy), mat);
+      }
+    }
+    return mat;
+  };
+  const faceClusterMat = buildFaceClusterMat();
+  const hasFaceCluster = faceClusterMat !== IDENTITY_MAT2D;
+
   const faceLocalMat = getHeadLocalMat('faceGroup', faceBounds);
   hierarchyInputs.faceGroup = {
     slotId: 'faceGroup',
     bounds: faceBounds,
     localTransform: tFaceGroup,
     localMatrixOverride: faceLocalMat,
-    baselineParentMatrix: faceLocalMat,
+    globalExtraMatrix: hasFaceCluster ? faceClusterMat : undefined,
+    baselineParentMatrix: hasFaceCluster ? mulMat2D(faceClusterMat, faceLocalMat) : faceLocalMat,
     skipParentLocalTransform: isCompatChild('faceGroup'),
   };
   if (noseNode) {
@@ -1704,6 +1777,7 @@ function drawRigScene(
       bounds: nb,
       localTransform: tNose,
       localMatrixOverride: getHeadLocalMat('nose', nb),
+      globalExtraMatrix: hasFaceCluster ? faceClusterMat : undefined,
       skipParentLocalTransform: isCompatChild('nose'),
     };
   }
@@ -1714,6 +1788,7 @@ function drawRigScene(
       bounds: eb,
       localTransform: tFarEye,
       localMatrixOverride: getHeadLocalMat('farEye', eb),
+      globalExtraMatrix: hasFaceCluster ? faceClusterMat : undefined,
       skipParentLocalTransform: isCompatChild('farEye'),
     };
   }
@@ -1724,6 +1799,7 @@ function drawRigScene(
       bounds: eb,
       localTransform: tNearEye,
       localMatrixOverride: getHeadLocalMat('nearEye', eb),
+      globalExtraMatrix: hasFaceCluster ? faceClusterMat : undefined,
       skipParentLocalTransform: isCompatChild('nearEye'),
     };
   }
@@ -1734,6 +1810,7 @@ function drawRigScene(
       bounds: bb,
       localTransform: tFarBrow,
       localMatrixOverride: getHeadLocalMat('farBrow', bb),
+      globalExtraMatrix: hasFaceCluster ? faceClusterMat : undefined,
       skipParentLocalTransform: isCompatChild('farBrow'),
     };
   }
@@ -1744,6 +1821,7 @@ function drawRigScene(
       bounds: bb,
       localTransform: tNearBrow,
       localMatrixOverride: getHeadLocalMat('nearBrow', bb),
+      globalExtraMatrix: hasFaceCluster ? faceClusterMat : undefined,
       skipParentLocalTransform: isCompatChild('nearBrow'),
     };
   }
@@ -1764,6 +1842,7 @@ function drawRigScene(
       bounds: fhb,
       localTransform: tFaceHair,
       localMatrixOverride: getHeadLocalMat('faceHair', fhb),
+      globalExtraMatrix: hasFaceCluster ? faceClusterMat : undefined,
       skipParentLocalTransform: isCompatChild('faceHair'),
     };
   }

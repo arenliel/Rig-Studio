@@ -4,8 +4,10 @@ import {
   createNeutralPoseProfile,
   getBodyPitchKeys,
   getBodyPoseKeys,
+  getFaceClusterDeformer,
   getHeadAxisKeys,
   resolveEffectiveTorsoShadowOffsetX,
+  sanitizeStaleMoleOffsetsInProfile,
 } from '../defaultProfiles';
 import { evaluateBodyPitchNeckRotation, evaluateBodyYawNeckAdjust } from '../studioEditHelpers';
 import {
@@ -19,6 +21,7 @@ import {
   getFaceDepthPlaneSlots,
   getVisibleControlsForAxis,
   mirrorStudioGroupInProfile,
+  resetStudioGroupInProfile,
   resolveContextualTurntablePlan,
   resolveLiveTurntableExtreme,
   resolveStudioGroups,
@@ -30,7 +33,11 @@ import {
   filterOutNestedDescendants,
 } from '../studioGroups';
 import { DEFAULT_PARENT_HIERARCHY } from '../parentHierarchy';
-import { suggestBodyPitchLayerTransform, suggestHeadLayerTransform } from '../rigSuggestions';
+import {
+  getBodyPitchPerspectiveParams,
+  suggestBodyPitchLayerTransform,
+  suggestHeadLayerTransform,
+} from '../rigSuggestions';
 import type { DiscoveredArmPose, RigAssetBundle, RigCapabilities } from '../../types/rig';
 
 function makeTestCapabilities(): RigCapabilities {
@@ -108,7 +115,7 @@ test('resolveStudioGroups exposes the 4 canonical unified anatomical blocks with
   assert.ok(headFace.hasParallax);
   assert.ok(headFace.slots.includes('headBase'));
   assert.ok(headFace.frontSlots.includes('frontHair'));
-  assert.ok(headFace.midSlots.includes('middleLock'));
+  assert.ok(headFace.frontSlots.includes('middleLock'));
   assert.ok(headFace.backSlots.includes('backHair'));
   assert.ok(headFace.slots.includes('farEar'));
   assert.ok(headFace.slots.includes('nearEar'));
@@ -188,9 +195,9 @@ test('applyGroupDeltaToProfile updates only visible axis without wiping perpendi
   const yawKeys = getHeadAxisKeys(profile, 'q3', 'yaw');
   const pitchKeys = getHeadAxisKeys(profile, 'q3', 'pitch');
 
-  // Front moves forward (+10 + 4 = +14), Mid moves +10, Back moves (+10 - 4 = +6)
-  assert.equal(yawKeys.plus1.frontHair.dx, 14);
-  assert.equal(yawKeys.plus1.middleLock.dx, 10);
+  // 3-plane hair parallax: middleLock leads (+10 + 0.65*8 = +15.2), frontHair (+10 + 0.45*8 = +13.6), backHair (+10 - 0.5*8 = +6)
+  assert.equal(yawKeys.plus1.middleLock.dx, 15.2);
+  assert.equal(yawKeys.plus1.frontHair.dx, 13.6);
   assert.equal(yawKeys.plus1.backHair.dx, 6);
   // Perpendicular dy & scaleY & custom pivot9 remain preserved
   assert.equal(yawKeys.plus1.frontHair.dy, 5);
@@ -517,21 +524,21 @@ test('face uniform compression scales toward shared anchor, isolates reactions, 
     caps
   );
 
-  const yaw = getHeadAxisKeys(profile, 'q3', 'yaw').plus1;
-  // Biased anchor X toward receding farEye (420 + 160 * 0.3 = 468):
-  // farEye (440): +2.8 compression - 5 parallax = -2.2
-  // nearEye (560): -9.2 compression + 0 mid = -9.2
-  // nose (500): -3.2 compression + 5 front parallax = 1.8
-  // faceGroup (500): -3.2 compression + 2.5 mid-front parallax = -0.7
-  // Silhouette protection: farEye compresses more (0.875), nearEye standard (0.9), nose (0.975) & faceGroup (0.965) protected
-  assert.equal(yaw.farEye.scaleX, 0.875);
-  assert.equal(yaw.nearEye.scaleX, 0.9);
-  assert.equal(yaw.nose.scaleX, 0.975);
-  assert.equal(yaw.faceGroup.scaleX, 0.965);
-  assert.equal(yaw.farEye.dx, -2.2);
-  assert.equal(yaw.nearEye.dx, -9.2);
-  assert.equal(yaw.nose.dx, 1.8);
-  assert.equal(yaw.faceGroup.dx, -0.7);
+  const yawSet = getHeadAxisKeys(profile, 'q3', 'yaw');
+  const yaw = yawSet.plus1;
+  const cluster = getFaceClusterDeformer(yawSet, 'plus1');
+  // Live2D orthogonal faceCluster: Escorzo lives strictly on faceCluster without mutating child dx/scale
+  assert.equal(cluster.scaleX, 0.9);
+  assert.equal(cluster.dx, 0);
+  assert.equal(yaw.farEye.scaleX, 1);
+  assert.equal(yaw.nearEye.scaleX, 1);
+  assert.equal(yaw.nose.scaleX, 1);
+  assert.equal(yaw.faceGroup.scaleX, 1);
+  // Paralaje operates strictly on child Z planes
+  assert.equal(yaw.farEye.dx, -5);
+  assert.equal(yaw.nearEye.dx, 0);
+  assert.equal(yaw.nose.dx, 5);
+  assert.equal(yaw.faceGroup.dx, 2.5);
 
   // Nested descendant mole (parented to faceGroup) must NOT be double-edited by face group
   assert.equal(yaw.mole.dx, 0);
@@ -783,15 +790,19 @@ test('applyGroupDeltaToProfile applies Frontal Yaw +1 receding eye compression &
     caps
   );
 
-  const keys = getHeadAxisKeys(updated, 'fr', 'yaw').plus1;
-  // nearEye is receding on Frontal Yaw +1 -> 1.25 compression weight + back parallax (-5)
-  assert.equal(keys.nearEye.scaleX, 0.875);
+  const yawSet = getHeadAxisKeys(updated, 'fr', 'yaw');
+  const keys = yawSet.plus1;
+  const cluster = getFaceClusterDeformer(yawSet, 'plus1');
+  // Escorzo lives strictly on orthogonal faceCluster without mutating child scale/dx
+  assert.equal(cluster.scaleX, 0.9);
+  assert.equal(cluster.dx, 0);
+  assert.equal(keys.nearEye.scaleX, 1);
+  assert.equal(keys.farEye.scaleX, 1);
+  // Paralaje moves receding nearEye (-5), keeps farEye neutral (0), advances nose (+5) & faceGroup (+2.5)
   assert.equal(keys.nearEye.dx, -5);
-  // farEye is camera-facing on Frontal Yaw +1 -> 1.0 compression weight and no back parallax
-  assert.equal(keys.farEye.scaleX, 0.9);
   assert.equal(keys.farEye.dx, 0);
-  // nose moves forward (+5)
   assert.equal(keys.nose.dx, 5);
+  assert.equal(keys.faceGroup.dx, 2.5);
 });
 
 test('ears subgroup supports dynamic Yaw parallax and parallel Pitch vertical shift + rotation', () => {
@@ -826,8 +837,9 @@ test('ears subgroup supports dynamic Yaw parallax and parallel Pitch vertical sh
     caps
   );
   const frYawKeys = getHeadAxisKeys(afterFrYaw, 'fr', 'yaw').plus1;
-  assert.equal(frYawKeys.farEar.dx, 7); // +3 common +4 front
-  assert.equal(frYawKeys.nearEar.dx, -1); // +3 common -4 back
+  // In fr Yaw +1 (turn right, turnDir = -1), both ears translate left (-4) so right ear tucks behind cheek and left ear opens outward
+  assert.equal(frYawKeys.farEar.dx, -1); // +3 common -4 turnDir
+  assert.equal(frYawKeys.nearEar.dx, -1); // +3 common -4 turnDir
 
   const afterPitch = applyGroupDeltaToProfile(
     profile,
@@ -960,15 +972,15 @@ test('mirrorStudioGroupInProfile swaps partners only on Frontal/Back-0 Yaw and f
   assert.equal(getBodyPoseKeys(q3Mirrored, 'q3').minus1.armRight.rotation, -3);
   assert.equal(getBodyPoseKeys(q3Mirrored, 'q3').minus1.armRight.pivot9, 'top-left');
 
-  // 3) 3/4 Pitch: flips dy in place without swapping partners
+  // 3) 3/4 Pitch: flips dy AND rotation in place without swapping partners
   const pitchSeed = structuredClone(base);
   pitchSeed.head3qPitch.plus1.farEye = { ...pitchSeed.head3qPitch.plus1.farEye, dy: 7, rotation: 5 };
   pitchSeed.head3qPitch.plus1.nearEye = { ...pitchSeed.head3qPitch.plus1.nearEye, dy: 3, rotation: -2 };
   const pitchMirrored = mirrorStudioGroupInProfile(pitchSeed, headFaceQ3, 'q3', 'pitch', 'plus1', caps);
   assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.farEye.dy, -7);
-  assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.farEye.rotation, 5);
+  assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.farEye.rotation, -5);
   assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.nearEye.dy, -3);
-  assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.nearEye.rotation, -2);
+  assert.equal(getHeadAxisKeys(pitchMirrored, 'q3', 'pitch').minus1.nearEye.rotation, 2);
 });
 
 test('resolveEffectiveTorsoShadowOffsetX isolates per-view offsets while keeping legacy fallback', () => {
@@ -1180,7 +1192,8 @@ test('filterOutNestedDescendants prevents double-transforms on hair/face and res
     caps
   );
   const hairYaw = getHeadAxisKeys(p, 'q3', 'yaw').plus1;
-  assert.equal(hairYaw.frontHair.dx, 14);
+  assert.equal(hairYaw.middleLock.dx, 15.2);
+  assert.equal(hairYaw.frontHair.dx, 13.6);
   assert.equal(hairYaw.frontHair.scaleX, 0.9);
   assert.equal(hairYaw.sideHairRight.dx, 0);
   assert.equal(hairYaw.sideHairLeft.dx, 0);
@@ -1244,4 +1257,88 @@ test('Auto-Rig adds subtle gravity-aligned torso tilt in angled Pitch views and 
   assert.equal(suggestHeadLayerTransform(dummyBundle, 'q3', 'pitch', 'minus1', 'sideHairRight').rotation, -1.1);
 });
 
+test('Unified single neck height removes hidden bodyPitch double-stretch and mirrors cervicalAdjust.rotation', () => {
+  const caps = makeTestCapabilities();
+  const dummyBundle: RigAssetBundle = {
+    manifest: { id: 'test', name: 'Test', rootFolder: '', canvasWidth: 1024, canvasHeight: 1024 },
+    canvasWidth: 1024,
+    canvasHeight: 1024,
+    nodes: {},
+    capabilities: caps,
+  } as unknown as RigAssetBundle;
 
+  for (const ang of ['fr', 'q3', 'profile', 'back34', 'back0'] as const) {
+    const bp = getBodyPitchPerspectiveParams(ang) as unknown as Record<string, unknown>;
+    assert.equal('cervicalDropFracH' in bp, false, `${ang} must not retain dead cervicalDropFracH`);
+    assert.equal('cervicalScaleYDelta' in bp, false, `${ang} must not retain dead cervicalScaleYDelta`);
+
+    const up = suggestHeadLayerTransform(dummyBundle, ang, 'pitch', 'minus1', 'neck');
+    const down = suggestHeadLayerTransform(dummyBundle, ang, 'pitch', 'plus1', 'neck');
+    assert.equal(up.dy, 0);
+    assert.equal(up.scaleY, 1);
+    assert.equal(down.dy, 0);
+    assert.equal(down.scaleY, 0.94);
+  }
+
+  let prof = createNeutralPoseProfile('cerv_mirror_test');
+  prof = updateBodyPitchCervicalAdjustInProfile(prof, 'q3', 'plus1', { rotation: 6.5 });
+  const neckGroup = resolveStudioGroups(caps, 'q3').find((g) => g.id === 'neckCollar')!;
+  prof = mirrorStudioGroupInProfile(prof, neckGroup, 'q3', 'pitch', 'plus1', caps);
+  assert.equal(getBodyPitchKeys(prof, 'q3').minus1 && getBodyPitchKeys(prof, 'q3').cervicalAdjust?.minus1?.rotation, -6.5);
+});
+
+test('faceCluster deformer supports strict orthogonality, mirroring, and reset', () => {
+  const caps = makeTestCapabilities();
+  const headFace = resolveStudioGroups(caps, 'q3').find((g) => g.id === 'headFace')!;
+  let p = createNeutralPoseProfile('cluster_test');
+
+  p = applyGroupDeltaToProfile(p, headFace, 'q3', 'yaw', 'plus1', { targetSubGroup: 'face', dispDelta: 8 }, caps);
+  p = applyGroupDeltaToProfile(p, headFace, 'q3', 'yaw', 'plus1', { targetSubGroup: 'face', scaleFactor: 0.85 }, caps);
+  p = applyGroupDeltaToProfile(p, headFace, 'q3', 'yaw', 'plus1', { targetSubGroup: 'face', parallaxDelta: 10 }, caps);
+
+  const yawSet = getHeadAxisKeys(p, 'q3', 'yaw');
+  assert.deepEqual(getFaceClusterDeformer(yawSet, 'plus1'), { dx: 8, dy: 0, scaleX: 0.85, scaleY: 1 });
+  assert.equal(yawSet.plus1.nose.dx, 5);
+  assert.equal(yawSet.plus1.nose.scaleX, 1);
+
+  p = mirrorStudioGroupInProfile(p, headFace, 'q3', 'yaw', 'plus1', caps);
+  assert.deepEqual(getFaceClusterDeformer(getHeadAxisKeys(p, 'q3', 'yaw'), 'minus1'), {
+    dx: -8,
+    dy: 0,
+    scaleX: 0.85,
+    scaleY: 1,
+  });
+
+  p = resetStudioGroupInProfile(p, headFace, 'q3', 'yaw', 'plus1', caps);
+  assert.deepEqual(getFaceClusterDeformer(getHeadAxisKeys(p, 'q3', 'yaw'), 'plus1'), {
+    dx: 0,
+    dy: 0,
+    scaleX: 1,
+    scaleY: 1,
+  });
+});
+
+test('mole disables inheritScale and sanitizeStaleMoleOffsetsInProfile cleans legacy double-offsets safely', () => {
+  assert.equal(DEFAULT_PARENT_HIERARCHY.mole.inheritance.inheritScale, false);
+
+  const clean = createNeutralPoseProfile('clean');
+  assert.equal(sanitizeStaleMoleOffsetsInProfile(clean), clean, 'already clean profile keeps same ref');
+
+  const legacy = createNeutralPoseProfile('legacy');
+  // Case 1: unflagged old Auto-Rig mole offset -> cleaned
+  legacy.head3qPitch.plus1.mole = { ...legacy.head3qPitch.plus1.mole, dx: 0, dy: 14, scaleY: 0.9 };
+  // Case 2: legacy group-duplicated manual mole offset matching faceGroup -> cleaned
+  legacy.head3qYaw.plus1.faceGroup = { ...legacy.head3qYaw.plus1.faceGroup, dx: 10, scaleX: 0.9 };
+  legacy.head3qYaw.plus1.mole = { ...legacy.head3qYaw.plus1.mole, dx: 9.5, scaleX: 0.91, editedManually: true };
+  // Case 3: intentional single-piece manual tweak (opposite/distinct from faceGroup) -> preserved
+  legacy.headFrontPitch.minus1.faceGroup = { ...legacy.headFrontPitch.minus1.faceGroup, dy: 18 };
+  legacy.headFrontPitch.minus1.mole = { ...legacy.headFrontPitch.minus1.mole, dx: -3, dy: -2, editedManually: true };
+
+  const sanitized = sanitizeStaleMoleOffsetsInProfile(legacy);
+  assert.equal(sanitized.head3qPitch.plus1.mole.dy, 0);
+  assert.equal(sanitized.head3qPitch.plus1.mole.scaleY, 1);
+  assert.equal(sanitized.head3qYaw.plus1.mole.dx, 0);
+  assert.equal(sanitized.head3qYaw.plus1.mole.scaleX, 1);
+  assert.equal(sanitized.headFrontPitch.minus1.mole.dx, -3);
+  assert.equal(sanitized.headFrontPitch.minus1.mole.dy, -2);
+});

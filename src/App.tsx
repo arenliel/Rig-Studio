@@ -132,6 +132,7 @@ import {
   neutralHeadMap,
   resolveEffectiveBodyPitch,
   RIG_CONSTANTS,
+  sanitizeStaleMoleOffsetsInProfile,
 } from './rig/defaultProfiles';
 import {
   evaluateBodySlot,
@@ -502,18 +503,23 @@ export default function App() {
   const [animatedGestures, setAnimatedGestures] = useState<AnimatedGesturePreset[]>(
     loadAnimatedGestureLibrary
   );
-  const [historyPast, setHistoryPast] = useState<
-    Array<{ characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }>
-  >([]);
-  const [historyFuture, setHistoryFuture] = useState<
-    Array<{ characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }>
-  >([]);
-  const historyPastRef = useRef<
-    Array<{ characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }>
-  >([]);
-  const historyFutureRef = useRef<
-    Array<{ characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }>
-  >([]);
+  type HistoryViewContext = {
+    ang: HeadAngle;
+    editAxis: PoseAxis;
+    editExtreme: KeyExtreme;
+    previewScope: StudioPreviewScope;
+    inspectorMode: StudioInspectorMode;
+  };
+  type HistorySnapshot = {
+    characterId: string | null;
+    profile: RigPoseProfile;
+    rigDefinition: RigDefinition | null;
+    viewContext?: HistoryViewContext;
+  };
+  const [historyPast, setHistoryPast] = useState<HistorySnapshot[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<HistorySnapshot[]>([]);
+  const historyPastRef = useRef<HistorySnapshot[]>([]);
+  const historyFutureRef = useRef<HistorySnapshot[]>([]);
   historyPastRef.current = historyPast;
   historyFutureRef.current = historyFuture;
   const lastCoalesceRef = useRef<{ key: string; ts: number }>({ key: '', ts: 0 });
@@ -525,6 +531,20 @@ export default function App() {
   const [previewScope, setPreviewScope] = useState<StudioPreviewScope>('both');
   const [inspectorMode, setInspectorMode] = useState<StudioInspectorMode>('groups');
   const studioAxis = mapStudioAxisFromPoseAxis(editAxis);
+  const latestViewContextRef = useRef<HistoryViewContext>({
+    ang: expr.ang,
+    editAxis,
+    editExtreme,
+    previewScope,
+    inspectorMode,
+  });
+  latestViewContextRef.current = {
+    ang: expr.ang,
+    editAxis,
+    editExtreme,
+    previewScope,
+    inspectorMode,
+  };
   const showOutlinerSelection = inspectorMode === 'piece';
   const [selectedSlot, setSelectedSlot] = useState<RigSlotId>('frontHair');
   const [selectedSlots, setSelectedSlots] = useState<RigSlotId[]>(['frontHair']);
@@ -710,8 +730,9 @@ export default function App() {
               customData.slotMap,
               customData.rigDefinition
             );
+            const cleanProfile = sanitizeStaleMoleOffsetsInProfile(customData.profile);
             setBundle(restoredBundle);
-            setProfile(customData.profile);
+            setProfile(cleanProfile);
             setExpr((prev) =>
               applyNeutralPoseForView(
                 prev,
@@ -918,14 +939,15 @@ export default function App() {
           data.slotMap,
           data.rigDefinition
         );
+        const cleanProfile = sanitizeStaleMoleOffsetsInProfile(data.profile);
         cancelPendingBundleSave(data.id);
-        lastPersistedProfileRef.current = { id: data.id, profile: data.profile };
+        lastPersistedProfileRef.current = { id: data.id, profile: cleanProfile };
         latestBundleRef.current = rebuilt;
-        latestProfileRef.current = data.profile;
+        latestProfileRef.current = cleanProfile;
         setActiveCharacterId(data.id);
         setActiveCharIdState(data.id);
         setBundle(rebuilt);
-        setProfile(data.profile);
+        setProfile(cleanProfile);
         savedCustomArmsRef.current = null;
         resetHistoryState();
         setLastPsdImport(null);
@@ -1255,13 +1277,14 @@ export default function App() {
         }
 
         if (hydrated.bundle && hydrated.profile) {
+          const cleanProfile = sanitizeStaleMoleOffsetsInProfile(hydrated.profile);
           cancelPendingBundleSave(hydrated.characterId);
-          lastPersistedProfileRef.current = { id: hydrated.characterId, profile: hydrated.profile };
+          lastPersistedProfileRef.current = { id: hydrated.characterId, profile: cleanProfile };
           latestBundleRef.current = hydrated.bundle;
-          latestProfileRef.current = hydrated.profile;
+          latestProfileRef.current = cleanProfile;
           setActiveCharIdState(hydrated.characterId);
           setBundle(hydrated.bundle);
-          setProfile(hydrated.profile);
+          setProfile(cleanProfile);
           setExpr((prev) =>
             applyNeutralPoseForView(
               prev,
@@ -1537,10 +1560,7 @@ export default function App() {
   }, [redrawStage]);
 
   const pushHistorySnapshot = useCallback(
-    (
-      snapshot: { characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null },
-      coalesceKey?: string
-    ) => {
+    (snapshot: HistorySnapshot, coalesceKey?: string) => {
       const now = Date.now();
       const shouldCoalesce =
         Boolean(coalesceKey) &&
@@ -1550,7 +1570,10 @@ export default function App() {
       lastCoalesceRef.current = { key: coalesceKey || '', ts: now };
 
       if (!shouldCoalesce) {
-        const nextPast = [...historyPastRef.current.slice(-59), snapshot];
+        const withView: HistorySnapshot = snapshot.viewContext
+          ? snapshot
+          : { ...snapshot, viewContext: { ...latestViewContextRef.current } };
+        const nextPast = [...historyPastRef.current.slice(-59), withView];
         historyPastRef.current = nextPast;
         historyFutureRef.current = [];
         setHistoryPast(nextPast);
@@ -1567,6 +1590,7 @@ export default function App() {
           characterId: latestBundleRef.current?.rigDefinition.id ?? null,
           profile: latestProfileRef.current,
           rigDefinition: latestBundleRef.current?.rigDefinition ?? null,
+          viewContext: { ...latestViewContextRef.current },
         },
         coalesceKey
       );
@@ -1584,7 +1608,7 @@ export default function App() {
   >(null);
 
   const restoreHistorySnapshot = useCallback(
-    (target: { characterId: string | null; profile: RigPoseProfile; rigDefinition: RigDefinition | null }) => {
+    (target: HistorySnapshot) => {
       const curBundle = latestBundleRef.current;
       const curCharId = curBundle?.rigDefinition.id ?? null;
       if (target.characterId !== curCharId) {
@@ -1605,6 +1629,26 @@ export default function App() {
         );
         applyViewOverrideAndRebuildRef.current?.(rebuilt, { skipHistory: true });
       }
+      if (target.viewContext) {
+        const vc = target.viewContext;
+        setEditAxis(vc.editAxis);
+        setEditExtreme(vc.editExtreme);
+        setPreviewScope(vc.previewScope);
+        setInspectorMode(vc.inspectorMode);
+        const targetStudioAxis = mapStudioAxisFromPoseAxis(vc.editAxis);
+        const extVal = vc.editExtreme === 'plus1' ? 1 : vc.editExtreme === 'minus1' ? -1 : 0;
+        const previewPatch = buildUnifiedAxisPreviewPatch(
+          targetStudioAxis,
+          extVal,
+          vc.previewScope,
+          true
+        );
+        setExpr((prev) => ({
+          ...prev,
+          ang: vc.ang,
+          ...previewPatch,
+        }));
+      }
     },
     []
   );
@@ -1613,10 +1657,11 @@ export default function App() {
     const past = historyPastRef.current;
     if (past.length === 0) return;
     const previous = past[past.length - 1];
-    const currentSnapshot = {
+    const currentSnapshot: HistorySnapshot = {
       characterId: latestBundleRef.current?.rigDefinition.id ?? null,
       profile: latestProfileRef.current,
       rigDefinition: latestBundleRef.current?.rigDefinition ?? null,
+      viewContext: { ...latestViewContextRef.current },
     };
     const nextPast = past.slice(0, -1);
     const nextFuture = [currentSnapshot, ...historyFutureRef.current.slice(0, 59)];
@@ -1632,10 +1677,11 @@ export default function App() {
     const fut = historyFutureRef.current;
     if (fut.length === 0) return;
     const next = fut[0];
-    const currentSnapshot = {
+    const currentSnapshot: HistorySnapshot = {
       characterId: latestBundleRef.current?.rigDefinition.id ?? null,
       profile: latestProfileRef.current,
       rigDefinition: latestBundleRef.current?.rigDefinition ?? null,
+      viewContext: { ...latestViewContextRef.current },
     };
     const nextPast = [...historyPastRef.current.slice(-59), currentSnapshot];
     const nextFuture = fut.slice(1);
@@ -3505,6 +3551,7 @@ export default function App() {
             characterId: prevBundle.rigDefinition.id,
             profile: latestProfileRef.current,
             rigDefinition: prevBundle.rigDefinition,
+            viewContext: { ...latestViewContextRef.current },
           },
           options?.coalesceKey
         );
@@ -5058,7 +5105,7 @@ export default function App() {
               profile={profile}
               expr={expr}
               onImportProfileJson={(imported) => {
-                commitProfileChange(() => imported);
+                commitProfileChange(() => sanitizeStaleMoleOffsetsInProfile(imported));
                 setSection('studio');
               }}
             />

@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import {
   getBodyPitchKeys,
+  getFaceClusterDeformer,
+  getHeadAxisKeys,
   getSlotMeta,
   HEAD_ANGLE_LABELS,
   resolveEffectiveBrowPivot,
@@ -620,7 +622,7 @@ export function UnifiedGroupsInspector({
 
         // 1. Head & Face
         const hasHeadBase = hasAny('headBase');
-        const hairFrontIds: RigSlotId[] = ['frontHair', 'sideHairRight', 'sideHairLeft'];
+        const hairFrontIds: RigSlotId[] = ['middleLock', 'frontHair', 'sideHairRight', 'sideHairLeft'];
         const hasHair = hasAny('frontHair', 'middleLock', 'sideHairRight', 'sideHairLeft', 'backHair');
         const hasHairParallax = hasAny(...hairFrontIds) && hasAny('backHair');
 
@@ -652,11 +654,13 @@ export function UnifiedGroupsInspector({
           studioAxis === 'yaw' &&
           earPlanes.front.some((s) => slotSet.has(s)) &&
           earPlanes.back.some((s) => slotSet.has(s));
-        const earParallax = hasEarParallax
-          ? round2(avgField(earPlanes.front, 'dx') - avgField(earPlanes.back, 'dx'))
-          : 0;
         const earFarT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'farEar', capabilities);
         const earNearT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'nearEar', capabilities);
+        const earParallax = hasEarParallax
+          ? ang === 'fr' || ang === 'back0'
+            ? round2(((earFarT.dx + earNearT.dx) * 0.5) * (extreme === 'minus1' ? 1 : -1))
+            : round2(avgField(earPlanes.front, 'dx') - avgField(earPlanes.back, 'dx'))
+          : 0;
         const earForeshorten = hasEarPair ? round2(earFarT.scaleX - earNearT.scaleX) : 0;
         const earAvgDy = avgField(earIds, 'dy');
         const earAvgRot =
@@ -683,12 +687,28 @@ export function UnifiedGroupsInspector({
 
         const headBaseT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'headBase', capabilities);
         const frontHairT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'frontHair', capabilities);
+        const middleLockT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'middleLock', capabilities);
         const backHairT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'backHair', capabilities);
-        const hairParallax = round2(
-          studioAxis === 'yaw' ? frontHairT.dx - backHairT.dx : frontHairT.dy - backHairT.dy
-        );
+        const hasFrontHair = hasAny('frontHair');
+        const hasMiddleLock = hasAny('middleLock');
+        const hairParallax = (() => {
+          const isYaw = studioAxis === 'yaw';
+          const backVal = isYaw ? backHairT.dx : backHairT.dy;
+          if (hasFrontHair) {
+            const frontVal = isYaw ? frontHairT.dx : frontHairT.dy;
+            return round2((frontVal - backVal) / 0.95);
+          }
+          if (hasMiddleLock) {
+            const midVal = isYaw ? middleLockT.dx : middleLockT.dy;
+            return round2((midVal - backVal) / 1.15);
+          }
+          return round2((isYaw ? frontHairT.dx : frontHairT.dy) - backVal);
+        })();
 
-        const faceT = readSlotTransformFromProfile(profile, ang, studioAxis, extreme, 'faceGroup', capabilities);
+        const faceClusterT = getFaceClusterDeformer(
+          getHeadAxisKeys(profile, ang, studioAxis),
+          extreme
+        );
         const faceParallax = hasFaceParallax
           ? round2(
               avgField(faceFrontPresent, studioAxis === 'yaw' ? 'dx' : 'dy') -
@@ -1076,7 +1096,7 @@ export function UnifiedGroupsInspector({
                         </span>
                         <GroupSlider
                           label="Paralaje"
-                          infoTip="Separa el plano del flequillo respecto a la melena trasera."
+                          infoTip="Tres planos Z: mechón central al frente (+0.65), flequillo (+0.45) y melena trasera atrás (−0.5)."
                           value={hairParallax}
                           min={-40}
                           max={40}
@@ -1199,7 +1219,7 @@ export function UnifiedGroupsInspector({
                                 label="Paralaje"
                                 infoTip={
                                   ang === 'fr' || ang === 'back0'
-                                    ? 'Separa la oreja cercana de la que gira hacia atrás.'
+                                    ? 'Oculta la oreja que gira atrás y asoma más la oreja opuesta hacia afuera.'
                                     : 'Desplaza la oreja cercana frente a la lejana.'
                                 }
                                 value={earParallax}
@@ -1218,7 +1238,7 @@ export function UnifiedGroupsInspector({
                             {hasEarPair && (
                               <GroupSlider
                                 label="Escorzo (Izq ↔ Der)"
-                                infoTip="Compresión relativa entre oreja derecha e izquierda ancladas al borde del cráneo."
+                                infoTip="Escorzo relativo entre oreja derecha e izquierda ancladas al borde del cráneo."
                                 value={earForeshorten}
                                 min={-0.6}
                                 max={0.6}
@@ -1229,6 +1249,27 @@ export function UnifiedGroupsInspector({
                                 onChange={(nextVal) =>
                                   onApplyGroupDelta(group, {
                                     earForeshortenDelta: nextVal - earForeshorten,
+                                    targetSubGroup: 'ears',
+                                  })
+                                }
+                              />
+                            )}
+                            {(ang === 'fr' || ang === 'q3') && (
+                              <GroupSlider
+                                label="Rotación"
+                                infoTip={
+                                  ang === 'fr'
+                                    ? 'Ajuste manual opcional espejado sobre el borde de unión al cráneo (Auto-Rig: 0°).'
+                                    : 'Ajuste manual opcional sobre el borde de unión al cráneo (Auto-Rig: 0°).'
+                                }
+                                value={earAvgRot}
+                                min={-20}
+                                max={20}
+                                step={0.5}
+                                unit="°"
+                                onChange={(nextRot) =>
+                                  onApplyGroupDelta(group, {
+                                    rotDelta: nextRot - earAvgRot,
                                     targetSubGroup: 'ears',
                                   })
                                 }
@@ -1286,14 +1327,14 @@ export function UnifiedGroupsInspector({
                           <>
                             <GroupSlider
                               label="Posición X"
-                              value={faceT.dx}
+                              value={faceClusterT.dx}
                               min={-40}
                               max={40}
                               step={0.5}
                               unit="px"
                               onChange={(nextDx) =>
                                 onApplyGroupDelta(group, {
-                                  dispDelta: nextDx - faceT.dx,
+                                  dispDelta: nextDx - faceClusterT.dx,
                                   targetSubGroup: 'face',
                                 })
                               }
@@ -1316,16 +1357,16 @@ export function UnifiedGroupsInspector({
                               />
                             )}
                             <GroupSlider
-                              label="Compresión"
-                              infoTip="Comprime el conjunto facial hacia la mejilla que gira atrás en Yaw."
-                              value={faceT.scaleX}
+                              label="Escorzo"
+                              infoTip="Deformador padre independiente (estilo Live2D): comprime el bloque facial sin alterar Posición ni Paralaje."
+                              value={faceClusterT.scaleX}
                               min={0.65}
                               max={1.35}
                               step={0.01}
                               unit="%"
-                              displayValue={(faceT.scaleX * 100).toFixed(0)}
+                              displayValue={(faceClusterT.scaleX * 100).toFixed(0)}
                               onChange={(nextSX) => {
-                                const cur = Math.max(0.1, faceT.scaleX);
+                                const cur = Math.max(0.1, faceClusterT.scaleX);
                                 const target = Math.max(0.65, Math.min(1.35, nextSX));
                                 onApplyGroupDelta(group, {
                                   scaleFactor: target / cur,
@@ -1339,14 +1380,14 @@ export function UnifiedGroupsInspector({
                           <>
                             <GroupSlider
                               label="Posición Y"
-                              value={faceT.dy}
+                              value={faceClusterT.dy}
                               min={-40}
                               max={40}
                               step={0.5}
                               unit="px"
                               onChange={(nextDy) =>
                                 onApplyGroupDelta(group, {
-                                  dispDelta: nextDy - faceT.dy,
+                                  dispDelta: nextDy - faceClusterT.dy,
                                   targetSubGroup: 'face',
                                 })
                               }
@@ -1369,16 +1410,16 @@ export function UnifiedGroupsInspector({
                               />
                             )}
                             <GroupSlider
-                              label="Compresión"
-                              infoTip="Comprime el conjunto facial verticalmente al inclinar la cabeza."
-                              value={faceT.scaleY}
+                              label="Escorzo"
+                              infoTip="Deformador padre independiente (estilo Live2D): comprime verticalmente el bloque facial sin alterar Posición ni Paralaje."
+                              value={faceClusterT.scaleY}
                               min={0.65}
                               max={1.35}
                               step={0.01}
                               unit="%"
-                              displayValue={(faceT.scaleY * 100).toFixed(0)}
+                              displayValue={(faceClusterT.scaleY * 100).toFixed(0)}
                               onChange={(nextSY) => {
-                                const cur = Math.max(0.1, faceT.scaleY);
+                                const cur = Math.max(0.1, faceClusterT.scaleY);
                                 const target = Math.max(0.65, Math.min(1.35, nextSY));
                                 onApplyGroupDelta(group, {
                                   scaleFactor: target / cur,
@@ -1511,40 +1552,10 @@ export function UnifiedGroupsInspector({
                         {filter.showVertical && (
                           <>
                             <GroupSlider
-                              label="Posición Y"
-                              value={neckT.dy}
-                              min={-60}
-                              max={60}
-                              step={0.5}
-                              unit="px"
-                              onChange={(dy) => onUpdateNeckHeadTransform({ dy })}
-                              comparison={
-                                compareEnabled
-                                  ? buildSlotSliderComparison({
-                                      id: 'ug:neck:dy',
-                                      label: 'Cuello · Posición Y',
-                                      slot: 'neck',
-                                      field: 'dy',
-                                      activeAng: ang,
-                                      refAng: referenceAng,
-                                      studioAxis,
-                                      extreme,
-                                      profile,
-                                      currentDisplayVal: neckT.dy,
-                                      min: -60,
-                                      max: 60,
-                                      unit: 'px',
-                                      capabilities,
-                                      bundle,
-                                      onApplyRaw: (v) => onUpdateNeckHeadTransform({ dy: v }),
-                                    })
-                                  : undefined
-                              }
-                            />
-                            <GroupSlider
                               label="Alto"
+                              infoTip="Control único de altura del cuello con base anclada al hombro/clavícula (ajuste fino vertical en Modo Pieza)."
                               value={neckT.scaleY}
-                              min={0.65}
+                              min={0.55}
                               max={1.35}
                               step={0.01}
                               unit="%"
@@ -1563,7 +1574,7 @@ export function UnifiedGroupsInspector({
                                       extreme,
                                       profile,
                                       currentDisplayVal: neckT.scaleY * 100,
-                                      min: 0.65,
+                                      min: 0.55,
                                       max: 1.35,
                                       unit: '%',
                                       capabilities,

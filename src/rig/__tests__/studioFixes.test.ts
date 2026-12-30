@@ -288,10 +288,16 @@ test('Frontal 0Â° Auto-rig ears compress asymmetrically as mirror opposites on Â
   const frMinus = suggestFullHeadPose(bundle, 'fr', 'yaw', 'minus1');
   const frPlus = suggestFullHeadPose(bundle, 'fr', 'yaw', 'plus1');
 
-  assert.equal(frMinus.farEar.scaleX, 0.84, 'Turning viewer-left (-1) foreshortens screen-left ear behind cheek');
-  assert.equal(frMinus.nearEar.scaleX, 1.06, 'Turning viewer-left (-1) opens screen-right ear toward camera');
-  assert.equal(frPlus.farEar.scaleX, 1.06, 'Turning viewer-right (+1) opens screen-left ear toward camera');
-  assert.equal(frPlus.nearEar.scaleX, 0.84, 'Turning viewer-right (+1) foreshortens screen-right ear behind cheek');
+  assert.equal(frMinus.farEar.scaleX, 0.78, 'Turning viewer-left (-1) foreshortens screen-left ear behind cheek');
+  assert.equal(frMinus.nearEar.scaleX, 1.09, 'Turning viewer-left (-1) opens screen-right ear toward camera');
+  assert.equal(frPlus.farEar.scaleX, 1.09, 'Turning viewer-right (+1) opens screen-left ear toward camera');
+  assert.equal(frPlus.nearEar.scaleX, 0.78, 'Turning viewer-right (+1) foreshortens screen-right ear behind cheek');
+  assert.equal(frMinus.farEar.rotation, 0);
+  assert.equal(frMinus.nearEar.rotation, 0);
+  assert.equal(frPlus.farEar.rotation, 0);
+  assert.equal(frPlus.nearEar.rotation, 0);
+  assert.ok(frMinus.farEar.dx > 0 && frMinus.nearEar.dx > 0, 'Turning left shifts both ears viewer-right (tuck left, open right)');
+  assert.ok(frPlus.farEar.dx < 0 && frPlus.nearEar.dx < 0, 'Turning right shifts both ears viewer-left (open left, tuck right)');
 });
 
 test('Torso Yaw Auto-rig compresses horizontally (<1), uses opposite-side pivot + short turn shift, defaults torsoShadow fixed on chest with optional ambient sweep, and preserves clavicle anchor', () => {
